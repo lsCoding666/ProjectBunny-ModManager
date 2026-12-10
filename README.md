@@ -6,6 +6,30 @@
 
 ---
 
+## 界面与实机效果预览
+
+### 1. 实机 DX12 v3 渲染效果（星见雅 · General Miyabi）
+![实机 DX12 v3 渲染效果](docs/screenshots/07-ingame-dx12-miyabi.jpg)
+
+### 2. 已安装 DX12 Mod（按角色分组、热键速览、v3 PreSkin 标签与 F10 热重载）
+![已安装 DX12 Mod](docs/screenshots/01-installed-mods.jpg)
+
+### 3. GameBanana Mod 浏览器（API 直连、角色筛选与 NSFW 模糊遮罩）
+![GameBanana Mod 浏览器](docs/screenshots/02-gamebanana-browser.jpg)
+
+### 4. 下载与转换库（`PendingMods` 待转换队列 & 已导入归档）
+| 待转换队列（一键复制 AI 移植指令） | 已导入归档（自动归档与原包管理） |
+| --- | --- |
+| ![待转换队列](docs/screenshots/03-pending-queue.jpg) | ![已导入归档](docs/screenshots/04-imported-archive.jpg) |
+
+### 5. AI Skill 管理（内置 `port-dx12-mods` 一键部署与同步）
+![AI Skill 管理](docs/screenshots/05-ai-skills.jpg)
+
+### 6. 设置与 DX12 诊断（`d3d12.dll` 自动识别/安装、v3 门控体检与抓帧模式开关）
+![设置与 DX12 诊断](docs/screenshots/06-settings-diagnostics.jpg)
+
+---
+
 ## 核心特性
 
 - **初次启动自动引导与 `d3d12.dll` 指纹识别**
