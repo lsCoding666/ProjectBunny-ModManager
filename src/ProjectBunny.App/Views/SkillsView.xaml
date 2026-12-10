@@ -1,0 +1,147 @@
+<UserControl
+    x:Class="ProjectBunny.App.Views.SkillsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <Grid Margin="22,16,22,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid Grid.Row="0" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel>
+                <TextBlock Text="AI Skill 管理" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0">
+                    <Run Text="安装目标目录：" /><Run Text="{Binding SkillsRootPath, Mode=OneWay}" />
+                </TextBlock>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <ui:Button Content="从 ZIP 安装 Skill" Icon="{ui:SymbolIcon Add24}" Command="{Binding InstallFromZipCommand}" Margin="0,0,8,0" />
+                <ui:Button Content="从目录安装" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding InstallFromFolderCommand}" Margin="0,0,8,0" />
+                <ui:Button ToolTip="打开 ~/.agents/skills 目录" Icon="{ui:SymbolIcon Document24}" Command="{Binding OpenSkillsDirectoryCommand}" Margin="0,0,8,0" />
+                <ui:Button ToolTip="刷新" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Body -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,6,18">
+                <!-- Bundled Skills Section -->
+                <StackPanel Margin="0,0,0,18" Visibility="{Binding HasBundledSkills, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="随管理器内置的 Skill（一键部署到 ~/.agents/skills）" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+
+                    <ItemsControl ItemsSource="{Binding BundledSkills}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Margin="0,0,16,0">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                <Border Style="{StaticResource PillBadgeStyle}" Margin="10,0,0,0">
+                                                    <TextBlock Text="{Binding StatusBadge}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                                </Border>
+                                                <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                    <Run Text="共 " /><Run Text="{Binding FileCount, Mode=OneWay}" /><Run Text=" 个文件" />
+                                                </TextBlock>
+                                            </StackPanel>
+                                            <TextBlock
+                                                Text="{Binding Description}"
+                                                FontSize="12.5"
+                                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                TextWrapping="Wrap"
+                                                Margin="0,6,0,0" />
+                                            <TextBlock
+                                                Text="{Binding TargetInstallPath}"
+                                                FontSize="11"
+                                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                Margin="0,4,0,0" />
+                                        </StackPanel>
+
+                                        <ui:Button
+                                            Grid.Column="1"
+                                            Content="{Binding InstallButtonLabel}"
+                                            Appearance="Primary"
+                                            Icon="{ui:SymbolIcon ArrowDownload24}"
+                                            VerticalAlignment="Center"
+                                            Command="{Binding InstallCommand}" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <!-- Installed Skills Section -->
+                <TextBlock Text="已安装在 ~/.agents/skills 中的全部 Skill" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+
+                <ItemsControl ItemsSource="{Binding InstalledSkills}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="14,12" Margin="0,0,0,8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Margin="0,0,14,0">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                            <Border
+                                                Style="{StaticResource PillBadgeStyle}"
+                                                Margin="8,0,0,0"
+                                                Visibility="{Binding HasBundledBadge, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="{Binding BundledBadge}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock
+                                            Text="{Binding Description}"
+                                            FontSize="12"
+                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                            TextWrapping="Wrap"
+                                            MaxHeight="42"
+                                            TextTrimming="CharacterEllipsis"
+                                            Margin="0,4,0,0" />
+                                        <TextBlock
+                                            Text="{Binding MetaSummary}"
+                                            FontSize="11"
+                                            Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                            Margin="0,4,0,0" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:Button ToolTip="查看 SKILL.md" Icon="{ui:SymbolIcon Document24}" Appearance="Transparent" Command="{Binding OpenSkillMdCommand}" Padding="8,6" />
+                                        <ui:Button ToolTip="打开 Skill 目录" Icon="{ui:SymbolIcon FolderOpen24}" Appearance="Transparent" Command="{Binding OpenFolderCommand}" Padding="8,6" />
+                                        <ui:Button Content="导出 ZIP" Appearance="Secondary" Command="{Binding ExportZipCommand}" Margin="4,0,4,0" />
+                                        <ui:Button ToolTip="卸载 Skill" Icon="{ui:SymbolIcon Delete24}" Appearance="Transparent" Command="{Binding UninstallCommand}" Padding="8,6" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <TextBlock
+                    Text="~/.agents/skills 目录当前为空。点击上方「一键安装到 ~/.agents」或从本地 ZIP/目录导入 Skill。"
+                    FontSize="13"
+                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                    Margin="0,12,0,0"
+                    Visibility="{Binding ShowNoInstalled, Converter={StaticResource BoolToVis}}" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

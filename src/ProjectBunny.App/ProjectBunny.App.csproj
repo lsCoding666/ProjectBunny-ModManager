@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>ProjectBunnyModManager</AssemblyName>
+    <RootNamespace>ProjectBunny.App</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <StartupObject>ProjectBunny.App.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+    <PackageReference Include="WPF-UI" Version="3.0.5" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ProjectBunny.Core\ProjectBunny.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\bundled-skills\**\*" CopyToOutputDirectory="PreserveNewest" Link="bundled-skills\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

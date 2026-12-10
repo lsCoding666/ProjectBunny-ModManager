@@ -1,0 +1,55 @@
+{
+  "character": "蕾米埃尔",
+  "skin": "空羽呢喃",
+  "game_version": "3.4.0",
+  "ini": "RemielleRaceQueen.ini",
+  "shader_model": "ps_6_0",
+  "meshes": [
+    {
+      "name": "RemielleBody",
+      "dx11_section": "TextureOverrideRemielleBodyA",
+      "ib": "8d2e74dd",
+      "first": 0,
+      "count": 59094,
+      "instances": 1,
+      "preskin": ["0e413398e86f7c2d", "58dc44f8", "28cc3003"],
+      "count_offset": 0,
+      "groups_x": 688,
+      "threads_x": 64,
+      "source_streams": {
+        "Position": "RemielleBodyPosition.buf",
+        "Blend": "RemielleBodyBlend.buf",
+        "Texcoord": "RemielleBodyTexcoord.buf"
+      },
+      "streams": {
+        "Position": ["PortMeshes/RemielleBodyPosition.buf", 40],
+        "Blend": ["PortMeshes/RemielleBodyBlend.buf", 32],
+        "Texcoord": ["PortMeshes/RemielleBodyTexcoord.buf", 24],
+        "Index": ["PortMeshes/RemielleBodyA-packed.ib", "r32_uint"]
+      }
+    },
+    {
+      "name": "RemielleLegs",
+      "dx11_section": "TextureOverrideRemielleLegsA",
+      "ib": "232c24fa",
+      "first": 0,
+      "count": 52692,
+      "instances": 1,
+      "preskin": ["0e413398e86f7c2d", "794a0d0b", "eb8f55a3"],
+      "count_offset": 0,
+      "groups_x": 1551,
+      "threads_x": 64,
+      "source_streams": {
+        "Position": "RemielleLegsPosition.buf",
+        "Blend": "RemielleLegsBlend.buf",
+        "Texcoord": "RemielleLegsTexcoord.buf"
+      },
+      "streams": {
+        "Position": ["PortMeshes/RemielleLegsPosition.buf", 40],
+        "Blend": ["PortMeshes/RemielleLegsBlend.buf", 32],
+        "Texcoord": ["PortMeshes/RemielleLegsTexcoord.buf", 24],
+        "Index": ["PortMeshes/RemielleLegsA-packed.ib", "r32_uint"]
+      }
+    }
+  ]
+}

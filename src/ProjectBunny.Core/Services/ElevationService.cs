@@ -1,0 +1,151 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using ProjectBunny.Core.Models;
+
+namespace ProjectBunny.Core.Services;
+
+public sealed class WorkerRequest
+{
+    public string Action { get; set; } = string.Empty; // install | enable | disable | toggle | uninstall | repair-v3 | capture-mode-on | capture-mode-off | runtime-install | runtime-uninstall | update-meta
+    public string GameDirectory { get; set; } = string.Empty;
+    public string? Target { get; set; }
+    public bool EnableAfterInstall { get; set; }
+    public string? CharacterCatalogPath { get; set; }
+    public string? ModName { get; set; }
+    public string? Character { get; set; }
+    public string? SourceUrl { get; set; }
+    public string? Notes { get; set; }
+    public string? PreviewImagePath { get; set; }
+}
+
+public sealed class ElevationService
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly Dx12ModService _modService;
+
+    public ElevationService(Dx12ModService modService)
+    {
+        _modService = modService;
+    }
+
+    public async Task<ModOperationResult> ExecuteAsync(WorkerRequest request, CancellationToken ct = default)
+    {
+        if (!_modService.NeedsElevation(request.GameDirectory))
+        {
+            return await Task.Run(() => ExecuteDirectly(_modService, request), ct);
+        }
+
+        return await ExecuteElevatedWorkerAsync(request, ct);
+    }
+
+    public static ModOperationResult ExecuteDirectly(Dx12ModService service, WorkerRequest request)
+    {
+        try
+        {
+            return request.Action.ToLowerInvariant() switch
+            {
+                "install" => service.InstallZip(request.GameDirectory, request.Target ?? string.Empty, request.EnableAfterInstall, request.SourceUrl, request.PreviewImagePath, request.Notes),
+                "enable" => service.SetModEnabled(request.GameDirectory, request.Target ?? string.Empty, enabled: true),
+                "disable" => service.SetModEnabled(request.GameDirectory, request.Target ?? string.Empty, enabled: false),
+                "toggle" => service.ToggleMod(request.GameDirectory, request.Target ?? string.Empty),
+                "uninstall" => service.UninstallMod(request.GameDirectory, request.Target ?? string.Empty),
+                "repair-v3" => service.RepairV3Gates(request.GameDirectory),
+                "capture-mode-on" => service.SetCaptureMode(request.GameDirectory, enable: true),
+                "capture-mode-off" => service.SetCaptureMode(request.GameDirectory, enable: false),
+                "runtime-install" => new ProjectBunnyRuntimeService().InstallFromLocalSource(request.GameDirectory, request.Target ?? string.Empty),
+                "runtime-uninstall" => new ProjectBunnyRuntimeService().UninstallRuntime(request.GameDirectory),
+                "update-meta" => service.UpdateModMetadata(request.GameDirectory, request.Target ?? string.Empty, request.ModName, request.Character, request.SourceUrl, request.Notes, request.PreviewImagePath),
+                _ => new ModOperationResult(false, $"未知的操作类型：{request.Action}")
+            };
+        }
+        catch (Exception ex)
+        {
+            return new ModOperationResult(false, ex.Message);
+        }
+    }
+
+    public static int RunWorkerEntrypoint(string requestJsonPath, string resultJsonPath)
+    {
+        ModOperationResult outcome;
+        try
+        {
+            var reqJson = File.ReadAllText(requestJsonPath, Encoding.UTF8);
+            var req = JsonSerializer.Deserialize<WorkerRequest>(reqJson, JsonOptions)
+                ?? throw new InvalidOperationException("提权任务参数无效。");
+            var service = new Dx12ModService(characterCatalogPath: req.CharacterCatalogPath);
+            outcome = ExecuteDirectly(service, req);
+        }
+        catch (Exception ex)
+        {
+            outcome = new ModOperationResult(false, ex.Message);
+        }
+
+        File.WriteAllText(resultJsonPath, JsonSerializer.Serialize(outcome, JsonOptions), new UTF8Encoding(false));
+        return outcome.Success ? 0 : 1;
+    }
+
+    private static async Task<ModOperationResult> ExecuteElevatedWorkerAsync(WorkerRequest request, CancellationToken ct)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"pbmm-elevated-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var reqPath = Path.Combine(tempDir, "request.json");
+        var resPath = Path.Combine(tempDir, "result.json");
+
+        try
+        {
+            await File.WriteAllTextAsync(reqPath, JsonSerializer.Serialize(request, JsonOptions), new UTF8Encoding(false), ct);
+            var exePath = Environment.ProcessPath
+                ?? throw new InvalidOperationException("无法确定当前可执行文件路径。");
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = $"--worker \"{reqPath}\" \"{resPath}\"",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("未能启动管理员提权进程。");
+            await proc.WaitForExitAsync(ct);
+
+            if (!File.Exists(resPath))
+            {
+                return new ModOperationResult(false, $"管理员操作进程异常退出（退出码 {proc.ExitCode}），未产生回执。");
+            }
+
+            var resJson = await File.ReadAllTextAsync(resPath, Encoding.UTF8, ct);
+            return JsonSerializer.Deserialize<ModOperationResult>(resJson, JsonOptions)
+                ?? new ModOperationResult(false, "管理员操作回执内容无效。");
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            return new ModOperationResult(false, "已取消 Windows 管理员授权。");
+        }
+        catch (Exception ex)
+        {
+            return new ModOperationResult(false, $"提权执行失败：{ex.Message}");
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+            catch
+            {
+                // Ignore temp cleanup failures.
+            }
+        }
+    }
+}

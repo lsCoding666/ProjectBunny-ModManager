@@ -1,0 +1,4 @@
+interface:
+  display_name: "DX12 Mod 移植（v3）"
+  short_description: "按 Project Bunny DX12 v3（NativePaletteViews + 单次 PreSkin + 光追兼容）标准移植角色 Mod，并排查几何、材质、性能与热重载问题。"
+  default_prompt: "使用 $port-dx12-mods 按 v3 标准移植这个角色 Mod，或排查已有 DX12 Mod 的显示、光追性能与热重载问题。"

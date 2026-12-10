@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>pbmm</AssemblyName>
+    <RootNamespace>ProjectBunny.Cli</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ProjectBunny.Core\ProjectBunny.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\bundled-skills\**\*" CopyToOutputDirectory="PreserveNewest" Link="bundled-skills\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

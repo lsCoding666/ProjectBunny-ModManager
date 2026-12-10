@@ -1,0 +1,280 @@
+<UserControl
+    x:Class="ProjectBunny.App.Views.InstalledModsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <Grid Margin="22,16,22,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Header & Actions -->
+        <Grid Grid.Row="0" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel>
+                <TextBlock Text="已安装 DX12 Mod" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                    <TextBlock Text="{Binding GameDirectory, TargetNullValue='未配置游戏目录'}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="520" />
+                    <TextBlock Text="  ·  " FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                        <Run Text="共 " /><Run Text="{Binding TotalModCount, Mode=OneWay}" /><Run Text=" 个，已启用 " /><Run Text="{Binding EnabledModCount, Mode=OneWay}" FontWeight="SemiBold" />
+                    </TextBlock>
+                </StackPanel>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <ui:Button Content="选择游戏目录" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding BrowseGameDirectoryCommand}" Margin="0,0,8,0" />
+                <ui:Button Content="安装 DX12 ZIP" Appearance="Primary" Icon="{ui:SymbolIcon Add24}" Command="{Binding InstallZipDialogCommand}" Margin="0,0,8,0" />
+                <ui:Button ToolTip="刷新列表" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Health Warning Banner -->
+        <Border
+            Grid.Row="1"
+            Margin="0,0,0,12"
+            Padding="14,10"
+            CornerRadius="8"
+            Background="#33FFB900"
+            BorderBrush="#88FFB900"
+            BorderThickness="1"
+            Visibility="{Binding HasHealthWarning, Converter={StaticResource BoolToVis}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ui:SymbolIcon Symbol="Warning24" Foreground="#FFB900" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Text="{Binding HealthWarningText}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="12,0,0,0">
+                    <ui:Button
+                        Content="{Binding RuntimeActionButtonText}"
+                        Appearance="Primary"
+                        Icon="{ui:SymbolIcon ArrowDownload24}"
+                        Command="{Binding AutoInstallRuntimeCommand}"
+                        Visibility="{Binding NeedsRuntimeInstall, Converter={StaticResource BoolToVis}}" />
+                    <ui:Button
+                        Content="一键修复 v3 门控"
+                        Appearance="Caution"
+                        Command="{Binding RepairV3GatesCommand}"
+                        Visibility="{Binding ShowRepairV3Button, Converter={StaticResource BoolToVis}}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Filter Bar -->
+        <Grid Grid.Row="2" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="180" />
+                <ColumnDefinition Width="140" />
+            </Grid.ColumnDefinitions>
+
+            <ui:TextBox
+                Grid.Column="0"
+                Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                PlaceholderText="搜索 Mod 名称、角色、ID 或路径…（支持直接拖拽 DX12 ZIP 到窗口安装）"
+                Icon="{ui:SymbolIcon Search24}"
+                Margin="0,0,10,0" />
+
+            <ComboBox
+                Grid.Column="1"
+                ItemsSource="{Binding CharacterFilters}"
+                SelectedItem="{Binding SelectedCharacterFilter}"
+                Margin="0,0,10,0" />
+
+            <ComboBox
+                Grid.Column="2"
+                ItemsSource="{Binding StatusFilters}"
+                SelectedItem="{Binding SelectedStatusFilter}" />
+        </Grid>
+
+        <!-- Mod Groups List -->
+        <Grid Grid.Row="3">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding Groups}" Margin="0,0,6,12">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Expander IsExpanded="True" Margin="0,0,0,12" Padding="0">
+                                <Expander.Header>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Character}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                        <Border Style="{StaticResource PillBadgeStyle}" Margin="10,0,0,0">
+                                            <TextBlock Text="{Binding SummaryText}" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        </Border>
+                                    </StackPanel>
+                                </Expander.Header>
+
+                                <ItemsControl ItemsSource="{Binding Mods}" Margin="4,8,4,4">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border
+                                                Margin="0,0,0,8"
+                                                Padding="14,12"
+                                                CornerRadius="8"
+                                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                                BorderThickness="1">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <!-- Preview Thumbnail (Click to open details/hotkeys) -->
+                                                    <Border
+                                                        Grid.Column="0"
+                                                        Width="96"
+                                                        Height="64"
+                                                        CornerRadius="7"
+                                                        ClipToBounds="True"
+                                                        Margin="0,0,14,0"
+                                                        Cursor="Hand"
+                                                        Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                                        BorderThickness="1"
+                                                        ToolTip="点击查看 Mod 详情、封面与完整热键表"
+                                                        MouseLeftButtonUp="ModPreview_Click">
+                                                        <Grid>
+                                                            <ui:SymbolIcon Symbol="Apps24" FontSize="22" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            <Image Source="{Binding PreviewImage}" Stretch="UniformToFill" />
+                                                        </Grid>
+                                                    </Border>
+
+                                                    <!-- Info + Inline Hotkey Pills -->
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding BadgeText}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                                            </Border>
+                                                        </StackPanel>
+
+                                                        <TextBlock
+                                                            Text="{Binding IncludePath}"
+                                                            FontSize="11.5"
+                                                            Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                            Margin="0,3,0,0"
+                                                            TextTrimming="CharacterEllipsis" />
+
+                                                        <TextBlock
+                                                            Text="{Binding Notes}"
+                                                            FontSize="11.5"
+                                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                            Margin="0,3,0,0"
+                                                            TextTrimming="CharacterEllipsis"
+                                                            Visibility="{Binding Notes, Converter={StaticResource NotEmptyToVis}}" />
+
+                                                        <!-- Compact Hotkey Strip -->
+                                                        <WrapPanel Margin="0,6,0,0" Visibility="{Binding HasHotkeys, Converter={StaticResource BoolToVis}}">
+                                                            <ItemsControl ItemsSource="{Binding PreviewHotkeys}">
+                                                                <ItemsControl.ItemsPanel>
+                                                                    <ItemsPanelTemplate>
+                                                                        <WrapPanel Orientation="Horizontal" />
+                                                                    </ItemsPanelTemplate>
+                                                                </ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border
+                                                                            Margin="0,0,6,4"
+                                                                            Padding="6,2"
+                                                                            CornerRadius="4"
+                                                                            Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                                                            <TextBlock FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                                                                                <Run Text="{Binding FormattedKey, Mode=OneWay}" FontFamily="Consolas" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                                                                <Run Text=" " />
+                                                                                <Run Text="{Binding Label, Mode=OneWay}" />
+                                                                            </TextBlock>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                            <Border
+                                                                Margin="0,0,0,4"
+                                                                Padding="6,2"
+                                                                CornerRadius="4"
+                                                                Cursor="Hand"
+                                                                Background="{DynamicResource SubtleFillColorTertiaryBrush}"
+                                                                Visibility="{Binding HasExtraHotkeys, Converter={StaticResource BoolToVis}}"
+                                                                MouseLeftButtonUp="ModPreview_Click">
+                                                                <TextBlock Text="{Binding ExtraHotkeysLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                            </Border>
+                                                        </WrapPanel>
+                                                    </StackPanel>
+
+                                                    <!-- Action Buttons -->
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,14,0">
+                                                        <ui:Button
+                                                            ToolTip="打开原 Mod 链接"
+                                                            Icon="{ui:SymbolIcon Globe24}"
+                                                            Appearance="Transparent"
+                                                            Command="{Binding OpenSourceUrlCommand}"
+                                                            Visibility="{Binding HasSourceUrl, Converter={StaticResource BoolToVis}}"
+                                                            Padding="8,6" />
+                                                        <ui:Button ToolTip="详情、热键表与封面设置" Content="热键/详情" Appearance="Secondary" Command="{Binding OpenDetailsCommand}" Margin="2,0,4,0" Padding="10,5" />
+                                                        <ui:Button ToolTip="打开所在目录" Icon="{ui:SymbolIcon FolderOpen24}" Appearance="Transparent" Command="{Binding OpenFolderCommand}" Padding="8,6" />
+                                                        <ui:Button ToolTip="打开入口 INI" Icon="{ui:SymbolIcon Document24}" Appearance="Transparent" Command="{Binding OpenIniCommand}" Padding="8,6" />
+                                                        <ui:Button
+                                                            ToolTip="{Binding DeleteTooltip}"
+                                                            Icon="{ui:SymbolIcon Delete24}"
+                                                            Appearance="Transparent"
+                                                            Command="{Binding UninstallCommand}"
+                                                            Padding="8,6" />
+                                                    </StackPanel>
+
+                                                    <!-- Toggle Switch -->
+                                                    <ui:ToggleSwitch
+                                                        Grid.Column="3"
+                                                        VerticalAlignment="Center"
+                                                        IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                        IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBoolToVis}}"
+                                                        OnContent="已启用"
+                                                        OffContent="已禁用" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Expander>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <!-- Empty State -->
+            <StackPanel
+                VerticalAlignment="Center"
+                HorizontalAlignment="Center"
+                Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolToVis}}">
+                <ui:SymbolIcon Symbol="Apps24" FontSize="44" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
+                <TextBlock
+                    Text="{Binding EmptyHintText}"
+                    FontSize="14"
+                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap"
+                    MaxWidth="460"
+                    Margin="0,12,0,0" />
+            </StackPanel>
+
+            <!-- Loading Ring -->
+            <ui:ProgressRing
+                IsIndeterminate="True"
+                Width="40"
+                Height="40"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
+        </Grid>
+    </Grid>
+</UserControl>

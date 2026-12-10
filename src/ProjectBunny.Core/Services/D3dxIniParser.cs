@@ -1,0 +1,572 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace ProjectBunny.Core.Services;
+
+public static partial class D3dxIniParser
+{
+    private static readonly Regex SectionRegex = new(
+        @"^[ \t]*(?:\uFEFF)?\[([^\]\r\n]+)\][ \t]*(?=\r?$)",
+        RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex IncludeLineRegex = new(
+        @"^[ \t]*include[ \t]*=[ \t]*(?:""([^""\r\n]+)""|([^;\r\n]+?))[ \t]*(?:;[^\r\n]*)?(?:\r?\n|$)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex Dx12MarkerRegex = new(
+        @"^[ \t]*(?:shader_model[ \t]*=[ \t]*[a-z]+_6_\d|cs_hash[ \t]*=|match_cs_t\d+_hash[ \t]*=|cs_preskin_command_list[ \t]*=|cs_palette_srv_slot[ \t]*=|compute_scope[ \t]*=|compute_full_write[ \t]*=)|\bps_srv_format\(",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex V3PreSkinMarkerRegex = new(
+        @"^[ \t]*(?:cs_preskin_command_list|cs_palette_srv_slot)[ \t]*=",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex NativePaletteGateRegex = new(
+        @"^[ \t]*descriptor_native_palette_views[ \t]*=[ \t]*1(?:[ \t]*(?:;.*)?)?\r?$",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ReserveDirectDrawSlotsRegex = new(
+        @"^[ \t]*reserve_direct_draw_slots[ \t]*=[ \t]*1(?:[ \t]*(?:;.*)?)?\r?$",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HuntingEnabledRegex = new(
+        @"^[ \t]*hunting[ \t]*=[ \t]*[12](?:[ \t]*(?:;.*)?)?\r?$",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex FileRefRegex = new(
+        @"^[ \t]*(include(?:_recursive)?|filename|[vphdgcs]s)[ \t]*=[ \t]*([^;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex OverrideSectionRegex = new(
+        @"^\[[ \t]*(TextureOverride[^\]\r\n]*)\][ \t]*\r?\n(.*?)(?=^\[|\z)",
+        RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex TargetHashRegex = new(
+        @"^[ \t]*(?:hash|match_cs_t0_hash)[ \t]*=[ \t]*([0-9a-f]{8,16})\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex KeySectionRegex = new(
+        @"^\[[ \t]*(Key[^\]\r\n]*)\][ \t]*\r?\n(.*?)(?=^\[|\z)",
+        RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex KeyLineRegex = new(
+        @"^[ \t]*key[ \t]*=[ \t]*([^;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex TypeLineRegex = new(
+        @"^[ \t]*type[ \t]*=[ \t]*([^;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex VarAssignRegex = new(
+        @"^[ \t]*(\$[A-Za-z0-9_]+)[ \t]*=[ \t]*([^;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Dictionary<string, string> FriendlyVarNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["dress"] = "裙装",
+        ["heel"] = "高跟鞋",
+        ["heels"] = "高跟鞋",
+        ["shoes"] = "鞋子",
+        ["hair"] = "发型",
+        ["hairac"] = "发饰",
+        ["haircolor"] = "发色",
+        ["haircl"] = "发色",
+        ["hairgloss"] = "发丝光泽",
+        ["mask"] = "面具",
+        ["stocking"] = "丝袜",
+        ["stockinggloss"] = "丝袜光泽",
+        ["socks"] = "袜子",
+        ["sockcl"] = "袜子配色",
+        ["gloss"] = "材质光泽",
+        ["skincolor"] = "肤色",
+        ["color"] = "配色",
+        ["suitcl"] = "服装配色",
+        ["clothing"] = "服装",
+        ["fullsuit"] = "套装",
+        ["top"] = "上衣",
+        ["topac"] = "上衣配饰",
+        ["skirt"] = "裙摆",
+        ["skirthem1"] = "裙边1",
+        ["skirthem2"] = "裙边2",
+        ["glove"] = "手套",
+        ["glovegloss"] = "手套光泽",
+        ["sleeves"] = "袖子",
+        ["cloak"] = "披风",
+        ["cloakcolor"] = "披风配色",
+        ["leotard"] = "紧身衣",
+        ["makeup"] = "妆容",
+        ["eyes"] = "眼部",
+        ["tiara"] = "头冠",
+        ["earrings"] = "耳环",
+        ["choker"] = "项圈",
+        ["bra"] = "内衣",
+        ["underwear"] = "下装内衣",
+        ["wings"] = "翅膀",
+        ["wingscl"] = "翅膀配色",
+        ["bigwings"] = "大翅膀",
+        ["rings"] = "戒指",
+        ["extraac"] = "额外配饰",
+        ["legring"] = "腿环",
+        ["bangle"] = "手镯",
+        ["armac"] = "臂饰",
+        ["tattoo"] = "纹身",
+        ["menu"] = "Mod 内置菜单",
+        ["jacket"] = "外套",
+        ["coat"] = "外套",
+        ["hat"] = "帽子",
+        ["glasses"] = "眼镜",
+        ["weapon"] = "武器",
+        ["tail"] = "尾巴"
+    };
+
+    private static readonly Regex InvalidPathCharsRegex = new(
+        @"[\x00-\x1f<>:""|?*]",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ReservedDeviceNameRegex = new(
+        @"^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00B9\u00B2\u00B3])$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    public static string NormalizeIncludeKey(string value)
+    {
+        var normalized = value.Trim().Replace('\\', '/');
+        while (normalized.StartsWith("./", StringComparison.Ordinal))
+        {
+            normalized = normalized[2..];
+        }
+        return normalized.ToLowerInvariant();
+    }
+
+    public static string ToWindowsIncludePath(string value)
+    {
+        var cleaned = value.Trim().Replace('/', '\\');
+        while (cleaned.StartsWith(@".\", StringComparison.Ordinal))
+        {
+            cleaned = cleaned[2..];
+        }
+        return cleaned;
+    }
+
+    public static string ValidateMemberPath(string rawPath)
+    {
+        var normalized = rawPath.Replace('\\', '/').TrimEnd('/');
+        var parts = normalized.Split('/');
+        if (parts.Length == 0)
+        {
+            throw new ArgumentException($"ZIP 内的路径不安全或无法在 Windows 使用：{rawPath}");
+        }
+
+        foreach (var part in parts)
+        {
+            var dotIdx = part.IndexOf('.');
+            var stem = dotIdx >= 0 ? part[..dotIdx] : part;
+            if (string.IsNullOrEmpty(part)
+                || part is "." or ".."
+                || part.EndsWith(' ')
+                || part.EndsWith('.')
+                || InvalidPathCharsRegex.IsMatch(part)
+                || ReservedDeviceNameRegex.IsMatch(stem))
+            {
+                throw new ArgumentException($"ZIP 内的路径不安全或无法在 Windows 使用：{rawPath}");
+            }
+        }
+
+        return string.Join('/', parts);
+    }
+
+    public static (int Start, int End, List<Match> Matches)? FindIncludeSection(string text)
+    {
+        var headers = SectionRegex.Matches(text);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (headers[i].Groups[1].Value.Trim().Equals("include", StringComparison.OrdinalIgnoreCase))
+            {
+                var start = headers[i].Index + headers[i].Length;
+                var end = i + 1 < headers.Count ? headers[i + 1].Index : text.Length;
+                var block = text[start..end];
+                var matches = IncludeLineRegex.Matches(block).Cast<Match>().ToList();
+                return (start, end, matches);
+            }
+        }
+        return null;
+    }
+
+    public static List<string> GetRawIncludePaths(string iniText)
+    {
+        var section = FindIncludeSection(iniText);
+        if (section is null)
+        {
+            return [];
+        }
+
+        return section.Value.Matches
+            .Select(m => (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Trim())
+            .Where(s => !string.IsNullOrEmpty(s))
+            .ToList();
+    }
+
+    public static HashSet<string> GetActiveIncludeKeys(string iniText)
+    {
+        return GetRawIncludePaths(iniText)
+            .Select(NormalizeIncludeKey)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    public static bool HasForwardSlashIncludes(string iniText)
+    {
+        return GetRawIncludePaths(iniText).Any(p => p.Contains('/'));
+    }
+
+    public static string NormalizeIncludeSlashes(string iniText)
+    {
+        var section = FindIncludeSection(iniText);
+        if (section is null)
+        {
+            return iniText;
+        }
+
+        var (start, end, _) = section.Value;
+        var block = iniText[start..end];
+        var fixedBlock = IncludeLineRegex.Replace(block, match =>
+        {
+            var group = match.Groups[1].Success ? match.Groups[1] : match.Groups[2];
+            var raw = group.Value.Trim();
+            var fixedPath = ToWindowsIncludePath(raw);
+            if (string.Equals(raw, fixedPath, StringComparison.Ordinal))
+            {
+                return match.Value;
+            }
+            var relIndex = group.Index - match.Index;
+            return string.Concat(
+                match.Value.AsSpan(0, relIndex),
+                fixedPath,
+                match.Value.AsSpan(relIndex + group.Length));
+        });
+
+        return string.Concat(iniText.AsSpan(0, start), fixedBlock, iniText.AsSpan(end));
+    }
+
+    public static string ChangeInclude(string iniText, string includePath, bool enabled)
+    {
+        iniText = NormalizeIncludeSlashes(iniText);
+        var section = FindIncludeSection(iniText);
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+
+        if (section is null)
+        {
+            if (!enabled)
+            {
+                return iniText;
+            }
+            iniText = iniText.TrimEnd('\r', '\n') + newLine + newLine + "[Include]" + newLine;
+            section = FindIncludeSection(iniText);
+        }
+
+        var (start, end, _) = section!.Value;
+        var block = iniText[start..end];
+        var key = NormalizeIncludeKey(includePath);
+        var winPath = ToWindowsIncludePath(includePath);
+
+        if (enabled)
+        {
+            if (GetActiveIncludeKeys(iniText).Contains(key))
+            {
+                return iniText;
+            }
+            var line = "include = " + winPath;
+            var body = string.IsNullOrEmpty(block) ? newLine : block;
+            if (!body.StartsWith("\r\n", StringComparison.Ordinal) && !body.StartsWith('\n'))
+            {
+                body = newLine + body;
+            }
+            block = newLine + line + body;
+        }
+        else
+        {
+            block = IncludeLineRegex.Replace(block, match =>
+            {
+                var raw = (match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value).Trim();
+                return NormalizeIncludeKey(raw) == key ? string.Empty : match.Value;
+            });
+        }
+
+        return string.Concat(iniText.AsSpan(0, start), block, iniText.AsSpan(end));
+    }
+
+    public static byte[] ChangeIncludeBytes(byte[] iniBytes, string includePath, bool enabled)
+    {
+        var hasBom = iniBytes.Length >= 3 && iniBytes[0] == 0xEF && iniBytes[1] == 0xBB && iniBytes[2] == 0xBF;
+        var text = Utf8NoBom.GetString(hasBom ? iniBytes.AsSpan(3) : iniBytes);
+        var updated = ChangeInclude(text, includePath, enabled);
+        var bodyBytes = Utf8NoBom.GetBytes(updated);
+        if (!hasBom)
+        {
+            return bodyBytes;
+        }
+        var result = new byte[3 + bodyBytes.Length];
+        result[0] = 0xEF;
+        result[1] = 0xBB;
+        result[2] = 0xBF;
+        Buffer.BlockCopy(bodyBytes, 0, result, 3, bodyBytes.Length);
+        return result;
+    }
+
+    public static IReadOnlyList<ProjectBunny.Core.Models.ModHotkeyInfo> ExtractHotkeys(string iniText)
+    {
+        var result = new List<ProjectBunny.Core.Models.ModHotkeyInfo>();
+        foreach (Match section in KeySectionRegex.Matches(iniText))
+        {
+            var sectionName = section.Groups[1].Value.Trim();
+            var body = section.Groups[2].Value;
+            var keyMatch = KeyLineRegex.Match(body);
+            if (!keyMatch.Success) continue;
+
+            var rawKey = keyMatch.Groups[1].Value.Trim();
+            if (rawKey.Contains("VK_LBUTTON", StringComparison.OrdinalIgnoreCase)
+                || rawKey.Contains("VK_RBUTTON", StringComparison.OrdinalIgnoreCase)
+                || rawKey.Contains("VK_MBUTTON", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var formattedKey = FormatKeyBinding(rawKey);
+            if (string.IsNullOrWhiteSpace(formattedKey)) continue;
+
+            var typeStr = TypeLineRegex.Match(body) is { Success: true } tm ? tm.Groups[1].Value.Trim().ToLowerInvariant() : "cycle";
+            var varMatch = VarAssignRegex.Match(body);
+            var rawVar = varMatch.Success ? varMatch.Groups[1].Value.Trim() : string.Empty;
+            var rawValues = varMatch.Success ? varMatch.Groups[2].Value.Trim() : string.Empty;
+
+            var stateList = rawValues
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
+
+            var cleanVar = rawVar.TrimStart('$');
+            var fallbackName = Regex.Replace(sectionName, @"^Key(?:Swap_?)?\$?", "", RegexOptions.IgnoreCase).Trim('_');
+            var keyName = !string.IsNullOrWhiteSpace(cleanVar) ? cleanVar : (!string.IsNullOrWhiteSpace(fallbackName) ? fallbackName : sectionName);
+
+            var label = FriendlyVarNames.TryGetValue(keyName, out var cn)
+                ? $"{cn} ({keyName})"
+                : keyName;
+
+            var stateSummary = typeStr == "hold"
+                ? "按住生效"
+                : stateList.Count switch
+                {
+                    <= 1 => "触发",
+                    2 => "开关",
+                    _ => $"{stateList.Count} 档循环"
+                };
+
+            result.Add(new ProjectBunny.Core.Models.ModHotkeyInfo(
+                sectionName,
+                formattedKey,
+                label,
+                rawVar,
+                stateList.Count,
+                stateSummary));
+        }
+
+        return result;
+    }
+
+    public static string FormatKeyBinding(string rawKey)
+    {
+        var tokens = rawKey.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        var modifiers = new List<string>();
+        var keys = new List<string>();
+
+        foreach (var token in tokens)
+        {
+            var upper = token.ToUpperInvariant();
+            if (upper.StartsWith("NO_", StringComparison.Ordinal))
+            {
+                continue; // skip no_ctrl / no_modifiers / no_shift / no_alt
+            }
+
+            switch (upper)
+            {
+                case "CTRL" or "CONTROL" or "VK_CONTROL" or "VK_LCONTROL" or "VK_RCONTROL":
+                    if (!modifiers.Contains("Ctrl")) modifiers.Add("Ctrl");
+                    break;
+                case "ALT" or "VK_MENU" or "VK_LMENU" or "VK_RMENU":
+                    if (!modifiers.Contains("Alt")) modifiers.Add("Alt");
+                    break;
+                case "SHIFT" or "VK_SHIFT" or "VK_LSHIFT" or "VK_RSHIFT":
+                    if (!modifiers.Contains("Shift")) modifiers.Add("Shift");
+                    break;
+                default:
+                    keys.Add(MapKeyToken(token));
+                    break;
+            }
+        }
+
+        return string.Join(" + ", modifiers.Concat(keys));
+    }
+
+    private static string MapKeyToken(string token)
+    {
+        return token.ToUpperInvariant() switch
+        {
+            "UP" or "VK_UP" => "↑",
+            "DOWN" or "VK_DOWN" => "↓",
+            "LEFT" or "VK_LEFT" => "←",
+            "RIGHT" or "VK_RIGHT" => "→",
+            "SPACE" or "VK_SPACE" => "Space",
+            "RETURN" or "ENTER" or "VK_RETURN" => "Enter",
+            "TAB" or "VK_TAB" => "Tab",
+            "BACK" or "BACKSPACE" or "VK_BACK" => "Backspace",
+            "OEM_1" => ";",
+            "OEM_2" => "/",
+            "OEM_4" => "[",
+            "OEM_6" => "]",
+            "OEM_7" => "'",
+            "OEM_COMMA" => ",",
+            "OEM_PERIOD" => ".",
+            var s when s.StartsWith("VK_", StringComparison.Ordinal) => s[3..],
+            var s when s.Length == 1 => s.ToUpperInvariant(),
+            _ => token
+        };
+    }
+
+    public static HashSet<string> ExtractOverrideTargets(string iniText)
+    {
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match section in OverrideSectionRegex.Matches(iniText))
+        {
+            var body = section.Groups[2].Value;
+            foreach (Match hashMatch in TargetHashRegex.Matches(body))
+            {
+                var hash = hashMatch.Groups[1].Value.ToLowerInvariant();
+                if (hash != "deadbeef")
+                {
+                    targets.Add(hash);
+                }
+            }
+        }
+        return targets;
+    }
+
+    public static IEnumerable<(string Command, string Value)> ExtractFileReferences(string iniText)
+    {
+        foreach (Match m in FileRefRegex.Matches(iniText))
+        {
+            var cmd = m.Groups[1].Value.Trim();
+            var val = m.Groups[2].Value.Trim().Trim('"');
+            yield return (cmd, val);
+        }
+    }
+
+    public static bool HasDx12Marker(string iniText) => Dx12MarkerRegex.IsMatch(iniText);
+
+    public static bool HasV3PreSkinMarker(string iniText) => V3PreSkinMarkerRegex.IsMatch(iniText);
+
+    public static bool HasNativePaletteGate(string iniText) => NativePaletteGateRegex.IsMatch(iniText);
+
+    public static bool HasReserveDirectDrawSlots(string iniText) => ReserveDirectDrawSlotsRegex.IsMatch(iniText);
+
+    public static bool HasHuntingEnabled(string iniText) => HuntingEnabledRegex.IsMatch(iniText);
+
+    public static string EnsureV3Gates(string iniText)
+    {
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        iniText = NormalizeIncludeSlashes(iniText);
+        iniText = UpsertSectionKey(iniText, "System", "reserve_direct_draw_slots", "1", newLine);
+        iniText = UpsertSectionKey(iniText, "DX12Gates", "descriptor_native_palette_views", "1", newLine);
+        return iniText;
+    }
+
+    public static string SetCaptureMode(string iniText, bool enabled)
+    {
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        iniText = NormalizeIncludeSlashes(iniText);
+        iniText = UpsertSectionKey(iniText, "System", "reserve_direct_draw_slots", "1", newLine);
+        iniText = UpsertSectionKey(iniText, "DX12Gates", "descriptor_native_palette_views", enabled ? "0" : "1", newLine);
+        if (enabled)
+        {
+            if (!HasHuntingEnabled(iniText))
+            {
+                iniText = UpsertSectionKey(iniText, "Hunting", "hunting", "2", newLine);
+            }
+        }
+        else
+        {
+            iniText = RemoveOrDisableHuntingKey(iniText, newLine);
+        }
+
+        return iniText;
+    }
+
+    private static string RemoveOrDisableHuntingKey(string iniText, string newLine)
+    {
+        var headers = SectionRegex.Matches(iniText);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (headers[i].Groups[1].Value.Trim().Equals("Hunting", StringComparison.OrdinalIgnoreCase))
+            {
+                var headerStart = headers[i].Index;
+                var start = headers[i].Index + headers[i].Length;
+                var end = i + 1 < headers.Count ? headers[i + 1].Index : iniText.Length;
+                var block = iniText[start..end];
+                var cleanedBlock = Regex.Replace(
+                    block,
+                    @"^[ \t]*hunting[ \t]*=[ \t]*[^;\r\n]*(?:;[^\r\n]*)?(?:\r?\n|$)",
+                    string.Empty,
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+                if (string.IsNullOrWhiteSpace(cleanedBlock))
+                {
+                    var before = iniText[..headerStart].TrimEnd('\r', '\n');
+                    var after = iniText[end..].TrimStart('\r', '\n');
+                    if (string.IsNullOrEmpty(after))
+                    {
+                        return before + newLine;
+                    }
+                    return before + newLine + newLine + after;
+                }
+
+                return string.Concat(iniText.AsSpan(0, start), cleanedBlock, iniText.AsSpan(end));
+            }
+        }
+
+        return iniText;
+    }
+
+    private static string UpsertSectionKey(string iniText, string sectionName, string key, string value, string newLine)
+    {
+        var headers = SectionRegex.Matches(iniText);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (headers[i].Groups[1].Value.Trim().Equals(sectionName, StringComparison.OrdinalIgnoreCase))
+            {
+                var start = headers[i].Index + headers[i].Length;
+                var end = i + 1 < headers.Count ? headers[i + 1].Index : iniText.Length;
+                var block = iniText[start..end];
+                var keyRegex = new Regex($@"^[ \t]*{Regex.Escape(key)}[ \t]*=[ \t]*[^;\r\n]*", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                string updatedBlock;
+                if (keyRegex.IsMatch(block))
+                {
+                    updatedBlock = keyRegex.Replace(block, $"{key} = {value}", 1);
+                }
+                else
+                {
+                    updatedBlock = newLine + $"{key} = {value}" + (string.IsNullOrEmpty(block) ? newLine : block);
+                }
+                return string.Concat(iniText.AsSpan(0, start), updatedBlock, iniText.AsSpan(end));
+            }
+        }
+
+        return iniText.TrimEnd('\r', '\n') + newLine + newLine + $"[{sectionName}]" + newLine + $"{key} = {value}" + newLine;
+    }
+
+    public static string DecodeUtf8(byte[] bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        }
+        return Encoding.UTF8.GetString(bytes);
+    }
+}

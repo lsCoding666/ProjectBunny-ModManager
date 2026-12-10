@@ -1,0 +1,132 @@
+using System.Text;
+using ProjectBunny.Core.Services;
+using Xunit;
+
+namespace ProjectBunny.Core.Tests;
+
+public sealed class D3dxIniParserTests
+{
+    [Fact]
+    public void ChangeInclude_NormalizesForwardSlashesToBackslashes()
+    {
+        var ini = "[Loader]\r\ntarget = ZenlessZoneZero.exe\r\n\r\n[Include]\r\ninclude = DX12ModManager/mods/old/port_v2.ini\r\n";
+        var updated = D3dxIniParser.ChangeInclude(ini, "DX12ModManager/mods/newmod/port_v2.ini", enabled: true);
+
+        Assert.Contains(@"include = DX12ModManager\mods\old\port_v2.ini", updated);
+        Assert.Contains(@"include = DX12ModManager\mods\newmod\port_v2.ini", updated);
+        Assert.False(D3dxIniParser.HasForwardSlashIncludes(updated));
+    }
+
+    [Fact]
+    public void ChangeInclude_RemovesMatchingIncludeRegardlessOfCaseAndSlash()
+    {
+        var ini = "[Include]\r\ninclude = ./DX12ModManager\\Mods\\Test\\Port_V2.ini\r\ninclude = other.ini\r\n";
+        var updated = D3dxIniParser.ChangeInclude(ini, "dx12modmanager/mods/test/port_v2.ini", enabled: false);
+
+        var active = D3dxIniParser.GetActiveIncludeKeys(updated);
+        Assert.Single(active);
+        Assert.Contains("other.ini", active);
+    }
+
+    [Fact]
+    public void ChangeIncludeBytes_PreservesUtf8Bom()
+    {
+        var raw = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("[Loader]\r\ntarget = ZenlessZoneZero.exe\r\n")).ToArray();
+        var updated = D3dxIniParser.ChangeIncludeBytes(raw, @"DX12ModManager\mods\a\port_v2.ini", enabled: true);
+
+        Assert.True(updated.Length >= 3 && updated[0] == 0xEF && updated[1] == 0xBB && updated[2] == 0xBF);
+        var text = D3dxIniParser.DecodeUtf8(updated);
+        Assert.Contains("[Include]", text);
+        Assert.Contains(@"include = DX12ModManager\mods\a\port_v2.ini", text);
+    }
+
+    [Fact]
+    public void ExtractOverrideTargets_ExtractsHashesAndIgnoresDeadbeef()
+    {
+        var ini = """
+        [TextureOverride_PreSkin_Body]
+        hash = 1234abcd
+        match_cs_t0_hash = DEADBEEF
+        cs_palette_srv_slot = 2
+
+        [TextureOverride_Draw_Body]
+        hash = 99887766
+        match_cs_t0_hash = aabbccdd
+        """;
+
+        var targets = D3dxIniParser.ExtractOverrideTargets(ini);
+        Assert.Contains("1234abcd", targets);
+        Assert.Contains("99887766", targets);
+        Assert.Contains("aabbccdd", targets);
+        Assert.DoesNotContain("deadbeef", targets);
+    }
+
+    [Fact]
+    public void EnsureV3Gates_AddsMissingGatesAndFixesSlashes()
+    {
+        var ini = "[Loader]\r\ntarget = ZenlessZoneZero.exe\r\n[Include]\r\ninclude = DX12ModManager/mods/a/port_v2.ini\r\n";
+        var fixedIni = D3dxIniParser.EnsureV3Gates(ini);
+
+        Assert.True(D3dxIniParser.HasNativePaletteGate(fixedIni));
+        Assert.True(D3dxIniParser.HasReserveDirectDrawSlots(fixedIni));
+        Assert.False(D3dxIniParser.HasForwardSlashIncludes(fixedIni));
+    }
+
+    [Fact]
+    public void SetCaptureMode_TogglesNativePaletteGateAndHuntingCleanly()
+    {
+        var ini = "[Loader]\r\ntarget = ZenlessZoneZero.exe\r\n[System]\r\nreserve_direct_draw_slots = 1\r\n[DX12Gates]\r\ndescriptor_native_palette_views = 1\r\n";
+        var onIni = D3dxIniParser.SetCaptureMode(ini, enabled: true);
+
+        Assert.False(D3dxIniParser.HasNativePaletteGate(onIni));
+        Assert.True(D3dxIniParser.HasHuntingEnabled(onIni));
+        Assert.Contains("descriptor_native_palette_views = 0", onIni);
+        Assert.Contains("[Hunting]", onIni);
+
+        var offIni = D3dxIniParser.SetCaptureMode(onIni, enabled: false);
+
+        Assert.True(D3dxIniParser.HasNativePaletteGate(offIni));
+        Assert.False(D3dxIniParser.HasHuntingEnabled(offIni));
+        Assert.DoesNotContain("[Hunting]", offIni);
+    }
+
+    [Fact]
+    public void ExtractHotkeys_FormatsModifiersArrowsAndSkipsMouse()
+    {
+        var ini = """
+        [KeySwap_0]
+        key = no_ctrl right
+        type = cycle
+        $cloak = 0,1
+
+        [Key$Top]
+        key = CTRL VK_UP
+        type = cycle
+        $Top = 0,1,2
+
+        [KeyMouse]
+        key = VK_LBUTTON
+        type = hold
+        $mouse_clicked = 1
+        """;
+
+        var keys = D3dxIniParser.ExtractHotkeys(ini);
+        Assert.Equal(2, keys.Count);
+        Assert.Equal("→", keys[0].FormattedKey);
+        Assert.Contains("披风", keys[0].Label);
+        Assert.Equal("开关", keys[0].StateSummary);
+        Assert.Equal("Ctrl + ↑", keys[1].FormattedKey);
+        Assert.Contains("上衣", keys[1].Label);
+        Assert.Equal("3 档循环", keys[1].StateSummary);
+    }
+
+    [Theory]
+    [InlineData("../evil.ini")]
+    [InlineData("a/../b.ini")]
+    [InlineData("CON.ini")]
+    [InlineData("bad|name.ini")]
+    public void ValidateMemberPath_RejectsUnsafePaths(string unsafePath)
+    {
+        Assert.Throws<ArgumentException>(() => D3dxIniParser.ValidateMemberPath(unsafePath));
+    }
+}

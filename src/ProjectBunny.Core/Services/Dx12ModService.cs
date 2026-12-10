@@ -1,0 +1,1392 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
+
+namespace ProjectBunny.Core.Services;
+
+public sealed class Dx12ModService
+{
+    public const string StoreFolder = "DX12ModManager";
+    public const string LegacyIni = "port.ini";
+    public const string ManualPrefix = "manual:";
+    public const string FormatId = "project-bunny-dx12";
+    public const string PackageManifestName = "dx12-mod.json";
+    public const string InstallRecordName = ".package.json";
+    public const string Uncategorized = "未分类";
+
+    private static readonly Regex ModIdRegex = new(@"^[a-z0-9][a-z0-9_-]{0,63}$", RegexOptions.Compiled);
+
+    private static readonly HashSet<string> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".ini", ".buf", ".bin", ".ib", ".vb", ".vb0", ".vb1", ".vb2", ".vb3", ".fmt", ".raw", ".dat",
+        ".dds", ".hlsl", ".hlsli", ".cso", ".dxil", ".dxbc", ".png", ".jpg", ".jpeg", ".tga", ".bmp",
+        ".md", ".txt", ".json", ".tsv", ".csv"
+    };
+
+    private static readonly string[] PreviewFileNames =
+    [
+        "preview.jpg", "preview.png", "preview.jpeg", "cover.jpg", "cover.png", "thumb.jpg", "thumb.png"
+    ];
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly ProjectBunnyPipeClient _pipeClient;
+    private readonly GameLauncherService _launcher;
+    private readonly string _catalogPath;
+
+    public Dx12ModService(
+        ProjectBunnyPipeClient? pipeClient = null,
+        GameLauncherService? launcher = null,
+        string? characterCatalogPath = null)
+    {
+        _pipeClient = pipeClient ?? new ProjectBunnyPipeClient();
+        _launcher = launcher ?? new GameLauncherService();
+        _catalogPath = string.IsNullOrWhiteSpace(characterCatalogPath)
+            ? AppSettings.DefaultCharacterCatalogPath
+            : characterCatalogPath;
+    }
+
+    public string ValidateGameDirectory(string gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            throw new InvalidOperationException("请先选择包含 ZenlessZoneZero.exe 的游戏目录。");
+        }
+
+        var full = Path.GetFullPath(gameDirectory.Trim());
+        if (!File.Exists(Path.Combine(full, GameLauncherService.GameExeName)))
+        {
+            throw new InvalidOperationException($"所选目录里找不到 {GameLauncherService.GameExeName}。");
+        }
+
+        if (!File.Exists(Path.Combine(full, "d3dx.ini")) || !File.Exists(Path.Combine(full, "d3d12.dll")))
+        {
+            throw new InvalidOperationException("游戏目录需要先安装 Project Bunny DX12（缺少 d3dx.ini 或 d3d12.dll）。");
+        }
+
+        return full;
+    }
+
+    public bool NeedsElevation(string gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var probe = Path.Combine(gameDirectory, $".pbmm-write-probe-{Guid.NewGuid():N}.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+
+            var iniPath = Path.Combine(gameDirectory, "d3dx.ini");
+            if (File.Exists(iniPath))
+            {
+                using var fs = new FileStream(iniPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            }
+
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    public GameHealthReport InspectHealth(string gameDirectory)
+    {
+        var issues = new List<string>();
+        var pids = _launcher.GetRunningGamePids();
+
+        if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
+        {
+            issues.Add("未配置有效的游戏目录。");
+            return new GameHealthReport(gameDirectory ?? string.Empty, false, false, false, false, false, false, false, pids, false, false, issues);
+        }
+
+        var full = Path.GetFullPath(gameDirectory.Trim());
+        var hasExe = File.Exists(Path.Combine(full, GameLauncherService.GameExeName));
+        var dllPath = Path.Combine(full, "d3d12.dll");
+        var hasDll = File.Exists(dllPath);
+        var dllKind = hasDll ? ProjectBunnyRuntimeService.IdentifyDllFile(dllPath) : RuntimeDllKind.Missing;
+        var iniPath = Path.Combine(full, "d3dx.ini");
+        var hasIni = File.Exists(iniPath);
+
+        if (!hasExe) issues.Add($"缺少 {GameLauncherService.GameExeName}");
+        if (!hasDll)
+        {
+            issues.Add("缺少 Project Bunny d3d12.dll，请一键安装 DX12 运行时");
+        }
+        else if (dllKind == RuntimeDllKind.ThirdPartyOrUnknown)
+        {
+            issues.Add("游戏目录中的 d3d12.dll 不是 Project Bunny DX12 加载器（可能是原生或第三方代理 DLL），请安装/替换");
+        }
+        else if (dllKind == RuntimeDllKind.ProjectBunnyLegacy)
+        {
+            issues.Add("游戏目录中的 Project Bunny d3d12.dll 为旧版（缺少 v3 PreSkin / NativePaletteViews 支持），建议升级");
+        }
+        if (!hasIni) issues.Add("缺少 d3dx.ini");
+
+        var hasNativePalette = false;
+        var hasReserveSlots = false;
+        var hasForwardSlashes = false;
+        var hasHunting = false;
+        if (hasIni)
+        {
+            try
+            {
+                var iniText = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(iniPath));
+                hasNativePalette = D3dxIniParser.HasNativePaletteGate(iniText);
+                hasReserveSlots = D3dxIniParser.HasReserveDirectDrawSlots(iniText);
+                hasForwardSlashes = D3dxIniParser.HasForwardSlashIncludes(iniText);
+                hasHunting = D3dxIniParser.HasHuntingEnabled(iniText);
+                if (!hasNativePalette)
+                {
+                    issues.Add(hasHunting
+                        ? "当前处于抓帧调试模式（descriptor_native_palette_views = 0），抓帧完成后请关闭以恢复满血 v3 性能"
+                        : "d3dx.ini 未启用 [DX12Gates] descriptor_native_palette_views = 1（v3 Mod 推荐开启）");
+                }
+                if (!hasReserveSlots) issues.Add("d3dx.ini 未启用 [System] reserve_direct_draw_slots = 1");
+                if (hasForwardSlashes) issues.Add("d3dx.ini 的 [Include] 中包含正斜杠 '/'，可能导致资源读取失败");
+            }
+            catch (Exception ex)
+            {
+                issues.Add($"读取 d3dx.ini 失败：{ex.Message}");
+            }
+        }
+
+        var isHotReloadReady = false;
+        bool? liveFrameCaptureReady = null;
+        if (hasExe && pids.Count == 1)
+        {
+            var status = _pipeClient.QueryStatus(pids[0], Path.Combine(full, GameLauncherService.GameExeName));
+            isHotReloadReady = status.IsConnected && !status.ReloadBusy;
+            liveFrameCaptureReady = status.LiveFrameCaptureReady;
+        }
+
+        var valid = hasExe && hasDll && hasIni;
+        var needsElevation = valid && NeedsElevation(full);
+        var isCaptureModeConfigured = hasIni && !hasNativePalette;
+        var requiresRestartForGateChange = valid
+            && pids.Count > 0
+            && liveFrameCaptureReady.HasValue
+            && liveFrameCaptureReady.Value != isCaptureModeConfigured;
+        var needsRuntimeInstall = hasExe && (!hasDll || !hasIni || dllKind != RuntimeDllKind.ProjectBunnyV3);
+
+        return new GameHealthReport(
+            full,
+            valid,
+            hasExe,
+            hasDll,
+            hasIni,
+            hasNativePalette,
+            hasReserveSlots,
+            hasForwardSlashes,
+            pids,
+            isHotReloadReady,
+            needsElevation,
+            issues,
+            IsCaptureModeConfigured: isCaptureModeConfigured,
+            HasHuntingEnabled: hasHunting,
+            LiveFrameCaptureReady: liveFrameCaptureReady,
+            RequiresRestartForGateChange: requiresRestartForGateChange,
+            InstalledDllKind: dllKind,
+            NeedsRuntimeInstall: needsRuntimeInstall);
+    }
+
+    public IReadOnlyList<Dx12ModItem> ListMods(string gameDirectory, string? pendingModsDirectory = null)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        var mainBytes = File.ReadAllBytes(Path.Combine(game, "d3dx.ini"));
+        var mainText = D3dxIniParser.DecodeUtf8(mainBytes);
+        var active = D3dxIniParser.GetActiveIncludeKeys(mainText);
+
+        var pendingByInstalledId = new Dictionary<string, PendingModEntry>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(pendingModsDirectory) && Directory.Exists(pendingModsDirectory))
+        {
+            try
+            {
+                var staging = new StagingQueueService();
+                foreach (var p in staging.ScanPendingMods(pendingModsDirectory))
+                {
+                    if (!string.IsNullOrWhiteSpace(p.InstalledModId))
+                    {
+                        pendingByInstalledId.TryAdd(p.InstalledModId, p);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore pending fallback scan errors.
+            }
+        }
+
+        var mods = new List<Dx12ModItem>();
+        var seenIncludeKeys = new HashSet<string>(StringComparer.Ordinal);
+        var includedHashes = new HashSet<string>(StringComparer.Ordinal);
+        var catalog = LoadCharacterCatalog();
+        var overrides = LoadCharacterOverrides(game);
+
+        var managedRoot = Path.Combine(game, StoreFolder, "mods");
+        if (Directory.Exists(managedRoot))
+        {
+            foreach (var modDir in Directory.GetDirectories(managedRoot).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                var recordPath = Path.Combine(modDir, InstallRecordName);
+                var identifier = Path.GetFileName(modDir);
+                if (!File.Exists(recordPath) || !ModIdRegex.IsMatch(identifier))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var record = JsonSerializer.Deserialize<InstallRecord>(File.ReadAllText(recordPath), JsonOptions);
+                    if (record is null || string.IsNullOrWhiteSpace(record.Entry))
+                    {
+                        continue;
+                    }
+
+                    var validatedEntry = D3dxIniParser.ValidateMemberPath(record.Entry);
+                    var iniPath = Path.Combine(modDir, validatedEntry.Replace('/', Path.DirectorySeparatorChar));
+                    if (!File.Exists(iniPath))
+                    {
+                        continue;
+                    }
+
+                    var relative = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, iniPath));
+                    var normRel = D3dxIniParser.NormalizeIncludeKey(relative);
+                    seenIncludeKeys.Add(normRel);
+
+                    var iniBytes = File.ReadAllBytes(iniPath);
+                    var iniText = D3dxIniParser.DecodeUtf8(iniBytes);
+                    var entryHash = ComputeSha256Hex(iniBytes);
+                    includedHashes.Add(entryHash);
+
+                    catalog.TryGetValue(entryHash, out var known);
+                    var character = overrides.GetValueOrDefault(identifier)
+                        ?? known?.Character
+                        ?? (string.IsNullOrWhiteSpace(record.Character) ? null : record.Character)
+                        ?? Uncategorized;
+
+                    var name = string.IsNullOrWhiteSpace(record.Character) && known is not null && !string.IsNullOrWhiteSpace(known.Name)
+                        ? known.Name
+                        : (record.Name ?? identifier);
+
+                    var isV3 = D3dxIniParser.HasV3PreSkinMarker(iniText);
+                    var hotkeys = D3dxIniParser.ExtractHotkeys(iniText);
+
+                    pendingByInstalledId.TryGetValue(identifier, out var linkedPending);
+                    var preview = FindPreviewImage(modDir) ?? linkedPending?.PreviewImagePath;
+                    var sourceUrl = !string.IsNullOrWhiteSpace(record.SourceUrl)
+                        ? record.SourceUrl
+                        : linkedPending?.ProfileUrl;
+
+                    mods.Add(new Dx12ModItem(
+                        identifier,
+                        name,
+                        relative,
+                        active.Contains(normRel),
+                        character,
+                        entryHash,
+                        IsManual: false,
+                        IsLegacy: false,
+                        IsV3PreSkin: isV3,
+                        InstalledDirectory: modDir,
+                        PreviewImagePath: preview,
+                        SourceUrl: sourceUrl,
+                        Notes: record.Notes,
+                        Hotkeys: hotkeys));
+                }
+                catch
+                {
+                    // Skip malformed record without breaking full listing.
+                }
+            }
+        }
+
+        // Scan manually mounted includes in d3dx.ini to prevent hidden dual-mount conflicts.
+        foreach (var rawInc in D3dxIniParser.GetRawIncludePaths(mainText))
+        {
+            var normInc = D3dxIniParser.NormalizeIncludeKey(rawInc);
+            if (seenIncludeKeys.Contains(normInc))
+            {
+                continue;
+            }
+
+            string validatedRel;
+            try
+            {
+                validatedRel = D3dxIniParser.ValidateMemberPath(rawInc);
+            }
+            catch
+            {
+                continue;
+            }
+
+            var targetIni = Path.GetFullPath(Path.Combine(game, validatedRel.Replace('/', Path.DirectorySeparatorChar)));
+            if (!IsPathInside(game, targetIni) || !File.Exists(targetIni))
+            {
+                continue;
+            }
+
+            seenIncludeKeys.Add(normInc);
+            var iniBytes = File.ReadAllBytes(targetIni);
+            var iniText = D3dxIniParser.DecodeUtf8(iniBytes);
+            var iniHash = ComputeSha256Hex(iniBytes);
+            includedHashes.Add(iniHash);
+
+            catalog.TryGetValue(iniHash, out var known);
+            var isLegacy = normInc == LegacyIni;
+            var identifier = isLegacy ? LegacyIni : $"{ManualPrefix}{normInc}";
+            var overrideKey = GetCharacterOverrideKey(identifier, iniHash);
+            var character = overrides.GetValueOrDefault(overrideKey) ?? known?.Character ?? Uncategorized;
+            var winPath = D3dxIniParser.ToWindowsIncludePath(rawInc);
+            var name = known?.Name ?? $"手动挂载 · {winPath}";
+            var isV3 = D3dxIniParser.HasV3PreSkinMarker(iniText);
+            var hotkeys = D3dxIniParser.ExtractHotkeys(iniText);
+
+            mods.Add(new Dx12ModItem(
+                identifier,
+                name,
+                winPath,
+                Enabled: true,
+                character,
+                iniHash,
+                IsManual: !isLegacy,
+                IsLegacy: isLegacy,
+                IsV3PreSkin: isV3,
+                InstalledDirectory: Path.GetDirectoryName(targetIni),
+                PreviewImagePath: null,
+                Hotkeys: hotkeys));
+        }
+
+        // Keep unmounted legacy port.ini visible if not already imported.
+        var legacyPath = Path.Combine(game, LegacyIni);
+        if (File.Exists(legacyPath) && !seenIncludeKeys.Contains(LegacyIni))
+        {
+            var legacyBytes = File.ReadAllBytes(legacyPath);
+            var legacyText = D3dxIniParser.DecodeUtf8(legacyBytes);
+            var legacyHash = ComputeSha256Hex(legacyBytes);
+            if (!includedHashes.Contains(legacyHash))
+            {
+                catalog.TryGetValue(legacyHash, out var known);
+                var overrideKey = GetCharacterOverrideKey(LegacyIni, legacyHash);
+                var character = overrides.GetValueOrDefault(overrideKey) ?? known?.Character ?? Uncategorized;
+                var name = known?.Name ?? "手动安装 · port.ini";
+                var isV3 = D3dxIniParser.HasV3PreSkinMarker(legacyText);
+                var hotkeys = D3dxIniParser.ExtractHotkeys(legacyText);
+
+                mods.Add(new Dx12ModItem(
+                    LegacyIni,
+                    name,
+                    LegacyIni,
+                    Enabled: false,
+                    character,
+                    legacyHash,
+                    IsManual: false,
+                    IsLegacy: true,
+                    IsV3PreSkin: isV3,
+                    InstalledDirectory: game,
+                    PreviewImagePath: null,
+                    Hotkeys: hotkeys));
+            }
+        }
+
+        return mods
+            .OrderBy(m => m.Character == Uncategorized)
+            .ThenBy(m => m.Character, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public void SetCharacterOverride(string gameDirectory, Dx12ModItem mod, string character)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        character = character.Trim();
+        if (character.Length > 60 || character.Any(c => c < 32))
+        {
+            throw new ArgumentException("角色名称最多 60 个字符且不能包含控制字符。");
+        }
+
+        var path = GetCharacterOverrideFile(game);
+        var values = LoadCharacterOverrides(game);
+        var key = GetCharacterOverrideKey(mod.Id, mod.EntryHash);
+        if (string.IsNullOrEmpty(character))
+        {
+            values.Remove(key);
+        }
+        else
+        {
+            values[key] = character;
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(values, JsonOptions));
+        AtomicReplaceFile(path, jsonBytes);
+    }
+
+    public IReadOnlyList<Dx12ModItem> FindConflictingMods(string gameDirectory, Dx12ModItem target, IReadOnlyList<Dx12ModItem> allMods)
+    {
+        var game = Path.GetFullPath(gameDirectory);
+        var targetIniPath = Path.Combine(game, target.IncludePath);
+        var targetHashes = File.Exists(targetIniPath)
+            ? D3dxIniParser.ExtractOverrideTargets(D3dxIniParser.DecodeUtf8(File.ReadAllBytes(targetIniPath)))
+            : new HashSet<string>(StringComparer.Ordinal);
+
+        var targetNorm = D3dxIniParser.NormalizeIncludeKey(target.IncludePath);
+        var targetDir = GetPosixParent(targetNorm);
+        var targetParts = targetDir.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var inManagedDir = targetParts.Length >= 3
+            && targetParts[0].Equals(StoreFolder, StringComparison.OrdinalIgnoreCase)
+            && targetParts[1].Equals("mods", StringComparison.OrdinalIgnoreCase);
+
+        var conflicts = new List<Dx12ModItem>();
+        foreach (var other in allMods)
+        {
+            if (!other.Enabled || other.Id == target.Id)
+            {
+                continue;
+            }
+
+            var otherNorm = D3dxIniParser.NormalizeIncludeKey(other.IncludePath);
+            if (otherNorm == targetNorm)
+            {
+                continue;
+            }
+
+            var sameManagedFolder = inManagedDir && GetPosixParent(otherNorm).Equals(targetDir, StringComparison.Ordinal);
+            var sameCharacter = target.Character != Uncategorized && string.Equals(other.Character, target.Character, StringComparison.Ordinal);
+
+            var otherIniPath = Path.Combine(game, other.IncludePath);
+            var otherHashes = File.Exists(otherIniPath)
+                ? D3dxIniParser.ExtractOverrideTargets(D3dxIniParser.DecodeUtf8(File.ReadAllBytes(otherIniPath)))
+                : new HashSet<string>(StringComparer.Ordinal);
+            var sharedHashes = targetHashes.Count > 0 && targetHashes.Overlaps(otherHashes);
+
+            if (sameManagedFolder || sameCharacter || sharedHashes)
+            {
+                conflicts.Add(other);
+            }
+        }
+
+        return conflicts;
+    }
+
+    public ModOperationResult InstallZip(
+        string gameDirectory,
+        string zipPath,
+        bool enableAfterInstall = false,
+        string? sourceUrl = null,
+        string? previewImageSourcePath = null,
+        string? notes = null)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        if (!File.Exists(zipPath) || !Path.GetExtension(zipPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("只能导入存在的 DX12 Mod ZIP 安装包。");
+        }
+
+        return ExecuteWithLock(game, () =>
+        {
+            var storeMods = Path.Combine(game, StoreFolder, "mods");
+            using var archive = ZipFile.OpenRead(zipPath);
+            var pkg = InspectPackage(archive, Path.GetFileNameWithoutExtension(zipPath));
+
+            var destination = Path.Combine(storeMods, pkg.Id);
+            if (Directory.Exists(destination))
+            {
+                throw new InvalidOperationException($"{pkg.Name} 已安装。可直接在列表中启用或禁用。");
+            }
+
+            var entryBytes = ReadZipEntryBytes(pkg.Assets[pkg.EntryRelativePosix]);
+            var entryHash = ComputeSha256Hex(entryBytes);
+            var record = new InstallRecord
+            {
+                Name = pkg.Name,
+                Entry = pkg.EntryRelativePosix,
+                EntryHash = entryHash,
+                Character = string.IsNullOrWhiteSpace(pkg.Character) ? null : pkg.Character,
+                SourceUrl = !string.IsNullOrWhiteSpace(sourceUrl) ? sourceUrl.Trim() : pkg.SourceUrl,
+                Notes = !string.IsNullOrWhiteSpace(notes) ? notes.Trim() : pkg.Notes
+            };
+
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var mainBytes = File.ReadAllBytes(mainPath);
+            var mainText = D3dxIniParser.DecodeUtf8(mainBytes);
+            var legacyPath = Path.Combine(game, LegacyIni);
+            var adopt = D3dxIniParser.GetActiveIncludeKeys(mainText).Contains(LegacyIni)
+                && File.Exists(legacyPath)
+                && File.ReadAllBytes(legacyPath).AsSpan().SequenceEqual(entryBytes);
+
+            if (adopt && _launcher.GetRunningGamePids().Count > 0)
+            {
+                throw new InvalidOperationException("请先完全退出《绝区零》，再接管现有的 port.ini 启用状态。");
+            }
+
+            Directory.CreateDirectory(storeMods);
+            var stage = Path.Combine(storeMods, ".import-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            try
+            {
+                foreach (var (relPosix, entry) in pkg.Assets)
+                {
+                    var target = Path.Combine(stage, relPosix.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    using var reader = entry.Open();
+                    using var writer = File.Create(target);
+                    reader.CopyTo(writer);
+                }
+
+                if (!string.IsNullOrWhiteSpace(previewImageSourcePath)
+                    && File.Exists(previewImageSourcePath)
+                    && FindPreviewImage(stage) is null)
+                {
+                    var ext = Path.GetExtension(previewImageSourcePath);
+                    if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
+                    File.Copy(previewImageSourcePath, Path.Combine(stage, "preview" + ext.ToLowerInvariant()), overwrite: true);
+                }
+
+                File.WriteAllText(
+                    Path.Combine(stage, InstallRecordName),
+                    JsonSerializer.Serialize(record, JsonOptions),
+                    new UTF8Encoding(false));
+
+                Directory.Move(stage, destination);
+
+                if (adopt)
+                {
+                    var destEntry = Path.Combine(destination, pkg.EntryRelativePosix.Replace('/', Path.DirectorySeparatorChar));
+                    var included = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, destEntry));
+                    var updated = D3dxIniParser.ChangeIncludeBytes(
+                        D3dxIniParser.ChangeIncludeBytes(mainBytes, LegacyIni, enabled: false),
+                        included,
+                        enabled: true);
+                    try
+                    {
+                        SaveD3dxConfig(game, mainBytes, updated, allowLive: false);
+                    }
+                    catch
+                    {
+                        Directory.Move(destination, stage);
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(stage))
+                {
+                    Directory.Delete(stage, recursive: true);
+                }
+            }
+
+            var warnings = new List<string>();
+            if (D3dxIniParser.HasV3PreSkinMarker(D3dxIniParser.DecodeUtf8(entryBytes))
+                && !D3dxIniParser.HasNativePaletteGate(mainText))
+            {
+                warnings.Add("该 Mod 为 v3 单次 PreSkin 版本，请确认 d3dx.ini 已配置 [DX12Gates] descriptor_native_palette_views = 1。");
+            }
+
+            if (enableAfterInstall && !adopt)
+            {
+                var enableRes = SetModEnabledCore(game, pkg.Id, enabling: true);
+                var mergedWarnings = warnings.Concat(enableRes.Warnings ?? []).Distinct().ToList();
+                return new ModOperationResult(
+                    enableRes.Success,
+                    $"已安装 {pkg.Name}。{enableRes.Message}",
+                    enableRes.DisabledConflicts,
+                    mergedWarnings,
+                    pkg.Id);
+            }
+
+            var baseMsg = adopt
+                ? $"已导入并接管现有启用状态：{pkg.Name}"
+                : $"已安装：{pkg.Name}。";
+            if (warnings.Count > 0)
+            {
+                baseMsg += " 注意：" + string.Join(" ", warnings);
+            }
+
+            return new ModOperationResult(true, baseMsg, Warnings: warnings, InstalledModId: pkg.Id);
+        });
+    }
+
+    public ModOperationResult ToggleMod(string gameDirectory, string modId)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var allMods = ListMods(game);
+            var mod = allMods.FirstOrDefault(m => m.Id == modId)
+                ?? throw new InvalidOperationException("列表里的 Mod 已变化，请刷新后重试。");
+            return SetModEnabledCore(game, mod.Id, !mod.Enabled);
+        });
+    }
+
+    public ModOperationResult SetModEnabled(string gameDirectory, string modId, bool enabled)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () => SetModEnabledCore(game, modId, enabled));
+    }
+
+    public ModOperationResult UpdateModMetadata(
+        string gameDirectory,
+        string modId,
+        string? name = null,
+        string? character = null,
+        string? sourceUrl = null,
+        string? notes = null,
+        string? newPreviewImagePath = null)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        var allMods = ListMods(game);
+        var mod = allMods.FirstOrDefault(m => m.Id == modId)
+            ?? throw new InvalidOperationException($"找不到 ID 为 {modId} 的 Mod。");
+
+        if (character is not null)
+        {
+            SetCharacterOverride(game, mod, character);
+        }
+
+        if (mod.IsManual || mod.IsLegacy)
+        {
+            return new ModOperationResult(true, $"已更新「{mod.Name}」的角色分组。（手动挂载 / port.ini 不包含托管清单目录，如需封面与链接建议通过 DX12 ZIP 导入。）");
+        }
+
+        return ExecuteWithLock(game, () =>
+        {
+            var managedDir = Path.GetFullPath(Path.Combine(game, StoreFolder, "mods", mod.Id));
+            var recordPath = Path.Combine(managedDir, InstallRecordName);
+            if (!File.Exists(recordPath))
+            {
+                throw new InvalidOperationException("找不到 Mod 清单记录文件。");
+            }
+
+            var record = JsonSerializer.Deserialize<InstallRecord>(File.ReadAllText(recordPath), JsonOptions)
+                ?? new InstallRecord();
+
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                record.Name = name.Trim();
+            }
+            if (character is not null)
+            {
+                record.Character = string.IsNullOrWhiteSpace(character) ? null : character.Trim();
+            }
+            if (sourceUrl is not null)
+            {
+                record.SourceUrl = string.IsNullOrWhiteSpace(sourceUrl) ? null : sourceUrl.Trim();
+            }
+            if (notes is not null)
+            {
+                record.Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(newPreviewImagePath) && File.Exists(newPreviewImagePath))
+            {
+                foreach (var oldPreview in PreviewFileNames)
+                {
+                    var oldPath = Path.Combine(managedDir, oldPreview);
+                    if (File.Exists(oldPath)) File.Delete(oldPath);
+                }
+                var ext = Path.GetExtension(newPreviewImagePath).ToLowerInvariant();
+                if (ext is not (".jpg" or ".jpeg" or ".png")) ext = ".jpg";
+                File.Copy(newPreviewImagePath, Path.Combine(managedDir, "preview" + ext), overwrite: true);
+            }
+
+            AtomicReplaceFile(recordPath, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, JsonOptions)));
+            return new ModOperationResult(true, $"已保存「{record.Name ?? mod.Name}」的详情信息。");
+        });
+    }
+
+    public ModOperationResult UninstallMod(string gameDirectory, string modId)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var allMods = ListMods(game);
+            var mod = allMods.FirstOrDefault(m => m.Id == modId)
+                ?? throw new InvalidOperationException($"找不到 ID 为 {modId} 的 Mod。");
+
+            if (mod.IsLegacy)
+            {
+                var reloadHintLegacy = string.Empty;
+                if (mod.Enabled)
+                {
+                    var disableRes = SetModEnabledCore(game, mod.Id, enabling: false);
+                    reloadHintLegacy = " " + disableRes.Message;
+                }
+
+                var legacyIniPath = Path.GetFullPath(Path.Combine(game, LegacyIni));
+                if (File.Exists(legacyIniPath))
+                {
+                    File.Delete(legacyIniPath);
+                }
+                return new ModOperationResult(true, $"已移除游戏根目录的旧版 {LegacyIni}（{mod.Name}）。{reloadHintLegacy}".Trim());
+            }
+
+            if (mod.IsManual)
+            {
+                var disableRes = SetModEnabledCore(game, mod.Id, enabling: false);
+                return new ModOperationResult(true, $"已从 d3dx.ini 取消挂载手动配置：{mod.IncludePath}。{disableRes.Message}".Trim());
+            }
+
+            var managedRoot = Path.GetFullPath(Path.Combine(game, StoreFolder, "mods"));
+            var targetDir = Path.GetFullPath(Path.Combine(managedRoot, mod.Id));
+            if (!IsPathInside(managedRoot, targetDir) || !Directory.Exists(targetDir))
+            {
+                throw new InvalidOperationException("目标 Mod 目录无效或不存在。");
+            }
+
+            var reloadHint = string.Empty;
+            if (mod.Enabled)
+            {
+                var disableRes = SetModEnabledCore(game, mod.Id, enabling: false);
+                reloadHint = " " + disableRes.Message;
+            }
+
+            Directory.Delete(targetDir, recursive: true);
+            return new ModOperationResult(true, $"已卸载：{mod.Name}。{reloadHint}".Trim());
+        });
+    }
+
+    public ModOperationResult RepairV3Gates(string gameDirectory)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var previous = File.ReadAllBytes(mainPath);
+            var text = D3dxIniParser.DecodeUtf8(previous);
+            var fixedText = D3dxIniParser.EnsureV3Gates(text);
+            var updated = EncodeSameBom(previous, fixedText);
+
+            if (updated.AsSpan().SequenceEqual(previous))
+            {
+                return new ModOperationResult(true, "d3dx.ini 的 v3 门控与反斜杠配置均已符合规范，无需修复。");
+            }
+
+            SaveD3dxConfig(game, previous, updated, allowLive: true);
+            var reloadMsg = TryHotReloadAfterConfigChange(game);
+            return new ModOperationResult(true, $"已自动修复 v3 门控与 [Include] 反斜杠。{reloadMsg}".Trim());
+        });
+    }
+
+    public ModOperationResult SetCaptureMode(string gameDirectory, bool enable)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var previous = File.ReadAllBytes(mainPath);
+            var text = D3dxIniParser.DecodeUtf8(previous);
+            var nextText = D3dxIniParser.SetCaptureMode(text, enable);
+            var updated = EncodeSameBom(previous, nextText);
+            var gameRunning = _launcher.GetRunningGamePids().Count > 0;
+
+            if (!updated.AsSpan().SequenceEqual(previous))
+            {
+                SaveD3dxConfig(game, previous, updated, allowLive: true);
+            }
+
+            if (enable)
+            {
+                var msg = gameRunning
+                    ? "已开启抓帧模式（descriptor_native_palette_views = 0，hunting = 2）。该门控仅在启动时生效，请重启《绝区零》后再抓帧。"
+                    : "已开启抓帧模式（descriptor_native_palette_views = 0，hunting = 2）。下次启动《绝区零》即可直接抓帧。";
+                return new ModOperationResult(true, msg);
+            }
+            else
+            {
+                var msg = gameRunning
+                    ? "已关闭抓帧模式（descriptor_native_palette_views = 1）。配置已写回，下次重启《绝区零》后恢复满血 v3 性能。"
+                    : "已关闭抓帧模式（descriptor_native_palette_views = 1）。下次启动《绝区零》即以满血 v3 性能运行。";
+                return new ModOperationResult(true, msg);
+            }
+        });
+    }
+
+    public ModOperationResult TriggerHotReload(string gameDirectory)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        var pids = _launcher.GetRunningGamePids();
+        if (pids.Count == 0)
+        {
+            return new ModOperationResult(false, "未检测到运行中的《绝区零》进程。");
+        }
+        if (pids.Count > 1)
+        {
+            return new ModOperationResult(false, "检测到多个《绝区零》进程，请在目标游戏窗口中按 F10。");
+        }
+
+        try
+        {
+            _pipeClient.ReloadGame(pids[0], Path.Combine(game, GameLauncherService.GameExeName));
+            return new ModOperationResult(true, $"热重载成功（PID: {pids[0]}）。");
+        }
+        catch (Exception ex)
+        {
+            return new ModOperationResult(false, $"热重载失败：{ex.Message} 可在游戏内按 F10 手动重载。");
+        }
+    }
+
+    public FrameCaptureResult CaptureFrame(string gameDirectory, bool metadataOnly = false, int timeoutSeconds = 35)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        var pids = _launcher.GetRunningGamePids();
+        if (pids.Count == 0)
+        {
+            return new FrameCaptureResult(false, "not_running", null, null, metadataOnly, null, "未检测到运行中的《绝区零》进程。");
+        }
+        if (pids.Count > 1)
+        {
+            return new FrameCaptureResult(false, "ambiguous_pid", null, null, metadataOnly, null, "检测到多个《绝区零》进程，请只保留一个目标进程后再抓帧。");
+        }
+
+        try
+        {
+            return _pipeClient.CaptureFrame(pids[0], Path.Combine(game, GameLauncherService.GameExeName), metadataOnly, timeoutSeconds);
+        }
+        catch (Exception ex)
+        {
+            return new FrameCaptureResult(false, "error", null, null, metadataOnly, pids[0], $"抓帧失败：{ex.Message}");
+        }
+    }
+
+    private ModOperationResult SetModEnabledCore(string game, string modId, bool enabling)
+    {
+        var allMods = ListMods(game);
+        var mod = allMods.FirstOrDefault(m => m.Id == modId)
+            ?? throw new InvalidOperationException("列表里的 Mod 已变化，请刷新后重试。");
+
+        var mainPath = Path.Combine(game, "d3dx.ini");
+        var previous = File.ReadAllBytes(mainPath);
+        var updated = previous;
+        var disabledConflicts = new List<string>();
+        var warnings = new List<string>();
+
+        if (enabling)
+        {
+            foreach (var conflict in FindConflictingMods(game, mod, allMods))
+            {
+                updated = D3dxIniParser.ChangeIncludeBytes(updated, conflict.IncludePath, enabled: false);
+                disabledConflicts.Add($"{conflict.Name} ({conflict.IncludePath})");
+            }
+        }
+
+        updated = D3dxIniParser.ChangeIncludeBytes(updated, mod.IncludePath, enabling);
+        SaveD3dxConfig(game, previous, updated, allowLive: true);
+
+        var state = enabling ? "启用" : "禁用";
+        var conflictHint = disabledConflicts.Count > 0
+            ? $" 已自动停用冲突配置：{string.Join("、", disabledConflicts)}。"
+            : string.Empty;
+
+        if (enabling)
+        {
+            var mainText = D3dxIniParser.DecodeUtf8(updated);
+            if (!D3dxIniParser.HasNativePaletteGate(mainText) && mod.IsV3PreSkin)
+            {
+                warnings.Add("d3dx.ini 未检测到 [DX12Gates] descriptor_native_palette_views = 1，请先在设置页一键修复以匹配 v3 Mod。");
+            }
+        }
+
+        var warningHint = warnings.Count > 0 ? " 注意：" + string.Join(" ", warnings) : string.Empty;
+        var pids = _launcher.GetRunningGamePids();
+        if (pids.Count == 0)
+        {
+            return new ModOperationResult(true, $"已{state}：{mod.Name}。{conflictHint}{warningHint}", disabledConflicts, warnings);
+        }
+
+        if (pids.Count != 1)
+        {
+            return new ModOperationResult(
+                true,
+                $"已保存{state}设置：{mod.Name}。检测到多个游戏进程，请在目标游戏中按 F10。{conflictHint}{warningHint}",
+                disabledConflicts,
+                warnings);
+        }
+
+        try
+        {
+            _pipeClient.ReloadGame(pids[0], Path.Combine(game, GameLauncherService.GameExeName));
+            return new ModOperationResult(true, $"已{state}并热重载：{mod.Name}。{conflictHint}{warningHint}", disabledConflicts, warnings);
+        }
+        catch (Exception ex)
+        {
+            return new ModOperationResult(
+                true,
+                $"已保存{state}设置：{mod.Name}。{ex.Message} 可在游戏内按 F10 应用。{conflictHint}{warningHint}",
+                disabledConflicts,
+                warnings);
+        }
+    }
+
+    private string TryHotReloadAfterConfigChange(string game)
+    {
+        var pids = _launcher.GetRunningGamePids();
+        if (pids.Count != 1)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            _pipeClient.ReloadGame(pids[0], Path.Combine(game, GameLauncherService.GameExeName));
+            return "已自动热重载游戏。";
+        }
+        catch (Exception ex)
+        {
+            return $"{ex.Message} 可在游戏内按 F10 生效。";
+        }
+    }
+
+    private void SaveD3dxConfig(string game, byte[] previous, byte[] updated, bool allowLive)
+    {
+        if (updated.AsSpan().SequenceEqual(previous))
+        {
+            return;
+        }
+
+        if (!allowLive && _launcher.GetRunningGamePids().Count > 0)
+        {
+            throw new InvalidOperationException("请先完全退出《绝区零》，再执行此操作。");
+        }
+
+        var mainPath = Path.Combine(game, "d3dx.ini");
+        if (!File.ReadAllBytes(mainPath).AsSpan().SequenceEqual(previous))
+        {
+            throw new InvalidOperationException("d3dx.ini 在操作期间发生了变化，请刷新后重试。");
+        }
+
+        var backupDir = Path.Combine(game, StoreFolder, "original");
+        Directory.CreateDirectory(backupDir);
+        var backupFile = Path.Combine(backupDir, "d3dx.ini");
+        if (!File.Exists(backupFile))
+        {
+            AtomicReplaceFile(backupFile, previous);
+        }
+
+        AtomicReplaceFile(mainPath, updated);
+    }
+
+    private T ExecuteWithLock<T>(string game, Func<T> action)
+    {
+        var store = Path.Combine(game, StoreFolder);
+        Directory.CreateDirectory(store);
+        var lockPath = Path.Combine(store, "manager.lock");
+        using var fs = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        return action();
+    }
+
+    private static InspectedPackage InspectPackage(ZipArchive archive, string fallbackLabel)
+    {
+        var members = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+        var folded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in archive.Entries)
+        {
+            // Check POSIX symlink bit in external attributes (0120000 << 16).
+            var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
+            if (unixMode == 0xA000)
+            {
+                throw new InvalidOperationException("DX12 安装包不能包含符号链接。");
+            }
+
+            if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            {
+                continue;
+            }
+
+            var validated = D3dxIniParser.ValidateMemberPath(entry.FullName);
+            if (!folded.Add(validated))
+            {
+                throw new InvalidOperationException($"ZIP 里有重复路径：{validated}");
+            }
+
+            members[validated] = entry;
+        }
+
+        var manifests = members.Keys
+            .Where(p => GetPosixFileName(p).Equals(PackageManifestName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (manifests.Count > 1)
+        {
+            throw new InvalidOperationException("一个 ZIP 只能包含一个 DX12 安装包清单。");
+        }
+
+        string id;
+        string title;
+        string character = string.Empty;
+        string? sourceUrl = null;
+        string? notes = null;
+        string rootPrefix;
+        string entryRelPosix;
+        string sourceConfigPosix;
+
+        if (manifests.Count == 1)
+        {
+            var manifestPath = manifests[0];
+            var manifestText = D3dxIniParser.DecodeUtf8(ReadZipEntryBytes(members[manifestPath]));
+            var manifest = JsonSerializer.Deserialize<PackageManifest>(manifestText, JsonOptions);
+            if (manifest is null || !string.Equals(manifest.Format, FormatId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("安装包没有声明 Project Bunny DX12 格式。");
+            }
+
+            if (string.IsNullOrWhiteSpace(manifest.Id)
+                || string.IsNullOrWhiteSpace(manifest.Name)
+                || string.IsNullOrWhiteSpace(manifest.Entry)
+                || !ModIdRegex.IsMatch(manifest.Id)
+                || manifest.Name.Any(c => c < 32))
+            {
+                throw new InvalidOperationException("DX12 安装包清单需要有效的 id、name 和 entry。");
+            }
+
+            character = manifest.Character ?? string.Empty;
+            if (character.Length > 60 || character.Any(c => c < 32))
+            {
+                throw new InvalidOperationException("DX12 安装包的 character 应为最多 60 个字符的角色名称。");
+            }
+
+            id = manifest.Id;
+            title = manifest.Name.Trim();
+            sourceUrl = string.IsNullOrWhiteSpace(manifest.SourceUrl) ? null : manifest.SourceUrl.Trim();
+            notes = string.IsNullOrWhiteSpace(manifest.Notes) ? null : manifest.Notes.Trim();
+            rootPrefix = GetPosixParent(manifestPath);
+            entryRelPosix = D3dxIniParser.ValidateMemberPath(manifest.Entry);
+            sourceConfigPosix = CombinePosix(rootPrefix, entryRelPosix);
+        }
+        else
+        {
+            var candidates = members
+                .Where(kv =>
+                {
+                    var fileName = GetPosixFileName(kv.Key);
+                    if (!fileName.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (fileName.Equals("d3dx.ini", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("d3dx_user.ini", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                    var content = D3dxIniParser.DecodeUtf8(ReadZipEntryBytes(kv.Value));
+                    return D3dxIniParser.HasDx12Marker(content);
+                })
+                .Select(kv => kv.Key)
+                .ToList();
+
+            var conventional = candidates.Where(p => GetPosixFileName(p).Equals("port_v2.ini", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (conventional.Count == 0)
+            {
+                conventional = candidates.Where(p => GetPosixFileName(p).Equals(LegacyIni, StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+            if (conventional.Count == 1)
+            {
+                candidates = conventional;
+            }
+
+            if (candidates.Count != 1)
+            {
+                throw new InvalidOperationException("请选择 DX12 Mod 安装 ZIP。原版 DX11 ZIP 或只含转换脚本的包无法直接安装。");
+            }
+
+            sourceConfigPosix = candidates[0];
+            rootPrefix = GetPosixParent(sourceConfigPosix);
+            entryRelPosix = GetPosixFileName(sourceConfigPosix);
+            id = "mod-" + ComputeSha256Hex(ReadZipEntryBytes(members[sourceConfigPosix]))[..20];
+            title = fallbackLabel.Trim();
+        }
+
+        if (!members.ContainsKey(sourceConfigPosix) || !entryRelPosix.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"ZIP 找不到入口 INI：{entryRelPosix}");
+        }
+
+        var allowed = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+        foreach (var (posixPath, entry) in members)
+        {
+            if (!TryGetRelativePosix(rootPrefix, posixPath, out var relative))
+            {
+                continue;
+            }
+
+            var ext = Path.GetExtension(relative);
+            var fileName = GetPosixFileName(relative);
+            if (!AllowedAssetExtensions.Contains(ext))
+            {
+                continue;
+            }
+
+            if (fileName.Equals(PackageManifestName, StringComparison.OrdinalIgnoreCase)
+                || fileName.Equals(InstallRecordName, StringComparison.OrdinalIgnoreCase)
+                || fileName.Equals("d3dx.ini", StringComparison.OrdinalIgnoreCase)
+                || fileName.Equals("d3dx_user.ini", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            allowed[relative] = entry;
+        }
+
+        if (!allowed.ContainsKey(entryRelPosix))
+        {
+            throw new InvalidOperationException("入口必须是 Mod 配置，不能是 Project Bunny 主配置。");
+        }
+
+        var allowedNamesLower = allowed.Keys.Select(k => k.ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
+        foreach (var (relPath, entry) in allowed)
+        {
+            if (!relPath.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var iniText = D3dxIniParser.DecodeUtf8(ReadZipEntryBytes(entry));
+            var relDir = GetPosixParent(relPath);
+            foreach (var (command, value) in D3dxIniParser.ExtractFileReferences(iniText))
+            {
+                if (command.EndsWith("s", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Path.GetExtension(value)))
+                {
+                    continue;
+                }
+
+                var validatedVal = D3dxIniParser.ValidateMemberPath(value);
+                var target = CombinePosix(relDir, validatedVal).ToLowerInvariant();
+                var present = command.Equals("include_recursive", StringComparison.OrdinalIgnoreCase)
+                    ? allowedNamesLower.Any(item => item.StartsWith(target + "/", StringComparison.Ordinal) && item.EndsWith(".ini", StringComparison.Ordinal))
+                    : allowedNamesLower.Contains(target);
+
+                if (!present)
+                {
+                    throw new InvalidOperationException($"安装包缺少 {relPath} 引用的文件或目录：{value}");
+                }
+            }
+        }
+
+        return new InspectedPackage(id, title, character.Trim(), entryRelPosix, allowed, sourceUrl, notes);
+    }
+
+    private Dictionary<string, CatalogEntry> LoadCharacterCatalog()
+    {
+        try
+        {
+            if (File.Exists(_catalogPath))
+            {
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, CatalogEntry>>(
+                    File.ReadAllText(_catalogPath),
+                    JsonOptions);
+                if (parsed is not null)
+                {
+                    return parsed;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed catalog.
+        }
+        return new Dictionary<string, CatalogEntry>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string GetCharacterOverrideFile(string gameDirectory)
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // Match Python's os.path.normcase(str(game.resolve())) on Windows (lowercase + backslashes).
+        var normCase = Path.GetFullPath(gameDirectory).TrimEnd('\\').ToLowerInvariant();
+        var key = ComputeSha256Hex(Encoding.UTF8.GetBytes(normCase))[..24];
+        return Path.Combine(localAppData, StoreFolder, $"{key}-characters.json");
+    }
+
+    private static Dictionary<string, string> LoadCharacterOverrides(string gameDirectory)
+    {
+        try
+        {
+            var path = GetCharacterOverrideFile(gameDirectory);
+            if (File.Exists(path))
+            {
+                return JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path), JsonOptions)
+                    ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            }
+        }
+        catch
+        {
+            // Ignore malformed overrides file.
+        }
+        return new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+
+    private static string GetCharacterOverrideKey(string identifier, string entryHash)
+    {
+        if (identifier == LegacyIni || identifier.StartsWith(ManualPrefix, StringComparison.Ordinal))
+        {
+            return $"{identifier}:{entryHash}";
+        }
+        return identifier;
+    }
+
+    private static string? FindPreviewImage(string directory)
+    {
+        foreach (var name in PreviewFileNames)
+        {
+            var full = Path.Combine(directory, name);
+            if (File.Exists(full))
+            {
+                return full;
+            }
+        }
+        // Fallback: any image in root of mod directory.
+        try
+        {
+            return Directory.EnumerateFiles(directory, "*.*", SearchOption.TopDirectoryOnly)
+                .FirstOrDefault(f =>
+                {
+                    var ext = Path.GetExtension(f);
+                    return ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+                        || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+                        || ext.Equals(".png", StringComparison.OrdinalIgnoreCase);
+                });
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[] ReadZipEntryBytes(ZipArchiveEntry entry)
+    {
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static byte[] EncodeSameBom(byte[] original, string text)
+    {
+        var hasBom = original.Length >= 3 && original[0] == 0xEF && original[1] == 0xBB && original[2] == 0xBF;
+        var body = Encoding.UTF8.GetBytes(text);
+        if (!hasBom) return body;
+        var res = new byte[3 + body.Length];
+        res[0] = 0xEF;
+        res[1] = 0xBB;
+        res[2] = 0xBF;
+        Buffer.BlockCopy(body, 0, res, 3, body.Length);
+        return res;
+    }
+
+    private static void AtomicReplaceFile(string path, byte[] data)
+    {
+        var dir = Path.GetDirectoryName(path) ?? ".";
+        var temp = Path.Combine(dir, $"dx12-manager-{Guid.NewGuid():N}.tmp");
+        File.WriteAllBytes(temp, data);
+        try
+        {
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                File.Delete(temp);
+            }
+        }
+    }
+
+    private static bool IsPathInside(string rootDir, string candidatePath)
+    {
+        var root = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var candidate = Path.GetFullPath(candidatePath);
+        return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ComputeSha256Hex(byte[] data)
+    {
+        return Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+    }
+
+    private static string GetPosixParent(string posixPath)
+    {
+        var idx = posixPath.LastIndexOf('/');
+        return idx < 0 ? string.Empty : posixPath[..idx];
+    }
+
+    private static string GetPosixFileName(string posixPath)
+    {
+        var idx = posixPath.LastIndexOf('/');
+        return idx < 0 ? posixPath : posixPath[(idx + 1)..];
+    }
+
+    private static string CombinePosix(string parent, string child)
+    {
+        return string.IsNullOrEmpty(parent) ? child : $"{parent}/{child}";
+    }
+
+    private static bool TryGetRelativePosix(string rootPrefix, string fullPosix, out string relative)
+    {
+        if (string.IsNullOrEmpty(rootPrefix))
+        {
+            relative = fullPosix;
+            return true;
+        }
+
+        var prefix = rootPrefix + "/";
+        if (fullPosix.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            relative = fullPosix[prefix.Length..];
+            return true;
+        }
+
+        relative = string.Empty;
+        return false;
+    }
+
+    private sealed record InspectedPackage(
+        string Id,
+        string Name,
+        string Character,
+        string EntryRelativePosix,
+        Dictionary<string, ZipArchiveEntry> Assets,
+        string? SourceUrl,
+        string? Notes);
+
+    private sealed class PackageManifest
+    {
+        public string? Format { get; set; }
+        public string? Id { get; set; }
+        public string? Name { get; set; }
+        public string? Entry { get; set; }
+        public string? Character { get; set; }
+        public string? SourceUrl { get; set; }
+        public string? Notes { get; set; }
+    }
+
+    private sealed class InstallRecord
+    {
+        public string? Name { get; set; }
+        public string? Entry { get; set; }
+        public string? EntryHash { get; set; }
+        public string? Character { get; set; }
+        public string? SourceUrl { get; set; }
+        public string? Notes { get; set; }
+    }
+
+    private sealed class CatalogEntry
+    {
+        public string? Name { get; set; }
+        public string? Character { get; set; }
+    }
+}

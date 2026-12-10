@@ -1,0 +1,206 @@
+<UserControl
+    x:Class="ProjectBunny.App.Views.SettingsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="22,16,22,24" MaxWidth="920" HorizontalAlignment="Left">
+            <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="设置与 DX12 诊断" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="配置游戏路径、PendingMods 目录、启动参数、NSFW 策略与 CLI 工具" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
+                </StackPanel>
+                <ui:Button Grid.Column="1" Content="保存全部设置" Appearance="Primary" Icon="{ui:SymbolIcon CheckmarkCircle24}" Command="{Binding SaveCommand}" VerticalAlignment="Center" />
+            </Grid>
+
+            <!-- Paths & Launch Card -->
+            <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="目录与游戏启动" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,12" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+
+                    <TextBlock Text="《绝区零》游戏目录（需含 ZenlessZoneZero.exe、d3d12.dll、d3dx.ini）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox Grid.Column="0" Text="{Binding GameDirectory, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="例如 D:\ZenlessZoneZero Game" Margin="0,0,8,0" />
+                        <ui:Button Grid.Column="1" Content="浏览…" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding BrowseGameDirCommand}" />
+                    </Grid>
+
+                    <TextBlock Text="PendingMods 待转换目录（英文路径，供下载暂存与 AI 转换）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox Grid.Column="0" Text="{Binding PendingModsDirectory, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="例如 D:\ZZZ-Mods\PendingMods" Margin="0,0,8,0" />
+                        <ui:Button Grid.Column="1" Content="浏览…" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding BrowsePendingDirCommand}" />
+                    </Grid>
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,16,0">
+                            <TextBlock Text="游戏启动附加参数（可选，例如 -popupwindow；DX12 参数已由右侧开关自动附带）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ui:TextBox Text="{Binding GameLaunchArguments, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="留空即可默认以 -use-d3d12 启动" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
+                            <ui:ToggleSwitch IsChecked="{Binding ForceD3d12Launch}" OnContent="强制 DX12 (-use-d3d12)" OffContent="不附带 DX12 参数" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock FontFamily="Consolas" FontSize="11.5" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,0,12">
+                        <Run Text="实际启动命令：" /><Run Text="{Binding EffectiveLaunchCommandPreview, Mode=OneWay}" />
+                    </TextBlock>
+
+                    <StackPanel Orientation="Horizontal">
+                        <ui:ToggleSwitch IsChecked="{Binding LaunchGameAsAdmin}" OnContent="以管理员权限启动游戏" OffContent="普通权限启动游戏" Margin="0,0,28,0" />
+                        <ui:ToggleSwitch IsChecked="{Binding DeletePendingAfterImport}" OnContent="导入游戏后自动删除 PendingMods 原包" OffContent="导入后移入「已导入归档」保留原包" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Runtime (d3d12.dll) Installation Card -->
+            <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="Project Bunny DX12 运行时（d3d12.dll）安装与更新" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="{Binding RuntimeStatusSummary}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                    <TextBlock Text="{Binding BundledRuntimeBadge}" TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,0,0,10" />
+
+                    <TextBlock Text="在线下载源（支持 GitHub Releases API 或 .dll / .zip 直链；下载时自动走下方代理配置）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                    <ui:TextBox Text="{Binding RuntimeDownloadUrl, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest" Margin="0,0,0,10" />
+
+                    <WrapPanel>
+                        <ui:Button Content="安装内置 d3d12.dll" Appearance="Primary" Icon="{ui:SymbolIcon ArrowDownload24}" Command="{Binding InstallBundledRuntimeCommand}" IsEnabled="{Binding CanInstallBundledRuntime}" Margin="0,0,8,6" />
+                        <ui:Button Content="从 GitHub 下载安装" Icon="{ui:SymbolIcon Globe24}" Command="{Binding DownloadAndInstallRuntimeCommand}" IsEnabled="{Binding CanInstallRuntime}" Margin="0,0,8,6" />
+                        <ui:Button Content="选择本地 DLL / ZIP" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding InstallLocalRuntimeCommand}" IsEnabled="{Binding CanInstallRuntime}" Margin="0,0,8,6" />
+                        <ui:Button Content="卸载加载器" Icon="{ui:SymbolIcon Delete24}" Command="{Binding UninstallRuntimeCommand}" IsEnabled="{Binding CanUninstallRuntime}" Margin="0,0,0,6" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Diagnostics Card -->
+            <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Project Bunny DX12 v3 门控体检" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <ui:Button Content="重新检查" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RunDiagnosticsCommand}" Margin="0,0,8,0" />
+                            <ui:Button Content="一键修复 v3 门控" Appearance="Caution" Icon="{ui:SymbolIcon Wrench24}" Command="{Binding RepairV3Command}" IsEnabled="{Binding CanRepairV3}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="{Binding DiagSummary}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,12" />
+
+                    <Border Padding="12,10" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,16,0">
+                                <TextBlock Text="抓帧调试模式（切换 descriptor_native_palette_views 门控）" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding CaptureModeStatusText}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
+                                <TextBlock Text="说明：该门控仅在游戏冷启动时生效（F10 热重载无法切换）。抓帧时开启并重启游戏；抓帧后关闭，下次重启恢复满血 v3 性能。" TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,3,0,0" />
+                            </StackPanel>
+                            <ui:ToggleSwitch
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                IsChecked="{Binding IsCaptureModeConfigured, Mode=OneWay}"
+                                IsEnabled="{Binding IsGameDirValid}"
+                                Command="{Binding ToggleCaptureModeCommand}"
+                                OnContent="抓帧模式：开"
+                                OffContent="抓帧模式：关" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Browser & Appearance Card -->
+            <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="外观、GameBanana 与网络" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,12" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="界面主题" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding SelectedTheme}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                            <TextBlock Text="NSFW 敏感内容策略" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding NsfwOptions}" SelectedItem="{Binding SelectedNsfwMode}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="默认排序方式" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding SortOptions}" SelectedItem="{Binding SelectedDefaultSort}" DisplayMemberPath="Label" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,16,0">
+                            <TextBlock Text="HTTP 代理地址（留空跟随系统，示例：http://127.0.0.1:7890）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ui:TextBox Text="{Binding HttpProxy, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="http://127.0.0.1:7890" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                                    <Run Text="图片缓存：" /><Run Text="{Binding ImageCacheSizeText, Mode=OneWay}" FontWeight="SemiBold" />
+                                </TextBlock>
+                                <ui:Button Content="清空缓存" Command="{Binding ClearImageCacheCommand}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- CLI Integration Card -->
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="CLI 外部接口（供 AI Skill 搭配使用）" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="独立控制台程序 pbmm.exe 与管理器共享配置，支持 --json 输出与标准退出码，可供 port-dx12-mods 等技能直接调用：" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox Grid.Column="0" Text="{Binding CliExecutablePath, Mode=OneWay}" IsReadOnly="True" Margin="0,0,8,0" />
+                        <ui:Button Grid.Column="1" Content="复制路径" Icon="{ui:SymbolIcon Copy24}" Command="{Binding CopyCliPathCommand}" Margin="0,0,8,0" />
+                        <ui:Button Grid.Column="2" Content="{Binding CliPathButtonText}" Icon="{ui:SymbolIcon Add24}" Command="{Binding AddCliToUserPathCommand}" IsEnabled="{Binding CanAddCliToUserPath}" />
+                    </Grid>
+
+                    <TextBlock
+                        FontFamily="Consolas"
+                        FontSize="11.5"
+                        Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                        TextWrapping="Wrap"
+                        Text="常用命令：pbmm status --json | pbmm capture-mode on|off --json | pbmm capture --json | pbmm pending list --json | pbmm install &lt;zip&gt; --enable --json | pbmm pending mark &lt;id&gt; --status installed --json" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

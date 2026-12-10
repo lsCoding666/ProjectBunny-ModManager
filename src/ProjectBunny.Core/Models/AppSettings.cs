@@ -1,0 +1,92 @@
+using System.Text.Json.Serialization;
+
+namespace ProjectBunny.Core.Models;
+
+public sealed class AppSettings
+{
+    public const string DefaultRuntimeDownloadUrl = "https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest";
+
+    public static string DefaultPendingModsDirectory => ResolveDefaultPendingModsDirectory();
+    public static string DefaultCharacterCatalogPath => ResolveDefaultCharacterCatalogPath();
+
+    public string GameDirectory { get; set; } = Environment.GetEnvironmentVariable("DX12_GAME_DIR") ?? string.Empty;
+    public string PendingModsDirectory { get; set; } = DefaultPendingModsDirectory;
+    public string RuntimeDownloadUrl { get; set; } = DefaultRuntimeDownloadUrl;
+    public string Theme { get; set; } = "Dark"; // Dark | Light | System
+    public string NsfwFilterMode { get; set; } = "Blur"; // Blur | Hide | Show
+    public string DefaultSort { get; set; } = "Generic_Newest";
+    public string GameLaunchArguments { get; set; } = string.Empty;
+    public bool ForceD3d12Launch { get; set; } = true;
+    public bool LaunchGameAsAdmin { get; set; } = false;
+    public bool DeletePendingAfterImport { get; set; } = false;
+    public string HttpProxy { get; set; } = string.Empty;
+    public string CharacterCatalogPath { get; set; } = DefaultCharacterCatalogPath;
+    public int ItemsPerPage { get; set; } = 18;
+    public bool AutoCheckV3Gate { get; set; } = true;
+
+    [JsonIgnore]
+    public string ResolvedPendingModsDirectory =>
+        string.IsNullOrWhiteSpace(PendingModsDirectory) ? DefaultPendingModsDirectory : PendingModsDirectory.Trim();
+
+    [JsonIgnore]
+    public string ResolvedRuntimeDownloadUrl =>
+        string.IsNullOrWhiteSpace(RuntimeDownloadUrl) ? DefaultRuntimeDownloadUrl : RuntimeDownloadUrl.Trim();
+
+    private static string ResolveDefaultPendingModsDirectory()
+    {
+        var envDir = Environment.GetEnvironmentVariable("PBMM_PENDING_DIR");
+        if (!string.IsNullOrWhiteSpace(envDir))
+        {
+            return Path.GetFullPath(envDir.Trim());
+        }
+
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var fallback = Path.Combine(localAppData, "DX12ModManager", "PendingMods");
+
+        try
+        {
+            var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            var underProgramFiles =
+                (!string.IsNullOrEmpty(programFiles) && baseDir.StartsWith(programFiles, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(programFilesX86) && baseDir.StartsWith(programFilesX86, StringComparison.OrdinalIgnoreCase));
+
+            if (!underProgramFiles && !string.IsNullOrWhiteSpace(baseDir))
+            {
+                return Path.Combine(baseDir, "PendingMods");
+            }
+        }
+        catch
+        {
+            // Fall back to LocalAppData.
+        }
+
+        return fallback;
+    }
+
+    private static string ResolveDefaultCharacterCatalogPath()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            var userSkillCatalog = Path.Combine(
+                home, ".agents", "skills", "port-dx12-mods", "scripts", "mod_manager", "角色目录.json");
+            if (File.Exists(userSkillCatalog))
+            {
+                return userSkillCatalog;
+            }
+        }
+
+        var bundledCatalog = Path.Combine(
+            AppContext.BaseDirectory, "bundled-skills", "port-dx12-mods", "scripts", "mod_manager", "角色目录.json");
+        if (File.Exists(bundledCatalog))
+        {
+            return bundledCatalog;
+        }
+
+        return !string.IsNullOrWhiteSpace(home)
+            ? Path.Combine(home, ".agents", "skills", "port-dx12-mods", "scripts", "mod_manager", "角色目录.json")
+            : bundledCatalog;
+    }
+}

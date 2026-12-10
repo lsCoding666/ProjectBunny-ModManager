@@ -1,0 +1,417 @@
+<UserControl
+    x:Class="ProjectBunny.App.Views.BrowseModsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <Grid>
+        <!-- Main Catalog Area -->
+        <Grid Margin="22,16,22,14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Title Row -->
+            <Grid Grid.Row="0" Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="GameBanana Mod 浏览器" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="Zenless Zone Zero (ID: 19567) · 纯 API 直连 · 下载自动保存至 PendingMods" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:Button Content="{Binding NsfwToggleLabel}" Icon="{ui:SymbolIcon Eye24}" Command="{Binding CycleNsfwModeCommand}" Margin="0,0,8,0" />
+                    <ui:Button ToolTip="刷新" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Filter & Search Row -->
+            <Grid Grid.Row="1" Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="170" />
+                    <ColumnDefinition Width="190" />
+                    <ColumnDefinition Width="145" />
+                </Grid.ColumnDefinitions>
+
+                <ui:TextBox
+                    Grid.Column="0"
+                    Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                    PlaceholderText="输入关键词搜索绝区零 Mod（按回车搜索）…"
+                    Icon="{ui:SymbolIcon Search24}"
+                    KeyDown="SearchBox_KeyDown"
+                    Margin="0,0,8,0" />
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,10,0">
+                    <ui:Button Content="搜索" Appearance="Primary" Command="{Binding SearchCommand}" />
+                    <ui:Button
+                        ToolTip="清除搜索"
+                        Icon="{ui:SymbolIcon Dismiss24}"
+                        Command="{Binding ClearSearchCommand}"
+                        Margin="4,0,0,0"
+                        Visibility="{Binding IsSearchMode, Converter={StaticResource BoolToVis}}" />
+                </StackPanel>
+
+                <ComboBox
+                    Grid.Column="2"
+                    ItemsSource="{Binding RootCategories}"
+                    SelectedItem="{Binding SelectedRootCategory}"
+                    DisplayMemberPath="DisplayName"
+                    IsEnabled="{Binding IsSearchMode, Converter={StaticResource InvertBoolToVis}}"
+                    ToolTip="一级分类"
+                    Margin="0,0,8,0" />
+
+                <ComboBox
+                    Grid.Column="3"
+                    ItemsSource="{Binding CharacterCategories}"
+                    SelectedItem="{Binding SelectedCharacterCategory}"
+                    DisplayMemberPath="DisplayName"
+                    IsEnabled="{Binding IsSearchMode, Converter={StaticResource InvertBoolToVis}}"
+                    ToolTip="按角色筛选"
+                    Margin="0,0,8,0" />
+
+                <Grid Grid.Column="4">
+                    <ComboBox
+                        ItemsSource="{Binding SortOptions}"
+                        SelectedItem="{Binding SelectedSort}"
+                        DisplayMemberPath="Label"
+                        Visibility="{Binding IsSearchMode, Converter={StaticResource InvertBoolToVis}}" />
+                    <ComboBox
+                        ItemsSource="{Binding SearchOrderOptions}"
+                        SelectedItem="{Binding SelectedSearchOrder}"
+                        DisplayMemberPath="Label"
+                        Visibility="{Binding IsSearchMode, Converter={StaticResource BoolToVis}}" />
+                </Grid>
+            </Grid>
+
+            <!-- Error Banner -->
+            <Border
+                Grid.Row="2"
+                Margin="0,0,0,10"
+                Padding="12,8"
+                CornerRadius="8"
+                Background="#33E81123"
+                BorderBrush="#88E81123"
+                BorderThickness="1"
+                Visibility="{Binding ErrorMessage, Converter={StaticResource NotEmptyToVis}}">
+                <TextBlock Text="{Binding ErrorMessage}" Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextWrapping="Wrap" FontSize="12.5" />
+            </Border>
+
+            <!-- Mod Card Grid -->
+            <Grid Grid.Row="3">
+                <ScrollViewer x:Name="CatalogScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding Mods}" Margin="0,0,4,8">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border
+                                    Width="268"
+                                    Margin="0,0,14,14"
+                                    CornerRadius="10"
+                                    ClipToBounds="True"
+                                    Cursor="Hand"
+                                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    MouseLeftButtonUp="ModCard_Click">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="156" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+
+                                        <!-- Cover Image -->
+                                        <Grid Grid.Row="0" Background="{DynamicResource SubtleFillColorSecondaryBrush}" ClipToBounds="True">
+                                            <Image Source="{Binding Thumbnail}" Stretch="UniformToFill">
+                                                <Image.Effect>
+                                                    <BlurEffect Radius="{Binding IsBlurred, Converter={StaticResource BlurRadiusConverter}}" />
+                                                </Image.Effect>
+                                            </Image>
+
+                                            <!-- Category Pill -->
+                                            <Border
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Top"
+                                                Margin="8"
+                                                Padding="8,3"
+                                                CornerRadius="6"
+                                                Background="#CC16161A">
+                                                <TextBlock Text="{Binding DisplayCategory}" FontSize="11" Foreground="White" FontWeight="Medium" />
+                                            </Border>
+
+                                            <!-- Downloaded Badge -->
+                                            <Border
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Top"
+                                                Margin="8"
+                                                Padding="7,3"
+                                                CornerRadius="6"
+                                                Background="#DD107C10"
+                                                Visibility="{Binding IsDownloaded, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="已在待转换" FontSize="10.5" Foreground="White" FontWeight="SemiBold" />
+                                            </Border>
+
+                                            <!-- NSFW Overlay Label -->
+                                            <Border
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Padding="10,4"
+                                                CornerRadius="6"
+                                                Background="#CC000000"
+                                                Visibility="{Binding IsBlurred, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Text="NSFW 模糊遮罩 · 点击查看" FontSize="11.5" Foreground="White" />
+                                            </Border>
+                                        </Grid>
+
+                                        <!-- Card Footer -->
+                                        <StackPanel Grid.Row="1" Margin="12,10,12,12">
+                                            <TextBlock
+                                                Text="{Binding Name}"
+                                                FontSize="13.5"
+                                                FontWeight="SemiBold"
+                                                TextTrimming="CharacterEllipsis"
+                                                ToolTip="{Binding Name}"
+                                                Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+
+                                            <Grid Margin="0,6,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock
+                                                    Grid.Column="0"
+                                                    Text="{Binding SubmitterName}"
+                                                    FontSize="11.5"
+                                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                                <TextBlock
+                                                    Grid.Column="1"
+                                                    Text="{Binding UpdatedText}"
+                                                    FontSize="11"
+                                                    Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                            </Grid>
+
+                                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                                <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,12,0">
+                                                    <Run Text="♥ " /><Run Text="{Binding LikeCount, Mode=OneWay}" />
+                                                </TextBlock>
+                                                <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}">
+                                                    <Run Text="👁 " /><Run Text="{Binding ViewCount, Mode=OneWay}" />
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <ui:ProgressRing
+                    IsIndeterminate="True"
+                    Width="44"
+                    Height="44"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}" />
+            </Grid>
+
+            <!-- Pagination Footer -->
+            <Grid Grid.Row="4" Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding PageSummary}" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <ui:Button Content="上一页" Icon="{ui:SymbolIcon ChevronLeft24}" Command="{Binding PrevPageCommand}" IsEnabled="{Binding CanGoPrev}" Margin="0,0,8,0" />
+                    <ui:Button Content="下一页" Icon="{ui:SymbolIcon ChevronRight24}" Command="{Binding NextPageCommand}" IsEnabled="{Binding CanGoNext}" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+
+        <!-- Slide-over Detail Drawer -->
+        <Grid Visibility="{Binding IsDetailOpen, Converter={StaticResource BoolToVis}}">
+            <Border Background="#99000000" MouseLeftButtonUp="DrawerBackdrop_Click" />
+
+            <Border
+                Width="600"
+                HorizontalAlignment="Right"
+                Background="{DynamicResource ApplicationBackgroundBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1,0,0,0">
+                <Grid Margin="20,16,20,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Drawer Header -->
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock
+                                Text="{Binding SelectedDetail.Name, FallbackValue='正在加载 Mod 详情…'}"
+                                FontSize="18"
+                                FontWeight="SemiBold"
+                                TextWrapping="Wrap"
+                                Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock
+                                FontSize="12"
+                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                Margin="0,4,0,0"
+                                Visibility="{Binding SelectedDetail, Converter={StaticResource NotEmptyToVis}}">
+                                <Run Text="{Binding SelectedDetail.DisplayCategory, Mode=OneWay}" />
+                                <Run Text=" · 作者：" />
+                                <Run Text="{Binding SelectedDetail.SubmitterName, Mode=OneWay}" />
+                                <Run Text=" · ♥ " />
+                                <Run Text="{Binding SelectedDetail.LikeCount, Mode=OneWay}" />
+                                <Run Text=" · ⬇ " />
+                                <Run Text="{Binding SelectedDetail.DownloadCount, Mode=OneWay}" />
+                            </TextBlock>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="10,0,0,0">
+                            <ui:Button ToolTip="在外部浏览器查看原帖" Icon="{ui:SymbolIcon Globe24}" Appearance="Transparent" Command="{Binding OpenProfileInExternalBrowserCommand}" Margin="0,0,4,0" />
+                            <ui:Button ToolTip="关闭" Icon="{ui:SymbolIcon Dismiss24}" Appearance="Transparent" Command="{Binding CloseDetailCommand}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Drawer Body -->
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="0,0,6,12">
+                            <!-- Hero Preview Image -->
+                            <Border
+                                Height="300"
+                                CornerRadius="10"
+                                ClipToBounds="True"
+                                Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                Cursor="Hand"
+                                MouseLeftButtonUp="DetailHeroImage_Click">
+                                <Grid>
+                                    <Image Source="{Binding SelectedDetailImage}" Stretch="Uniform">
+                                        <Image.Effect>
+                                            <BlurEffect Radius="{Binding IsDetailImageBlurred, Converter={StaticResource BlurRadiusConverter}}" />
+                                        </Image.Effect>
+                                    </Image>
+                                    <Border
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Padding="14,6"
+                                        CornerRadius="8"
+                                        Background="#CC000000"
+                                        Visibility="{Binding IsDetailImageBlurred, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="点击解除 NSFW 模糊预览" Foreground="White" FontSize="13" />
+                                    </Border>
+                                </Grid>
+                            </Border>
+
+                            <!-- Thumbnail Strip -->
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,10,0,14">
+                                <ItemsControl ItemsSource="{Binding DetailThumbnails}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border
+                                                Width="78"
+                                                Height="52"
+                                                Margin="0,0,8,0"
+                                                CornerRadius="6"
+                                                ClipToBounds="True"
+                                                Cursor="Hand"
+                                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                                BorderThickness="1"
+                                                MouseLeftButtonUp="DetailThumb_Click">
+                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+
+                            <!-- Download Files Section -->
+                            <TextBlock Text="可下载文件（将保存至 PendingMods 待转换目录）" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <ItemsControl ItemsSource="{Binding SelectedDetail.Files}" Margin="0,0,0,16">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource SectionCardStyle}" Padding="12,10" Margin="0,0,0,8">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                    <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0">
+                                                        <Run Text="{Binding FormattedSize, Mode=OneWay}" />
+                                                        <Run Text=" · 下载 " /><Run Text="{Binding DownloadCount, Mode=OneWay}" /><Run Text=" 次" />
+                                                        <Run Text=" · AV: " /><Run Text="{Binding AvResult, TargetNullValue='-'}" />
+                                                    </TextBlock>
+                                                    <TextBlock
+                                                        Text="{Binding Description}"
+                                                        FontSize="11.5"
+                                                        Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                        TextWrapping="Wrap"
+                                                        Margin="0,3,0,0"
+                                                        Visibility="{Binding Description, Converter={StaticResource NotEmptyToVis}}" />
+                                                </StackPanel>
+
+                                                <ui:Button
+                                                    Grid.Column="1"
+                                                    Content="下载到待转换"
+                                                    Appearance="Primary"
+                                                    Icon="{ui:SymbolIcon ArrowDownload24}"
+                                                    Command="{Binding DataContext.DownloadFileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <!-- Description -->
+                            <TextBlock Text="Mod 说明" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <Border Style="{StaticResource SectionCardStyle}" Padding="14">
+                                <TextBox
+                                    Text="{Binding SelectedDetail.PlainTextBody, Mode=OneWay}"
+                                    IsReadOnly="True"
+                                    BorderThickness="0"
+                                    Background="Transparent"
+                                    TextWrapping="Wrap"
+                                    FontSize="12.5"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <ui:ProgressRing
+                        Grid.Row="1"
+                        IsIndeterminate="True"
+                        Width="36"
+                        Height="36"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Visibility="{Binding IsDetailLoading, Converter={StaticResource BoolToVis}}" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

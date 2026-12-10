@@ -1,0 +1,16 @@
+# Build outputs
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.vs/
+.vs/
+
+# Binary runtime deliverables (attach to GitHub Releases or ship in publish/runtime/ only)
+runtime/*.dll
+runtime/*.zip
+
+# Python caches inside bundled-skills
+**/__pycache__/
+*.pyc
