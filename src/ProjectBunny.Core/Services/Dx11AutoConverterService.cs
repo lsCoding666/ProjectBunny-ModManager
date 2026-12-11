@@ -1048,7 +1048,7 @@ public sealed class Dx11AutoConverterService
                             }
                             tcBlockSb.AppendLine(rewrittenLine.TrimEnd());
                         }
-                        texcoordEmitBlock = tcBlockSb.ToString().TrimEnd();
+                        texcoordEmitBlock = SanitizeUnbalancedControlFlow(tcBlockSb.ToString());
                     }
                 }
             }
@@ -1271,14 +1271,23 @@ public sealed class Dx11AutoConverterService
 
             var knownResNames = new HashSet<string>(allResources.Values.Select(r => r.OrigName), StringComparer.OrdinalIgnoreCase);
             var translatedBody = TranslateDrawBody(draw.Body, part.TextureSlotMap, drawRemap, referencedTextureResources, ibRenameMap, knownResNames, is3dDrawSection: true);
+            translatedBody = SanitizeUnbalancedControlFlow(translatedBody);
             if (!string.IsNullOrWhiteSpace(translatedBody))
             {
                 sb.AppendLine(translatedBody);
             }
+            // If DX11 relied on an outer [TextureOverride*IB] `drawindexed = auto` wrapper (no drawindexed or drawing CustomShader in this section),
+            // emit `drawindexed = auto` so `handling = skip` draws the replacement IB instead of making the mesh invisible!
+            var hasExplicitDraw = Regex.IsMatch(translatedBody, @"^[ \t]*(?:drawindexed|draw)\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                || Regex.IsMatch(translatedBody, @"^[ \t]*run\s*=\s*CustomShader", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if (!hasExplicitDraw && distinctIbResources.Count > 0)
+            {
+                sb.AppendLine("drawindexed = auto");
+            }
             sb.AppendLine();
         }
 
-        // Emit matched pure texture overrides (e.g., Face / EyeBrows makeup) and standalone skip-only overrides (e.g., FaceShadow).
+        // Emit matched pure texture overrides (e.g., Face / EyeBrows makeup) and standalone skip-only overrides (e.g., FaceShadow / conditional Tail toggle).
         var knownPureResNames = new HashSet<string>(allResources.Values.Select(r => r.OrigName), StringComparer.OrdinalIgnoreCase);
         var ptIdx = 0;
         foreach (var (pt, part) in analysis.MatchedPureTextures)
@@ -1289,7 +1298,7 @@ public sealed class Dx11AutoConverterService
                 sb.AppendLine($"[TextureOverride_{part.PartId}_Skip_{ptIdx}]");
                 sb.AppendLine($"hash = {part.Dx12IbHash}");
                 sb.AppendLine("match_indexed_draw = 1");
-                sb.AppendLine("handling = skip");
+                sb.AppendLine(BuildCleanSkipBody(pt.Body));
                 sb.AppendLine();
                 continue;
             }
@@ -1848,7 +1857,7 @@ public sealed class Dx11AutoConverterService
             {
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|BuiltInCommandList)|Resource\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase))
+            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|Resource\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase))
             {
                 continue;
             }
@@ -2305,31 +2314,18 @@ public sealed class Dx11AutoConverterService
 
     private static List<VbVariantPair> ExtractVbVariants(string body)
     {
-        // Walk lines tracking non-DRAW_TYPE if/elif conditions and collect (Condition, vb0, vb2) pairs.
-        var condStack = new Stack<string>();
-        var variants = new List<VbVariantPair>();
-        string? curCond = null;
-        string? curPos = null;
-        string? curBlend = null;
-
-        void Flush()
-        {
-            if (!string.IsNullOrEmpty(curPos) && !string.IsNullOrEmpty(curBlend))
-            {
-                if (!variants.Any(v => v.PositionResource.Equals(curPos, StringComparison.OrdinalIgnoreCase)
-                                    && v.BlendResource.Equals(curBlend, StringComparison.OrdinalIgnoreCase)
-                                    && string.Equals(v.Condition, curCond, StringComparison.OrdinalIgnoreCase)))
-                {
-                    variants.Add(new VbVariantPair(curCond, curPos, curBlend));
-                }
-                curPos = null;
-                curBlend = null;
-            }
-        }
+        // Walk lines tracking non-DRAW_TYPE if/elif/else conditions and collect vb0 and vb2 branches independently
+        // so both combined and split (vb2 block + DRAW_TYPE==1 vb0 block) multi-variant mods pair accurately.
+        var posBranches = new List<(string? Cond, string Res)>();
+        var blendBranches = new List<(string? Cond, string Res)>();
+        var condStack = new Stack<(string Current, List<string> Siblings)>();
 
         string? BuildEffectiveCond()
         {
-            var nonDraw = condStack.Reverse().Where(c => !c.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase)).ToList();
+            var nonDraw = condStack.Reverse()
+                .Select(f => f.Current)
+                .Where(c => !string.IsNullOrWhiteSpace(c) && !c.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase))
+                .ToList();
             return nonDraw.Count == 0 ? null : string.Join(" && ", nonDraw);
         }
 
@@ -2341,63 +2337,98 @@ public sealed class Dx11AutoConverterService
             if (t.StartsWith("if ", StringComparison.OrdinalIgnoreCase))
             {
                 var expr = t[3..].Trim();
-                if (!expr.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase))
-                {
-                    Flush();
-                }
-                condStack.Push(expr);
-                curCond = BuildEffectiveCond();
+                condStack.Push((expr, [expr]));
                 continue;
             }
             if (t.StartsWith("elif ", StringComparison.OrdinalIgnoreCase) || t.StartsWith("else if ", StringComparison.OrdinalIgnoreCase))
             {
                 var expr = t.StartsWith("elif", StringComparison.OrdinalIgnoreCase) ? t[5..].Trim() : t[8..].Trim();
-                if (!expr.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase))
+                if (condStack.Count > 0)
                 {
-                    Flush();
+                    var prev = condStack.Pop();
+                    prev.Siblings.Add(expr);
+                    condStack.Push((expr, prev.Siblings));
                 }
-                if (condStack.Count > 0) condStack.Pop();
-                condStack.Push(expr);
-                curCond = BuildEffectiveCond();
+                else
+                {
+                    condStack.Push((expr, [expr]));
+                }
                 continue;
             }
             if (t.Equals("else", StringComparison.OrdinalIgnoreCase))
             {
-                Flush();
                 if (condStack.Count > 0)
                 {
                     var prev = condStack.Pop();
-                    condStack.Push($"!({prev})");
+                    var negated = string.Join(" && ", prev.Siblings.Select(NegateConditionExpr));
+                    condStack.Push((negated, prev.Siblings));
                 }
-                curCond = BuildEffectiveCond();
                 continue;
             }
             if (t.Equals("endif", StringComparison.OrdinalIgnoreCase))
             {
-                var popped = condStack.Count > 0 ? condStack.Pop() : string.Empty;
-                if (!popped.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase))
-                {
-                    Flush();
-                }
-                curCond = BuildEffectiveCond();
+                if (condStack.Count > 0) condStack.Pop();
                 continue;
             }
 
             var vb0m = Regex.Match(t, @"^vb0\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
             if (vb0m.Success)
             {
-                curPos = vb0m.Groups[1].Value.Trim();
+                var res = vb0m.Groups[1].Value.Trim();
+                if (!res.Equals("null", StringComparison.OrdinalIgnoreCase))
+                {
+                    posBranches.Add((BuildEffectiveCond(), res));
+                }
                 continue;
             }
 
             var vb2m = Regex.Match(t, @"^vb2\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
             if (vb2m.Success)
             {
-                curBlend = vb2m.Groups[1].Value.Trim();
+                var res = vb2m.Groups[1].Value.Trim();
+                if (!res.Equals("null", StringComparison.OrdinalIgnoreCase))
+                {
+                    blendBranches.Add((BuildEffectiveCond(), res));
+                }
                 continue;
             }
         }
-        Flush();
+
+        // Pair each Position branch with its matching Blend branch (exact condition -> suffix match -> single fallback).
+        var variants = new List<VbVariantPair>();
+        foreach (var (pCond, pRes) in posBranches)
+        {
+            string? bRes = null;
+            var exact = blendBranches.FirstOrDefault(b => string.Equals(b.Cond, pCond, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(exact.Res))
+            {
+                bRes = exact.Res;
+            }
+            if (bRes is null)
+            {
+                var suffixIdx = pRes.IndexOf("Position", StringComparison.OrdinalIgnoreCase);
+                if (suffixIdx >= 0)
+                {
+                    var suffix = pRes[(suffixIdx + "Position".Length)..];
+                    var bySuffix = blendBranches.FirstOrDefault(b =>
+                    {
+                        var bi = b.Res.IndexOf("Blend", StringComparison.OrdinalIgnoreCase);
+                        return bi >= 0 && b.Res[(bi + "Blend".Length)..].Equals(suffix, StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (!string.IsNullOrEmpty(bySuffix.Res)) bRes = bySuffix.Res;
+                }
+            }
+            bRes ??= blendBranches.FirstOrDefault().Res;
+            if (string.IsNullOrEmpty(bRes)) continue;
+
+            if (!variants.Any(v =>
+                    v.PositionResource.Equals(pRes, StringComparison.OrdinalIgnoreCase)
+                    && v.BlendResource.Equals(bRes, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(v.Condition, pCond, StringComparison.OrdinalIgnoreCase)))
+            {
+                variants.Add(new VbVariantPair(pCond, pRes, bRes));
+            }
+        }
 
         // Filter out outer wrapper condition if all variants share only 1 unique (Pos, Blend) pair.
         if (variants.Count == 1)
@@ -2416,6 +2447,71 @@ public sealed class Dx11AutoConverterService
         }
 
         return variants;
+    }
+
+    private static string NegateConditionExpr(string expr)
+    {
+        var t = expr.Trim();
+        // Avoid unary `!` which some 3DMigoto expression versions reject; rewrite simple comparisons directly.
+        if (!t.Contains("&&") && !t.Contains("||"))
+        {
+            var eq = Regex.Match(t, @"^(.+?)\s*==\s*(.+)$");
+            if (eq.Success) return $"{eq.Groups[1].Value.Trim()} != {eq.Groups[2].Value.Trim()}";
+            var neq = Regex.Match(t, @"^(.+?)\s*!=\s*(.+)$");
+            if (neq.Success) return $"{neq.Groups[1].Value.Trim()} == {neq.Groups[2].Value.Trim()}";
+        }
+        return $"({t}) == 0";
+    }
+
+    private static string SanitizeUnbalancedControlFlow(string body)
+    {
+        var outLines = new List<string>();
+        var depth = 0;
+        foreach (var raw in body.Split(['\r', '\n']))
+        {
+            var t = raw.Trim();
+            if (Regex.IsMatch(t, @"^if\b", RegexOptions.IgnoreCase))
+            {
+                depth++;
+                outLines.Add(raw);
+            }
+            else if (Regex.IsMatch(t, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+            {
+                if (depth > 0) outLines.Add(raw);
+            }
+            else if (Regex.IsMatch(t, @"^endif\b", RegexOptions.IgnoreCase))
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    outLines.Add(raw);
+                }
+            }
+            else
+            {
+                outLines.Add(raw);
+            }
+        }
+        while (depth > 0)
+        {
+            outLines.Add("endif");
+            depth--;
+        }
+        return string.Join(Environment.NewLine, outLines).TrimEnd();
+    }
+
+    private static string BuildCleanSkipBody(string rawBody)
+    {
+        var sb = new StringBuilder();
+        foreach (var raw in rawBody.Split(['\r', '\n']))
+        {
+            var t = raw.Trim();
+            if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
+            if (Regex.IsMatch(t, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index)\s*=", RegexOptions.IgnoreCase)) continue;
+            sb.AppendLine(raw.TrimEnd());
+        }
+        var cleaned = SanitizeUnbalancedControlFlow(sb.ToString());
+        return string.IsNullOrWhiteSpace(cleaned) ? "handling = skip" : cleaned;
     }
 
     private static List<string> ExtractTopLevelFlagAssignments(string body)

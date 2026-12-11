@@ -771,6 +771,163 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.Equal(0, res.Diagnostics!.ErrorCount);
     }
 
+    [Fact]
+    public void ConvertToDx12Zip_HandlesSplitMultiVariantVbDrawIndexedAutoAndConditionalSkip()
+    {
+        var dx11Ini = """
+        [Constants]
+        global $active = 0
+        global persist $Hair = 1
+        global persist $Tail = 0
+        [Present]
+        post $active = 0
+        [TextureOverrideJufufuHairBlend]
+        hash = c9c19a97
+        handling = skip
+        if $Hair == 0
+            vb2 = ResourceHairBlend0
+        else if $Hair == 1
+            vb2 = ResourceHairBlend1
+        else
+            vb2 = ResourceHairBlend2
+        endif
+        if DRAW_TYPE == 1
+            if $Hair == 0
+                vb0 = ResourceHairPos0
+                draw = 8, 0
+            else if $Hair == 1
+                vb0 = ResourceHairPos1
+                draw = 10, 0
+            else
+                vb0 = ResourceHairPos2
+                draw = 12, 0
+            endif
+        endif
+        $active = 1
+        [TextureOverrideJufufuHairTexcoord]
+        hash = fbca830d
+        if $Hair == 0
+            vb1 = ResourceHairTc0
+        else if $Hair == 1
+            vb1 = ResourceHairTc1
+        else
+            vb1 = ResourceHairTc2
+        endif
+        endif
+        [TextureOverrideJufufuHairIB]
+        hash = a4fd9113
+        handling = skip
+        drawindexed = auto
+        [TextureOverrideJufufuHairA]
+        hash = a4fd9113
+        match_first_index = 0
+        run = CommandListSkinTexture
+        if $Hair == 0
+            ib = ResourceHairIb0
+        else if $Hair == 1
+            ib = ResourceHairIb1
+        else
+            ib = ResourceHairIb2
+        endif
+        endif
+        Resource\ZZMI\Diffuse = ref ResourceHairDiff
+        run = CommandList\ZZMI\SetTextures
+        [TextureOverrideJufufuTail]
+        hash = f8ab3141
+        if $Tail == 1
+            handling = skip
+        endif
+        [ResourceHairPos0]
+        type = Buffer
+        stride = 40
+        filename = p0.buf
+        [ResourceHairPos1]
+        type = Buffer
+        stride = 40
+        filename = p1.buf
+        [ResourceHairPos2]
+        type = Buffer
+        stride = 40
+        filename = p2.buf
+        [ResourceHairBlend0]
+        type = Buffer
+        stride = 32
+        filename = b0.buf
+        [ResourceHairBlend1]
+        type = Buffer
+        stride = 32
+        filename = b1.buf
+        [ResourceHairBlend2]
+        type = Buffer
+        stride = 32
+        filename = b2.buf
+        [ResourceHairTc0]
+        type = Buffer
+        stride = 20
+        filename = t0.buf
+        [ResourceHairTc1]
+        type = Buffer
+        stride = 20
+        filename = t1.buf
+        [ResourceHairTc2]
+        type = Buffer
+        stride = 20
+        filename = t2.buf
+        [ResourceHairIb0]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = i0.ib
+        [ResourceHairIb1]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = i1.ib
+        [ResourceHairIb2]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = i2.ib
+        [ResourceHairDiff]
+        filename = d.dds
+        """;
+
+        var zipPath = Path.Combine(_tempRoot, "jufufu-casual-test.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/JuFufu.ini", dx11Ini);
+            AddBytes(z, "Mod/p0.buf", new byte[8 * 40]);
+            AddBytes(z, "Mod/p1.buf", new byte[10 * 40]);
+            AddBytes(z, "Mod/p2.buf", new byte[12 * 40]);
+            AddBytes(z, "Mod/b0.buf", new byte[8 * 32]);
+            AddBytes(z, "Mod/b1.buf", new byte[10 * 32]);
+            AddBytes(z, "Mod/b2.buf", new byte[12 * 32]);
+            AddBytes(z, "Mod/t0.buf", new byte[8 * 20]);
+            AddBytes(z, "Mod/t1.buf", new byte[10 * 20]);
+            AddBytes(z, "Mod/t2.buf", new byte[12 * 20]);
+            AddBytes(z, "Mod/i0.ib", MakeUint32Ib([0, 1, 2]));
+            AddBytes(z, "Mod/i1.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5]));
+            AddBytes(z, "Mod/i2.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5, 6, 7, 8]));
+            AddText(z, "Mod/d.dds", "DDS ");
+        }
+
+        var outZip = Path.Combine(_tempRoot, "jufufu-casual-v3.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portEntry = outArchive.Entries.Single(e => e.FullName.EndsWith("port_v2.ini", StringComparison.OrdinalIgnoreCase));
+        using var sr = new StreamReader(portEntry.Open());
+        var portIni = sr.ReadToEnd();
+
+        Assert.Contains("CustomShader_Hair_Skin_v1", portIni);
+        Assert.Contains("CustomShader_Hair_Skin_v2", portIni);
+        Assert.Contains("CustomShader_Hair_Skin_v3", portIni);
+        Assert.Contains("$Hair != 0 && $Hair != 1", portIni);
+        Assert.Contains("drawindexed = auto", portIni);
+        Assert.Contains("if $Tail == 1", portIni);
+        Assert.DoesNotContain("CommandListSkinTexture", portIni);
+        Assert.DoesNotContain("endif\r\nendif", portIni);
+    }
+
     private string CreateStubGameDir()
     {
         var g = Path.Combine(_tempRoot, "Game-" + Guid.NewGuid().ToString("N")[..6]);
