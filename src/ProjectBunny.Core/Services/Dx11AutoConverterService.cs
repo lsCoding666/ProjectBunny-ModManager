@@ -444,6 +444,9 @@ public sealed class Dx11AutoConverterService
             ? _profileService.LoadAllProfiles()
             : (_profileService.GetProfile(characterOverride) is { } single ? [single] : []);
 
+        var hintedCharIds = DetectCharacterHints(sourcePath, docs, ibDraws, candidateProfiles, characterOverride);
+        var hintedSkinTokens = ExtractHintTokens(sourcePath, docs);
+
         CharacterProfile? bestProfile = null;
         CharacterSkinProfile? bestSkin = null;
         List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)> bestMatches = [];
@@ -452,6 +455,7 @@ public sealed class Dx11AutoConverterService
 
         foreach (var prof in candidateProfiles)
         {
+            var isCharHinted = hintedCharIds.Contains(prof.Id);
             foreach (var skin in prof.Skins)
             {
                 if (!string.IsNullOrWhiteSpace(skinOverride)
@@ -468,7 +472,7 @@ public sealed class Dx11AutoConverterService
 
                 foreach (var draw in ibDraws)
                 {
-                    var match = MatchDrawToSkin(draw, skin);
+                    var match = MatchDrawToSkin(draw, skin, isCharHinted);
                     if (match is null) continue;
                     score += match.Value.Score;
                     var vg = ResolveVbGroup(draw, match.Value.Part, vbGroups, texcoordByHash);
@@ -484,6 +488,21 @@ public sealed class Dx11AutoConverterService
                     {
                         score += 3;
                         curPureTex.Add((pt, part));
+                    }
+                }
+
+                if (curMatches.Count > 0)
+                {
+                    if (isCharHinted) score += 2;
+                    var explicitSkinMentioned = !skin.SkinId.Equals("default", StringComparison.OrdinalIgnoreCase)
+                        && (hintedSkinTokens.Contains(skin.SkinId) || hintedSkinTokens.Contains(skin.DisplayName));
+                    if (explicitSkinMentioned)
+                    {
+                        score += 4;
+                    }
+                    else if (skin.SkinId.Equals("default", StringComparison.OrdinalIgnoreCase))
+                    {
+                        score += 1;
                     }
                 }
 
@@ -547,7 +566,7 @@ public sealed class Dx11AutoConverterService
                 .Where(d => !bestMatches.Any(m => ReferenceEquals(m.Draw, d)))
                 .Select(d => $"{d.SectionName}({d.Dx11Hash})")
                 .Take(6);
-            warnings.Add($"有 {unmatchedCount} 个附加网格未在当前皮肤指纹中登记，转换时将跳过：{string.Join(", ", unmatchedNames)}");
+            warnings.Add($"有 {unmatchedCount} 个附加网格未在当前皮肤指纹中登记，转换时将跳过：{string.Join(", ", unmatchedNames)}（如该部位已抓帧为 Part3/Part4，可在「抓帧建档」用「隐藏看部位」确认并改名为对应部位名如 Tail/Wings 后覆盖入库）");
         }
 
         var skinMatch = new SkinMatchResult(
@@ -1454,25 +1473,147 @@ public sealed class Dx11AutoConverterService
         throw new InvalidOperationException("找不到内置的 DX12 v3 通用蒙皮着色器目录（shaders/generic_lbs_skin_dx12.cso）。");
     }
 
-    private static (CharacterPartProfile Part, PartDrawRange Range, int Score)? MatchDrawToSkin(IbDrawInfo draw, CharacterSkinProfile skin)
+    private static HashSet<string> DetectCharacterHints(
+        string sourcePath,
+        List<ParsedIniDoc> docs,
+        List<IbDrawInfo> ibDraws,
+        IReadOnlyList<CharacterProfile> candidates,
+        string? characterOverride)
+    {
+        var hints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(characterOverride))
+        {
+            var resolved = ZzzCharacterRegistry.Resolve(characterOverride);
+            if (resolved is not null) hints.Add(resolved.Id);
+            hints.Add(CharacterProfileService.NormalizeId(characterOverride));
+            return hints;
+        }
+
+        // Build normalized haystack from INI filenames, IB section names, and archive path.
+        var corpusSb = new StringBuilder();
+        corpusSb.Append(' ').Append(sourcePath);
+        foreach (var d in docs)
+        {
+            corpusSb.Append(' ').Append(d.RelativePosixPath);
+        }
+        foreach (var draw in ibDraws)
+        {
+            corpusSb.Append(' ').Append(draw.SectionName);
+        }
+        var rawCorpus = corpusSb.ToString();
+        var compactCorpus = Regex.Replace(rawCorpus.ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+
+        foreach (var prof in candidates)
+        {
+            var tokens = new List<string> { prof.Id, prof.DisplayName };
+            if (!string.IsNullOrWhiteSpace(prof.DisplayNameEn)) tokens.Add(prof.DisplayNameEn!);
+            if (prof.Aliases is not null) tokens.AddRange(prof.Aliases);
+
+            foreach (var tok in tokens)
+            {
+                if (string.IsNullOrWhiteSpace(tok)) continue;
+                var compactTok = Regex.Replace(tok.Trim().ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+                // Avoid short 1-2 char ASCII false positives like "yi", "an", etc.
+                var hasCjk = compactTok.Any(c => c >= 0x4E00 && c <= 0x9FFF);
+                if (!hasCjk && compactTok.Length < 4) continue;
+                if (hasCjk && compactTok.Length < 2) continue;
+
+                if (compactCorpus.Contains(compactTok, StringComparison.Ordinal))
+                {
+                    hints.Add(prof.Id);
+                    break;
+                }
+            }
+        }
+
+        return hints;
+    }
+
+    private static string ExtractHintTokens(string sourcePath, List<ParsedIniDoc> docs)
+    {
+        var sb = new StringBuilder();
+        sb.Append(sourcePath);
+        foreach (var d in docs) sb.Append(' ').Append(d.RelativePosixPath);
+        return sb.ToString();
+    }
+
+    private static (string CanonicalPart, int SubpartIndex)? ExtractSemanticPartFromSection(string sectionName)
+    {
+        var cleaned = Regex.Replace(sectionName, @"^TextureOverride", string.Empty, RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise)$", string.Empty, RegexOptions.IgnoreCase);
+
+        var subpartIdx = 0;
+        var subM = Regex.Match(cleaned, @"([A-D])$");
+        if (subM.Success && cleaned.Length >= 4)
+        {
+            var before = cleaned[..^1];
+            // Only treat trailing A-D as subpart letter if preceded by a known part word.
+            if (Regex.IsMatch(before, @"(?:Body|Hair|Head|Face|Legs?|Wings?|Tail|Cloak|Cape|Horns?|Weapon|Jacket|Coat|Dress|Skirt|EyeBrows?|Hat|Shoes?)\d*$", RegexOptions.IgnoreCase))
+            {
+                subpartIdx = subM.Groups[1].Value[0] - 'A';
+                cleaned = before;
+            }
+        }
+
+        var patterns = new (string Pattern, string Canonical)[]
+        {
+            (@"(?:EyeBrows?|Brows?)\d*$", "EyeBrows"),
+            (@"(?:Face|Head)\d*$", "Face"),
+            (@"(?:Hair)\d*$", "Hair"),
+            (@"(?:Body)\d*$", "Body"),
+            (@"(?:Legs?|Lower)\d*$", "Legs"),
+            (@"(?:Wings?)\d*$", "Wings"),
+            (@"(?:Tail)\d*$", "Tail"),
+            (@"(?:Cloak|Cape)\d*$", "Cloak"),
+            (@"(?:Horns?)\d*$", "Horns"),
+            (@"(?:Weapon|Sword|Staff|Gun|Wheel)\d*$", "Weapon"),
+            (@"(?:Jacket|Coat)\d*$", "Jacket"),
+            (@"(?:Dress)\d*$", "Dress"),
+            (@"(?:Skirt)\d*$", "Skirt"),
+            (@"(?:Hat)\d*$", "Hat")
+        };
+
+        foreach (var (pat, canon) in patterns)
+        {
+            if (Regex.IsMatch(cleaned, pat, RegexOptions.IgnoreCase))
+            {
+                return (canon, subpartIdx);
+            }
+        }
+        return null;
+    }
+
+    private static (CharacterPartProfile Part, PartDrawRange Range, int Score)? MatchDrawToSkin(
+        IbDrawInfo draw,
+        CharacterSkinProfile skin,
+        bool isCharacterHinted = false)
     {
         (CharacterPartProfile Part, PartDrawRange Range, int Score)? best = null;
+        var semantic = isCharacterHinted ? ExtractSemanticPartFromSection(draw.SectionName) : null;
+
         foreach (var part in skin.Parts)
         {
             var hashHit = part.KnownDx11Hashes is not null
                 && part.KnownDx11Hashes.Any(h => h.Equals(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
 
-            foreach (var rng in part.Ranges)
+            var semanticPartHit = semantic is not null
+                && !draw.IndexCount.HasValue
+                && part.PartId.Equals(semantic.Value.CanonicalPart, StringComparison.OrdinalIgnoreCase);
+
+            for (var rIdx = 0; rIdx < part.Ranges.Count; rIdx++)
             {
+                var rng = part.Ranges[rIdx];
                 var rangeHit = draw.IndexCount.HasValue
                     && rng.FirstIndex == draw.FirstIndex
                     && rng.IndexCount == draw.IndexCount.Value;
                 var firstOnlyHit = !draw.IndexCount.HasValue && hashHit && rng.FirstIndex == draw.FirstIndex;
+                var semanticRangeHit = semanticPartHit
+                    && (rng.FirstIndex == draw.FirstIndex || (draw.FirstIndex == 0 && rIdx == semantic!.Value.SubpartIndex));
 
-                var score = (hashHit ? 10 : 0) + (rangeHit ? 6 : 0) + (firstOnlyHit ? 3 : 0);
+                var score = (hashHit ? 10 : 0) + (rangeHit ? 6 : 0) + (firstOnlyHit ? 3 : 0) + (semanticRangeHit ? 4 : 0);
                 if (score <= 0) continue;
-                // Require either exact range match or explicit known DX11 hash match.
-                if (!hashHit && !rangeHit) continue;
+                // Require exact range match, explicit known DX11 hash match, or character-hinted semantic part match (for freshly captured DX12-only profiles).
+                if (!hashHit && !rangeHit && !semanticRangeHit) continue;
                 if (hashHit && draw.IndexCount.HasValue && !rangeHit && part.Ranges.Any(r => r.FirstIndex == draw.FirstIndex && r.IndexCount == draw.IndexCount.Value))
                 {
                     continue;

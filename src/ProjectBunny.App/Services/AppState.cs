@@ -51,6 +51,7 @@ public sealed class AppState : IDisposable
     public event Action? SettingsChanged;
     public event Action? InstalledModsChanged;
     public event Action? PendingModsChanged;
+    public event Action? ProfilesChanged;
 
     public void Notify(string title, string message, bool isError = false)
     {
@@ -76,6 +77,7 @@ public sealed class AppState : IDisposable
 
     public void RaiseInstalledModsChanged() => InstalledModsChanged?.Invoke();
     public void RaisePendingModsChanged() => PendingModsChanged?.Invoke();
+    public void RaiseProfilesChanged() => ProfilesChanged?.Invoke();
 
     public static void OpenInExplorer(string path, bool selectFile = false)
     {

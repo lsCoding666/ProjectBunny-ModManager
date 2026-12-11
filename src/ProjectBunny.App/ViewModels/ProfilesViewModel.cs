@@ -227,6 +227,7 @@ public sealed partial class ProfilesViewModel : ObservableObject
         if (dialog.ShowDialog() == true && dialog.SavedProfile is not null)
         {
             Refresh();
+            _state.RaiseProfilesChanged();
             SelectedProfile = Profiles.FirstOrDefault(p => p.Id.Equals(dialog.SavedProfile.Id, StringComparison.OrdinalIgnoreCase));
             _state.Notify(
                 Loc.Pick("皮肤指纹已增量入库", "Skin Profile Saved"),
@@ -251,6 +252,7 @@ public sealed partial class ProfilesViewModel : ObservableObject
             if (res.Success)
             {
                 Refresh();
+                _state.RaiseProfilesChanged();
             }
         }
         catch (Exception ex)
@@ -302,6 +304,7 @@ public sealed partial class ProfilesViewModel : ObservableObject
             }
 
             Refresh();
+            if (extractedCount > 0) _state.RaiseProfilesChanged();
             var msg = extractedCount > 0
                 ? Loc.Pick($"已从已安装 Mod 新提取并入库 {extractedCount} 套角色皮肤指纹。", $"Extracted {extractedCount} new skin profile(s).")
                 : Loc.Pick("所有已安装的 v3 Mod 均已命中现有指纹库，无需重复提取。", "All installed v3 mods already match existing profiles.");
@@ -326,6 +329,7 @@ public sealed partial class ProfilesViewModel : ObservableObject
         {
             var imported = _profileService.ImportProfileJson(dialog.FileName);
             Refresh();
+            _state.RaiseProfilesChanged();
             SelectedProfile = Profiles.FirstOrDefault(p => p.Id.Equals(imported.Id, StringComparison.OrdinalIgnoreCase));
             _state.Notify(Loc.Pick("导入成功", "Profile Imported"), Loc.Pick($"已导入「{imported.DisplayName}」({imported.Skins.Count} 套皮肤)。", $"Imported {imported.DisplayName}."));
         }

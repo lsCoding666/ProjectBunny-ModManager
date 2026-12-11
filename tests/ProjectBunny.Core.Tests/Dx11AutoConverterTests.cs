@@ -652,6 +652,125 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.DoesNotContain("ps-t10 =", portIni);
     }
 
+    [Fact]
+    public void ConvertToDx12Zip_MatchesFreshDx12OnlyProfileWithoutKnownDx11HashesOrMatchIndexCount()
+    {
+        // Save a freshly captured DX12-only profile (no KnownDx11Hashes) for Ju Fufu.
+        var skin = new CharacterSkinProfile(
+            "default",
+            "默认皮肤",
+            ["default"],
+            "3.4.0",
+            [
+                new CharacterPartProfile("Body", "主体 (Body)", "0e35abf5", [new PartDrawRange("BodyA", 0, 46143)], new PreSkinSignature("0e413398e86f7c2d", "f1f910b5", "827ba2e5")),
+                new CharacterPartProfile("Hair", "头发 (Hair)", "82c7a235", [new PartDrawRange("HairA", 0, 27555)], new PreSkinSignature("0e413398e86f7c2d", "fb5df479", "06cd7c6e")),
+                new CharacterPartProfile("Tail", "尾巴 (Tail)", "e090f860", [new PartDrawRange("TailA", 0, 5115)], new PreSkinSignature("0e413398e86f7c2d", "98a036b4", "3c650dea"))
+            ]);
+        _profileSvc.SaveExtractedSkin("ju-fufu", "橘福福", skin);
+
+        var dx11Ini = """
+        [TextureOverrideJuFufuBodyBlend]
+        hash = c06c0417
+        handling = skip
+        if DRAW_TYPE == 2 || DRAW_TYPE == 4
+            vb1 = ResourceJuFufuBodyTexcoord
+            vb2 = ResourceJuFufuBodyBlend
+            checktextureoverride = ib
+        elif DRAW_TYPE == 1
+            vb0 = ResourceJuFufuBodyPosition
+            vb2 = ResourceJuFufuBodyBlend
+            Draw = 16, 0
+        endif
+        [TextureOverrideJuFufuBodyTexcoord]
+        hash = 2e086db7
+        vb1 = ResourceJuFufuBodyTexcoord
+        [TextureOverrideJuFufuBodyA]
+        hash = de303163
+        match_first_index = 0
+        handling = skip
+        ib = ResourceJuFufuBodyAIB
+        Resource\ZZMI\Diffuse = ref ResourceJuFufuBodyDiff
+        run = CommandList\ZZMI\SetTextures
+        drawindexed = 6, 0, 0
+        [TextureOverrideJuFufuTailBlend]
+        hash = c8fa66e3
+        handling = skip
+        vb0 = ResourceJuFufuTailPosition
+        vb1 = ResourceJuFufuTailTexcoord
+        vb2 = ResourceJuFufuTailBlend
+        [TextureOverrideJuFufuTailA]
+        hash = f8ab3141
+        match_first_index = 0
+        handling = skip
+        ib = ResourceJuFufuTailAIB
+        Resource\ZZMI\Diffuse = ref ResourceJuFufuTailDiff
+        run = CommandList\ZZMI\SetTextures
+        drawindexed = 6, 0, 0
+        [ResourceJuFufuBodyPosition]
+        type = Buffer
+        stride = 40
+        filename = bp.buf
+        [ResourceJuFufuBodyBlend]
+        type = Buffer
+        stride = 32
+        filename = bb.buf
+        [ResourceJuFufuBodyTexcoord]
+        type = Buffer
+        stride = 20
+        filename = bt.buf
+        [ResourceJuFufuBodyAIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = bi.ib
+        [ResourceJuFufuBodyDiff]
+        filename = bd.dds
+        [ResourceJuFufuTailPosition]
+        type = Buffer
+        stride = 40
+        filename = tp.buf
+        [ResourceJuFufuTailBlend]
+        type = Buffer
+        stride = 32
+        filename = tb.buf
+        [ResourceJuFufuTailTexcoord]
+        type = Buffer
+        stride = 20
+        filename = tt.buf
+        [ResourceJuFufuTailAIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = ti.ib
+        [ResourceJuFufuTailDiff]
+        filename = td.dds
+        """;
+
+        var zipPath = Path.Combine(_tempRoot, "jufufu-test.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "JuFufuMod/JuFufu.ini", dx11Ini);
+            AddBytes(z, "JuFufuMod/bp.buf", new byte[16 * 40]);
+            AddBytes(z, "JuFufuMod/bb.buf", new byte[16 * 32]);
+            AddBytes(z, "JuFufuMod/bt.buf", new byte[16 * 20]);
+            AddBytes(z, "JuFufuMod/bi.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5]));
+            AddText(z, "JuFufuMod/bd.dds", "DDS ");
+            AddBytes(z, "JuFufuMod/tp.buf", new byte[16 * 40]);
+            AddBytes(z, "JuFufuMod/tb.buf", new byte[16 * 32]);
+            AddBytes(z, "JuFufuMod/tt.buf", new byte[16 * 20]);
+            AddBytes(z, "JuFufuMod/ti.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5]));
+            AddText(z, "JuFufuMod/td.dds", "DDS ");
+        }
+
+        var preflight = _converter.AnalyzePreflight(zipPath);
+        Assert.Equal(AutoConvertReadiness.Ready, preflight.Readiness);
+        Assert.Equal("ju-fufu", preflight.MatchedSkin?.CharacterId);
+        Assert.Equal(2, preflight.MatchedMeshCount);
+
+        var outZip = Path.Combine(_tempRoot, "jufufu-v3.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+    }
+
     private string CreateStubGameDir()
     {
         var g = Path.Combine(_tempRoot, "Game-" + Guid.NewGuid().ToString("N")[..6]);

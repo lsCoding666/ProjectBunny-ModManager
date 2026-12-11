@@ -85,6 +85,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         _state = state;
         _state.Downloads.DownloadCompleted += (_, _) => _ = RefreshAsync();
         _state.SettingsChanged += () => _ = RefreshAsync();
+        _state.ProfilesChanged += () => _ = RefreshAsync();
         Loc.LanguageChanged += OnLanguageChanged;
     }
 

@@ -151,6 +151,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         RebuildFilterOptions(preserveSelection: false);
         _state.SettingsChanged += () => _ = RefreshAsync();
         _state.InstalledModsChanged += () => _ = RefreshAsync();
+        _state.ProfilesChanged += () => _ = RefreshAsync();
         Loc.LanguageChanged += OnLanguageChanged;
     }
 
