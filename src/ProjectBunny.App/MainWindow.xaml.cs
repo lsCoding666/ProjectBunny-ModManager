@@ -23,6 +23,13 @@ public partial class MainWindow : FluentWindow
         InitializeComponent();
         _state = state;
 
+        if (state.SettingsService.Profile.IsIsolated)
+        {
+            var suffix = $" [Profile: {state.SettingsService.Profile.ProfileName}]";
+            Title += suffix;
+            MainTitleBar.Title += suffix;
+        }
+
         _mainVm = new MainWindowViewModel(state);
         _installedVm = new InstalledModsViewModel(state);
         _browseVm = new BrowseModsViewModel(state);

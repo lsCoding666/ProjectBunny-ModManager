@@ -12,6 +12,7 @@ public sealed class WorkerRequest
     public string GameDirectory { get; set; } = string.Empty;
     public string? Target { get; set; }
     public bool EnableAfterInstall { get; set; }
+    public bool KeepModsInCaptureMode { get; set; }
     public string? CharacterCatalogPath { get; set; }
     public string? ModName { get; set; }
     public string? Character { get; set; }
@@ -57,7 +58,7 @@ public sealed class ElevationService
                 "toggle" => service.ToggleMod(request.GameDirectory, request.Target ?? string.Empty),
                 "uninstall" => service.UninstallMod(request.GameDirectory, request.Target ?? string.Empty),
                 "repair-v3" => service.RepairV3Gates(request.GameDirectory),
-                "capture-mode-on" => service.SetCaptureMode(request.GameDirectory, enable: true),
+                "capture-mode-on" => service.SetCaptureMode(request.GameDirectory, enable: true, keepMods: request.KeepModsInCaptureMode),
                 "capture-mode-off" => service.SetCaptureMode(request.GameDirectory, enable: false),
                 "runtime-install" => new ProjectBunnyRuntimeService().InstallFromLocalSource(request.GameDirectory, request.Target ?? string.Empty),
                 "runtime-uninstall" => new ProjectBunnyRuntimeService().UninstallRuntime(request.GameDirectory),

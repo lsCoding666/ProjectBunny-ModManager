@@ -136,21 +136,45 @@ public sealed class Dx12ModServiceTests : IDisposable
     }
 
     [Fact]
-    public void SetCaptureMode_UpdatesD3dxIniAndHealthReport()
+    public void SetCaptureMode_AutoSuspendsActiveModsAndSmartRestoresOnExit()
     {
+        var zipEllenA = CreateDx12Zip("cap-ellen-a.zip", "cap-ellen-a", "Ellen Old", "Ellen Joe", "aa110001");
+        var zipMiyabi = CreateDx12Zip("cap-miyabi.zip", "cap-miyabi", "Miyabi Skin", "Miyabi", "bb220002");
+        var zipEllenNew = CreateDx12Zip("cap-ellen-new.zip", "cap-ellen-new", "Ellen New", "Ellen Joe", "aa110099");
+
+        _service.InstallZip(_gameDir, zipEllenA, enableAfterInstall: true);
+        _service.InstallZip(_gameDir, zipMiyabi, enableAfterInstall: true);
+
+        // Turn ON capture mode -> suspends both active mods, sets NativePaletteViews=0 and ReserveSlots=0.
         var onRes = _service.SetCaptureMode(_gameDir, enable: true);
         Assert.True(onRes.Success);
         var healthOn = _service.InspectHealth(_gameDir);
         Assert.True(healthOn.IsCaptureModeConfigured);
         Assert.False(healthOn.HasNativePaletteGate);
+        Assert.False(healthOn.HasReserveDirectDrawSlots);
         Assert.True(healthOn.HasHuntingEnabled);
+        Assert.Equal(0, healthOn.ActiveModCount);
+        Assert.Equal(2, healthOn.SuspendedCaptureModCount);
+        Assert.All(_service.ListMods(_gameDir), m => Assert.False(m.Enabled));
 
+        // During capture mode, user installs & enables a brand-new Ellen skin to preview.
+        _service.InstallZip(_gameDir, zipEllenNew, enableAfterInstall: true);
+        Assert.True(_service.ListMods(_gameDir).Single(m => m.Id == "cap-ellen-new").Enabled);
+
+        // Turn OFF capture mode -> restores non-conflicting Miyabi, keeps new Ellen enabled, skips conflicting old Ellen!
         var offRes = _service.SetCaptureMode(_gameDir, enable: false);
         Assert.True(offRes.Success);
         var healthOff = _service.InspectHealth(_gameDir);
         Assert.False(healthOff.IsCaptureModeConfigured);
         Assert.True(healthOff.HasNativePaletteGate);
+        Assert.True(healthOff.HasReserveDirectDrawSlots);
         Assert.False(healthOff.HasHuntingEnabled);
+        Assert.Equal(0, healthOff.SuspendedCaptureModCount);
+
+        var finalMods = _service.ListMods(_gameDir);
+        Assert.True(finalMods.Single(m => m.Id == "cap-miyabi").Enabled);
+        Assert.True(finalMods.Single(m => m.Id == "cap-ellen-new").Enabled);
+        Assert.False(finalMods.Single(m => m.Id == "cap-ellen-a").Enabled);
     }
 
     private string CreateDx12Zip(string fileName, string id, string name, string character, string targetHash)

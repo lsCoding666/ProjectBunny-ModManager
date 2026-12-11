@@ -59,7 +59,9 @@ public sealed record GameHealthReport(
     bool? LiveFrameCaptureReady = null,
     bool RequiresRestartForGateChange = false,
     RuntimeDllKind InstalledDllKind = RuntimeDllKind.Missing,
-    bool NeedsRuntimeInstall = false
+    bool NeedsRuntimeInstall = false,
+    int SuspendedCaptureModCount = 0,
+    int ActiveModCount = 0
 );
 
 public sealed record GameLaunchResult(

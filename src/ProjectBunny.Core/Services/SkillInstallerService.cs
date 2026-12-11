@@ -226,11 +226,27 @@ public sealed class SkillInstallerService
             SwapDirectoryAtomically(stageDir, targetDir);
             return new SkillOperationResult(true, $"已将 Skill「{skillName}」安装到：{targetDir}", skillName, targetDir);
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            return new SkillOperationResult(false, $"写入 Skill 目录被拒绝访问：{ex.Message} 请确认以管理员身份运行管理器，或关闭占用该目录的程序后重试。");
+        }
+        catch (IOException ex)
+        {
+            return new SkillOperationResult(false, $"写入 Skill 目录失败（可能有文件被占用）：{ex.Message}");
+        }
         finally
         {
             if (Directory.Exists(stageDir))
             {
-                Directory.Delete(stageDir, recursive: true);
+                try
+                {
+                    ClearReadOnlyAttributes(stageDir);
+                    Directory.Delete(stageDir, recursive: true);
+                }
+                catch
+                {
+                    // Ignore best-effort staging cleanup errors.
+                }
             }
         }
     }
@@ -441,7 +457,18 @@ public sealed class SkillInstallerService
             else
             {
                 backupDir = targetDir + ".bak-" + Guid.NewGuid().ToString("N");
-                Directory.Move(targetDir, backupDir);
+                try
+                {
+                    Directory.Move(targetDir, backupDir);
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+                {
+                    // On Windows, Directory.Move fails with Access Denied / Sharing Violation when Explorer,
+                    // an IDE file watcher, or a terminal holds an open handle inside targetDir.
+                    // Fall back to in-place file synchronization so installation still succeeds cleanly.
+                    SyncDirectoryInPlace(stageDir, targetDir);
+                    return;
+                }
             }
         }
 
@@ -450,6 +477,7 @@ public sealed class SkillInstallerService
             Directory.Move(stageDir, targetDir);
             if (backupDir is not null && Directory.Exists(backupDir))
             {
+                ClearReadOnlyAttributes(backupDir);
                 Directory.Delete(backupDir, recursive: true);
             }
         }
@@ -460,6 +488,69 @@ public sealed class SkillInstallerService
                 Directory.Move(backupDir, targetDir);
             }
             throw;
+        }
+    }
+
+    private static void SyncDirectoryInPlace(string stageDir, string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+        var stagedRelFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var srcFile in Directory.EnumerateFiles(stageDir, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(stageDir, srcFile);
+            stagedRelFiles.Add(rel);
+            var destFile = Path.Combine(targetDir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
+            if (File.Exists(destFile))
+            {
+                var attrs = File.GetAttributes(destFile);
+                if (attrs.HasFlag(FileAttributes.ReadOnly))
+                {
+                    File.SetAttributes(destFile, attrs & ~FileAttributes.ReadOnly);
+                }
+            }
+            File.Copy(srcFile, destFile, overwrite: true);
+        }
+
+        // Remove stale files that no longer exist in the staged skill (skipping __pycache__).
+        foreach (var existingFile in EnumerateCleanFiles(targetDir).ToList())
+        {
+            var rel = Path.GetRelativePath(targetDir, existingFile);
+            if (!stagedRelFiles.Contains(rel))
+            {
+                try
+                {
+                    var attrs = File.GetAttributes(existingFile);
+                    if (attrs.HasFlag(FileAttributes.ReadOnly))
+                    {
+                        File.SetAttributes(existingFile, attrs & ~FileAttributes.ReadOnly);
+                    }
+                    File.Delete(existingFile);
+                }
+                catch
+                {
+                    // Best-effort cleanup of stale file.
+                }
+            }
+        }
+    }
+
+    private static void ClearReadOnlyAttributes(string rootDir)
+    {
+        foreach (var file in Directory.EnumerateFiles(rootDir, "*", SearchOption.AllDirectories))
+        {
+            try
+            {
+                var attrs = File.GetAttributes(file);
+                if (attrs.HasFlag(FileAttributes.ReadOnly))
+                {
+                    File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                }
+            }
+            catch
+            {
+            }
         }
     }
 

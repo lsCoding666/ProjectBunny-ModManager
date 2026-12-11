@@ -9,17 +9,22 @@ public sealed class AppState : IDisposable
 {
     private GameBananaApiClient _apiClient;
 
-    public AppState()
+    public AppState(string? profileName = null, bool resetProfile = false, bool isolatedSkills = false)
     {
         RuntimeRegistryService.RegisterCurrentInstallation();
-        SettingsService = new SettingsService();
+        SettingsService = new SettingsService(profileName: profileName, isolatedSkills: isolatedSkills);
+        if (resetProfile)
+        {
+            SettingsService.ResetIsolatedProfile(SettingsService.Profile);
+        }
+
         Settings = SettingsService.Load();
         PipeClient = new ProjectBunnyPipeClient();
         Launcher = new GameLauncherService();
         ModService = new Dx12ModService(PipeClient, Launcher, Settings.CharacterCatalogPath);
         Elevation = new ElevationService(ModService);
         Staging = new StagingQueueService();
-        SkillInstaller = new SkillInstallerService();
+        SkillInstaller = new SkillInstallerService(customSkillsRoot: SettingsService.Profile.IsolatedSkillsRoot);
         Runtime = new ProjectBunnyRuntimeService(Launcher);
         ImageCache = new ImageCacheService();
         Downloads = new DownloadManagerService();

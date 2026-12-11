@@ -79,13 +79,16 @@ public sealed class D3dxIniParserTests
         var onIni = D3dxIniParser.SetCaptureMode(ini, enabled: true);
 
         Assert.False(D3dxIniParser.HasNativePaletteGate(onIni));
+        Assert.False(D3dxIniParser.HasReserveDirectDrawSlots(onIni));
         Assert.True(D3dxIniParser.HasHuntingEnabled(onIni));
         Assert.Contains("descriptor_native_palette_views = 0", onIni);
+        Assert.Contains("reserve_direct_draw_slots = 0", onIni);
         Assert.Contains("[Hunting]", onIni);
 
         var offIni = D3dxIniParser.SetCaptureMode(onIni, enabled: false);
 
         Assert.True(D3dxIniParser.HasNativePaletteGate(offIni));
+        Assert.True(D3dxIniParser.HasReserveDirectDrawSlots(offIni));
         Assert.False(D3dxIniParser.HasHuntingEnabled(offIni));
         Assert.DoesNotContain("[Hunting]", offIni);
     }

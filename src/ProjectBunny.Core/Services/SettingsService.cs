@@ -1,11 +1,23 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ProjectBunny.Core.Models;
 
 namespace ProjectBunny.Core.Services;
 
+public sealed record ProfilePaths(
+    string? ProfileName,
+    string SettingsPath,
+    string DefaultPendingModsDirectory,
+    string? IsolatedSkillsRoot)
+{
+    public bool IsIsolated => !string.IsNullOrWhiteSpace(ProfileName);
+}
+
 public sealed class SettingsService
 {
     public const string StoreFolderName = "DX12ModManager";
+
+    private static readonly Regex ProfileNameRegex = new(@"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$", RegexOptions.Compiled);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -14,21 +26,77 @@ public sealed class SettingsService
     };
 
     private readonly string _settingsPath;
+    private readonly string _defaultPendingDir;
 
-    public SettingsService(string? customSettingsPath = null)
+    public SettingsService(string? customSettingsPath = null, string? profileName = null, bool isolatedSkills = false)
     {
+        var paths = ResolveProfilePaths(profileName, isolatedSkills);
+        Profile = paths;
+
         if (!string.IsNullOrWhiteSpace(customSettingsPath))
         {
             _settingsPath = customSettingsPath;
         }
         else
         {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            _settingsPath = Path.Combine(localAppData, StoreFolderName, "settings.json");
+            _settingsPath = paths.SettingsPath;
         }
+
+        _defaultPendingDir = paths.DefaultPendingModsDirectory;
     }
 
+    public ProfilePaths Profile { get; }
     public string SettingsPath => _settingsPath;
+
+    public static ProfilePaths ResolveProfilePaths(string? profileName, bool isolatedSkills = false)
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var baseStore = Path.Combine(localAppData, StoreFolderName);
+
+        var cleaned = profileName?.Trim();
+        if (string.IsNullOrWhiteSpace(cleaned) || cleaned.Equals("default", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ProfilePaths(
+                null,
+                Path.Combine(baseStore, "settings.json"),
+                AppSettings.DefaultPendingModsDirectory,
+                null);
+        }
+
+        if (!ProfileNameRegex.IsMatch(cleaned))
+        {
+            throw new ArgumentException($"无效的 profile 名称：{cleaned}（仅支持字母、数字、下划线和连字符，最长 32 位）。");
+        }
+
+        var profileDir = Path.Combine(baseStore, "profiles", cleaned);
+        var pendingDir = $"{AppSettings.DefaultPendingModsDirectory}-{cleaned}";
+        var skillsRoot = isolatedSkills ? Path.Combine(profileDir, ".agents", "skills") : null;
+
+        return new ProfilePaths(
+            cleaned,
+            Path.Combine(profileDir, "settings.json"),
+            pendingDir,
+            skillsRoot);
+    }
+
+    public static void ResetIsolatedProfile(ProfilePaths profile)
+    {
+        if (!profile.IsIsolated)
+        {
+            throw new InvalidOperationException("不允许对默认配置档执行 --reset-profile，请先指定 --profile <名称>（例如 --profile demo）。");
+        }
+
+        var profileDir = Path.GetDirectoryName(profile.SettingsPath);
+        if (!string.IsNullOrEmpty(profileDir) && Directory.Exists(profileDir))
+        {
+            Directory.Delete(profileDir, recursive: true);
+        }
+
+        if (Directory.Exists(profile.DefaultPendingModsDirectory))
+        {
+            Directory.Delete(profile.DefaultPendingModsDirectory, recursive: true);
+        }
+    }
 
     public AppSettings Load()
     {
@@ -42,7 +110,7 @@ public sealed class SettingsService
                 {
                     if (string.IsNullOrWhiteSpace(loaded.PendingModsDirectory))
                     {
-                        loaded.PendingModsDirectory = AppSettings.DefaultPendingModsDirectory;
+                        loaded.PendingModsDirectory = _defaultPendingDir;
                     }
                     if (string.IsNullOrWhiteSpace(loaded.RuntimeDownloadUrl))
                     {
@@ -68,7 +136,7 @@ public sealed class SettingsService
                     if (!string.IsNullOrWhiteSpace(loaded.GameLaunchArguments)
                         && loaded.GameLaunchArguments.Contains("--use-d3d12", StringComparison.OrdinalIgnoreCase))
                     {
-                        loaded.GameLaunchArguments = System.Text.RegularExpressions.Regex
+                        loaded.GameLaunchArguments = Regex
                             .Replace(loaded.GameLaunchArguments, @"(?i)(?:^|\s)--use-d3d12(?=\s|$)", " ")
                             .Trim();
                     }
@@ -81,7 +149,16 @@ public sealed class SettingsService
             // Fall back to defaults on corrupted file.
         }
 
-        return new AppSettings();
+        var defaults = new AppSettings
+        {
+            PendingModsDirectory = _defaultPendingDir
+        };
+        if (Profile.IsIsolated)
+        {
+            // Isolated profile always starts uninitialized even if DX12_GAME_DIR env var is set.
+            defaults.GameDirectory = string.Empty;
+        }
+        return defaults;
     }
 
     public void Save(AppSettings settings)

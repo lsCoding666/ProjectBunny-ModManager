@@ -33,13 +33,37 @@ internal static class Program
         }
 
         var jsonMode = args.Contains("--json", StringComparer.OrdinalIgnoreCase);
-        var settingsService = new SettingsService();
+        var profileName = GetOption(args, "--profile");
+        var isolatedSkills = HasFlag(args, "--isolated-skills");
+        var resetProfile = HasFlag(args, "--reset-profile");
+
+        var filteredArgs = StripGlobalOptions(args);
+        if (filteredArgs.Length == 0 || filteredArgs[0] is "-h" or "--help" or "help")
+        {
+            PrintHelp();
+            return 0;
+        }
+
+        SettingsService settingsService;
+        try
+        {
+            settingsService = new SettingsService(profileName: profileName, isolatedSkills: isolatedSkills);
+            if (resetProfile)
+            {
+                SettingsService.ResetIsolatedProfile(settingsService.Profile);
+            }
+        }
+        catch (Exception ex)
+        {
+            return Fail(ex.Message, jsonMode);
+        }
+
         var settings = settingsService.Load();
 
         try
         {
-            var cmd = args[0].ToLowerInvariant();
-            var rest = args[1..];
+            var cmd = filteredArgs[0].ToLowerInvariant();
+            var rest = filteredArgs[1..];
             return cmd switch
             {
                 "status" => HandleStatus(rest, settings, jsonMode),
@@ -58,7 +82,7 @@ internal static class Program
                 "launch" => HandleLaunch(rest, settings, jsonMode),
                 "pending" => await HandlePendingAsync(rest, settings, jsonMode),
                 "gb" => await HandleGameBananaAsync(rest, settings, jsonMode),
-                "skill" => HandleSkill(rest, jsonMode),
+                "skill" => HandleSkill(rest, settingsService.Profile, jsonMode),
                 "config" => HandleConfig(rest, settingsService, settings, jsonMode),
                 _ => Fail($"未知命令：{cmd}。运行 pbmm --help 查看用法。", jsonMode)
             };
@@ -234,7 +258,10 @@ internal static class Program
                 gameDirectory = health.GameDirectory,
                 isCaptureModeConfigured = health.IsCaptureModeConfigured,
                 hasNativePaletteGate = health.HasNativePaletteGate,
+                hasReserveDirectDrawSlots = health.HasReserveDirectDrawSlots,
                 hasHuntingEnabled = health.HasHuntingEnabled,
+                activeModCount = health.ActiveModCount,
+                suspendedCaptureModCount = health.SuspendedCaptureModCount,
                 runningGamePids = health.RunningGamePids,
                 liveFrameCaptureReady = health.LiveFrameCaptureReady,
                 requiresRestart = health.RequiresRestartForGateChange
@@ -245,8 +272,8 @@ internal static class Program
             }
             else
             {
-                Console.WriteLine($"抓帧模式配置 (d3dx.ini): {(health.IsCaptureModeConfigured ? "已开启 (NativePaletteViews=0)" : "已关闭 (NativePaletteViews=1)")}");
-                Console.WriteLine($"Hunting 配置: {(health.HasHuntingEnabled ? "已启用" : "未启用")}");
+                Console.WriteLine($"抓帧模式配置 (d3dx.ini): {(health.IsCaptureModeConfigured ? "已开启 (NativePaletteViews=0, ReserveSlots=0)" : "已关闭 (NativePaletteViews=1, ReserveSlots=1)")}");
+                Console.WriteLine($"Hunting 配置: {(health.HasHuntingEnabled ? "已启用" : "未启用")} | 当前挂载 Mod: {health.ActiveModCount} | 已暂挂待恢复 Mod: {health.SuspendedCaptureModCount}");
                 if (health.RunningGamePids.Count > 0)
                 {
                     var liveText = health.LiveFrameCaptureReady switch
@@ -271,11 +298,13 @@ internal static class Program
         }
 
         var enable = sub is "on" or "enable";
+        var keepMods = HasFlag(args, "--keep-mods");
         var elevation = new ElevationService(modService);
         var res = await elevation.ExecuteAsync(new WorkerRequest
         {
             Action = enable ? "capture-mode-on" : "capture-mode-off",
             GameDirectory = gameDir,
+            KeepModsInCaptureMode = keepMods,
             CharacterCatalogPath = settings.CharacterCatalogPath
         });
 
@@ -286,9 +315,13 @@ internal static class Program
             {
                 success = res.Success,
                 message = res.Message,
+                warnings = res.Warnings,
                 isCaptureModeConfigured = after.IsCaptureModeConfigured,
                 hasNativePaletteGate = after.HasNativePaletteGate,
+                hasReserveDirectDrawSlots = after.HasReserveDirectDrawSlots,
                 hasHuntingEnabled = after.HasHuntingEnabled,
+                activeModCount = after.ActiveModCount,
+                suspendedCaptureModCount = after.SuspendedCaptureModCount,
                 runningGamePids = after.RunningGamePids,
                 liveFrameCaptureReady = after.LiveFrameCaptureReady,
                 requiresRestart = after.RequiresRestartForGateChange || after.RunningGamePids.Count > 0
@@ -706,7 +739,7 @@ internal static class Program
         }
     }
 
-    private static int HandleSkill(string[] args, bool jsonMode)
+    private static int HandleSkill(string[] args, ProfilePaths profile, bool jsonMode)
     {
         if (args.Length == 0)
         {
@@ -716,8 +749,10 @@ internal static class Program
         var sub = args[0].ToLowerInvariant();
         var rest = args[1..];
         var targetRoot = GetOption(rest, "--agents-dir");
-        var installer = new SkillInstallerService(
-            customSkillsRoot: string.IsNullOrWhiteSpace(targetRoot) ? null : Path.Combine(targetRoot, "skills"));
+        var skillsRoot = !string.IsNullOrWhiteSpace(targetRoot)
+            ? Path.Combine(targetRoot, "skills")
+            : profile.IsolatedSkillsRoot;
+        var installer = new SkillInstallerService(customSkillsRoot: skillsRoot);
 
         switch (sub)
         {
@@ -920,13 +955,38 @@ internal static class Program
         return args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
     }
 
+    private static string[] StripGlobalOptions(string[] args)
+    {
+        var list = new List<string>(args.Length);
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals("--profile", StringComparison.OrdinalIgnoreCase))
+            {
+                i++;
+                continue;
+            }
+            if (args[i].StartsWith("--profile=", StringComparison.OrdinalIgnoreCase)
+                || args[i].Equals("--reset-profile", StringComparison.OrdinalIgnoreCase)
+                || args[i].Equals("--isolated-skills", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            list.Add(args[i]);
+        }
+        return list.ToArray();
+    }
+
     private static string? GetOption(string[] args, string optionName)
     {
-        for (var i = 0; i < args.Length - 1; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            if (args[i].Equals(optionName, StringComparison.OrdinalIgnoreCase))
+            if (args[i].Equals(optionName, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
                 return args[i + 1];
+            }
+            if (args[i].StartsWith(optionName + "=", StringComparison.OrdinalIgnoreCase))
+            {
+                return args[i][(optionName.Length + 1)..];
             }
         }
         return null;
@@ -946,7 +1006,8 @@ internal static class Program
                     && !args[i].Equals("--no-overwrite", StringComparison.OrdinalIgnoreCase)
                     && !args[i].Equals("--metadata", StringComparison.OrdinalIgnoreCase)
                     && !args[i].Equals("--bundled", StringComparison.OrdinalIgnoreCase)
-                    && !args[i].Equals("--online", StringComparison.OrdinalIgnoreCase))
+                    && !args[i].Equals("--online", StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--keep-mods", StringComparison.OrdinalIgnoreCase))
                 {
                     i++; // skip option value
                 }
@@ -963,7 +1024,7 @@ internal static class Program
     {
         Console.WriteLine("""
 Project Bunny DX12 Mod Manager CLI (pbmm)
-所有命令均支持 --json 输出结构化结果，便于 Skill / 脚本自动化调用。
+所有命令均支持 --json 输出结构化结果，并支持全局 --profile <name> [--reset-profile] [--isolated-skills] 隔离配置档。
 
 用法:
   pbmm status [--game <dir>] [--dir <pendingDir>] [--json]
@@ -971,7 +1032,7 @@ Project Bunny DX12 Mod Manager CLI (pbmm)
   pbmm install <dx12.zip> [--game <dir>] [--enable] [--source-url <url>] [--preview <imgPath>] [--notes "<text>"] [--json]
   pbmm enable|disable|toggle|uninstall <modId> [--game <dir>] [--json]
   pbmm repair-v3 [--game <dir>] [--json]
-  pbmm capture-mode <status|on|off> [--game <dir>] [--json]
+  pbmm capture-mode <status|on|off> [--keep-mods] [--game <dir>] [--json]
   pbmm capture [--metadata] [--timeout <sec>] [--game <dir>] [--json]
   pbmm runtime <status|install|uninstall> [--bundled|--online|--source <dll/zip/url>] [--game <dir>] [--json]
   pbmm install-path [--json]

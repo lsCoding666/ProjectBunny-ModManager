@@ -24,7 +24,8 @@ public partial class App : Application
 
         try
         {
-            State = new AppState();
+            var opts = Program.LaunchOptions;
+            State = new AppState(opts.ProfileName, opts.ResetProfile, opts.IsolatedSkills);
             SettingsViewModel.ApplyTheme(State.Settings.Theme);
 
             var mainWindow = new MainWindow(State);

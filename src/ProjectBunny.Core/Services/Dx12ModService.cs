@@ -10,6 +10,7 @@ namespace ProjectBunny.Core.Services;
 public sealed class Dx12ModService
 {
     public const string StoreFolder = "DX12ModManager";
+    public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
     public const string LegacyIni = "port.ini";
     public const string ManualPrefix = "manual:";
     public const string FormatId = "project-bunny-dx12";
@@ -143,6 +144,7 @@ public sealed class Dx12ModService
         var hasReserveSlots = false;
         var hasForwardSlashes = false;
         var hasHunting = false;
+        var activeModCount = 0;
         if (hasIni)
         {
             try
@@ -152,13 +154,26 @@ public sealed class Dx12ModService
                 hasReserveSlots = D3dxIniParser.HasReserveDirectDrawSlots(iniText);
                 hasForwardSlashes = D3dxIniParser.HasForwardSlashIncludes(iniText);
                 hasHunting = D3dxIniParser.HasHuntingEnabled(iniText);
+                activeModCount = D3dxIniParser.GetRawIncludePaths(iniText).Count;
+
                 if (!hasNativePalette)
                 {
-                    issues.Add(hasHunting
-                        ? "当前处于抓帧调试模式（descriptor_native_palette_views = 0），抓帧完成后请关闭以恢复满血 v3 性能"
-                        : "d3dx.ini 未启用 [DX12Gates] descriptor_native_palette_views = 1（v3 Mod 推荐开启）");
+                    if (activeModCount > 0)
+                    {
+                        issues.Add($"当前处于抓帧调试模式（descriptor_native_palette_views = 0），但仍有 {activeModCount} 个 Mod 处于启用状态，进图易触发 GPU 崩溃且会污染抓帧；建议重新开启安全隔离抓帧或关闭抓帧模式");
+                    }
+                    else
+                    {
+                        issues.Add(hasHunting
+                            ? "当前处于安全隔离抓帧模式（descriptor_native_palette_views = 0，已无挂载 Mod），抓帧完成后请关闭以自动恢复已暂挂 Mod 与满血 v3 性能"
+                            : "d3dx.ini 未启用 [DX12Gates] descriptor_native_palette_views = 1（v3 Mod 推荐开启）");
+                    }
                 }
-                if (!hasReserveSlots) issues.Add("d3dx.ini 未启用 [System] reserve_direct_draw_slots = 1");
+                else if (!hasReserveSlots)
+                {
+                    issues.Add("d3dx.ini 未启用 [System] reserve_direct_draw_slots = 1");
+                }
+
                 if (hasForwardSlashes) issues.Add("d3dx.ini 的 [Include] 中包含正斜杠 '/'，可能导致资源读取失败");
             }
             catch (Exception ex)
@@ -166,6 +181,8 @@ public sealed class Dx12ModService
                 issues.Add($"读取 d3dx.ini 失败：{ex.Message}");
             }
         }
+
+        var suspendedCount = ReadSuspendedCaptureIncludes(full).Count;
 
         var isHotReloadReady = false;
         bool? liveFrameCaptureReady = null;
@@ -203,7 +220,9 @@ public sealed class Dx12ModService
             LiveFrameCaptureReady: liveFrameCaptureReady,
             RequiresRestartForGateChange: requiresRestartForGateChange,
             InstalledDllKind: dllKind,
-            NeedsRuntimeInstall: needsRuntimeInstall);
+            NeedsRuntimeInstall: needsRuntimeInstall,
+            SuspendedCaptureModCount: suspendedCount,
+            ActiveModCount: activeModCount);
     }
 
     public IReadOnlyList<Dx12ModItem> ListMods(string gameDirectory, string? pendingModsDirectory = null)
@@ -786,7 +805,7 @@ public sealed class Dx12ModService
         });
     }
 
-    public ModOperationResult SetCaptureMode(string gameDirectory, bool enable)
+    public ModOperationResult SetCaptureMode(string gameDirectory, bool enable, bool keepMods = false)
     {
         var game = ValidateGameDirectory(gameDirectory);
         return ExecuteWithLock(game, () =>
@@ -795,29 +814,171 @@ public sealed class Dx12ModService
             var previous = File.ReadAllBytes(mainPath);
             var text = D3dxIniParser.DecodeUtf8(previous);
             var nextText = D3dxIniParser.SetCaptureMode(text, enable);
-            var updated = EncodeSameBom(previous, nextText);
             var gameRunning = _launcher.GetRunningGamePids().Count > 0;
-
-            if (!updated.AsSpan().SequenceEqual(previous))
-            {
-                SaveD3dxConfig(game, previous, updated, allowLive: true);
-            }
+            var suspendedFile = GetCaptureSuspendedFilePath(game);
 
             if (enable)
             {
-                var msg = gameRunning
-                    ? "已开启抓帧模式（descriptor_native_palette_views = 0，hunting = 2）。该门控仅在启动时生效，请重启《绝区零》后再抓帧。"
-                    : "已开启抓帧模式（descriptor_native_palette_views = 0，hunting = 2）。下次启动《绝区零》即可直接抓帧。";
-                return new ModOperationResult(true, msg);
+                var suspendedList = ReadSuspendedCaptureIncludes(game);
+
+                if (!keepMods)
+                {
+                    var currentIncludes = D3dxIniParser.GetRawIncludePaths(nextText);
+                    var seenKeys = suspendedList.Select(D3dxIniParser.NormalizeIncludeKey).ToHashSet(StringComparer.Ordinal);
+                    foreach (var rawInc in currentIncludes)
+                    {
+                        var winInc = D3dxIniParser.ToWindowsIncludePath(rawInc);
+                        var key = D3dxIniParser.NormalizeIncludeKey(winInc);
+                        if (seenKeys.Add(key))
+                        {
+                            suspendedList.Add(winInc);
+                        }
+                        nextText = D3dxIniParser.ChangeInclude(nextText, winInc, enabled: false);
+                    }
+
+                    if (suspendedList.Count > 0)
+                    {
+                        WriteSuspendedCaptureIncludes(suspendedFile, suspendedList);
+                    }
+                }
+
+                var updated = EncodeSameBom(previous, nextText);
+                if (!updated.AsSpan().SequenceEqual(previous))
+                {
+                    SaveD3dxConfig(game, previous, updated, allowLive: true);
+                }
+
+                var suspendHint = keepMods
+                    ? "（已按参数保留当前挂载的 Mod。）"
+                    : suspendedList.Count > 0
+                        ? $" 已自动安全暂挂 {suspendedList.Count} 个已启用 Mod（关闭抓帧模式后自动恢复）。"
+                        : " 当前无已启用 Mod，已就绪纯净抓帧环境。";
+
+                var restartHint = gameRunning
+                    ? "该门控仅在启动时生效，请重启《绝区零》后再抓帧。"
+                    : "下次启动《绝区零》即可安全进图抓帧。";
+
+                return new ModOperationResult(
+                    true,
+                    $"已开启安全抓帧模式（descriptor_native_palette_views = 0，reserve_direct_draw_slots = 0，hunting = 2）。{suspendHint}{restartHint}");
             }
             else
             {
-                var msg = gameRunning
-                    ? "已关闭抓帧模式（descriptor_native_palette_views = 1）。配置已写回，下次重启《绝区零》后恢复满血 v3 性能。"
-                    : "已关闭抓帧模式（descriptor_native_palette_views = 1）。下次启动《绝区零》即以满血 v3 性能运行。";
-                return new ModOperationResult(true, msg);
+                var suspendedList = ReadSuspendedCaptureIncludes(game);
+                var restoredCount = 0;
+                var skippedConflicts = new List<string>();
+
+                if (suspendedList.Count > 0)
+                {
+                    var allMods = ListMods(game);
+                    var activeNowKeys = D3dxIniParser.GetActiveIncludeKeys(nextText);
+                    var activeModsNow = allMods
+                        .Where(m => activeNowKeys.Contains(D3dxIniParser.NormalizeIncludeKey(m.IncludePath)))
+                        .ToList();
+
+                    foreach (var savedInc in suspendedList)
+                    {
+                        var winInc = D3dxIniParser.ToWindowsIncludePath(savedInc);
+                        var normKey = D3dxIniParser.NormalizeIncludeKey(winInc);
+                        if (activeNowKeys.Contains(normKey))
+                        {
+                            continue;
+                        }
+
+                        var targetIniPath = Path.GetFullPath(Path.Combine(game, winInc));
+                        if (!IsPathInside(game, targetIniPath) || !File.Exists(targetIniPath))
+                        {
+                            continue;
+                        }
+
+                        var candidateMod = allMods.FirstOrDefault(m => D3dxIniParser.NormalizeIncludeKey(m.IncludePath) == normKey);
+                        var conflictsWithNew = false;
+                        if (candidateMod is not null && activeModsNow.Count > 0)
+                        {
+                            var activeAsEnabled = activeModsNow.Select(m => m with { Enabled = true }).ToList();
+                            var conflicts = FindConflictingMods(game, candidateMod, activeAsEnabled);
+                            if (conflicts.Count > 0)
+                            {
+                                conflictsWithNew = true;
+                                skippedConflicts.Add($"{candidateMod.Name}（与新启用的 {conflicts[0].Name} 冲突）");
+                            }
+                        }
+
+                        if (!conflictsWithNew)
+                        {
+                            nextText = D3dxIniParser.ChangeInclude(nextText, winInc, enabled: true);
+                            activeNowKeys.Add(normKey);
+                            if (candidateMod is not null)
+                            {
+                                activeModsNow.Add(candidateMod with { Enabled = true });
+                            }
+                            restoredCount++;
+                        }
+                    }
+
+                    if (File.Exists(suspendedFile))
+                    {
+                        File.Delete(suspendedFile);
+                    }
+                }
+
+                var updated = EncodeSameBom(previous, nextText);
+                if (!updated.AsSpan().SequenceEqual(previous))
+                {
+                    SaveD3dxConfig(game, previous, updated, allowLive: true);
+                }
+
+                var restoreHint = restoredCount > 0
+                    ? $" 已自动恢复 {restoredCount} 个之前暂挂的 Mod。"
+                    : string.Empty;
+                var conflictHint = skippedConflicts.Count > 0
+                    ? $" 以下旧 Mod 与新启用 Mod 冲突已保持禁用：{string.Join("、", skippedConflicts)}。"
+                    : string.Empty;
+                var restartHint = gameRunning
+                    ? "请重启《绝区零》恢复满血 v3 性能模式。"
+                    : "下次启动《绝区零》即以满血 v3 性能模式运行。";
+
+                return new ModOperationResult(
+                    true,
+                    $"已关闭抓帧模式（descriptor_native_palette_views = 1，reserve_direct_draw_slots = 1）。{restoreHint}{conflictHint}{restartHint}",
+                    Warnings: skippedConflicts.Count > 0 ? skippedConflicts : null);
             }
         });
+    }
+
+    private static string GetCaptureSuspendedFilePath(string gameDirectory) =>
+        Path.Combine(gameDirectory, StoreFolder, CaptureSuspendedFileName);
+
+    private static List<string> ReadSuspendedCaptureIncludes(string gameDirectory)
+    {
+        try
+        {
+            var path = GetCaptureSuspendedFilePath(gameDirectory);
+            if (File.Exists(path))
+            {
+                var doc = JsonSerializer.Deserialize<CaptureSuspendedRecord>(File.ReadAllText(path), JsonOptions);
+                if (doc?.Includes is not null)
+                {
+                    return doc.Includes.Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed suspended file.
+        }
+        return [];
+    }
+
+    private static void WriteSuspendedCaptureIncludes(string path, List<string> includes)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var record = new CaptureSuspendedRecord
+        {
+            SuspendedAtUtc = DateTimeOffset.UtcNow,
+            Includes = includes
+        };
+        AtomicReplaceFile(path, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, JsonOptions)));
     }
 
     public ModOperationResult TriggerHotReload(string gameDirectory)
@@ -901,7 +1062,7 @@ public sealed class Dx12ModService
             var mainText = D3dxIniParser.DecodeUtf8(updated);
             if (!D3dxIniParser.HasNativePaletteGate(mainText) && mod.IsV3PreSkin)
             {
-                warnings.Add("d3dx.ini 未检测到 [DX12Gates] descriptor_native_palette_views = 1，请先在设置页一键修复以匹配 v3 Mod。");
+                warnings.Add("当前处于抓帧模式（NativePaletteViews = 0），v3 Mod 仅适合临时单开预览；正式体验与光追验收请先关闭抓帧模式并重启游戏。");
             }
         }
 
@@ -1388,5 +1549,11 @@ public sealed class Dx12ModService
     {
         public string? Name { get; set; }
         public string? Character { get; set; }
+    }
+
+    private sealed class CaptureSuspendedRecord
+    {
+        public DateTimeOffset SuspendedAtUtc { get; set; }
+        public List<string> Includes { get; set; } = [];
     }
 }

@@ -9,6 +9,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>12</LangVersion>
     <StartupObject>ProjectBunny.App.Program</StartupObject>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />

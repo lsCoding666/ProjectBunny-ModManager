@@ -131,7 +131,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             GameDirectory = GameDirectory.Trim(),
             PendingModsDirectory = string.IsNullOrWhiteSpace(PendingModsDirectory)
-                ? AppSettings.DefaultPendingModsDirectory
+                ? _state.SettingsService.Profile.DefaultPendingModsDirectory
                 : PendingModsDirectory.Trim(),
             GameLaunchArguments = (GameLaunchArguments ?? string.Empty).Trim(),
             ForceD3d12Launch = ForceD3d12Launch,
@@ -352,17 +352,23 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         if (report.IsCaptureModeConfigured)
         {
+            var modStateHint = report.ActiveModCount > 0
+                ? $"⚠ 当前仍有 {report.ActiveModCount} 个 Mod 挂载，进图易崩溃，建议重新点击开启安全隔离或关闭抓帧。"
+                : report.SuspendedCaptureModCount > 0
+                    ? $"已安全暂挂 {report.SuspendedCaptureModCount} 个 Mod（关闭抓帧后自动恢复）。"
+                    : "当前无挂载 Mod（纯净抓帧环境）。";
+
             if (report.RunningGamePids.Count == 0)
             {
-                return "配置已开启抓帧模式（descriptor_native_palette_views = 0，hunting = 2）；下次启动游戏即可抓帧。";
+                return $"已开启安全抓帧模式（NativePaletteViews = 0，ReserveSlots = 0，hunting = 2）；{modStateHint}下次启动游戏即可抓帧。";
             }
 
             if (report.LiveFrameCaptureReady == true)
             {
-                return "抓帧模式已生效（当前游戏进程可直接 F8 / MCP 抓帧）；抓帧完成后请关闭以恢复满血 v3 性能。";
+                return $"抓帧模式已生效（可直接 F8 / MCP 抓帧）；{modStateHint}抓帧完成后请关闭以恢复满血 v3 性能。";
             }
 
-            return "配置已开启抓帧模式，但当前运行中的游戏仍为 v3 性能模式；请重启游戏使抓帧模式生效。";
+            return $"配置已开启抓帧模式，但当前运行中的游戏仍为 v3 性能模式；{modStateHint}请重启游戏使抓帧模式生效。";
         }
 
         if (report.RunningGamePids.Count > 0 && report.LiveFrameCaptureReady == true)
@@ -392,9 +398,10 @@ public sealed partial class SettingsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
             _state.Notify(
-                res.Success ? (enableCapture ? "已开启抓帧模式" : "已关闭抓帧模式") : "切换抓帧模式失败",
+                res.Success ? (enableCapture ? "已开启安全抓帧模式" : "已关闭抓帧模式") : "切换抓帧模式失败",
                 res.Message,
                 isError: !res.Success);
+            _state.RaiseInstalledModsChanged();
             await RunDiagnosticsAsync();
         }
         finally

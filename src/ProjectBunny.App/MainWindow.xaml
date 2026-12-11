@@ -24,6 +24,7 @@
 
         <!-- Fluent Title Bar -->
         <ui:TitleBar
+            x:Name="MainTitleBar"
             Grid.Row="0"
             Title="Project Bunny DX12 Mod 管理器 · 绝区零"
             Height="42" />

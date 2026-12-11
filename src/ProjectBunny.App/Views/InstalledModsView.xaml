@@ -62,6 +62,17 @@
                         Command="{Binding AutoInstallRuntimeCommand}"
                         Visibility="{Binding NeedsRuntimeInstall, Converter={StaticResource BoolToVis}}" />
                     <ui:Button
+                        Content="暂挂 Mod 安全隔离"
+                        Appearance="Caution"
+                        Command="{Binding IsolateCaptureModsCommand}"
+                        Margin="0,0,6,0"
+                        Visibility="{Binding ShowIsolateCaptureModsButton, Converter={StaticResource BoolToVis}}" />
+                    <ui:Button
+                        Content="关闭抓帧并恢复 Mod"
+                        Appearance="Primary"
+                        Command="{Binding ExitCaptureModeCommand}"
+                        Visibility="{Binding ShowExitCaptureModeButton, Converter={StaticResource BoolToVis}}" />
+                    <ui:Button
                         Content="一键修复 v3 门控"
                         Appearance="Caution"
                         Command="{Binding RepairV3GatesCommand}"

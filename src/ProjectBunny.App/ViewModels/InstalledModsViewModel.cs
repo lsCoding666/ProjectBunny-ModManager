@@ -142,6 +142,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     [ObservableProperty] private bool _hasHealthWarning;
     [ObservableProperty] private bool _needsRuntimeInstall;
     [ObservableProperty] private bool _showRepairV3Button;
+    [ObservableProperty] private bool _showExitCaptureModeButton;
+    [ObservableProperty] private bool _showIsolateCaptureModsButton;
     [ObservableProperty] private string _healthWarningText = string.Empty;
     [ObservableProperty] private string _runtimeActionButtonText = "一键下载安装 d3d12.dll";
     [ObservableProperty] private string _emptyHintText = "请先选择包含 ZenlessZoneZero.exe 的游戏目录。";
@@ -165,6 +167,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             HasHealthWarning = false;
             NeedsRuntimeInstall = false;
             ShowRepairV3Button = false;
+            ShowExitCaptureModeButton = false;
+            ShowIsolateCaptureModsButton = false;
             TotalModCount = 0;
             EnabledModCount = 0;
             EmptyHintText = "尚未配置游戏目录。点击上方「选择游戏目录」开始管理 Mod。";
@@ -193,6 +197,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             {
                 HasHealthWarning = true;
                 ShowRepairV3Button = false;
+                ShowExitCaptureModeButton = false;
+                ShowIsolateCaptureModsButton = false;
                 RuntimeActionButtonText = health.InstalledDllKind switch
                 {
                     RuntimeDllKind.ThirdPartyOrUnknown => "一键下载替换 d3d12.dll",
@@ -206,13 +212,30 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             {
                 HasHealthWarning = true;
                 ShowRepairV3Button = false;
+                ShowExitCaptureModeButton = false;
+                ShowIsolateCaptureModsButton = false;
                 HealthWarningText = string.Join("；", health.Issues);
                 EmptyHintText = HealthWarningText;
+            }
+            else if (health.IsCaptureModeConfigured)
+            {
+                HasHealthWarning = true;
+                ShowRepairV3Button = false;
+                ShowExitCaptureModeButton = true;
+                ShowIsolateCaptureModsButton = health.ActiveModCount > 0;
+                HealthWarningText = health.ActiveModCount > 0
+                    ? $"当前处于抓帧模式（NativePaletteViews = 0），但仍有 {health.ActiveModCount} 个 Mod 处于启用状态，进图易引发 GPU 崩溃。建议点击「暂挂 Mod 隔离」安全抓帧，或「关闭抓帧并恢复」。"
+                    : health.SuspendedCaptureModCount > 0
+                        ? $"当前处于安全抓帧模式：已自动暂挂 {health.SuspendedCaptureModCount} 个 Mod（抓完帧点击「关闭抓帧并恢复」即可一键还原）。"
+                        : "当前处于安全抓帧模式（NativePaletteViews = 0，纯净无 Mod 环境）。抓帧完成后请关闭抓帧模式恢复满血 v3 性能。";
+                EmptyHintText = "当前游戏目录还没有已安装的 DX12 Mod。可点击「安装 DX12 ZIP」或直接拖拽 ZIP 文件到窗口。";
             }
             else if (!health.HasNativePaletteGate || !health.HasReserveDirectDrawSlots || health.HasForwardSlashIncludes)
             {
                 HasHealthWarning = true;
                 ShowRepairV3Button = true;
+                ShowExitCaptureModeButton = false;
+                ShowIsolateCaptureModsButton = false;
                 HealthWarningText = string.Join("；", health.Issues);
                 EmptyHintText = "当前游戏目录还没有已安装的 DX12 Mod。可点击「安装 DX12 ZIP」或直接拖拽 ZIP 文件到窗口。";
             }
@@ -220,6 +243,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             {
                 HasHealthWarning = false;
                 ShowRepairV3Button = false;
+                ShowExitCaptureModeButton = false;
+                ShowIsolateCaptureModsButton = false;
                 HealthWarningText = string.Empty;
                 EmptyHintText = "当前游戏目录还没有已安装的 DX12 Mod。可点击「安装 DX12 ZIP」或直接拖拽 ZIP 文件到窗口。";
             }
@@ -652,6 +677,48 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
             _state.Notify(res.Success ? "修复完成" : "修复失败", res.Message, isError: !res.Success);
+            await RefreshAsync();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task IsolateCaptureModsAsync()
+    {
+        IsBusy = true;
+        try
+        {
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "capture-mode-on",
+                GameDirectory = GameDirectory,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(res.Success ? "已安全隔离 Mod" : "隔离失败", res.Message, isError: !res.Success);
+            await RefreshAsync();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ExitCaptureModeAsync()
+    {
+        IsBusy = true;
+        try
+        {
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "capture-mode-off",
+                GameDirectory = GameDirectory,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(res.Success ? "已关闭抓帧并恢复 Mod" : "关闭抓帧失败", res.Message, isError: !res.Success);
             await RefreshAsync();
         }
         finally

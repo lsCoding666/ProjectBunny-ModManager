@@ -482,7 +482,7 @@ public static partial class D3dxIniParser
     {
         var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         iniText = NormalizeIncludeSlashes(iniText);
-        iniText = UpsertSectionKey(iniText, "System", "reserve_direct_draw_slots", "1", newLine);
+        iniText = UpsertSectionKey(iniText, "System", "reserve_direct_draw_slots", enabled ? "0" : "1", newLine);
         iniText = UpsertSectionKey(iniText, "DX12Gates", "descriptor_native_palette_views", enabled ? "0" : "1", newLine);
         if (enabled)
         {
