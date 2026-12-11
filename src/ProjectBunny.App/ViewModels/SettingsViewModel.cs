@@ -544,8 +544,14 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void CopyCliPath()
     {
-        Clipboard.SetText(CliExecutablePath);
-        _state.Notify(Loc.Pick("已复制路径", "Path Copied"), CliExecutablePath);
+        if (AppState.TryCopyToClipboard(CliExecutablePath, out var err))
+        {
+            _state.Notify(Loc.Pick("已复制路径", "Path Copied"), CliExecutablePath);
+        }
+        else
+        {
+            _state.Notify(Loc.Pick("剪贴板被占用", "Clipboard Busy"), err ?? string.Empty, isError: true);
+        }
     }
 
     [RelayCommand]

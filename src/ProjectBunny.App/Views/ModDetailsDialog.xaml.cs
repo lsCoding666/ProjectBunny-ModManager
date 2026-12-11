@@ -9,6 +9,7 @@ using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Win32;
 using ProjectBunny.App.Localization;
+using ProjectBunny.App.Services;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
 using Wpf.Ui.Controls;
@@ -383,7 +384,7 @@ public partial class ModDetailsDialog : FluentWindow
         {
             sb.AppendLine($"- [{hk.FormattedKey}] {hk.Label} ({hk.StateSummary})");
         }
-        Clipboard.SetText(sb.ToString().TrimEnd());
+        _ = AppState.TryCopyToClipboard(sb.ToString().TrimEnd(), out _);
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)

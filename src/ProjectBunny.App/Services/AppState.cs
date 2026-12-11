@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
 using ProjectBunny.Core.GameBanana;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
@@ -108,6 +111,100 @@ public sealed class AppState : IDisposable
         catch
         {
             // Ignore shell open failure.
+        }
+    }
+
+    private const uint CfUnicodeText = 13;
+    private const uint GmemMoveable = 0x0002;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalLock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalUnlock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalFree(IntPtr hMem);
+
+    /// <summary>
+    /// Copies text to Windows clipboard reliably without triggering WPF's OleFlushClipboard
+    /// CLIPBRD_E_CANT_OPEN (0x800401D0) race when clipboard monitors or games lock the clipboard.
+    /// </summary>
+    public static bool TryCopyToClipboard(string text, out string? error)
+    {
+        error = null;
+        var payload = text ?? string.Empty;
+        var bytes = Encoding.Unicode.GetBytes(payload + "\0");
+
+        for (var attempt = 0; attempt < 15; attempt++)
+        {
+            if (OpenClipboard(IntPtr.Zero))
+            {
+                IntPtr hGlobal = IntPtr.Zero;
+                try
+                {
+                    EmptyClipboard();
+                    hGlobal = GlobalAlloc(GmemMoveable, (UIntPtr)bytes.Length);
+                    if (hGlobal != IntPtr.Zero)
+                    {
+                        var target = GlobalLock(hGlobal);
+                        if (target != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                Marshal.Copy(bytes, 0, target, bytes.Length);
+                            }
+                            finally
+                            {
+                                GlobalUnlock(hGlobal);
+                            }
+
+                            if (SetClipboardData(CfUnicodeText, hGlobal) != IntPtr.Zero)
+                            {
+                                hGlobal = IntPtr.Zero; // Ownership transferred to OS clipboard.
+                                return true;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (hGlobal != IntPtr.Zero)
+                    {
+                        GlobalFree(hGlobal);
+                    }
+                    CloseClipboard();
+                }
+            }
+
+            Thread.Sleep(20);
+        }
+
+        // Fallback: WPF SetDataObject with copy=false (skips OleFlushClipboard).
+        try
+        {
+            Clipboard.SetDataObject(payload, false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
         }
     }
 

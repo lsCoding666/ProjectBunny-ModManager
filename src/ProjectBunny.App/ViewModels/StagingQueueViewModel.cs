@@ -352,10 +352,19 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     public void CopyAiPrompt(PendingModItemVm item)
     {
         var prompt = StagingQueueService.BuildAiPortingPrompt(item.Entry);
-        Clipboard.SetText(prompt);
-        _state.Notify(
-            Loc.Pick("已复制 AI 移植指令", "AI Port Prompt Copied"),
-            Loc.Pick($"可直接粘贴给 AI 转换「{item.Name}」。", $"Paste directly to your AI agent to port \"{item.Name}\"."));
+        if (AppState.TryCopyToClipboard(prompt, out var err))
+        {
+            _state.Notify(
+                Loc.Pick("已复制 AI 移植指令", "AI Port Prompt Copied"),
+                Loc.Pick($"可直接粘贴给 AI 转换「{item.Name}」。", $"Paste directly to your AI agent to port \"{item.Name}\"."));
+        }
+        else
+        {
+            _state.Notify(
+                Loc.Pick("剪贴板被其他程序占用", "Clipboard Busy"),
+                Loc.Pick($"复制失败（请稍后再试）：{err}", $"Failed to copy to clipboard: {err}"),
+                isError: true);
+        }
     }
 
     public void ExtractZip(PendingModItemVm item)
