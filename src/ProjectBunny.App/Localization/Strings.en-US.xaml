@@ -9,6 +9,7 @@
     <sys:String x:Key="Loc_NavInstalled">Installed Mods</sys:String>
     <sys:String x:Key="Loc_NavBrowse">GameBanana</sys:String>
     <sys:String x:Key="Loc_NavStaging">Downloads &amp; Queue</sys:String>
+    <sys:String x:Key="Loc_NavProfiles">Character Profiles</sys:String>
     <sys:String x:Key="Loc_NavSkills">AI Skills</sys:String>
     <sys:String x:Key="Loc_NavSettings">Settings &amp; DX12</sys:String>
     <sys:String x:Key="Loc_GameControl">Game Control</sys:String>
@@ -62,6 +63,21 @@
     <sys:String x:Key="Loc_CopyAiPromptBtn">Copy AI Port Prompt</sys:String>
     <sys:String x:Key="Loc_ExtractZipTooltip">Extract ZIP to extracted/</sys:String>
     <sys:String x:Key="Loc_DeletePendingTooltip">Delete source package</sys:String>
+
+    <!-- ProfilesView -->
+    <sys:String x:Key="Loc_ProfilesHeader">Character Skin Profile Library</sys:String>
+    <sys:String x:Key="Loc_ProfilesCaptureBtn">Capture / Fill Skin</sys:String>
+    <sys:String x:Key="Loc_ProfilesSyncBtn">Sync Online Profiles</sys:String>
+    <sys:String x:Key="Loc_ProfilesExtractBtn">Extract from Installed</sys:String>
+    <sys:String x:Key="Loc_ProfilesImportBtn">Import JSON</sys:String>
+    <sys:String x:Key="Loc_ProfilesExportBtn">Export JSON</sys:String>
+    <sys:String x:Key="Loc_ProfilesOpenDirTooltip">Open local profiles folder</sys:String>
+    <sys:String x:Key="Loc_ProfilesSearchPlaceholder">Search character, alias, or skin…</sys:String>
+    <sys:String x:Key="Loc_ProfilesSkinLabel">Official Skin:</sys:String>
+    <sys:String x:Key="Loc_ProfilesPartsHeader">Registered Part Signatures (IB / PreSkin / DX11)</sys:String>
+    <sys:String x:Key="Loc_ProfilesShadersHeader">Face &amp; Outline ShaderOverride Filters</sys:String>
+    <sys:String x:Key="Loc_ProfileIndexUrlLabel">Remote Character Profiles Index URL (for one-click profile sync)</sys:String>
+    <sys:String x:Key="Loc_AutoConvertBtn">Auto-Convert &amp; Import</sys:String>
 
     <!-- SkillsView -->
     <sys:String x:Key="Loc_SkillsHeader">AI Skill Manager</sys:String>

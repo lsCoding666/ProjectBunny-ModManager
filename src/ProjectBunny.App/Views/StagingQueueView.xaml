@@ -186,15 +186,18 @@
 
                                     <!-- Metadata -->
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="420" />
-                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="8,0,0,0">
+                                        <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                        <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2">
                                                 <TextBlock Text="{Binding Character}" FontSize="11" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                                             </Border>
-                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="6,0,0,0">
+                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2">
                                                 <TextBlock Text="{Binding StatusLabel}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" FontWeight="SemiBold" />
                                             </Border>
-                                        </StackPanel>
+                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2" Visibility="{Binding HasAutoConvertBadge, Converter={StaticResource BoolToVis}}" ToolTip="{Binding AutoConvertTooltip}">
+                                                <TextBlock Text="{Binding AutoConvertBadge}" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            </Border>
+                                        </WrapPanel>
 
                                         <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,5,0,0">
                                             <Run Text="{Binding FileName, Mode=OneWay}" />
@@ -210,8 +213,15 @@
                                     <!-- Action Buttons -->
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                         <ui:Button
-                                            Content="{DynamicResource Loc_CopyAiPromptBtn}"
+                                            Content="{DynamicResource Loc_AutoConvertBtn}"
                                             Appearance="Primary"
+                                            Icon="{ui:SymbolIcon Sparkle24}"
+                                            Command="{Binding AutoConvertAndImportCommand}"
+                                            Visibility="{Binding CanAutoConvert, Converter={StaticResource BoolToVis}}"
+                                            Margin="0,0,6,0" />
+                                        <ui:Button
+                                            Content="{DynamicResource Loc_CopyAiPromptBtn}"
+                                            Appearance="Secondary"
                                             Icon="{ui:SymbolIcon Copy24}"
                                             Command="{Binding CopyAiPromptCommand}"
                                             Visibility="{Binding IsActiveQueueItem, Converter={StaticResource BoolToVis}}"

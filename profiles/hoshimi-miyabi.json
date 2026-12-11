@@ -1,0 +1,342 @@
+{
+  "id": "hoshimi-miyabi",
+  "displayName": "星见雅",
+  "aliases": [
+    "星见雅",
+    "雅",
+    "Hoshimi Miyabi",
+    "Miyabi",
+    "hoshimi-miyabi"
+  ],
+  "skins": [
+    {
+      "skinId": "default",
+      "displayName": "默认皮肤",
+      "aliases": [
+        "default",
+        "OG",
+        "默认皮肤"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "主体 (Body)",
+          "dx12IbHash": "73147da4",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 36957,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "535e7f7e",
+            "t1BlendHash": "c393b21a",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "d8003df3"
+          ],
+          "knownDx11VbHashes": [
+            "bc586fd9",
+            "fb94d66c",
+            "8336ded4"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Hair",
+          "displayName": "头发 (Hair)",
+          "dx12IbHash": "41ce04eb",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 26925,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "f320b4df",
+            "t1BlendHash": "793e73b2",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "981c1a1e"
+          ],
+          "knownDx11VbHashes": [
+            "9a4227c8",
+            "303fb1b6",
+            "6201dd9e"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part3",
+          "displayName": "配件/部件 (Part3)",
+          "dx12IbHash": "ad95461e",
+          "ranges": [
+            {
+              "subpartName": "Part3A",
+              "firstIndex": 0,
+              "indexCount": 15132,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "Part3B",
+              "firstIndex": 15132,
+              "indexCount": 6702,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "ad514368",
+            "t1BlendHash": "5ae4e009",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "4faabaac"
+          ],
+          "knownDx11VbHashes": [
+            "8b2eeb77",
+            "b6530b86",
+            "5a8d28f4"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Face",
+          "displayName": "面部/妆容 (Face)",
+          "dx12IbHash": "4c811960",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 7290,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 7290,
+              "indexCount": 1944,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceC",
+              "firstIndex": 9234,
+              "indexCount": 1080,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "acf48cf9",
+            "t1BlendHash": "7a45f675",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part4",
+          "displayName": "配件/部件 (Part4)",
+          "dx12IbHash": "c288a668",
+          "ranges": [
+            {
+              "subpartName": "Part4A",
+              "firstIndex": 0,
+              "indexCount": 6702,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "9be15db4",
+            "t1BlendHash": "e396f45e",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part5",
+          "displayName": "1-bone 配件 (Part5)",
+          "dx12IbHash": "c45d36cc",
+          "ranges": [
+            {
+              "subpartName": "Part5A",
+              "firstIndex": 0,
+              "indexCount": 4824,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "be521687",
+            "t1BlendHash": "91e45d0e",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part6",
+          "displayName": "1-bone 配件 (Part6)",
+          "dx12IbHash": "eca15c17",
+          "ranges": [
+            {
+              "subpartName": "Part6A",
+              "firstIndex": 0,
+              "indexCount": 2448,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "2f7af3a1",
+            "t1BlendHash": "6e042b66",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part7",
+          "displayName": "1-bone 配件 (Part7)",
+          "dx12IbHash": "95447811",
+          "ranges": [
+            {
+              "subpartName": "Part7A",
+              "firstIndex": 0,
+              "indexCount": 663,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "d8b1554b",
+            "t1BlendHash": "112ef87e",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part8",
+          "displayName": "1-bone 配件 (Part8)",
+          "dx12IbHash": "2ed05ea3",
+          "ranges": [
+            {
+              "subpartName": "Part8A",
+              "firstIndex": 0,
+              "indexCount": 240,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "507fdbd8",
+            "t1BlendHash": "da664cd8",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part9",
+          "displayName": "1-bone 配件 (Part9)",
+          "dx12IbHash": "3d2ce46c",
+          "ranges": [
+            {
+              "subpartName": "Part9A",
+              "firstIndex": 0,
+              "indexCount": 144,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "69555c2c",
+            "t1BlendHash": "3b9f02bd",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        }
+      ]
+    }
+  ],
+  "sharedShaderFilters": null,
+  "displayNameEn": "Hoshimi Miyabi"
+}

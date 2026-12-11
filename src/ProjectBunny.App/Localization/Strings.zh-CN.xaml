@@ -9,6 +9,7 @@
     <sys:String x:Key="Loc_NavInstalled">已安装 Mod</sys:String>
     <sys:String x:Key="Loc_NavBrowse">GameBanana 浏览</sys:String>
     <sys:String x:Key="Loc_NavStaging">下载与转换库</sys:String>
+    <sys:String x:Key="Loc_NavProfiles">角色指纹库</sys:String>
     <sys:String x:Key="Loc_NavSkills">AI Skill 管理</sys:String>
     <sys:String x:Key="Loc_NavSettings">设置与诊断</sys:String>
     <sys:String x:Key="Loc_GameControl">游戏控制</sys:String>
@@ -62,6 +63,21 @@
     <sys:String x:Key="Loc_CopyAiPromptBtn">复制 AI 移植指令</sys:String>
     <sys:String x:Key="Loc_ExtractZipTooltip">解压 ZIP 到 extracted/</sys:String>
     <sys:String x:Key="Loc_DeletePendingTooltip">删除原包</sys:String>
+
+    <!-- ProfilesView -->
+    <sys:String x:Key="Loc_ProfilesHeader">角色皮肤指纹库 (Character Profiles)</sys:String>
+    <sys:String x:Key="Loc_ProfilesCaptureBtn">抓帧建档 / 补全</sys:String>
+    <sys:String x:Key="Loc_ProfilesSyncBtn">在线更新指纹库</sys:String>
+    <sys:String x:Key="Loc_ProfilesExtractBtn">从已安装 Mod 提取</sys:String>
+    <sys:String x:Key="Loc_ProfilesImportBtn">导入 JSON</sys:String>
+    <sys:String x:Key="Loc_ProfilesExportBtn">导出 JSON</sys:String>
+    <sys:String x:Key="Loc_ProfilesOpenDirTooltip">打开本地指纹库目录</sys:String>
+    <sys:String x:Key="Loc_ProfilesSearchPlaceholder">搜索角色名、别名或皮肤…</sys:String>
+    <sys:String x:Key="Loc_ProfilesSkinLabel">官方皮肤：</sys:String>
+    <sys:String x:Key="Loc_ProfilesPartsHeader">已收录部位签名 (IB / PreSkin / DX11)</sys:String>
+    <sys:String x:Key="Loc_ProfilesShadersHeader">面部与轮廓 ShaderOverride 过滤器</sys:String>
+    <sys:String x:Key="Loc_ProfileIndexUrlLabel">在线角色指纹库索引 URL（用于一键拉取新角色/新皮肤指纹）</sys:String>
+    <sys:String x:Key="Loc_AutoConvertBtn">一键自动转换并导入</sys:String>
 
     <!-- SkillsView -->
     <sys:String x:Key="Loc_SkillsHeader">AI Skill 管理</sys:String>

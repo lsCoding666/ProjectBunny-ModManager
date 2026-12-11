@@ -1,0 +1,275 @@
+{
+  "id": "robin",
+  "displayName": "知更鸟",
+  "aliases": [
+    "知更鸟",
+    "罗宾",
+    "Robin",
+    "robin"
+  ],
+  "skins": [
+    {
+      "skinId": "default",
+      "displayName": "默认皮肤",
+      "aliases": [
+        "default",
+        "OG",
+        "默认皮肤"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "主体 (Body)",
+          "dx12IbHash": "66dbb8d8",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 62316,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "ae898e7b",
+            "t1BlendHash": "df93f66c",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "e7d37ae7"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Hair",
+          "displayName": "头发 (Hair)",
+          "dx12IbHash": "78dd65d8",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 4329,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "HairB",
+              "firstIndex": 4329,
+              "indexCount": 24033,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "57c6d46b",
+            "t1BlendHash": "dd61773c",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Face",
+          "displayName": "面部/妆容 (Face)",
+          "dx12IbHash": "cd32e5d3",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 8274,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 8274,
+              "indexCount": 1794,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceC",
+              "firstIndex": 10068,
+              "indexCount": 1230,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "bb88afd4",
+            "t1BlendHash": "7443e855",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "手杖",
+          "displayName": "手杖",
+          "dx12IbHash": "5a206ef9",
+          "ranges": [
+            {
+              "subpartName": "手杖A",
+              "firstIndex": 0,
+              "indexCount": 10758,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "dfc15c43",
+            "t1BlendHash": "d1d76018",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "饰品",
+          "displayName": "饰品",
+          "dx12IbHash": "a60f1397",
+          "ranges": [
+            {
+              "subpartName": "饰品A",
+              "firstIndex": 0,
+              "indexCount": 6057,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "bebaa680",
+            "t1BlendHash": "76ca520b",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "刘海阴影",
+          "displayName": "刘海阴影",
+          "dx12IbHash": "a82d06c7",
+          "ranges": [
+            {
+              "subpartName": "刘海阴影A",
+              "firstIndex": 0,
+              "indexCount": 4362,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "3c626192",
+            "t1BlendHash": "472f28bc",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "耳羽",
+          "displayName": "耳羽",
+          "dx12IbHash": "e2616812",
+          "ranges": [
+            {
+              "subpartName": "耳羽A",
+              "firstIndex": 0,
+              "indexCount": 3930,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "abfb6a05",
+            "t1BlendHash": "8e6fd9e2",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "眉毛",
+          "displayName": "眉毛",
+          "dx12IbHash": "9019b547",
+          "ranges": [
+            {
+              "subpartName": "眉毛A",
+              "firstIndex": 0,
+              "indexCount": 180,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "f5b09376",
+            "t1BlendHash": "13f08896",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        }
+      ]
+    }
+  ],
+  "sharedShaderFilters": null,
+  "displayNameEn": "Robin"
+}

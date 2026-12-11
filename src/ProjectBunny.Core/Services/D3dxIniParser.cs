@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
 
 namespace ProjectBunny.Core.Services;
 
@@ -559,6 +561,213 @@ public static partial class D3dxIniParser
         }
 
         return iniText.TrimEnd('\r', '\n') + newLine + newLine + $"[{sectionName}]" + newLine + $"{key} = {value}" + newLine;
+    }
+
+    private static readonly Regex ConstantsSectionRegex = new(
+        @"^\[[ \t]*Constants[ \t]*\][ \t]*\r?\n(.*?)(?=^\[|\z)",
+        RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex GlobalVarDeclRegex = new(
+        @"^[ \t]*global[ \t]+(?:(persist)[ \t]+)?(\$[A-Za-z0-9_]+)(?:[ \t]*=[ \t]*([^;\r\n]+))?",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly HashSet<string> UiInternalVarNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "menu", "final_x_off", "final_y_off", "window_width", "window_height",
+        "mouse_clicked", "mouse_hold", "is_dragging", "drag_start_x", "drag_start_y",
+        "new_x_off", "new_y_off", "x_off_off", "y_off_off", "last_mx", "last_my", "mx", "my"
+    };
+
+    public static IReadOnlyList<ModVariableSpec> ExtractVariables(string iniText)
+    {
+        var defaults = new Dictionary<string, (double Value, bool IsPersistent)>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+
+        foreach (Match cSec in ConstantsSectionRegex.Matches(iniText))
+        {
+            foreach (Match decl in GlobalVarDeclRegex.Matches(cSec.Groups[1].Value))
+            {
+                var isPersist = decl.Groups[1].Success;
+                var rawVar = decl.Groups[2].Value.Trim();
+                var rawVal = decl.Groups[3].Success ? decl.Groups[3].Value.Trim() : "0";
+                var parsedVal = double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out var num)
+                    ? num
+                    : 0d;
+
+                if (!defaults.ContainsKey(rawVar))
+                {
+                    order.Add(rawVar);
+                }
+                defaults[rawVar] = (parsedVal, isPersist);
+            }
+        }
+
+        // Collect key bindings and cycle states per variable.
+        var keyInfo = new Dictionary<string, (string FormattedKey, string KeyType, List<double> Values)>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match section in KeySectionRegex.Matches(iniText))
+        {
+            var body = section.Groups[2].Value;
+            var keyMatch = KeyLineRegex.Match(body);
+            var formattedKey = keyMatch.Success ? FormatKeyBinding(keyMatch.Groups[1].Value.Trim()) : string.Empty;
+            var typeMatch = TypeLineRegex.Match(body);
+            var keyType = typeMatch.Success ? typeMatch.Groups[1].Value.Trim().ToLowerInvariant() : "cycle";
+
+            foreach (Match assign in VarAssignRegex.Matches(body))
+            {
+                var rawVar = assign.Groups[1].Value.Trim();
+                var rawStates = assign.Groups[2].Value.Trim();
+                var parsedStates = new List<double>();
+                foreach (var token in rawStates.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var sv)
+                        && !parsedStates.Contains(sv))
+                    {
+                        parsedStates.Add(sv);
+                    }
+                }
+
+                if (!defaults.ContainsKey(rawVar))
+                {
+                    order.Add(rawVar);
+                    defaults[rawVar] = (parsedStates.Count > 0 ? parsedStates[0] : 0d, false);
+                }
+
+                if (!keyInfo.TryGetValue(rawVar, out var existing))
+                {
+                    keyInfo[rawVar] = (formattedKey, keyType, parsedStates);
+                }
+                else
+                {
+                    foreach (var sv in parsedStates)
+                    {
+                        if (!existing.Values.Contains(sv))
+                        {
+                            existing.Values.Add(sv);
+                        }
+                    }
+                    if (string.IsNullOrEmpty(existing.FormattedKey) && !string.IsNullOrEmpty(formattedKey))
+                    {
+                        keyInfo[rawVar] = (formattedKey, existing.KeyType, existing.Values);
+                    }
+                }
+            }
+        }
+
+        var specs = new List<ModVariableSpec>();
+        foreach (var rawVar in order)
+        {
+            var (defVal, isPersist) = defaults[rawVar];
+            var hasKey = keyInfo.TryGetValue(rawVar, out var ki);
+            if (!isPersist && !hasKey)
+            {
+                continue;
+            }
+
+            var bare = rawVar.TrimStart('$');
+            var isUi = UiInternalVarNames.Contains(bare)
+                || bare.StartsWith("active", StringComparison.OrdinalIgnoreCase)
+                || bare.StartsWith("button_", StringComparison.OrdinalIgnoreCase)
+                || bare.StartsWith("ui_", StringComparison.OrdinalIgnoreCase);
+
+            var values = hasKey && ki.Values.Count > 0
+                ? ki.Values.ToList()
+                : new List<double> { 0d, 1d };
+            if (!values.Contains(defVal))
+            {
+                values.Insert(0, defVal);
+            }
+
+            var label = FriendlyVarNames.TryGetValue(bare, out var cn)
+                ? $"{cn} ({bare})"
+                : bare;
+
+            specs.Add(new ModVariableSpec(
+                rawVar,
+                label,
+                defVal,
+                values,
+                hasKey && !string.IsNullOrWhiteSpace(ki.FormattedKey) ? ki.FormattedKey : null,
+                hasKey ? ki.KeyType : "persist",
+                isPersist,
+                isUi));
+        }
+
+        return specs;
+    }
+
+    public static string BuildUserIniVarKey(string relativeIncludePath, string variableName)
+    {
+        var winRel = ToWindowsIncludePath(relativeIncludePath).ToLowerInvariant();
+        var bare = variableName.Trim().TrimStart('$').ToLowerInvariant();
+        return $@"$\{winRel}\{bare}";
+    }
+
+    public static Dictionary<string, double> ReadUserIniVariables(string userIniText, string relativeIncludePath)
+    {
+        var result = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(userIniText) || string.IsNullOrWhiteSpace(relativeIncludePath))
+        {
+            return result;
+        }
+
+        var prefix = $@"$\{ToWindowsIncludePath(relativeIncludePath).ToLowerInvariant()}\";
+        foreach (var rawLine in userIniText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (!line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var eq = line.IndexOf('=');
+            if (eq <= prefix.Length)
+            {
+                continue;
+            }
+
+            var bareName = line[prefix.Length..eq].Trim();
+            var rawVal = line[(eq + 1)..].Split(';')[0].Trim();
+            if (double.TryParse(rawVal, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+            {
+                result["$" + bareName] = parsed;
+            }
+        }
+
+        return result;
+    }
+
+    public static string UpsertUserIniVariables(
+        string userIniText,
+        string relativeIncludePath,
+        IReadOnlyDictionary<string, double> values)
+    {
+        if (values.Count == 0)
+        {
+            return userIniText;
+        }
+
+        var newLine = userIniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var updated = string.IsNullOrWhiteSpace(userIniText)
+            ? $"[Constants]{newLine}"
+            : userIniText;
+
+        foreach (var (varName, val) in values)
+        {
+            var fullKey = BuildUserIniVarKey(relativeIncludePath, varName);
+            var formatted = FormatIniNumber(val);
+            updated = UpsertSectionKey(updated, "Constants", fullKey, formatted, newLine);
+        }
+
+        return updated;
+    }
+
+    public static string FormatIniNumber(double value)
+    {
+        if (Math.Abs(value - Math.Round(value)) < 1e-6)
+        {
+            return ((long)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
+        }
+        return value.ToString("0.######", CultureInfo.InvariantCulture);
     }
 
     public static string DecodeUtf8(byte[] bytes)

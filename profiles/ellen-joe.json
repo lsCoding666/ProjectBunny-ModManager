@@ -1,0 +1,185 @@
+{
+  "id": "ellen-joe",
+  "displayName": "艾莲",
+  "aliases": [
+    "艾莲",
+    "艾莲·乔",
+    "Ellen Joe",
+    "Ellen",
+    "ellen-joe"
+  ],
+  "skins": [
+    {
+      "skinId": "default",
+      "displayName": "默认皮肤",
+      "aliases": [
+        "default",
+        "OG",
+        "默认皮肤"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "主体 (Body)",
+          "dx12IbHash": "ea9ad6ca",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 41160,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "34ffca3c",
+            "t1BlendHash": "e330b06f",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [],
+          "knownDx11VbHashes": [],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Hair",
+          "displayName": "头发 (Hair)",
+          "dx12IbHash": "bc7bfcba",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 24321,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "87e7dae6",
+            "t1BlendHash": "863a9c74",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [],
+          "knownDx11VbHashes": [],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part3",
+          "displayName": "配件/部件 (Part3)",
+          "dx12IbHash": "fd129b18",
+          "ranges": [
+            {
+              "subpartName": "Part3A",
+              "firstIndex": 0,
+              "indexCount": 11829,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "4c692c2f",
+            "t1BlendHash": "8d446030",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Face",
+          "displayName": "面部/妆容 (Face)",
+          "dx12IbHash": "34feb859",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 9336,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 9336,
+              "indexCount": 1098,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "9ff91a13",
+            "t1BlendHash": "c417bd11",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part4",
+          "displayName": "配件/部件 (Part4)",
+          "dx12IbHash": "3d7223f9",
+          "ranges": [
+            {
+              "subpartName": "Part4A",
+              "firstIndex": 0,
+              "indexCount": 3012,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "1f878ec5",
+            "t1BlendHash": "3915bfaa",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        }
+      ]
+    }
+  ],
+  "sharedShaderFilters": null,
+  "displayNameEn": "Ellen Joe"
+}

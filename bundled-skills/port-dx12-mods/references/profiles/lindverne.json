@@ -1,157 +1,294 @@
 {
-  "character": "Lindverne",
-  "skin": "默认",
-  "game_version": "3.4.0",
-  "ini": "Lindverne OG.ini",
-  "shader_model": "ps_6_0",
-  "meshes": [
+  "id": "lindverne",
+  "displayName": "林德薇恩",
+  "aliases": [
+    "林德薇恩",
+    "林德薇恩·挽昼",
+    "Lindverne",
+    "Lindverne Sunbringer",
+    "lindverne"
+  ],
+  "skins": [
     {
-      "name": "LindverneBody_Main",
-      "dx11_section": "TextureOverride_LOD0.c0975bbf_64986_0",
-      "ib": "d2e39bd7",
-      "first": 0,
-      "count": 64986,
-      "instances": 1,
-      "preskin": ["0e413398e86f7c2d", "6eba7275", "c5f31d7d"],
-      "palette_slot": 2,
-      "groups_x": 430,
-      "threads_x": 64,
-      "source_streams": {
-        "Position": "Meshes/c0975bbf-Position.buf",
-        "Blend": "Meshes/c0975bbf-Blend.buf",
-        "Texcoord": "Meshes/c0975bbf-Texcoord.buf"
-      },
-      "streams": {
-        "Position": ["PortMeshes/c0975bbf-Position.buf", 40],
-        "Blend": ["PortMeshes/c0975bbf-Blend.buf", 32],
-        "Texcoord": ["PortMeshes/c0975bbf-Texcoord.buf", 20],
-        "Index": ["PortMeshes/LOD0.c0975bbf-64986-0-Index.buf", "r16_uint"]
-      }
-    },
-    {
-      "name": "LindverneBody_PartB",
-      "dx11_section": "TextureOverride_LOD0.c0975bbf_5760_64986",
-      "ib": "d2e39bd7",
-      "first": 64986,
-      "count": 5760,
-      "instances": 1,
-      "preskin": ["0e413398e86f7c2d", "6eba7275", "c5f31d7d"],
-      "palette_slot": 2,
-      "groups_x": 430,
-      "threads_x": 64,
-      "source_streams": {
-        "Position": "Meshes/c0975bbf-Position.buf",
-        "Blend": "Meshes/c0975bbf-Blend.buf",
-        "Texcoord": "Meshes/c0975bbf-Texcoord.buf"
-      },
-      "streams": {
-        "Position": ["PortMeshes/c0975bbf-Position.buf", 40],
-        "Blend": ["PortMeshes/c0975bbf-Blend.buf", 32],
-        "Texcoord": ["PortMeshes/c0975bbf-Texcoord.buf", 20],
-        "Index": ["PortMeshes/LOD0.c0975bbf-5760-64986-Index.buf", "r16_uint"]
-      }
-    },
-    {
-      "name": "LindverneBody_PartC",
-      "dx11_section": "TextureOverride_LOD0.c0975bbf_192_70746",
-      "ib": "d2e39bd7",
-      "first": 70746,
-      "count": 192,
-      "instances": 1,
-      "preskin": ["0e413398e86f7c2d", "6eba7275", "c5f31d7d"],
-      "palette_slot": 2,
-      "groups_x": 430,
-      "threads_x": 64,
-      "source_streams": {
-        "Position": "Meshes/c0975bbf-Position.buf",
-        "Blend": "Meshes/c0975bbf-Blend.buf",
-        "Texcoord": "Meshes/c0975bbf-Texcoord.buf"
-      },
-      "streams": {
-        "Position": ["PortMeshes/c0975bbf-Position.buf", 40],
-        "Blend": ["PortMeshes/c0975bbf-Blend.buf", 32],
-        "Texcoord": ["PortMeshes/c0975bbf-Texcoord.buf", 20],
-        "Index": ["PortMeshes/LOD0.c0975bbf-192-70746-Index.buf", "r16_uint"]
-      }
-    },
-    {
-      "name": "LindverneNeckAcc",
-      "dx11_section": "TextureOverride_LOD0.41a44a7a_16581_0",
-      "ib": "9ff84e67",
-      "first": 0,
-      "count": 16581,
-      "instances": 1,
-      "preskin": ["0e413398e86f7c2d", "ce8bd5e8", "6930a8a6"],
-      "palette_slot": 2,
-      "groups_x": 74,
-      "threads_x": 64,
-      "source_streams": {
-        "Position": "Meshes/41a44a7a-Position.buf",
-        "Blend": "Meshes/41a44a7a-Blend.buf",
-        "Texcoord": "Meshes/41a44a7a-Texcoord.buf"
-      },
-      "streams": {
-        "Position": ["PortMeshes/41a44a7a-Position.buf", 40],
-        "Blend": ["PortMeshes/41a44a7a-Blend.buf", 32],
-        "Texcoord": ["PortMeshes/41a44a7a-Texcoord.buf", 20],
-        "Index": ["PortMeshes/LOD0.41a44a7a-16581-0-Index.buf", "r16_uint"]
-      }
-    },
-    {
-      "name": "LindverneHair_A",
-      "dx11_section": "TextureOverride_LOD0.d7f5ad00_15927_0",
-      "ib": "951fc08a",
-      "first": 0,
-      "count": 15927,
-      "instances": 1,
-      "preskin": ["0e413398e86f7c2d", "919f936b", "7a574234"],
-      "palette_slot": 2,
-      "groups_x": 129,
-      "threads_x": 64,
-      "source_streams": {
-        "Position": "Meshes/d7f5ad00-Position.buf",
-        "Blend": "Meshes/d7f5ad00-Blend.buf",
-        "Texcoord": "Meshes/d7f5ad00-Texcoord.buf"
-      },
-      "streams": {
-        "Position": ["PortMeshes/d7f5ad00-Position.buf", 40],
-        "Blend": ["PortMeshes/d7f5ad00-Blend.buf", 32],
-        "Texcoord": ["PortMeshes/d7f5ad00-Texcoord.buf", 20],
-        "Index": ["PortMeshes/LOD0.d7f5ad00-15927-0-Index.buf", "r16_uint"]
-      }
-    },
-    {
-      "name": "LindverneHair_B",
-      "dx11_section": "TextureOverride_LOD0.d7f5ad00_13998_15927",
-      "ib": "951fc08a",
-      "first": 15927,
-      "count": 13998,
-      "instances": 1,
-      "preskin": ["0e413398e86f7c2d", "919f936b", "7a574234"],
-      "palette_slot": 2,
-      "groups_x": 129,
-      "threads_x": 64,
-      "source_streams": {
-        "Position": "Meshes/d7f5ad00-Position.buf",
-        "Blend": "Meshes/d7f5ad00-Blend.buf",
-        "Texcoord": "Meshes/d7f5ad00-Texcoord.buf"
-      },
-      "streams": {
-        "Position": ["PortMeshes/d7f5ad00-Position.buf", 40],
-        "Blend": ["PortMeshes/d7f5ad00-Blend.buf", 32],
-        "Texcoord": ["PortMeshes/d7f5ad00-Texcoord.buf", 20],
-        "Index": ["PortMeshes/LOD0.d7f5ad00-13998-15927-Index.buf", "r16_uint"]
-      }
+      "skinId": "default",
+      "displayName": "默认皮肤",
+      "aliases": [
+        "default",
+        "OG",
+        "默认皮肤"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "主体 (Body)",
+          "dx12IbHash": "d2e39bd7",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 64986,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "BodyB",
+              "firstIndex": 64986,
+              "indexCount": 5760,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "BodyC",
+              "firstIndex": 70746,
+              "indexCount": 192,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "6eba7275",
+            "t1BlendHash": "c5f31d7d",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "c0975bbf"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Hair",
+          "displayName": "头发 (Hair)",
+          "dx12IbHash": "951fc08a",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 15927,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "HairB",
+              "firstIndex": 15927,
+              "indexCount": 13998,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "919f936b",
+            "t1BlendHash": "7a574234",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "d7f5ad00"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part3",
+          "displayName": "配件/部件 (Part3)",
+          "dx12IbHash": "9ff84e67",
+          "ranges": [
+            {
+              "subpartName": "Part3A",
+              "firstIndex": 0,
+              "indexCount": 16581,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "ce8bd5e8",
+            "t1BlendHash": "6930a8a6",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "41a44a7a"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Face",
+          "displayName": "面部/妆容 (Face)",
+          "dx12IbHash": "cc4bf0f5",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 2238,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 2238,
+              "indexCount": 3180,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceC",
+              "firstIndex": 5418,
+              "indexCount": 7170,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "45963bd6",
+            "t1BlendHash": "1359b560",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part4",
+          "displayName": "1-bone 配件 (Part4)",
+          "dx12IbHash": "bcc26574",
+          "ranges": [
+            {
+              "subpartName": "Part4A",
+              "firstIndex": 0,
+              "indexCount": 10518,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "0df3c7af",
+            "t1BlendHash": "bf68f33e",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part5",
+          "displayName": "配件/部件 (Part5)",
+          "dx12IbHash": "be329cec",
+          "ranges": [
+            {
+              "subpartName": "Part5A",
+              "firstIndex": 0,
+              "indexCount": 10278,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "7ef86ba8",
+            "t1BlendHash": "351164e5",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "EyeBrows",
+          "displayName": "眉毛/眼部细节 (EyeBrows)",
+          "dx12IbHash": "1b11d358",
+          "ranges": [
+            {
+              "subpartName": "EyeBrowsA",
+              "firstIndex": 0,
+              "indexCount": 132,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "1b0053c4",
+            "t1BlendHash": "fd81e886",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part6",
+          "displayName": "配件/部件 (Part6)",
+          "dx12IbHash": "a354e7dd",
+          "ranges": [
+            {
+              "subpartName": "Part6A",
+              "firstIndex": 0,
+              "indexCount": 6,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "6eba7275",
+            "t1BlendHash": "c5f31d7d",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        }
+      ]
     }
   ],
-  "face_makeup": {
-    "dx11_hash": "7bc7dc59",
-    "dx12_ib": "cc4bf0f5",
-    "segments": [
-      {"first": 0, "count": 2238, "ps": "6edb4566066ba8fb"},
-      {"first": 2238, "count": 3180, "ps": "2be89314d8642787"},
-      {"first": 5418, "count": 7170, "ps": "2be89314d8642787"}
-    ],
-    "diffuse_slot": "ps-t3"
-  }
+  "sharedShaderFilters": null,
+  "displayNameEn": "Lindverne"
 }

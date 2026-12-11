@@ -5,6 +5,7 @@ namespace ProjectBunny.Core.Models;
 public sealed class AppSettings
 {
     public const string DefaultRuntimeDownloadUrl = "https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest";
+    public const string DefaultProfileIndexUrl = "https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json";
 
     public static string DefaultPendingModsDirectory => ResolveDefaultPendingModsDirectory();
     public static string DefaultCharacterCatalogPath => ResolveDefaultCharacterCatalogPath();
@@ -12,6 +13,7 @@ public sealed class AppSettings
     public string GameDirectory { get; set; } = Environment.GetEnvironmentVariable("DX12_GAME_DIR") ?? string.Empty;
     public string PendingModsDirectory { get; set; } = DefaultPendingModsDirectory;
     public string RuntimeDownloadUrl { get; set; } = DefaultRuntimeDownloadUrl;
+    public string ProfileIndexUrl { get; set; } = DefaultProfileIndexUrl;
     public string Theme { get; set; } = "Dark"; // Dark | Light | System
     public string Language { get; set; } = "System"; // System | zh-CN | en-US
     public string NsfwFilterMode { get; set; } = "Blur"; // Blur | Hide | Show
@@ -32,6 +34,10 @@ public sealed class AppSettings
     [JsonIgnore]
     public string ResolvedRuntimeDownloadUrl =>
         string.IsNullOrWhiteSpace(RuntimeDownloadUrl) ? DefaultRuntimeDownloadUrl : RuntimeDownloadUrl.Trim();
+
+    [JsonIgnore]
+    public string ResolvedProfileIndexUrl =>
+        string.IsNullOrWhiteSpace(ProfileIndexUrl) ? DefaultProfileIndexUrl : ProfileIndexUrl.Trim();
 
     private static string ResolveDefaultPendingModsDirectory()
     {

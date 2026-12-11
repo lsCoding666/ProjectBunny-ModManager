@@ -119,6 +119,14 @@
                                         <Border Style="{StaticResource PillBadgeStyle}" Margin="10,0,0,0">
                                             <TextBlock Text="{Binding SummaryText}" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                         </Border>
+                                        <ui:Button
+                                            Content="{Binding MixButtonText}"
+                                            Icon="{ui:SymbolIcon Layer24}"
+                                            Command="{Binding OpenMixCommand}"
+                                            Visibility="{Binding CanMix, Converter={StaticResource BoolToVis}}"
+                                            Padding="8,3"
+                                            FontSize="11.5"
+                                            Margin="10,0,0,0" />
                                     </StackPanel>
                                 </Expander.Header>
 

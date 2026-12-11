@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.Core.GameBanana;
+using ProjectBunny.Core.Services;
 
 namespace ProjectBunny.App.ViewModels;
 
@@ -25,7 +26,7 @@ public sealed partial class GbModCardVm : ObservableObject
     public long Id => Summary.Id;
     public string Name => Summary.Name;
     public string SubmitterName => Summary.SubmitterName;
-    public string DisplayCategory => Summary.DisplayCategory;
+    public string DisplayCategory => ZzzCharacterRegistry.FormatCharacterName(Summary.DisplayCategory, Loc.IsEnglish);
     public int LikeCount => Summary.LikeCount;
     public int ViewCount => Summary.ViewCount;
     public string UpdatedText => Summary.DateUpdated.ToString("yyyy-MM-dd");
@@ -184,11 +185,16 @@ public sealed partial class BrowseModsViewModel : ObservableObject
             SelectedRootCategory = RootCategories[0];
 
             var chars = await _state.ApiClient.GetSubCategoriesAsync(GameBananaConstants.CharacterSkinsCategoryId);
+            ZzzCharacterRegistry.MergeDynamicCategoryNames(chars.Select(c => c.Name));
             CharacterCategories.Clear();
             CharacterCategories.Add(new CategoryFilterItem(null, Loc.Pick($"全部角色 ({chars.Count})", $"All Characters ({chars.Count})"), 0));
             foreach (var c in chars)
             {
-                CharacterCategories.Add(new CategoryFilterItem(c.Id, $"{c.Name} ({c.ItemCount})", c.ItemCount));
+                var reg = ZzzCharacterRegistry.Resolve(c.Name);
+                var label = reg is not null && !Loc.IsEnglish && !string.Equals(reg.NameZh, reg.NameEn, StringComparison.OrdinalIgnoreCase)
+                    ? $"{reg.NameZh} · {c.Name} ({c.ItemCount})"
+                    : $"{c.Name} ({c.ItemCount})";
+                CharacterCategories.Add(new CategoryFilterItem(c.Id, label, c.ItemCount));
             }
             SelectedCharacterCategory = CharacterCategories[0];
         }

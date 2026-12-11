@@ -1,0 +1,695 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
+
+namespace ProjectBunny.Core.Services;
+
+public sealed class CharacterProfileService
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    private static readonly Regex SectionRegex = new(
+        @"^\[[ \t]*([^\]\r\n]+)[ \t]*\][ \t]*\r?\n(.*?)(?=^\[|\z)",
+        RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex AssignmentRegex = new(
+        @"^[ \t]*([\w.\-]+)[ \t]*=[ \t]*([^;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex IdCleanRegex = new(@"[^\p{L}\p{Nd}_-]+", RegexOptions.Compiled);
+
+    private readonly IReadOnlyList<string> _searchDirectories;
+    private readonly string _userProfilesDirectory;
+
+    public CharacterProfileService(
+        IEnumerable<string>? searchDirectories = null,
+        string? userProfilesDirectory = null)
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        _userProfilesDirectory = string.IsNullOrWhiteSpace(userProfilesDirectory)
+            ? Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles")
+            : Path.GetFullPath(userProfilesDirectory);
+
+        if (searchDirectories is not null)
+        {
+            _searchDirectories = searchDirectories
+                .Where(d => !string.IsNullOrWhiteSpace(d))
+                .Select(Path.GetFullPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        else
+        {
+            var dirs = new List<string>();
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                dirs.Add(Path.Combine(home, ".agents", "skills", "port-dx12-mods", "references", "profiles"));
+            }
+
+            dirs.Add(Path.Combine(AppContext.BaseDirectory, "bundled-skills", "port-dx12-mods", "references", "profiles"));
+
+            // Also support running directly from repo/bin directories during development/testing.
+            var probe = new DirectoryInfo(AppContext.BaseDirectory);
+            for (var depth = 0; depth < 6 && probe is not null; depth++)
+            {
+                var candidate = Path.Combine(probe.FullName, "bundled-skills", "port-dx12-mods", "references", "profiles");
+                if (Directory.Exists(candidate))
+                {
+                    dirs.Add(candidate);
+                    break;
+                }
+                probe = probe.Parent;
+            }
+
+            dirs.Add(_userProfilesDirectory);
+            _searchDirectories = dirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+    }
+
+    public string UserProfilesDirectory => _userProfilesDirectory;
+
+    public IReadOnlyList<CharacterProfile> LoadAllProfiles() =>
+        LoadAllProfileEntries().Select(e => e.Profile).ToList();
+
+    public IReadOnlyList<CharacterProfileEntry> LoadAllProfileEntries()
+    {
+        var byId = new Dictionary<string, CharacterProfileEntry>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dir in _searchDirectories)
+        {
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            var isUserDir = Path.GetFullPath(dir).Equals(Path.GetFullPath(_userProfilesDirectory), StringComparison.OrdinalIgnoreCase);
+            var sourceLabel = isUserDir ? "user" : "bundled";
+
+            foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
+                         .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                if (Path.GetFileName(file).Equals("index.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var text = File.ReadAllText(file, Encoding.UTF8);
+                    var rawProfile = TryParseCharacterProfile(text);
+                    if (rawProfile is null)
+                    {
+                        continue;
+                    }
+
+                    var profile = CanonicalizeProfile(rawProfile);
+                    if (byId.TryGetValue(profile.Id, out var existing))
+                    {
+                        var merged = MergeProfiles(existing.Profile, profile);
+                        var nextSource = existing.Source == sourceLabel ? sourceLabel : "merged";
+                        byId[profile.Id] = new CharacterProfileEntry(merged, nextSource, file);
+                    }
+                    else
+                    {
+                        byId[profile.Id] = new CharacterProfileEntry(profile, sourceLabel, file);
+                    }
+                }
+                catch
+                {
+                    // Skip legacy/non-character-profile JSON files (e.g. eldreda-body.json).
+                }
+            }
+        }
+
+        var list = byId.Values
+            .OrderBy(e => e.Profile.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        ZzzCharacterRegistry.EnsureProfileCharactersRegistered(list.Select(e => e.Profile));
+        return list;
+    }
+
+    public CharacterProfile ImportProfileJson(string jsonPath, string? outputDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(jsonPath) || !File.Exists(jsonPath))
+        {
+            throw new InvalidOperationException($"找不到指纹 JSON 文件：{jsonPath}");
+        }
+
+        var text = File.ReadAllText(jsonPath, Encoding.UTF8);
+        var parsed = TryParseCharacterProfile(text)
+            ?? throw new InvalidOperationException("所选 JSON 不是有效的角色皮肤指纹文件（缺少 id 或 skins 数组）。");
+
+        var targetDir = string.IsNullOrWhiteSpace(outputDirectory) ? _userProfilesDirectory : Path.GetFullPath(outputDirectory);
+        Directory.CreateDirectory(targetDir);
+        var normalized = CanonicalizeProfile(parsed);
+        var dest = Path.Combine(targetDir, $"{normalized.Id}.json");
+        File.WriteAllText(dest, JsonSerializer.Serialize(normalized, JsonOptions), new UTF8Encoding(false));
+        return normalized;
+    }
+
+    public string ExportProfileJson(string characterIdOrAlias, string outputFilePath)
+    {
+        var profile = GetProfile(characterIdOrAlias)
+            ?? throw new InvalidOperationException($"找不到角色指纹：{characterIdOrAlias}");
+        var full = Path.GetFullPath(outputFilePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, JsonSerializer.Serialize(profile, JsonOptions), new UTF8Encoding(false));
+        return full;
+    }
+
+    public async Task<ProfileSyncResult> SyncFromRemoteIndexAsync(
+        string indexUrl,
+        string? httpProxy = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(indexUrl))
+        {
+            throw new InvalidOperationException("未配置在线指纹库索引 URL。");
+        }
+
+        var handler = new HttpClientHandler();
+        if (!string.IsNullOrWhiteSpace(httpProxy))
+        {
+            handler.Proxy = new WebProxy(httpProxy.Trim());
+            handler.UseProxy = true;
+        }
+
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");
+
+        var indexUri = new Uri(indexUrl.Trim());
+        var indexJson = await client.GetStringAsync(indexUri, ct);
+        var index = JsonSerializer.Deserialize<ProfileRemoteIndex>(indexJson, JsonOptions);
+        if (index?.Profiles is null || index.Profiles.Count == 0)
+        {
+            return new ProfileSyncResult(false, "远端索引不包含任何角色指纹条目。", 0, 0, []);
+        }
+
+        Directory.CreateDirectory(_userProfilesDirectory);
+        var updatedIds = new List<string>();
+        var skipped = 0;
+
+        foreach (var entry in index.Profiles)
+        {
+            if (string.IsNullOrWhiteSpace(entry.File))
+            {
+                skipped++;
+                continue;
+            }
+
+            try
+            {
+                var fileUri = Uri.TryCreate(entry.File, UriKind.Absolute, out var abs)
+                    ? abs
+                    : new Uri(indexUri, entry.File);
+                var profileJson = await client.GetStringAsync(fileUri, ct);
+                var parsed = TryParseCharacterProfile(profileJson);
+                if (parsed is null)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                var id = NormalizeId(parsed.Id);
+                var dest = Path.Combine(_userProfilesDirectory, $"{id}.json");
+                File.WriteAllText(dest, JsonSerializer.Serialize(parsed with { Id = id }, JsonOptions), new UTF8Encoding(false));
+                updatedIds.Add(id);
+            }
+            catch
+            {
+                skipped++;
+            }
+        }
+
+        var ok = updatedIds.Count > 0;
+        var msg = ok
+            ? $"已从远端同步 {updatedIds.Count} 份角色皮肤指纹（跳过 {skipped} 份）。"
+            : $"同步失败：未能下载到有效的角色指纹（跳过 {skipped} 份）。";
+        return new ProfileSyncResult(ok, msg, updatedIds.Count, skipped, updatedIds);
+    }
+
+    public CharacterProfile? GetProfile(string characterIdOrAlias)
+    {
+        if (string.IsNullOrWhiteSpace(characterIdOrAlias))
+        {
+            return null;
+        }
+
+        var query = characterIdOrAlias.Trim();
+        var profiles = LoadAllProfiles();
+        return profiles.FirstOrDefault(p =>
+            p.Id.Equals(query, StringComparison.OrdinalIgnoreCase)
+            || p.DisplayName.Equals(query, StringComparison.OrdinalIgnoreCase)
+            || p.Aliases.Any(a => a.Equals(query, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public CharacterSkinProfile? GetSkin(string characterIdOrAlias, string? skinIdOrAlias = null)
+    {
+        var profile = GetProfile(characterIdOrAlias);
+        if (profile is null || profile.Skins.Count == 0)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(skinIdOrAlias))
+        {
+            return profile.Skins.FirstOrDefault(s => s.SkinId.Equals("default", StringComparison.OrdinalIgnoreCase))
+                ?? profile.Skins[0];
+        }
+
+        var q = skinIdOrAlias.Trim();
+        return profile.Skins.FirstOrDefault(s =>
+            s.SkinId.Equals(q, StringComparison.OrdinalIgnoreCase)
+            || s.DisplayName.Equals(q, StringComparison.OrdinalIgnoreCase)
+            || s.Aliases.Any(a => a.Equals(q, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public SkinMatchResult? IdentifyModSkin(string iniText, IReadOnlyList<CharacterProfile>? profiles = null)
+    {
+        var allProfiles = profiles ?? LoadAllProfiles();
+        if (allProfiles.Count == 0 || string.IsNullOrWhiteSpace(iniText))
+        {
+            return null;
+        }
+
+        var targetHashes = D3dxIniParser.ExtractOverrideTargets(iniText);
+        if (targetHashes.Count == 0)
+        {
+            return null;
+        }
+
+        SkinMatchResult? best = null;
+        foreach (var profile in allProfiles)
+        {
+            foreach (var skin in profile.Skins)
+            {
+                var matchedParts = new List<string>();
+                var score = 0;
+
+                foreach (var part in skin.Parts)
+                {
+                    var matched = false;
+                    if (!string.IsNullOrWhiteSpace(part.Dx12IbHash)
+                        && targetHashes.Contains(part.Dx12IbHash.ToLowerInvariant()))
+                    {
+                        matched = true;
+                        score += 3;
+                    }
+
+                    if (part.PreSkin is not null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(part.PreSkin.T0PositionHash)
+                            && targetHashes.Contains(part.PreSkin.T0PositionHash.ToLowerInvariant()))
+                        {
+                            matched = true;
+                            score += 4;
+                        }
+                    }
+
+                    if (matched)
+                    {
+                        matchedParts.Add(part.PartId);
+                    }
+                }
+
+                if (score <= 0)
+                {
+                    continue;
+                }
+
+                var candidate = new SkinMatchResult(
+                    profile.Id,
+                    profile.DisplayName,
+                    skin.SkinId,
+                    skin.DisplayName,
+                    skin.GameVersion,
+                    matchedParts.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    score,
+                    IsExactSkinMatch: matchedParts.Count > 0);
+
+                if (best is null || candidate.MatchScore > best.MatchScore)
+                {
+                    best = candidate;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    public CharacterSkinProfile ExtractSkinFromIni(
+        string iniText,
+        string skinId,
+        string skinDisplayName,
+        string gameVersion = "3.4.0",
+        IReadOnlyList<string>? aliases = null)
+    {
+        var sections = ParseSections(iniText);
+
+        var preskinByOutRes = new Dictionary<string, (string SectionName, PreSkinSignature Signature)>(StringComparer.OrdinalIgnoreCase);
+        var preskinByName = new Dictionary<string, PreSkinSignature>(StringComparer.OrdinalIgnoreCase);
+        var shaderFilters = new List<CharacterShaderFilterProfile>();
+        var rawDraws = new List<(string SectionName, string IbHash, int FirstIndex, int IndexCount, int Instances, string? Vb0Resource)>();
+
+        foreach (var (name, body) in sections)
+        {
+            var kv = ParseAssignments(body);
+            if (name.StartsWith("ShaderOverride", StringComparison.OrdinalIgnoreCase))
+            {
+                if (kv.TryGetValue("hash", out var shHash)
+                    && kv.TryGetValue("filter_index", out var fiStr)
+                    && int.TryParse(fiStr, out var fi))
+                {
+                    shaderFilters.Add(new CharacterShaderFilterProfile(name, shHash.ToLowerInvariant(), fi));
+                }
+                continue;
+            }
+
+            if (!name.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (kv.TryGetValue("cs_hash", out var csHash)
+                && kv.TryGetValue("match_cs_t0_hash", out var t0Hash))
+            {
+                kv.TryGetValue("match_cs_t1_hash", out var t1Hash);
+                var paletteSlot = kv.TryGetValue("cs_palette_srv_slot", out var slotStr) && int.TryParse(slotStr, out var ps) ? ps : 2;
+                var sig = new PreSkinSignature(
+                    csHash.ToLowerInvariant(),
+                    t0Hash.ToLowerInvariant(),
+                    (t1Hash ?? string.Empty).ToLowerInvariant(),
+                    paletteSlot);
+
+                preskinByName[InferPartId(name)] = sig;
+                if (kv.TryGetValue("cs_preskin_output_resource", out var outRes))
+                {
+                    preskinByOutRes[outRes.Trim()] = (name, sig);
+                }
+                continue;
+            }
+
+            if (kv.TryGetValue("hash", out var ibHash) && !ibHash.Equals("deadbeef", StringComparison.OrdinalIgnoreCase))
+            {
+                var first = kv.TryGetValue("match_first_index", out var fStr) && int.TryParse(fStr, out var f) ? f : 0;
+                var count = kv.TryGetValue("match_index_count", out var cStr) && int.TryParse(cStr, out var c) ? c : 0;
+                var inst = kv.TryGetValue("match_instance_count", out var iStr) && int.TryParse(iStr, out var ins) ? ins : 1;
+                string? vb0Res = null;
+                if (kv.TryGetValue("vb0", out var vb0Val))
+                {
+                    vb0Res = vb0Val.StartsWith("ref ", StringComparison.OrdinalIgnoreCase)
+                        ? vb0Val[4..].Trim()
+                        : vb0Val.Trim();
+                }
+
+                rawDraws.Add((name, ibHash.ToLowerInvariant(), first, count, inst, vb0Res));
+            }
+        }
+
+        // Group draws by IB hash so BodyA + BodyB share one Part entry.
+        var parts = new List<CharacterPartProfile>();
+        foreach (var grp in rawDraws.GroupBy(d => d.IbHash, StringComparer.OrdinalIgnoreCase))
+        {
+            var firstDraw = grp.First();
+            var partId = InferPartId(firstDraw.SectionName);
+            var ranges = grp
+                .Where(d => d.IndexCount > 0)
+                .OrderBy(d => d.FirstIndex)
+                .Select((d, idx) => new PartDrawRange(
+                    InferSubpartName(d.SectionName, partId, idx),
+                    d.FirstIndex,
+                    d.IndexCount,
+                    d.Instances))
+                .DistinctBy(r => (r.FirstIndex, r.IndexCount))
+                .ToList();
+
+            PreSkinSignature? linkedPreSkin = null;
+            foreach (var d in grp)
+            {
+                if (!string.IsNullOrWhiteSpace(d.Vb0Resource)
+                    && preskinByOutRes.TryGetValue(d.Vb0Resource, out var found))
+                {
+                    linkedPreSkin = found.Signature;
+                    break;
+                }
+            }
+
+            if (linkedPreSkin is null && preskinByName.TryGetValue(partId, out var byNameSig))
+            {
+                linkedPreSkin = byNameSig;
+            }
+
+            parts.Add(new CharacterPartProfile(
+                partId,
+                FriendlyPartDisplayName(partId),
+                grp.Key.ToLowerInvariant(),
+                ranges,
+                linkedPreSkin));
+        }
+
+        return new CharacterSkinProfile(
+            NormalizeId(skinId),
+            string.IsNullOrWhiteSpace(skinDisplayName) ? skinId : skinDisplayName.Trim(),
+            aliases ?? [skinId, skinDisplayName],
+            string.IsNullOrWhiteSpace(gameVersion) ? "3.4.0" : gameVersion.Trim(),
+            parts,
+            shaderFilters.Count > 0 ? shaderFilters : null);
+    }
+
+    public CharacterProfile SaveExtractedSkin(
+        string characterId,
+        string characterDisplayName,
+        CharacterSkinProfile skin,
+        IReadOnlyList<string>? characterAliases = null,
+        string? outputDirectory = null)
+    {
+        var canonicalEntry = ZzzCharacterRegistry.Resolve(characterId) ?? ZzzCharacterRegistry.Resolve(characterDisplayName);
+        var id = canonicalEntry?.Id ?? NormalizeId(characterId);
+        var existing = GetProfile(id);
+
+        var skins = existing?.Skins.ToList() ?? [];
+        var existingSkinIdx = skins.FindIndex(s => s.SkinId.Equals(skin.SkinId, StringComparison.OrdinalIgnoreCase));
+        if (existingSkinIdx >= 0)
+        {
+            skins[existingSkinIdx] = skin;
+        }
+        else
+        {
+            skins.Add(skin);
+        }
+
+        var mergedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (existing is not null)
+        {
+            foreach (var a in existing.Aliases) mergedAliases.Add(a);
+        }
+        if (characterAliases is not null)
+        {
+            foreach (var a in characterAliases)
+            {
+                if (!string.IsNullOrWhiteSpace(a)) mergedAliases.Add(a.Trim());
+            }
+        }
+        if (canonicalEntry is not null)
+        {
+            mergedAliases.Add(canonicalEntry.NameZh);
+            mergedAliases.Add(canonicalEntry.NameEn);
+            foreach (var a in canonicalEntry.Aliases) mergedAliases.Add(a);
+        }
+        if (!string.IsNullOrWhiteSpace(characterDisplayName))
+        {
+            mergedAliases.Add(characterDisplayName.Trim());
+        }
+        mergedAliases.Add(id);
+
+        var resolvedZh = canonicalEntry?.NameZh
+            ?? (string.IsNullOrWhiteSpace(characterDisplayName) ? existing?.DisplayName ?? id : characterDisplayName.Trim());
+        var resolvedEn = canonicalEntry?.NameEn ?? existing?.DisplayNameEn ?? id;
+
+        var updated = CanonicalizeProfile(new CharacterProfile(
+            id,
+            resolvedZh,
+            mergedAliases.ToList(),
+            skins,
+            existing?.SharedShaderFilters,
+            resolvedEn));
+
+        var targetDir = string.IsNullOrWhiteSpace(outputDirectory) ? _userProfilesDirectory : Path.GetFullPath(outputDirectory);
+        Directory.CreateDirectory(targetDir);
+        var targetFile = Path.Combine(targetDir, $"{updated.Id}.json");
+        File.WriteAllText(targetFile, JsonSerializer.Serialize(updated, JsonOptions), new UTF8Encoding(false));
+        return updated;
+    }
+
+    public static string NormalizeId(string raw)
+    {
+        var cleaned = IdCleanRegex.Replace(raw.Trim().ToLowerInvariant(), "-").Trim('-');
+        return string.IsNullOrEmpty(cleaned) ? "unknown" : cleaned;
+    }
+
+    private static CharacterProfile? TryParseCharacterProfile(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("id", out _)
+            || !root.TryGetProperty("skins", out var skinsProp)
+            || skinsProp.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        var profile = JsonSerializer.Deserialize<CharacterProfile>(json, JsonOptions);
+        if (profile is null || string.IsNullOrWhiteSpace(profile.Id) || profile.Skins is null)
+        {
+            return null;
+        }
+        return profile;
+    }
+
+    private static CharacterProfile MergeProfiles(CharacterProfile baseProfile, CharacterProfile overlay)
+    {
+        var skins = baseProfile.Skins.ToList();
+        foreach (var skin in overlay.Skins)
+        {
+            var idx = skins.FindIndex(s => s.SkinId.Equals(skin.SkinId, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                skins[idx] = skin;
+            }
+            else
+            {
+                skins.Add(skin);
+            }
+        }
+
+        var aliases = baseProfile.Aliases
+            .Concat(overlay.Aliases)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return CanonicalizeProfile(baseProfile with
+        {
+            DisplayName = string.IsNullOrWhiteSpace(overlay.DisplayName) ? baseProfile.DisplayName : overlay.DisplayName,
+            DisplayNameEn = string.IsNullOrWhiteSpace(overlay.DisplayNameEn) ? baseProfile.DisplayNameEn : overlay.DisplayNameEn,
+            Aliases = aliases,
+            Skins = skins,
+            SharedShaderFilters = overlay.SharedShaderFilters ?? baseProfile.SharedShaderFilters
+        });
+    }
+
+    public static CharacterProfile CanonicalizeProfile(CharacterProfile profile)
+    {
+        var reg = ZzzCharacterRegistry.Resolve(profile.Id)
+            ?? ZzzCharacterRegistry.Resolve(profile.DisplayName)
+            ?? ZzzCharacterRegistry.Resolve(profile.DisplayNameEn)
+            ?? profile.Aliases?.Select(ZzzCharacterRegistry.Resolve).FirstOrDefault(x => x is not null);
+
+        var canonicalId = reg?.Id ?? NormalizeId(profile.Id);
+        var zh = reg?.NameZh ?? (string.IsNullOrWhiteSpace(profile.DisplayName) ? canonicalId : profile.DisplayName.Trim());
+        var en = reg?.NameEn ?? (string.IsNullOrWhiteSpace(profile.DisplayNameEn) ? canonicalId : profile.DisplayNameEn.Trim());
+
+        var aliasSet = new List<string>();
+        void AddAlias(string? a)
+        {
+            if (string.IsNullOrWhiteSpace(a)) return;
+            var t = a.Trim();
+            if (!aliasSet.Contains(t, StringComparer.OrdinalIgnoreCase))
+            {
+                aliasSet.Add(t);
+            }
+        }
+
+        AddAlias(zh);
+        AddAlias(en);
+        if (reg is not null)
+        {
+            foreach (var a in reg.Aliases) AddAlias(a);
+        }
+        if (profile.Aliases is not null)
+        {
+            foreach (var a in profile.Aliases) AddAlias(a);
+        }
+        AddAlias(canonicalId);
+
+        return profile with
+        {
+            Id = canonicalId,
+            DisplayName = zh,
+            DisplayNameEn = en,
+            Aliases = aliasSet
+        };
+    }
+
+    private static List<(string Name, string Body)> ParseSections(string iniText)
+    {
+        var result = new List<(string, string)>();
+        foreach (Match m in SectionRegex.Matches(iniText))
+        {
+            result.Add((m.Groups[1].Value.Trim(), m.Groups[2].Value));
+        }
+        return result;
+    }
+
+    private static Dictionary<string, string> ParseAssignments(string body)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in AssignmentRegex.Matches(body))
+        {
+            map[m.Groups[1].Value.Trim()] = m.Groups[2].Value.Trim();
+        }
+        return map;
+    }
+
+    private static string InferPartId(string sectionName)
+    {
+        var lower = sectionName.ToLowerInvariant();
+        if (lower.Contains("eyebrow")) return "EyeBrows";
+        if (lower.Contains("face") || lower.Contains("head") || lower.Contains("makeup")) return "Face";
+        if (lower.Contains("hair")) return "Hair";
+        if (lower.Contains("wing")) return "Wings";
+        if (lower.Contains("leg") || lower.Contains("skirt") || lower.Contains("shoe")) return "Legs";
+        if (lower.Contains("cloak") || lower.Contains("cape")) return "Cloak";
+        if (lower.Contains("horn")) return "Horns";
+        if (lower.Contains("tail")) return "Tail";
+        if (lower.Contains("weapon") || lower.Contains("sword") || lower.Contains("gun")) return "Weapon";
+        if (lower.Contains("body")) return "Body";
+
+        var stripped = Regex.Replace(sectionName, @"^TextureOverride_(?:PreSkin_)?", string.Empty, RegexOptions.IgnoreCase);
+        stripped = Regex.Replace(stripped, @"Draw$", string.Empty, RegexOptions.IgnoreCase);
+        return string.IsNullOrWhiteSpace(stripped) ? sectionName : stripped;
+    }
+
+    private static string InferSubpartName(string sectionName, string partId, int index)
+    {
+        var m = Regex.Match(sectionName, $@"{Regex.Escape(partId)}([A-Z0-9])\b", RegexOptions.IgnoreCase);
+        if (m.Success)
+        {
+            return $"{partId}{m.Groups[1].Value.ToUpperInvariant()}";
+        }
+        return index == 0 ? $"{partId}A" : $"{partId}{(char)('A' + index)}";
+    }
+
+    private static string FriendlyPartDisplayName(string partId) => partId.ToLowerInvariant() switch
+    {
+        "hair" => "头发 (Hair)",
+        "body" => "主体 (Body)",
+        "legs" => "腿部/下装 (Legs)",
+        "wings" => "翅膀 (Wings)",
+        "face" => "面部/妆容 (Face)",
+        "eyebrows" => "眉毛 (EyeBrows)",
+        "cloak" => "披风 (Cloak)",
+        "horns" => "角饰 (Horns)",
+        "tail" => "尾巴 (Tail)",
+        "weapon" => "武器 (Weapon)",
+        _ => partId
+    };
+}

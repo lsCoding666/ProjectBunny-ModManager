@@ -1,0 +1,315 @@
+{
+  "id": "remielle",
+  "displayName": "蕾米埃尔",
+  "aliases": [
+    "蕾米埃尔",
+    "Remielle Dan",
+    "Remielle",
+    "remielle"
+  ],
+  "skins": [
+    {
+      "skinId": "default",
+      "displayName": "空羽呢喃（默认皮肤）",
+      "aliases": [
+        "default",
+        "OG",
+        "空羽呢喃",
+        "空羽呢喃（默认皮肤）"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "主体 (Body)",
+          "dx12IbHash": "8d2e74dd",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 59094,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "BodyB",
+              "firstIndex": 59094,
+              "indexCount": 984,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "58dc44f8",
+            "t1BlendHash": "28cc3003",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "28e05a59"
+          ],
+          "knownDx11VbHashes": [
+            "da54a57a",
+            "b943ec9e",
+            "97664f2f"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Legs",
+          "displayName": "腿部/下装 (Legs)",
+          "dx12IbHash": "232c24fa",
+          "ranges": [
+            {
+              "subpartName": "LegsA",
+              "firstIndex": 0,
+              "indexCount": 52692,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "794a0d0b",
+            "t1BlendHash": "eb8f55a3",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "fe9fc31a"
+          ],
+          "knownDx11VbHashes": [
+            "2702db6d",
+            "82b93960",
+            "3bf3b3b0"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Hair",
+          "displayName": "头发 (Hair)",
+          "dx12IbHash": "06cbb285",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 16590,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "HairB",
+              "firstIndex": 16590,
+              "indexCount": 11451,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "4313e19a",
+            "t1BlendHash": "ed260e07",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "789ae812"
+          ],
+          "knownDx11VbHashes": [
+            "46eee329",
+            "db5a7ff1",
+            "fbe70114"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Wings",
+          "displayName": "翅膀 (Wings)",
+          "dx12IbHash": "b37e3b59",
+          "ranges": [
+            {
+              "subpartName": "WingsA",
+              "firstIndex": 0,
+              "indexCount": 20472,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "0bd2ca5c",
+            "t1BlendHash": "c04437c1",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "9004a39a"
+          ],
+          "knownDx11VbHashes": [
+            "7b12084f",
+            "30aeed84",
+            "7bc98032"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part5",
+          "displayName": "配件/部件 (Part5)",
+          "dx12IbHash": "de72617a",
+          "ranges": [
+            {
+              "subpartName": "Part5A",
+              "firstIndex": 0,
+              "indexCount": 11277,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "9575dfe9",
+            "t1BlendHash": "37a93dc5",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Face",
+          "displayName": "面部/妆容 (Face)",
+          "dx12IbHash": "f1c077d0",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 7116,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 7116,
+              "indexCount": 2286,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceC",
+              "firstIndex": 9402,
+              "indexCount": 1260,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "88b60255",
+            "t1BlendHash": "76fbb175",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "7fbbcf0d"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "EyeBrows",
+          "displayName": "眉毛/眼部细节 (EyeBrows)",
+          "dx12IbHash": "56afff9a",
+          "ranges": [
+            {
+              "subpartName": "EyeBrowsA",
+              "firstIndex": 0,
+              "indexCount": 120,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "d89f4661",
+            "t1BlendHash": "e1fa14dc",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "fcbae9a5"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part6",
+          "displayName": "配件/部件 (Part6)",
+          "dx12IbHash": "a354e7dd",
+          "ranges": [
+            {
+              "subpartName": "Part6A",
+              "firstIndex": 0,
+              "indexCount": 6,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "58dc44f8",
+            "t1BlendHash": "28cc3003",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_Face_075576",
+          "shaderHash": "075576ea576f3608",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        }
+      ]
+    }
+  ],
+  "sharedShaderFilters": null,
+  "displayNameEn": "Remielle Dan"
+}

@@ -1,0 +1,56 @@
+namespace ProjectBunny.Core.Models;
+
+public enum AutoConvertReadiness
+{
+    AlreadyDx12,
+    Ready,
+    ReadyWithWarnings,
+    NeedsManualOrAi
+}
+
+public sealed record MatchedMeshPlan(
+    string SourceIni,
+    string SourceSection,
+    string Dx11Hash,
+    string PartId,
+    string SubpartName,
+    string Dx12IbHash,
+    int MatchFirstIndex,
+    int MatchIndexCount,
+    bool HasPreSkin,
+    int BlendStride,
+    string? PositionResource,
+    string? BlendResource,
+    string? TexcoordResource,
+    string? IndexResource);
+
+public sealed record AutoConvertPreflightReport(
+    AutoConvertReadiness Readiness,
+    string SourcePath,
+    SkinMatchResult? MatchedSkin,
+    int MatchedMeshCount,
+    int UnmatchedMeshCount,
+    int PureTextureOverrideCount,
+    bool HasCustomHlslShader,
+    IReadOnlyList<string> BlockingReasons,
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<MatchedMeshPlan> MeshPlans);
+
+public sealed record AutoConvertOptions(
+    string? ModId = null,
+    string? ModName = null,
+    string? CharacterOverride = null,
+    string? SkinOverride = null,
+    string? SourceUrl = null,
+    string? PreviewImagePath = null,
+    string? Notes = null,
+    bool AllowPartialUnmatchedMeshes = true);
+
+public sealed record AutoConvertResult(
+    bool Success,
+    string Message,
+    string? OutputDx12ZipPath,
+    SkinMatchResult? MatchedSkin,
+    AutoConvertPreflightReport? Preflight,
+    ModDiagnosticReport? Diagnostics,
+    IReadOnlyList<string>? Warnings = null);

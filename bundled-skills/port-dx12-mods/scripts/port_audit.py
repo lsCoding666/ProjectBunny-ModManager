@@ -547,12 +547,71 @@ def stage_meshes(profile, mod, output):
     return staged_summary
 
 
+def match_character_profile(inventory, profile_data, skin_id=None):
+    """基于角色皮肤指纹库（Character -> Skins[] -> Parts[]）免抓帧自动匹配 DX12 绑定。"""
+    skins = profile_data.get("skins") or []
+    if skin_id:
+        skins = [
+            s for s in skins
+            if s.get("skinId", "").lower() == skin_id.lower()
+            or s.get("displayName", "").lower() == skin_id.lower()
+            or any(a.lower() == skin_id.lower() for a in (s.get("aliases") or []))
+        ]
+    best_skin = None
+    best_matches = {}
+    best_score = -1
+
+    for skin in skins:
+        matches = {}
+        score = 0
+        parts = skin.get("parts") or []
+        for mesh in inventory.get("meshes", []):
+            dx11_hash = (mesh.get("dx11_hash") or "").lower()
+            m_first = mesh.get("first")
+            m_count = mesh.get("count")
+            cands = []
+            for part in parts:
+                known = [h.lower() for h in (part.get("knownDx11Hashes") or [])]
+                for rng in (part.get("ranges") or []):
+                    r_first = rng.get("firstIndex")
+                    r_count = rng.get("indexCount")
+                    if (dx11_hash and dx11_hash in known) or (r_first == m_first and r_count == m_count):
+                        preskin = part.get("preSkin") or {}
+                        cands.append({
+                            "source": "character_profile",
+                            "character": profile_data.get("id"),
+                            "skin": skin.get("skinId"),
+                            "skin_name": skin.get("displayName"),
+                            "part_id": part.get("partId"),
+                            "subpart": rng.get("subpartName"),
+                            "ib": part.get("dx12IbHash"),
+                            "first": r_first,
+                            "count": r_count,
+                            "instances": rng.get("instances", 1),
+                            "preskin": [
+                                preskin.get("csHash", ""),
+                                preskin.get("t0PositionHash", ""),
+                                preskin.get("t1BlendHash", ""),
+                            ] if preskin else [],
+                        })
+            if cands:
+                matches[mesh["section"]] = cands
+                score += len(cands)
+        if score > best_score:
+            best_score = score
+            best_skin = skin
+            best_matches = matches
+    return best_skin, best_matches
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    report = sub.add_parser("report", help="扫描原 Mod（ZIP 或目录，支持多 INI 联合扫描）并列出抓帧候选")
+    report = sub.add_parser("report", help="扫描原 Mod（ZIP 或目录，支持多 INI 联合扫描）并列出抓帧或角色皮肤指纹候选")
     report.add_argument("mod", type=Path)
     report.add_argument("--ini", help="仅扫描指定名称的 INI；省略时自动联合盘点包内所有非 disabled 的 INI")
+    report.add_argument("--character-profile", type=Path, help="可选：传入角色皮肤指纹 JSON（如 remielle.json），免抓帧自动匹配 DX12 IB/PreSkin")
+    report.add_argument("--skin", help="可选：配合 --character-profile 指定目标 skinId（省略时自动按最大匹配度选择皮肤）")
     generate = sub.add_parser("generate", help="用人工确认的 JSON 映射生成 v3 或 legacy 几何配置（自动按顶点流去重 PreSkin）")
     generate.add_argument("profile", type=Path)
     generate.add_argument("--resources", type=Path, required=True)
@@ -580,9 +639,34 @@ def main():
     if args.action == "report":
         result = mod_inventory(args.mod, args.ini)
         evidence = inspect_captures(paths)
+        profile_matches = {}
+        matched_skin = None
+        if args.character_profile:
+            profile_data = json.loads(args.character_profile.read_text(encoding="utf-8"))
+            matched_skin, profile_matches = match_character_profile(result, profile_data, args.skin)
+            if matched_skin:
+                result["matched_character_profile"] = {
+                    "characterId": profile_data.get("id"),
+                    "characterName": profile_data.get("displayName"),
+                    "skinId": matched_skin.get("skinId"),
+                    "skinName": matched_skin.get("displayName"),
+                    "gameVersion": matched_skin.get("gameVersion"),
+                }
         for mesh in result["meshes"]:
-            mesh["dx12_candidates"] = candidates(mesh, *evidence)
-            mesh["state"] = "待核对候选" if mesh["dx12_candidates"] else "缺少抓帧证据"
+            capture_cands = candidates(mesh, *evidence)
+            prof_cands = profile_matches.get(mesh["section"], [])
+            merged = dict(capture_cands)
+            for pc in prof_cands:
+                ib = pc.get("ib") or "unknown"
+                merged.setdefault(ib, []).insert(0, pc)
+            mesh["dx12_candidates"] = merged
+            if prof_cands:
+                mesh["profile_matches"] = prof_cands
+                mesh["state"] = "命中角色皮肤指纹（免抓帧）"
+            elif capture_cands:
+                mesh["state"] = "待核对候选"
+            else:
+                mesh["state"] = "缺少抓帧证据"
         result["capture_count"] = len(paths)
         result["unresolved"] = [
             "DX12 蒙皮与绘制的关联、1-bone/4-bone Blend 步长确认、材质槽位和光追实机验收"

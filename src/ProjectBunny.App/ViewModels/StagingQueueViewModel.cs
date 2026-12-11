@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
 using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
+using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
 
 namespace ProjectBunny.App.ViewModels;
@@ -26,7 +27,7 @@ public sealed partial class PendingModItemVm : ObservableObject
     public BitmapImage? PreviewImage { get; }
     public string Id => Entry.Id;
     public string Name => Entry.Name;
-    public string Character => Entry.Character;
+    public string Character => ZzzCharacterRegistry.FormatCharacterName(Entry.Character, Loc.IsEnglish);
     public string Status => Entry.Status;
     public string StatusLabel => Entry.Status switch
     {
@@ -44,6 +45,16 @@ public sealed partial class PendingModItemVm : ObservableObject
     public string ImportButtonText => IsInstalled
         ? Loc.Pick("重新导入 ZIP…", "Re-import ZIP…")
         : (HasDetectedOutputZip ? Loc.Pick("一键导入 DX12 ZIP", "Import DX12 ZIP") : Loc.Pick("选择已转换 ZIP 导入…", "Pick DX12 ZIP…"));
+
+    [ObservableProperty] private bool _canAutoConvert;
+    [ObservableProperty] private bool _isConverting;
+    [ObservableProperty] private string _autoConvertBadge = string.Empty;
+    [ObservableProperty] private string _autoConvertTooltip = string.Empty;
+    public bool HasAutoConvertBadge => !string.IsNullOrWhiteSpace(AutoConvertBadge);
+    partial void OnAutoConvertBadgeChanged(string value) => OnPropertyChanged(nameof(HasAutoConvertBadge));
+
+    [RelayCommand]
+    private Task AutoConvertAndImportAsync() => _parent.AutoConvertAndImportAsync(this);
 
     [RelayCommand]
     private void CopyAiPrompt() => _parent.CopyAiPrompt(this);
@@ -160,10 +171,130 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         foreach (var entry in filtered)
         {
             var bmp = _state.ImageCache.LoadLocalImage(entry.PreviewImagePath, 240);
-            Items.Add(new PendingModItemVm(this, entry, bmp));
+            var vm = new PendingModItemVm(this, entry, bmp);
+            Items.Add(vm);
+            if (vm.IsActiveQueueItem && !string.IsNullOrWhiteSpace(entry.ArchivePath) && File.Exists(entry.ArchivePath))
+            {
+                _ = ProbeAutoConvertAsync(vm);
+            }
         }
 
         OnPropertyChanged(nameof(ShowEmptyState));
+    }
+
+    private async Task ProbeAutoConvertAsync(PendingModItemVm item)
+    {
+        try
+        {
+            var converter = new Dx11AutoConverterService();
+            var preflight = await Task.Run(() => converter.AnalyzePreflight(item.Entry.ArchivePath!));
+            if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
+            {
+                item.CanAutoConvert = true;
+                item.AutoConvertBadge = Loc.Pick(
+                    $"可免 AI 转换 · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})",
+                    $"Auto-Convert Ready · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})");
+                item.AutoConvertTooltip = preflight.Warnings.Count > 0
+                    ? string.Join("\n", preflight.Warnings)
+                    : item.AutoConvertBadge;
+            }
+            else if (preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
+            {
+                item.CanAutoConvert = false;
+                item.AutoConvertBadge = Loc.Pick("已是 DX12 包", "Already DX12");
+                item.AutoConvertTooltip = item.AutoConvertBadge;
+            }
+            else if (preflight.BlockingReasons.Count > 0)
+            {
+                item.CanAutoConvert = false;
+                item.AutoConvertBadge = preflight.HasCustomHlslShader
+                    ? Loc.Pick("需 AI 移植（含自定义 HLSL）", "Needs AI (Custom HLSL)")
+                    : Loc.Pick("需抓帧 / AI 介入", "Needs Capture / AI");
+                item.AutoConvertTooltip = string.Join("\n", preflight.BlockingReasons);
+            }
+        }
+        catch
+        {
+            // Non-fatal preflight probe failure.
+        }
+    }
+
+    public async Task AutoConvertAndImportAsync(PendingModItemVm item)
+    {
+        if (item.IsConverting || string.IsNullOrWhiteSpace(item.Entry.ArchivePath)) return;
+        var gameDir = _state.Settings.GameDirectory;
+        if (string.IsNullOrWhiteSpace(gameDir))
+        {
+            _state.Notify(
+                Loc.Pick("未配置游戏目录", "Game Folder Not Set"),
+                Loc.Pick("请先在「已安装 Mod」或「设置」中选择游戏目录。", "Select the game folder first."),
+                isError: true);
+            return;
+        }
+
+        item.IsConverting = true;
+        try
+        {
+            var safeStem = CharacterProfileService.NormalizeId(item.Name);
+            var outZip = Path.Combine(item.Entry.FolderPath, $"{safeStem}-DX12-v3.zip");
+            var converter = new Dx11AutoConverterService();
+            var conv = await Task.Run(() => converter.ConvertToDx12Zip(
+                item.Entry.ArchivePath,
+                outZip,
+                new AutoConvertOptions(
+                    ModName: item.Name,
+                    SourceUrl: item.Entry.ProfileUrl,
+                    PreviewImagePath: item.Entry.PreviewImagePath)));
+
+            if (!conv.Success || string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
+            {
+                _state.Notify(Loc.Pick("自动转换未完成", "Auto-Convert Stopped"), conv.Message, isError: true);
+                return;
+            }
+
+            var installRes = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "install",
+                GameDirectory = gameDir,
+                Target = conv.OutputDx12ZipPath,
+                EnableAfterInstall = true,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
+                SourceUrl = item.Entry.ProfileUrl,
+                PreviewImagePath = item.Entry.PreviewImagePath
+            });
+
+            if (installRes.Success)
+            {
+                if (item.Entry.HasMetadata)
+                {
+                    await _state.Staging.UpdateStatusAsync(
+                        PendingDirectory,
+                        item.Id,
+                        PendingModStatus.Installed,
+                        outputDx12ZipPath: conv.OutputDx12ZipPath,
+                        installedModId: installRes.InstalledModId);
+                }
+
+                _state.Notify(
+                    Loc.Pick("免 AI 自动转换并导入成功", "Auto-Converted & Installed"),
+                    $"{conv.Message} {installRes.Message}");
+                _state.RaiseInstalledModsChanged();
+                _state.RaisePendingModsChanged();
+                await RefreshAsync();
+            }
+            else
+            {
+                _state.Notify(Loc.Pick("转换成功但导入失败", "Converted, Install Failed"), installRes.Message, isError: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            _state.Notify(Loc.Pick("自动转换失败", "Auto-Convert Failed"), ex.Message, isError: true);
+        }
+        finally
+        {
+            item.IsConverting = false;
+        }
     }
 
     [RelayCommand]

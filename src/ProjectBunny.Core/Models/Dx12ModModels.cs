@@ -22,7 +22,10 @@ public sealed record Dx12ModItem(
     string? PreviewImagePath,
     string? SourceUrl = null,
     string? Notes = null,
-    IReadOnlyList<ModHotkeyInfo>? Hotkeys = null
+    IReadOnlyList<ModHotkeyInfo>? Hotkeys = null,
+    string? SkinId = null,
+    string? SkinName = null,
+    string? CharacterId = null
 );
 
 public sealed record ModOperationResult(

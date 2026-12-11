@@ -47,6 +47,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private GbSortOption _selectedDefaultSort = GameBananaConstants.SortOptions[0];
     [ObservableProperty] private string _httpProxy = string.Empty;
     [ObservableProperty] private string _runtimeDownloadUrl = AppSettings.DefaultRuntimeDownloadUrl;
+    [ObservableProperty] private string _profileIndexUrl = AppSettings.DefaultProfileIndexUrl;
     [ObservableProperty] private string _imageCacheSizeText = "...";
     [ObservableProperty] private string _cliExecutablePath = string.Empty;
     [ObservableProperty] private bool _isCliOnUserPath;
@@ -151,6 +152,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == s.DefaultSort) ?? SortOptions[0];
         HttpProxy = s.HttpProxy;
         RuntimeDownloadUrl = s.ResolvedRuntimeDownloadUrl;
+        ProfileIndexUrl = s.ResolvedProfileIndexUrl;
         OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
         RefreshCacheSize();
         _ = RunDiagnosticsAsync();
@@ -209,6 +211,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             RuntimeDownloadUrl = string.IsNullOrWhiteSpace(RuntimeDownloadUrl)
                 ? AppSettings.DefaultRuntimeDownloadUrl
                 : RuntimeDownloadUrl.Trim(),
+            ProfileIndexUrl = string.IsNullOrWhiteSpace(ProfileIndexUrl)
+                ? AppSettings.DefaultProfileIndexUrl
+                : ProfileIndexUrl.Trim(),
             CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
             ItemsPerPage = _state.Settings.ItemsPerPage,
             AutoCheckV3Gate = _state.Settings.AutoCheckV3Gate

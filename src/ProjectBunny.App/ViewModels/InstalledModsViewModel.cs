@@ -32,7 +32,7 @@ public sealed partial class InstalledModCardVm : ObservableObject
     public BitmapImage? PreviewImage { get; }
     public string Id => Model.Id;
     public string Name => Model.Name;
-    public string Character => Model.Character;
+    public string Character => ZzzCharacterRegistry.FormatCharacterName(Model.CharacterId ?? Model.Character, Loc.IsEnglish);
     public string IncludePath => Model.IncludePath;
     public string? SourceUrl => Model.SourceUrl;
     public string? Notes => Model.Notes;
@@ -108,19 +108,30 @@ public sealed partial class InstalledModCardVm : ObservableObject
 
 public sealed partial class CharacterModGroupVm : ObservableObject
 {
-    public CharacterModGroupVm(string character, IEnumerable<InstalledModCardVm> items)
+    private readonly InstalledModsViewModel _parent;
+
+    public CharacterModGroupVm(InstalledModsViewModel parent, string characterKey, string characterDisplay, IEnumerable<InstalledModCardVm> items, bool canMix)
     {
-        Character = character;
+        _parent = parent;
+        CharacterKey = characterKey;
+        Character = characterDisplay;
         Mods = new ObservableCollection<InstalledModCardVm>(items);
+        CanMix = canMix;
     }
 
+    public string CharacterKey { get; }
     public string Character { get; }
     public ObservableCollection<InstalledModCardVm> Mods { get; }
+    public bool CanMix { get; }
+    public string MixButtonText => Loc.Pick("混搭部件", "Mix Parts");
     public int TotalCount => Mods.Count;
     public int EnabledCount => Mods.Count(m => m.IsEnabled);
     public string SummaryText => EnabledCount > 0
         ? Loc.Pick($"{EnabledCount}/{TotalCount} 已启用", $"{EnabledCount}/{TotalCount} enabled")
         : Loc.Pick($"{TotalCount} 个 Mod", $"{TotalCount} mod(s)");
+
+    [RelayCommand]
+    private void OpenMix() => _parent.OpenMixDialog(this);
 }
 
 public sealed partial class InstalledModsViewModel : ObservableObject
@@ -211,7 +222,11 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
             CharacterFilters.Clear();
             CharacterFilters.Add(AllCharsLabel);
-            foreach (var ch in _allMods.Select(m => m.Character).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c))
+            var distinctCharDisplays = _allMods
+                .Select(m => ZzzCharacterRegistry.FormatCharacterName(m.CharacterId ?? m.Character, Loc.IsEnglish))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(c => c);
+            foreach (var ch in distinctCharDisplays)
             {
                 CharacterFilters.Add(ch);
             }
@@ -357,15 +372,25 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         {
             var needle = SearchText.Trim();
             query = query.Where(m =>
-                m.Name.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                || m.Character.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                || m.Id.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                || m.IncludePath.Contains(needle, StringComparison.OrdinalIgnoreCase));
+            {
+                var reg = ZzzCharacterRegistry.Resolve(m.CharacterId ?? m.Character);
+                return m.Name.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                    || m.Character.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                    || (reg is not null && (
+                        reg.Id.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                        || reg.NameZh.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                        || reg.NameEn.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                        || reg.Aliases.Any(a => a.Contains(needle, StringComparison.OrdinalIgnoreCase))))
+                    || m.Id.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                    || m.IncludePath.Contains(needle, StringComparison.OrdinalIgnoreCase);
+            });
         }
 
         if (!string.IsNullOrWhiteSpace(SelectedCharacterFilter) && SelectedCharacterFilter != AllCharsLabel)
         {
-            query = query.Where(m => m.Character.Equals(SelectedCharacterFilter, StringComparison.OrdinalIgnoreCase));
+            query = query.Where(m =>
+                ZzzCharacterRegistry.FormatCharacterName(m.CharacterId ?? m.Character, Loc.IsEnglish)
+                    .Equals(SelectedCharacterFilter, StringComparison.OrdinalIgnoreCase));
         }
 
         if (SelectedStatusFilter == EnabledOnlyLabel)
@@ -377,14 +402,19 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             query = query.Where(m => !m.Enabled);
         }
 
-        foreach (var grp in query.GroupBy(m => m.Character))
+        var profileSvc = new CharacterProfileService();
+        foreach (var grp in query.GroupBy(m => ZzzCharacterRegistry.ResolveGroupKey(m.CharacterId, m.Character), StringComparer.OrdinalIgnoreCase))
         {
-            var cards = grp.Select(m =>
+            var modItems = grp.ToList();
+            var first = modItems[0];
+            var displayTitle = ZzzCharacterRegistry.FormatCharacterName(first.CharacterId ?? first.Character, Loc.IsEnglish);
+            var cards = modItems.Select(m =>
             {
                 var bmp = _state.ImageCache.LoadLocalImage(m.PreviewImagePath, 240);
                 return new InstalledModCardVm(this, m, bmp);
             });
-            Groups.Add(new CharacterModGroupVm(grp.Key, cards));
+            var canMix = modItems.Count >= 2 && profileSvc.GetProfile(grp.Key) is not null;
+            Groups.Add(new CharacterModGroupVm(this, grp.Key, displayTitle, cards, canMix));
         }
 
         OnPropertyChanged(nameof(ShowEmptyState));
@@ -739,10 +769,59 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         }
     }
 
+    public async void OpenMixDialog(CharacterModGroupVm group)
+    {
+        var profileSvc = new CharacterProfileService();
+        var profile = profileSvc.GetProfile(group.CharacterKey) ?? profileSvc.GetProfile(group.Character);
+        if (profile is null)
+        {
+            _state.Notify(
+                Loc.Pick("缺少角色指纹", "Missing Character Profile"),
+                Loc.Pick($"未找到「{group.Character}」的皮肤指纹，请先使用 pbmm profile extract 提取。", $"No skin profile found for {group.Character}."),
+                isError: true);
+            return;
+        }
+
+        var mods = group.Mods.Select(c => c.Model).ToList();
+        var dialog = new Views.MixOutfitDialog(profile, mods)
+        {
+            Owner = Application.Current.MainWindow
+        };
+
+        if (dialog.ShowDialog() != true) return;
+
+        IsBusy = true;
+        try
+        {
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "create-mix",
+                GameDirectory = GameDirectory,
+                Character = profile.Id,
+                SkinId = dialog.SelectedSkinId,
+                ModName = dialog.MixName,
+                MixPartSources = dialog.SelectedPartSources,
+                EnableAfterInstall = dialog.EnableAfterCreate,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(res.Success ? Loc.Pick("混搭完成", "Mix Created") : Loc.Pick("混搭失败", "Mix Failed"), res.Message, isError: !res.Success);
+            await RefreshAsync();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     public async void OpenModDetails(InstalledModCardVm card)
     {
         var fullPreview = _state.ImageCache.LoadLocalImage(card.Model.PreviewImagePath, 480);
-        var dialog = new Views.ModDetailsDialog(card.Model, fullPreview)
+        var dialog = new Views.ModDetailsDialog(
+            card.Model,
+            fullPreview,
+            GameDirectory,
+            _state.Settings.CharacterCatalogPath,
+            req => _state.Elevation.ExecuteAsync(req))
         {
             Owner = Application.Current.MainWindow
         };

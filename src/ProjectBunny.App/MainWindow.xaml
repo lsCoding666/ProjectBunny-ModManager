@@ -77,6 +77,16 @@
                             Click="NavStaging_Click" />
 
                         <ui:Button
+                            x:Name="NavProfilesBtn"
+                            Content="{DynamicResource Loc_NavProfiles}"
+                            Icon="{ui:SymbolIcon Database24}"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Padding="12,10"
+                            Margin="0,0,0,6"
+                            Click="NavProfiles_Click" />
+
+                        <ui:Button
                             x:Name="NavSkillsBtn"
                             Content="{DynamicResource Loc_NavSkills}"
                             Icon="{ui:SymbolIcon Wrench24}"
@@ -128,6 +138,7 @@
                 <views:InstalledModsView x:Name="InstalledView" Visibility="Visible" />
                 <views:BrowseModsView x:Name="BrowseView" Visibility="Collapsed" />
                 <views:StagingQueueView x:Name="StagingView" Visibility="Collapsed" />
+                <views:ProfilesView x:Name="ProfilesView" Visibility="Collapsed" />
                 <views:SkillsView x:Name="SkillsView" Visibility="Collapsed" />
                 <views:SettingsView x:Name="SettingsView" Visibility="Collapsed" />
 

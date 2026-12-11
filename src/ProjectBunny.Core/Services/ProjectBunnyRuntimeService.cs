@@ -281,9 +281,10 @@ public sealed class ProjectBunnyRuntimeService
 
                 var lower = name.ToLowerInvariant();
                 var score = 0;
-                if (lower == "d3d12.dll") score = 100;
+                if (lower.EndsWith(".zip") && (lower.Contains("runtime") || lower.Contains("d3d12"))) score = 110;
+                else if (lower == "d3d12.dll") score = 100;
                 else if (lower.EndsWith(".dll") && lower.Contains("d3d12")) score = 90;
-                else if (lower.EndsWith(".zip") && (lower.Contains("d3d12") || lower.Contains("dx12") || lower.Contains("projectbunny") || lower.Contains("runtime"))) score = 80;
+                else if (lower.EndsWith(".zip") && (lower.Contains("dx12") || lower.Contains("projectbunny"))) score = 80;
                 else if (lower.EndsWith(".zip")) score = 50;
 
                 if (score > 0 && (best is null || score > best.Value.Score))
@@ -360,6 +361,48 @@ public sealed class ProjectBunnyRuntimeService
         }
 
         AtomicWriteBytes(targetDllPath, dllBytes);
+
+        // Also deploy companion DXC compiler DLLs (dxcompiler.dll + dxil.dll) from ZIP or bundled folder so SM6 / 2D UI HLSL overlays work out-of-the-box.
+        var deployedCompanions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (Path.GetExtension(sourcePath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            using var zip = ZipFile.OpenRead(sourcePath);
+            foreach (var compName in new[] { "dxcompiler.dll", "dxil.dll" })
+            {
+                var entry = zip.Entries.FirstOrDefault(e =>
+                    !string.IsNullOrEmpty(e.Name) && e.Name.Equals(compName, StringComparison.OrdinalIgnoreCase));
+                if (entry is not null)
+                {
+                    using var ms = new MemoryStream();
+                    using (var s = entry.Open()) s.CopyTo(ms);
+                    var bytes = ms.ToArray();
+                    if (bytes.Length >= 65536 && bytes[0] == (byte)'M' && bytes[1] == (byte)'Z')
+                    {
+                        try
+                        {
+                            AtomicWriteBytes(Path.Combine(game, compName), bytes);
+                            deployedCompanions.Add(compName);
+                        }
+                        catch { }
+                    }
+                }
+            }
+        }
+
+        var companionDirs = new[] { Path.GetDirectoryName(Path.GetFullPath(sourcePath)), _bundledRuntimeDirectory };
+        foreach (var compName in new[] { "dxcompiler.dll", "dxil.dll" })
+        {
+            if (deployedCompanions.Contains(compName)) continue;
+            var srcComp = companionDirs
+                .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+                .Select(d => Path.Combine(d!, compName))
+                .FirstOrDefault(File.Exists);
+            if (srcComp is not null)
+            {
+                var dstComp = Path.Combine(game, compName);
+                try { File.Copy(srcComp, dstComp, overwrite: true); } catch { }
+            }
+        }
 
         var iniPath = Path.Combine(game, "d3dx.ini");
         string iniNote;

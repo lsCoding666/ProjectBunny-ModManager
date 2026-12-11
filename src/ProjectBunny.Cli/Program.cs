@@ -84,6 +84,12 @@ internal static class Program
                 "gb" => await HandleGameBananaAsync(rest, settings, jsonMode),
                 "skill" => HandleSkill(rest, settingsService.Profile, jsonMode),
                 "config" => HandleConfig(rest, settingsService, settings, jsonMode),
+                "profile" => await HandleProfileAsync(rest, settings, jsonMode),
+                "convert" => await HandleConvertAsync(rest, settings, jsonMode),
+                "wardrobe" => await HandleWardrobeAsync(rest, settings, jsonMode),
+                "explain" => HandleExplain(rest, settings, jsonMode),
+                "diagnose" => HandleDiagnose(rest, settings, jsonMode),
+                "mix" => await HandleMixAsync(rest, settings, jsonMode),
                 _ => Fail($"未知命令：{cmd}。运行 pbmm --help 查看用法。", jsonMode)
             };
         }
@@ -913,6 +919,12 @@ internal static class Program
         }
     }
 
+    private static int PrintOperationResult(ModOperationResult result, bool jsonMode)
+    {
+        OutputResult(result, jsonMode);
+        return result.Success ? 0 : 1;
+    }
+
     private static void OutputResult(ModOperationResult result, bool jsonMode)
     {
         if (jsonMode)
@@ -1010,7 +1022,11 @@ internal static class Program
                     && !args[i].Equals("--metadata", StringComparison.OrdinalIgnoreCase)
                     && !args[i].Equals("--bundled", StringComparison.OrdinalIgnoreCase)
                     && !args[i].Equals("--online", StringComparison.OrdinalIgnoreCase)
-                    && !args[i].Equals("--keep-mods", StringComparison.OrdinalIgnoreCase))
+                    && !args[i].Equals("--keep-mods", StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--save", StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--reload", StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--suppress-menu", StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--install", StringComparison.OrdinalIgnoreCase))
                 {
                     i++; // skip option value
                 }
@@ -1021,6 +1037,588 @@ internal static class Program
             pos++;
         }
         return null;
+    }
+
+    private static List<string> GetOptions(string[] args, string optionName)
+    {
+        var values = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals(optionName, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                values.Add(args[i + 1]);
+                i++;
+            }
+            else if (args[i].StartsWith(optionName + "=", StringComparison.OrdinalIgnoreCase))
+            {
+                values.Add(args[i][(optionName.Length + 1)..]);
+            }
+        }
+        return values;
+    }
+
+    private static Dictionary<string, double> ParseVarOverrides(string[] args)
+    {
+        var map = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in GetOptions(args, "--var"))
+        {
+            var eq = raw.IndexOf('=');
+            if (eq <= 0)
+            {
+                throw new InvalidOperationException($"无效的 --var 参数：{raw}，应为 $Var=Value 格式。");
+            }
+            var name = raw[..eq].Trim();
+            var valStr = raw[(eq + 1)..].Trim();
+            if (!double.TryParse(valStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val))
+            {
+                throw new InvalidOperationException($"无效的变量数值：{raw}");
+            }
+            map[name.StartsWith('$') ? name : "$" + name] = val;
+        }
+        return map;
+    }
+
+    private static Dictionary<string, string> ParseKeyValuePairs(string[] args, string optionName)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in GetOptions(args, optionName))
+        {
+            var eq = raw.IndexOf('=');
+            if (eq <= 0)
+            {
+                throw new InvalidOperationException($"无效的 {optionName} 参数：{raw}，应为 Key=Value 格式。");
+            }
+            map[raw[..eq].Trim()] = raw[(eq + 1)..].Trim();
+        }
+        return map;
+    }
+
+    private static async Task<int> HandleProfileAsync(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var sub = GetPositional(args, 0)?.ToLowerInvariant() ?? "list";
+        var profileSvc = new CharacterProfileService();
+
+        if (sub == "sync")
+        {
+            var url = GetOption(args, "--url") ?? settings.ResolvedProfileIndexUrl;
+            var res = await profileSvc.SyncFromRemoteIndexAsync(url, settings.HttpProxy);
+            if (jsonMode)
+            {
+                WriteJson(res);
+            }
+            else
+            {
+                Console.WriteLine(res.Message);
+            }
+            return res.Success ? 0 : 1;
+        }
+
+        if (sub == "list")
+        {
+            var profiles = profileSvc.LoadAllProfiles();
+            if (jsonMode)
+            {
+                WriteJson(new { success = true, count = profiles.Count, profiles });
+            }
+            else if (profiles.Count == 0)
+            {
+                Console.WriteLine("当前未加载到任何角色皮肤指纹。");
+            }
+            else
+            {
+                foreach (var p in profiles)
+                {
+                    var skins = string.Join(", ", p.Skins.Select(s => $"{s.SkinId}({s.DisplayName}:{s.Parts.Count}部位)"));
+                    Console.WriteLine($"- {p.DisplayName} [{p.Id}] -> {skins}");
+                }
+            }
+            return 0;
+        }
+
+        if (sub == "show")
+        {
+            var charArg = GetPositional(args, 1) ?? GetOption(args, "--character")
+                ?? throw new InvalidOperationException("用法：pbmm profile show <characterId> [--skin <skinId>] [--json]");
+            var skinArg = GetOption(args, "--skin");
+            var profile = profileSvc.GetProfile(charArg)
+                ?? throw new InvalidOperationException($"找不到角色指纹：{charArg}");
+
+            if (!string.IsNullOrWhiteSpace(skinArg))
+            {
+                var skin = profileSvc.GetSkin(profile.Id, skinArg)
+                    ?? throw new InvalidOperationException($"角色「{profile.DisplayName}」下找不到皮肤指纹：{skinArg}");
+                if (jsonMode)
+                {
+                    WriteJson(new { success = true, characterId = profile.Id, characterName = profile.DisplayName, skin });
+                }
+                else
+                {
+                    Console.WriteLine($"{profile.DisplayName} / {skin.DisplayName} ({skin.SkinId}, v{skin.GameVersion}):");
+                    foreach (var part in skin.Parts)
+                    {
+                        Console.WriteLine($"  - {part.PartId}: IB={part.Dx12IbHash}, PreSkin={(part.PreSkin?.T0PositionHash ?? "无")}");
+                    }
+                }
+                return 0;
+            }
+
+            if (jsonMode)
+            {
+                WriteJson(new { success = true, profile });
+            }
+            else
+            {
+                Console.WriteLine($"{profile.DisplayName} [{profile.Id}]，共 {profile.Skins.Count} 套皮肤指纹：");
+                foreach (var skin in profile.Skins)
+                {
+                    Console.WriteLine($"  * {skin.SkinId} ({skin.DisplayName}, v{skin.GameVersion}): {string.Join(", ", skin.Parts.Select(p => p.PartId))}");
+                }
+            }
+            return 0;
+        }
+
+        if (sub == "extract")
+        {
+            var modId = GetPositional(args, 1)
+                ?? throw new InvalidOperationException("用法：pbmm profile extract <modId> --character <id> [--skin <skinId>] [--skin-name \"<name>\"] [--version 3.4.0] [--save] [--json]");
+            var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+            var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc);
+            var mod = modService.ListMods(gameDir).FirstOrDefault(m => m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException($"找不到已安装的 Mod：{modId}");
+
+            var iniPath = Path.Combine(gameDir, mod.IncludePath);
+            var iniText = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(iniPath));
+            var charId = GetOption(args, "--character") ?? CharacterProfileService.NormalizeId(mod.Character);
+            var charName = GetOption(args, "--character-name") ?? mod.Character;
+            var skinId = GetOption(args, "--skin") ?? "default";
+            var skinName = GetOption(args, "--skin-name") ?? (skinId == "default" ? "默认皮肤" : skinId);
+            var version = GetOption(args, "--version") ?? "3.4.0";
+            var save = HasFlag(args, "--save");
+
+            var extracted = profileSvc.ExtractSkinFromIni(iniText, skinId, skinName, version);
+            CharacterProfile? savedProfile = null;
+            if (save)
+            {
+                savedProfile = profileSvc.SaveExtractedSkin(charId, charName, extracted);
+            }
+
+            if (jsonMode)
+            {
+                WriteJson(new { success = true, saved = save, savedDirectory = save ? profileSvc.UserProfilesDirectory : null, characterId = charId, characterName = charName, skin = extracted, profile = savedProfile });
+            }
+            else
+            {
+                Console.WriteLine($"已从 {mod.Name} 提取皮肤指纹：{charName}/{skinName}（{extracted.Parts.Count} 个部位）" + (save ? $"，已保存至 {profileSvc.UserProfilesDirectory}" : "（加 --save 落盘）"));
+            }
+            return 0;
+        }
+
+        if (sub is "from-capture" or "capture")
+        {
+            string captureDir;
+            if (sub == "capture")
+            {
+                var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc);
+                var cap = modService.CaptureFrame(gameDir, metadataOnly: false, timeoutSeconds: 40);
+                if (!cap.Success || string.IsNullOrWhiteSpace(cap.Path))
+                {
+                    return Fail($"实时抓帧失败（{cap.State}）：{cap.Message}", jsonMode);
+                }
+                captureDir = cap.Path;
+            }
+            else
+            {
+                captureDir = GetPositional(args, 1)
+                    ?? throw new InvalidOperationException("用法：pbmm profile from-capture <FrameAnalysisDir> [--baseline <Dir2>] --character <id> [--skin <skinId>] [--skin-name \"<name>\"] [--save] [--json]");
+            }
+
+            var baselineDir = GetOption(args, "--baseline");
+            var extractor = new FrameProfileExtractorService(profileSvc);
+            var extraction = extractor.ExtractFromCaptureDirectory(captureDir, baselineDir);
+
+            var charId = GetOption(args, "--character");
+            var charName = GetOption(args, "--character-name") ?? charId;
+            var skinId = GetOption(args, "--skin") ?? "default";
+            var skinName = GetOption(args, "--skin-name") ?? (skinId == "default" ? "默认皮肤" : skinId);
+            var version = GetOption(args, "--version") ?? "3.4.0";
+            var save = HasFlag(args, "--save");
+            var replace = HasFlag(args, "--replace");
+
+            CharacterProfile? mergedProfile = null;
+            if (save)
+            {
+                if (string.IsNullOrWhiteSpace(charId))
+                {
+                    throw new InvalidOperationException("使用 --save 入库时必须指定 --character <id>。");
+                }
+                var partProfiles = extraction.Parts.Select(p => new CharacterPartProfile(
+                    p.SuggestedPartId,
+                    p.DisplayName,
+                    p.Dx12IbHash,
+                    p.Ranges,
+                    p.PreSkin)).ToList();
+                mergedProfile = extractor.MergeAndSaveCapturedSkin(
+                    charId,
+                    charName ?? charId,
+                    skinId,
+                    skinName,
+                    version,
+                    partProfiles,
+                    extraction.DetectedShaderFilters,
+                    replaceExistingParts: replace);
+            }
+
+            if (jsonMode)
+            {
+                WriteJson(new { success = true, saved = save, extraction, profile = mergedProfile });
+            }
+            else
+            {
+                foreach (var n in extraction.Notes) Console.WriteLine(n);
+                foreach (var p in extraction.Parts)
+                {
+                    var psTag = p.PreSkin is null ? "无PreSkin" : $"t0={p.PreSkin.T0PositionHash}/t1={p.PreSkin.T1BlendHash}({(p.PreSkin.BlendStride == 4 ? "1b" : "4b")})";
+                    var ddsTag = string.IsNullOrEmpty(p.DiffuseDdsPath) ? "" : $" [DDS: {Path.GetFileName(p.DiffuseDdsPath)}]";
+                    Console.WriteLine($"  - {p.SuggestedPartId,-10} IB={p.Dx12IbHash}  Indices={p.TotalIndexCount,-6}  {psTag}{ddsTag}");
+                }
+                if (save && mergedProfile is not null)
+                {
+                    Console.WriteLine($"已增量合并入库：{mergedProfile.DisplayName} / {skinName} -> {profileSvc.UserProfilesDirectory}");
+                }
+            }
+            return 0;
+        }
+
+        return Fail($"未知 profile 子命令：{sub}（支持 list | show | extract | from-capture | capture | sync）", jsonMode);
+    }
+
+    private static async Task<int> HandleConvertAsync(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var sub = GetPositional(args, 0)?.ToLowerInvariant() ?? "check";
+        var targetArg = GetPositional(args, 1)
+            ?? throw new InvalidOperationException("用法：pbmm convert <check|run> <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--out <dx12.zip>] [--install] [--enable] [--json]");
+
+        var pendingDir = GetOption(args, "--pending-dir") ?? GetOption(args, "--dir") ?? settings.ResolvedPendingModsDirectory;
+        var sourcePath = targetArg;
+        PendingModEntry? linkedPending = null;
+        if (!File.Exists(sourcePath) && !Directory.Exists(sourcePath))
+        {
+            var staging = new StagingQueueService();
+            linkedPending = staging.FindEntry(pendingDir, targetArg);
+            if (linkedPending?.ArchivePath is not null && File.Exists(linkedPending.ArchivePath))
+            {
+                sourcePath = linkedPending.ArchivePath;
+            }
+            else if (linkedPending is not null && Directory.Exists(linkedPending.FolderPath))
+            {
+                sourcePath = linkedPending.FolderPath;
+            }
+        }
+
+        var charOpt = GetOption(args, "--character");
+        var skinOpt = GetOption(args, "--skin");
+        var converter = new Dx11AutoConverterService();
+
+        if (sub == "check")
+        {
+            var report = converter.AnalyzePreflight(sourcePath, charOpt, skinOpt);
+            if (jsonMode)
+            {
+                WriteJson(new { success = report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings, preflight = report });
+            }
+            else
+            {
+                Console.WriteLine($"预检状态: {report.Readiness} | 命中网格: {report.MatchedMeshCount} | 未命中: {report.UnmatchedMeshCount} | 自定义HLSL: {report.HasCustomHlslShader}");
+                if (report.MatchedSkin is not null)
+                {
+                    Console.WriteLine($"命中皮肤: {report.MatchedSkin.CharacterName} / {report.MatchedSkin.SkinName} (v{report.MatchedSkin.GameVersion})");
+                }
+                foreach (var b in report.BlockingReasons) Console.WriteLine($"  [BLOCK] {b}");
+                foreach (var w in report.Warnings) Console.WriteLine($"  [WARN] {w}");
+            }
+            return report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings ? 0 : 1;
+        }
+
+        if (sub == "run")
+        {
+            var outZip = GetOption(args, "--out");
+            if (string.IsNullOrWhiteSpace(outZip))
+            {
+                var baseDir = linkedPending?.FolderPath ?? Path.GetDirectoryName(Path.GetFullPath(sourcePath)) ?? Environment.CurrentDirectory;
+                var stem = CharacterProfileService.NormalizeId(linkedPending?.Name ?? Path.GetFileNameWithoutExtension(sourcePath));
+                outZip = Path.Combine(baseDir, $"{stem}-DX12-v3.zip");
+            }
+
+            var result = converter.ConvertToDx12Zip(
+                sourcePath,
+                outZip,
+                new AutoConvertOptions(
+                    ModName: GetOption(args, "--name") ?? linkedPending?.Name,
+                    CharacterOverride: charOpt,
+                    SkinOverride: skinOpt,
+                    SourceUrl: GetOption(args, "--source-url") ?? linkedPending?.ProfileUrl,
+                    PreviewImagePath: GetOption(args, "--preview") ?? linkedPending?.PreviewImagePath,
+                    Notes: GetOption(args, "--notes")));
+
+            if (!result.Success)
+            {
+                if (jsonMode) WriteJson(result);
+                else Console.Error.WriteLine("转换失败: " + result.Message);
+                return 1;
+            }
+
+            ModOperationResult? installRes = null;
+            if (HasFlag(args, "--install") || HasFlag(args, "--enable"))
+            {
+                var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+                var elevation = new ElevationService(modService);
+                installRes = await elevation.ExecuteAsync(new WorkerRequest
+                {
+                    Action = "install",
+                    GameDirectory = gameDir,
+                    Target = result.OutputDx12ZipPath!,
+                    EnableAfterInstall = HasFlag(args, "--enable"),
+                    CharacterCatalogPath = settings.CharacterCatalogPath,
+                    SourceUrl = linkedPending?.ProfileUrl,
+                    PreviewImagePath = linkedPending?.PreviewImagePath
+                });
+
+                if (installRes.Success && linkedPending is not null && linkedPending.HasMetadata)
+                {
+                    await new StagingQueueService().UpdateStatusAsync(
+                        pendingDir,
+                        linkedPending.Id,
+                        PendingModStatus.Installed,
+                        outputDx12ZipPath: result.OutputDx12ZipPath,
+                        installedModId: installRes.InstalledModId);
+                }
+            }
+
+            if (jsonMode)
+            {
+                WriteJson(new { success = result.Success && (installRes?.Success ?? true), convert = result, install = installRes });
+            }
+            else
+            {
+                Console.WriteLine(result.Message);
+                Console.WriteLine($"输出 ZIP: {result.OutputDx12ZipPath}");
+                if (installRes is not null) Console.WriteLine(installRes.Message);
+            }
+            return installRes is null || installRes.Success ? 0 : 1;
+        }
+
+        return Fail($"未知 convert 子命令：{sub}（支持 check | run）", jsonMode);
+    }
+
+    private static async Task<int> HandleWardrobeAsync(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var sub = GetPositional(args, 0)?.ToLowerInvariant() ?? "show";
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var wardrobeSvc = new ModWardrobeService(modService);
+
+        if (sub == "show")
+        {
+            var modId = GetPositional(args, 1)
+                ?? throw new InvalidOperationException("用法：pbmm wardrobe show <modId> [--json]");
+            var snap = wardrobeSvc.LoadWardrobe(gameDir, modId);
+            if (jsonMode)
+            {
+                WriteJson(new { success = true, wardrobe = snap });
+            }
+            else
+            {
+                Console.WriteLine($"衣橱：{snap.ModName} ({snap.Character}{(string.IsNullOrEmpty(snap.SkinName) ? string.Empty : $" / {snap.SkinName}")})");
+                Console.WriteLine($"状态文件：{snap.StateFilePath} | 预设数：{snap.Presets.Count}");
+                foreach (var v in snap.Variables.Where(x => !x.IsUiInternal))
+                {
+                    var key = string.IsNullOrEmpty(v.FormattedKey) ? "" : $" [{v.FormattedKey}]";
+                    Console.WriteLine($"  - {v.Name} ({v.DisplayName}){key} = {D3dxIniParser.FormatIniNumber(v.CurrentValue)} (可选: {string.Join(",", v.AllowedValues.Select(D3dxIniParser.FormatIniNumber))})");
+                }
+            }
+            return 0;
+        }
+
+        if (sub == "set")
+        {
+            var modId = GetPositional(args, 1)
+                ?? throw new InvalidOperationException("用法：pbmm wardrobe set <modId> --var $Skirt=0 [--var $Wings=1] [--suppress-menu] [--reload] [--json]");
+            var vars = ParseVarOverrides(args);
+            var reload = HasFlag(args, "--reload");
+            var suppressMenu = HasFlag(args, "--suppress-menu") ? true : (bool?)null;
+
+            var elevation = new ElevationService(modService);
+            var res = await elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "apply-wardrobe",
+                GameDirectory = gameDir,
+                Target = modId,
+                CharacterCatalogPath = settings.CharacterCatalogPath,
+                WardrobeVariables = vars,
+                SuppressInGameMenu = suppressMenu,
+                TriggerHotReload = reload
+            });
+            return PrintOperationResult(res, jsonMode);
+        }
+
+        if (sub == "preset")
+        {
+            var presetAction = GetPositional(args, 1)?.ToLowerInvariant()
+                ?? throw new InvalidOperationException("用法：pbmm wardrobe preset <list|save|apply|delete> <modId> [presetName] [--reload] [--json]");
+            var modId = GetPositional(args, 2)
+                ?? throw new InvalidOperationException("缺少 <modId> 参数。");
+
+            if (presetAction == "list")
+            {
+                var snap = wardrobeSvc.LoadWardrobe(gameDir, modId);
+                if (jsonMode)
+                {
+                    WriteJson(new { success = true, modId = snap.ModId, activePreset = snap.ActivePreset, presets = snap.Presets });
+                }
+                else
+                {
+                    foreach (var p in snap.Presets) Console.WriteLine($"- {p.Name} ({p.Variables.Count} 项)");
+                }
+                return 0;
+            }
+
+            var presetName = GetPositional(args, 3)
+                ?? throw new InvalidOperationException("缺少 <presetName> 参数。");
+            var elevation = new ElevationService(modService);
+
+            if (presetAction == "save")
+            {
+                var explicitVars = ParseVarOverrides(args);
+                var res = await elevation.ExecuteAsync(new WorkerRequest
+                {
+                    Action = "save-preset",
+                    GameDirectory = gameDir,
+                    Target = modId,
+                    CharacterCatalogPath = settings.CharacterCatalogPath,
+                    PresetName = presetName,
+                    WardrobeVariables = explicitVars.Count > 0 ? explicitVars : null
+                });
+                return PrintOperationResult(res, jsonMode);
+            }
+
+            if (presetAction == "delete")
+            {
+                var res = await elevation.ExecuteAsync(new WorkerRequest
+                {
+                    Action = "delete-preset",
+                    GameDirectory = gameDir,
+                    Target = modId,
+                    CharacterCatalogPath = settings.CharacterCatalogPath,
+                    PresetName = presetName
+                });
+                return PrintOperationResult(res, jsonMode);
+            }
+
+            if (presetAction == "apply")
+            {
+                var snap = wardrobeSvc.LoadWardrobe(gameDir, modId);
+                var preset = snap.Presets.FirstOrDefault(p => p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException($"找不到预设：{presetName}");
+                var res = await elevation.ExecuteAsync(new WorkerRequest
+                {
+                    Action = "apply-wardrobe",
+                    GameDirectory = gameDir,
+                    Target = modId,
+                    CharacterCatalogPath = settings.CharacterCatalogPath,
+                    WardrobeVariables = preset.Variables,
+                    PresetName = preset.Name,
+                    TriggerHotReload = HasFlag(args, "--reload")
+                });
+                return PrintOperationResult(res, jsonMode);
+            }
+
+            return Fail($"未知 preset 操作：{presetAction}", jsonMode);
+        }
+
+        return Fail($"未知 wardrobe 子命令：{sub}（支持 show | set | preset）", jsonMode);
+    }
+
+    private static int HandleDiagnose(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var modId = GetPositional(args, 0)
+            ?? throw new InvalidOperationException("用法：pbmm diagnose <modId> [--game <dir>] [--json]");
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var diagSvc = new ModDiagnosticService(modService);
+        var report = diagSvc.Diagnose(gameDir, modId);
+
+        if (jsonMode)
+        {
+            WriteJson(new { success = report.ErrorCount == 0, report });
+        }
+        else
+        {
+            Console.WriteLine($"诊断：{report.ModName} ({report.ModId}) | 错误: {report.ErrorCount} | 警告: {report.WarningCount}");
+            foreach (var f in report.Findings)
+            {
+                Console.WriteLine($"  [{f.Severity.ToUpperInvariant()}] {f.Code}: {f.Message}");
+            }
+        }
+        return report.ErrorCount == 0 ? 0 : 1;
+    }
+
+    private static int HandleExplain(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var modId = GetPositional(args, 0)
+            ?? throw new InvalidOperationException("用法：pbmm explain <modId> [--var $Skirt=0 ...] [--game <dir>] [--json]");
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var overrides = ParseVarOverrides(args);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var diagSvc = new ModDiagnosticService(modService);
+        var report = diagSvc.Explain(gameDir, modId, overrides);
+
+        if (jsonMode)
+        {
+            WriteJson(new { success = true, explain = report });
+        }
+        else
+        {
+            Console.WriteLine($"求值：{report.ModName} ({report.Character}{(report.MatchedSkin is null ? "" : $" / {report.MatchedSkin.SkinName}")})");
+            foreach (var sec in report.DrawSections)
+            {
+                Console.WriteLine($"- [{sec.SectionName}] Part={sec.PartId ?? "?"} IB={sec.TargetHash} Draws={sec.ActiveDraws.Count} Textures={sec.BoundTextures.Count} SkippedBranches={sec.SkippedBranches.Count}");
+            }
+        }
+        return 0;
+    }
+
+    private static async Task<int> HandleMixAsync(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var sub = GetPositional(args, 0)?.ToLowerInvariant() ?? "create";
+        if (sub != "create")
+        {
+            return Fail($"未知 mix 子命令：{sub}（支持 create）", jsonMode);
+        }
+
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var character = GetOption(args, "--character")
+            ?? throw new InvalidOperationException("用法：pbmm mix create --character <id> --skin <skinId> --part Hair=<modA> --part Body=<modB> [--name \"<name>\"] [--enable] [--json]");
+        var skinId = GetOption(args, "--skin") ?? "default";
+        var mixName = GetOption(args, "--name") ?? string.Empty;
+        var partSources = ParseKeyValuePairs(args, "--part");
+        var enable = HasFlag(args, "--enable");
+
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var elevation = new ElevationService(modService);
+        var res = await elevation.ExecuteAsync(new WorkerRequest
+        {
+            Action = "create-mix",
+            GameDirectory = gameDir,
+            Character = character,
+            SkinId = skinId,
+            ModName = mixName,
+            MixPartSources = partSources,
+            EnableAfterInstall = enable,
+            CharacterCatalogPath = settings.CharacterCatalogPath
+        });
+        return PrintOperationResult(res, jsonMode);
     }
 
     private static void PrintHelp()
@@ -1064,6 +1662,22 @@ AI Skill 管理 (~/.agents/skills):
 配置管理:
   pbmm config get [--json]
   pbmm config set [--game <dir>] [--pending-dir <dir>] [--launch-args "<args>"] [--launch-admin true|false] [--lang System|zh-CN|en-US] [--nsfw blur|hide|show] [--proxy <url>] [--json]
+
+角色皮肤指纹 / 免 AI 自动转换 / 衣橱预设 / 诊断与混搭:
+  pbmm profile list [--json]
+  pbmm profile show <characterId> [--skin <skinId>] [--json]
+  pbmm profile extract <modId> --character <id> [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
+  pbmm profile from-capture <FrameAnalysisDir> [--baseline <Dir2>] --character <id> [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
+  pbmm profile capture --character <id> [--character-name "<name>"] [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
+  pbmm profile sync [--url <indexUrl>] [--json]
+  pbmm convert check <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--json]
+  pbmm convert run <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--out <dx12.zip>] [--install] [--enable] [--json]
+  pbmm wardrobe show <modId> [--json]
+  pbmm wardrobe set <modId> --var $Skirt=0 [--var $Wings=1] [--suppress-menu] [--reload] [--json]
+  pbmm wardrobe preset <list|save|apply|delete> <modId> [presetName] [--reload] [--json]
+  pbmm diagnose <modId> [--json]
+  pbmm explain <modId> [--var $Skirt=0 ...] [--json]
+  pbmm mix create --character <id> --skin <skinId> --part Hair=<modA> --part Body=<modB> [--name "<name>"] [--enable] [--json]
 """);
     }
 }

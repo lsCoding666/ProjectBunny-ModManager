@@ -67,10 +67,10 @@ public sealed class ProjectBunnyPipeClient
     {
         try
         {
-            var pipe = OpenValidatedPipe(pid, TimeSpan.FromMilliseconds(400));
+            var pipe = OpenValidatedPipe(pid, TimeSpan.FromMilliseconds(800));
             try
             {
-                using var doc = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(2));
+                using var doc = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(3));
                 var root = doc.RootElement;
                 var exe = root.TryGetProperty("exe", out var exeProp) ? exeProp.GetString() : null;
                 var busy = root.TryGetProperty("reload_busy", out var busyProp) && busyProp.ValueKind == JsonValueKind.True;
@@ -85,7 +85,7 @@ public sealed class ProjectBunnyPipeClient
                 bool? liveCaptureReady = null;
                 try
                 {
-                    using var gatesDoc = SendRequest(pipe, "STAGE_GATES", TimeSpan.FromMilliseconds(1500));
+                    using var gatesDoc = SendRequest(pipe, "STAGE_GATES", TimeSpan.FromMilliseconds(2500));
                     if (gatesDoc.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var item in items.EnumerateArray())
@@ -168,12 +168,14 @@ public sealed class ProjectBunnyPipeClient
         int pid,
         string expectedExecutablePath,
         bool metadataOnly = false,
-        int timeoutSeconds = 35)
+        int timeoutSeconds = 60)
     {
-        var pipe = OpenValidatedPipe(pid, TimeSpan.FromSeconds(3));
+        var gameDir = Path.GetDirectoryName(expectedExecutablePath) ?? string.Empty;
+        var existingCaptureDirs = SnapshotFrameAnalysisDirs(gameDir);
+        var pipe = OpenValidatedPipe(pid, TimeSpan.FromSeconds(5));
         try
         {
-            using (var initStatus = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(3)))
+            using (var initStatus = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(5)))
             {
                 var root = initStatus.RootElement;
                 var exe = root.TryGetProperty("exe", out var exeProp) ? exeProp.GetString() : null;
@@ -185,7 +187,7 @@ public sealed class ProjectBunnyPipeClient
 
             try
             {
-                using var gatesDoc = SendRequest(pipe, "STAGE_GATES", TimeSpan.FromSeconds(2));
+                using var gatesDoc = SendRequest(pipe, "STAGE_GATES", TimeSpan.FromSeconds(3));
                 if (gatesDoc.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var item in items.EnumerateArray())
@@ -212,12 +214,12 @@ public sealed class ProjectBunnyPipeClient
                 // Older DLL without STAGE_GATES: proceed and let the capture command decide.
             }
 
-            using (var huntDoc = SendRequest(pipe, "HUNTING", TimeSpan.FromSeconds(3)))
+            using (var huntDoc = SendRequest(pipe, "HUNTING", TimeSpan.FromSeconds(5)))
             {
                 var huntEnabled = huntDoc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
                 if (!huntEnabled)
                 {
-                    using var toggleDoc = SendRequest(pipe, "KEY\ttoggle_hunting\ttap\t0\t0", TimeSpan.FromSeconds(15));
+                    using var toggleDoc = SendRequest(pipe, "KEY\ttoggle_hunting\ttap\t0\t0", TimeSpan.FromSeconds(20));
                     if (toggleDoc.RootElement.TryGetProperty("error", out var toggleErr))
                     {
                         return new FrameCaptureResult(false, "error", null, null, metadataOnly, pid,
@@ -227,10 +229,14 @@ public sealed class ProjectBunnyPipeClient
                 }
             }
 
+            var sw = Stopwatch.StartNew();
+            var deadline = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 10, 300));
             var command = metadataOnly ? "FRAME_METADATA" : "KEY\tanalyse_frame\ttap\t0\t0";
             string? triggeredPath = null;
-            using (var capDoc = SendRequest(pipe, command, TimeSpan.FromSeconds(15)))
+            var triggerTimeout = TimeSpan.FromSeconds(Math.Min(45, deadline.TotalSeconds));
+            try
             {
+                using var capDoc = SendRequest(pipe, command, triggerTimeout);
                 var root = capDoc.RootElement;
                 if (root.TryGetProperty("error", out var errProp))
                 {
@@ -242,46 +248,134 @@ public sealed class ProjectBunnyPipeClient
                     triggeredPath = pProp.GetString();
                 }
             }
+            catch (TimeoutException)
+            {
+                // Heavy scenes/4K dumps can stall the render thread past triggerTimeout; keep polling disk & pipe until deadline.
+                CloseHandle(pipe);
+                pipe = IntPtr.Zero;
+            }
+            catch (IOException)
+            {
+                CloseHandle(pipe);
+                pipe = IntPtr.Zero;
+            }
 
-            var sw = Stopwatch.StartNew();
-            var deadline = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 5, 180));
             while (sw.Elapsed < deadline)
             {
-                Thread.Sleep(250);
-                using var poll = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(5));
-                var root = poll.RootElement;
-                var active = root.TryGetProperty("frame_analysis_active", out var act) && act.ValueKind == JsonValueKind.True;
-                var path = root.TryGetProperty("frame_analysis_path", out var p) ? p.GetString() : triggeredPath;
+                Thread.Sleep(350);
 
-                if (active || string.IsNullOrWhiteSpace(path))
+                var candidatePath = triggeredPath;
+                var active = false;
+
+                try
+                {
+                    if (pipe == IntPtr.Zero)
+                    {
+                        pipe = OpenValidatedPipe(pid, TimeSpan.FromMilliseconds(500));
+                    }
+
+                    using var poll = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(4));
+                    var root = poll.RootElement;
+                    active = root.TryGetProperty("frame_analysis_active", out var act) && act.ValueKind == JsonValueKind.True;
+                    var path = root.TryGetProperty("frame_analysis_path", out var p) ? p.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(path))
+                    {
+                        triggeredPath = path;
+                        candidatePath = path;
+                    }
+                }
+                catch (TimeoutException)
+                {
+                    // Game is still busy writing dump files; reset pipe handle and fall back to disk probe.
+                    if (pipe != IntPtr.Zero)
+                    {
+                        CloseHandle(pipe);
+                        pipe = IntPtr.Zero;
+                    }
+                }
+                catch (IOException)
+                {
+                    if (pipe != IntPtr.Zero)
+                    {
+                        CloseHandle(pipe);
+                        pipe = IntPtr.Zero;
+                    }
+                }
+
+                // Also probe disk directly for a newly created FrameAnalysis-* directory so pipe stalls never hide completion.
+                if (string.IsNullOrWhiteSpace(candidatePath))
+                {
+                    candidatePath = FindNewestFrameAnalysisDir(gameDir, existingCaptureDirs);
+                    if (!string.IsNullOrWhiteSpace(candidatePath))
+                    {
+                        triggeredPath = candidatePath;
+                    }
+                }
+
+                if (active || string.IsNullOrWhiteSpace(candidatePath))
                 {
                     continue;
                 }
 
-                var manifestPath = Path.Combine(path, "log.jsonl");
+                var manifestPath = Path.Combine(candidatePath, "log.jsonl");
                 if (!File.Exists(manifestPath))
                 {
                     continue;
                 }
 
-                var captureId = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                var captureId = Path.GetFileName(candidatePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 var (done, cancelled) = CheckFrameAnalysisManifest(manifestPath);
                 if (cancelled)
                 {
-                    return new FrameCaptureResult(false, "cancelled", captureId, path, metadataOnly, pid, "抓帧已取消。");
+                    return new FrameCaptureResult(false, "cancelled", captureId, candidatePath, metadataOnly, pid, "抓帧已取消。");
                 }
                 if (done)
                 {
-                    return new FrameCaptureResult(true, "ready", captureId, path, metadataOnly, pid, $"抓帧完成：{path}");
+                    return new FrameCaptureResult(true, "ready", captureId, candidatePath, metadataOnly, pid, $"抓帧完成：{candidatePath}");
                 }
             }
 
             return new FrameCaptureResult(false, "timeout", null, triggeredPath, metadataOnly, pid,
-                $"等待抓帧完成超时（{timeoutSeconds}s），请确认游戏画面处于正常渲染状态。");
+                $"等待抓帧完成超时（{timeoutSeconds}s），若游戏仍在写入 FrameAnalysis 目录，请稍候片刻后直接点击「导入已有 FrameAnalysis 目录」。");
         }
         finally
         {
-            CloseHandle(pipe);
+            if (pipe != IntPtr.Zero)
+            {
+                CloseHandle(pipe);
+            }
+        }
+    }
+
+    private static HashSet<string> SnapshotFrameAnalysisDirs(string gameDir)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir)) return set;
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(gameDir, "FrameAnalysis-*"))
+            {
+                set.Add(Path.GetFullPath(dir));
+            }
+        }
+        catch { }
+        return set;
+    }
+
+    private static string? FindNewestFrameAnalysisDir(string gameDir, HashSet<string> baselineDirs)
+    {
+        if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir)) return null;
+        try
+        {
+            return Directory.EnumerateDirectories(gameDir, "FrameAnalysis-*")
+                .Select(Path.GetFullPath)
+                .Where(d => !baselineDirs.Contains(d))
+                .OrderByDescending(d => Directory.GetCreationTimeUtc(d))
+                .FirstOrDefault();
+        }
+        catch
+        {
+            return null;
         }
     }
 

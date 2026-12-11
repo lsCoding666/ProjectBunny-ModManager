@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-12T02:53:07+08:00",
+  "profiles": [
+    {
+      "id": "belle",
+      "file": "belle.json",
+      "displayName": "铃",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "eldreda",
+      "file": "eldreda.json",
+      "displayName": "挽昼·艾尔妲",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "ellen-joe",
+      "file": "ellen-joe.json",
+      "displayName": "艾莲",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "hoshimi-miyabi",
+      "file": "hoshimi-miyabi.json",
+      "displayName": "星见雅",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "lindverne",
+      "file": "lindverne.json",
+      "displayName": "林德薇恩",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "remielle",
+      "file": "remielle.json",
+      "displayName": "蕾米埃尔",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "robin",
+      "file": "robin.json",
+      "displayName": "知更鸟",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "yixuan",
+      "file": "yixuan.json",
+      "displayName": "仪玄",
+      "gameVersion": "3.4.0"
+    }
+  ]
+}

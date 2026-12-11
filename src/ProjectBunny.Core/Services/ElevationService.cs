@@ -8,7 +8,7 @@ namespace ProjectBunny.Core.Services;
 
 public sealed class WorkerRequest
 {
-    public string Action { get; set; } = string.Empty; // install | enable | disable | toggle | uninstall | repair-v3 | capture-mode-on | capture-mode-off | runtime-install | runtime-uninstall | update-meta
+    public string Action { get; set; } = string.Empty; // install | enable | disable | toggle | uninstall | repair-v3 | capture-mode-on | capture-mode-off | runtime-install | runtime-uninstall | update-meta | apply-wardrobe | save-preset | delete-preset | create-mix
     public string GameDirectory { get; set; } = string.Empty;
     public string? Target { get; set; }
     public bool EnableAfterInstall { get; set; }
@@ -19,6 +19,13 @@ public sealed class WorkerRequest
     public string? SourceUrl { get; set; }
     public string? Notes { get; set; }
     public string? PreviewImagePath { get; set; }
+    public Dictionary<string, double>? WardrobeVariables { get; set; }
+    public string? PresetName { get; set; }
+    public bool? SuppressInGameMenu { get; set; }
+    public bool TriggerHotReload { get; set; }
+    public string? SkinId { get; set; }
+    public Dictionary<string, string>? MixPartSources { get; set; }
+    public List<string>? ProbeSkipHashes { get; set; }
 }
 
 public sealed class ElevationService
@@ -63,6 +70,33 @@ public sealed class ElevationService
                 "runtime-install" => new ProjectBunnyRuntimeService().InstallFromLocalSource(request.GameDirectory, request.Target ?? string.Empty),
                 "runtime-uninstall" => new ProjectBunnyRuntimeService().UninstallRuntime(request.GameDirectory),
                 "update-meta" => service.UpdateModMetadata(request.GameDirectory, request.Target ?? string.Empty, request.ModName, request.Character, request.SourceUrl, request.Notes, request.PreviewImagePath),
+                "apply-wardrobe" => new ModWardrobeService(service).ApplyVariables(
+                    request.GameDirectory,
+                    request.Target ?? string.Empty,
+                    request.WardrobeVariables ?? new Dictionary<string, double>(),
+                    request.PresetName,
+                    request.SuppressInGameMenu,
+                    request.TriggerHotReload),
+                "save-preset" => new ModWardrobeService(service).SavePreset(
+                    request.GameDirectory,
+                    request.Target ?? string.Empty,
+                    request.PresetName ?? string.Empty,
+                    request.WardrobeVariables),
+                "delete-preset" => new ModWardrobeService(service).DeletePreset(
+                    request.GameDirectory,
+                    request.Target ?? string.Empty,
+                    request.PresetName ?? string.Empty),
+                "create-mix" => new ModMixComposerService(service).CreateMix(
+                    request.GameDirectory,
+                    request.Character ?? string.Empty,
+                    request.SkinId ?? "default",
+                    request.MixPartSources ?? new Dictionary<string, string>(),
+                    request.ModName ?? string.Empty,
+                    request.EnableAfterInstall),
+                "probe-skip" => service.SetProbeSkipHashes(
+                    request.GameDirectory,
+                    request.ProbeSkipHashes ?? [],
+                    request.TriggerHotReload),
                 _ => new ModOperationResult(false, $"未知的操作类型：{request.Action}")
             };
         }

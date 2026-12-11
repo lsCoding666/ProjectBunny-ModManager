@@ -1,0 +1,347 @@
+{
+  "id": "eldreda",
+  "displayName": "挽昼·艾尔妲",
+  "aliases": [
+    "挽昼·艾尔妲",
+    "挽昼·艾尔达",
+    "挽昼 · 艾尔达",
+    "艾尔妲·挽昼",
+    "挽昼",
+    "Eldreda",
+    "Sunbringer",
+    "eldreda"
+  ],
+  "skins": [
+    {
+      "skinId": "default",
+      "displayName": "默认皮肤",
+      "aliases": [
+        "default",
+        "OG",
+        "默认皮肤"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "主体 (Body)",
+          "dx12IbHash": "484dc6ff",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 50724,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "1bb3d4c0",
+            "t1BlendHash": "5e4112fd",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "31c1e79c"
+          ],
+          "knownDx11VbHashes": [
+            "2cab3bb8",
+            "03f36789"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Legs",
+          "displayName": "腿部/下装 (Legs)",
+          "dx12IbHash": "baf88643",
+          "ranges": [
+            {
+              "subpartName": "LegsA",
+              "firstIndex": 0,
+              "indexCount": 33363,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "LegsB",
+              "firstIndex": 33363,
+              "indexCount": 7044,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "db42a33a",
+            "t1BlendHash": "6dc91e71",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "e12e13f8"
+          ],
+          "knownDx11VbHashes": [
+            "d26c106c",
+            "ef3b8813"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Hair",
+          "displayName": "头发 (Hair)",
+          "dx12IbHash": "cd8acd51",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 19665,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "9c07e75d",
+            "t1BlendHash": "9468d225",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "deeb209c"
+          ],
+          "knownDx11VbHashes": [
+            "08bd2a1d",
+            "7ad2dfe8"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Face",
+          "displayName": "面部/妆容 (Face)",
+          "dx12IbHash": "0b84af0e",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 3138,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 3138,
+              "indexCount": 1020,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceC",
+              "firstIndex": 4158,
+              "indexCount": 7344,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "48cdd5c2",
+            "t1BlendHash": "d8fd593d",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part4",
+          "displayName": "配件/部件 (Part4)",
+          "dx12IbHash": "8d245267",
+          "ranges": [
+            {
+              "subpartName": "Part4A",
+              "firstIndex": 0,
+              "indexCount": 7047,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "78eefb16",
+            "t1BlendHash": "d4fdaa60",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "角",
+          "displayName": "角",
+          "dx12IbHash": "be6e500b",
+          "ranges": [
+            {
+              "subpartName": "角A",
+              "firstIndex": 0,
+              "indexCount": 4908,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "94d17b1f",
+            "t1BlendHash": "f8a38998",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": [
+            "4b55e749"
+          ],
+          "knownDx11VbHashes": [
+            "d466f803",
+            "9cdc818e"
+          ],
+          "textureSlotMap": null
+        },
+        {
+          "partId": "旗子",
+          "displayName": "旗子",
+          "dx12IbHash": "698b2f58",
+          "ranges": [
+            {
+              "subpartName": "旗子A",
+              "firstIndex": 0,
+              "indexCount": 3840,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "2ea98c25",
+            "t1BlendHash": "1891ad5d",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "耳环",
+          "displayName": "耳环",
+          "dx12IbHash": "62aa30cb",
+          "ranges": [
+            {
+              "subpartName": "耳环A",
+              "firstIndex": 0,
+              "indexCount": 216,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "2e70daac",
+            "t1BlendHash": "35a2fc90",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "眉毛",
+          "displayName": "眉毛",
+          "dx12IbHash": "638c5334",
+          "ranges": [
+            {
+              "subpartName": "眉毛A",
+              "firstIndex": 0,
+              "indexCount": 102,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "ac10f96d",
+            "t1BlendHash": "bf18fea7",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        },
+        {
+          "partId": "Part8",
+          "displayName": "配件/部件 (Part8)",
+          "dx12IbHash": "a354e7dd",
+          "ranges": [
+            {
+              "subpartName": "Part8A",
+              "firstIndex": 0,
+              "indexCount": 6,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "2ea98c25",
+            "t1BlendHash": "1891ad5d",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64
+          },
+          "knownDx11Hashes": null,
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "自动检测到的轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
+        }
+      ]
+    }
+  ],
+  "sharedShaderFilters": null,
+  "displayNameEn": "Eldreda"
+}

@@ -11,6 +11,7 @@ public sealed class Dx12ModService
 {
     public const string StoreFolder = "DX12ModManager";
     public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
+    public const string ProbeSkipRelativePath = @"DX12ModManager\probe-skip.ini";
     public const string LegacyIni = "port.ini";
     public const string ManualPrefix = "manual:";
     public const string FormatId = "project-bunny-dx12";
@@ -41,17 +42,20 @@ public sealed class Dx12ModService
     private readonly ProjectBunnyPipeClient _pipeClient;
     private readonly GameLauncherService _launcher;
     private readonly string _catalogPath;
+    private readonly CharacterProfileService _profileService;
 
     public Dx12ModService(
         ProjectBunnyPipeClient? pipeClient = null,
         GameLauncherService? launcher = null,
-        string? characterCatalogPath = null)
+        string? characterCatalogPath = null,
+        CharacterProfileService? profileService = null)
     {
         _pipeClient = pipeClient ?? new ProjectBunnyPipeClient();
         _launcher = launcher ?? new GameLauncherService();
         _catalogPath = string.IsNullOrWhiteSpace(characterCatalogPath)
             ? AppSettings.DefaultCharacterCatalogPath
             : characterCatalogPath;
+        _profileService = profileService ?? new CharacterProfileService();
     }
 
     public string ValidateGameDirectory(string gameDirectory)
@@ -154,7 +158,9 @@ public sealed class Dx12ModService
                 hasReserveSlots = D3dxIniParser.HasReserveDirectDrawSlots(iniText);
                 hasForwardSlashes = D3dxIniParser.HasForwardSlashIncludes(iniText);
                 hasHunting = D3dxIniParser.HasHuntingEnabled(iniText);
-                activeModCount = D3dxIniParser.GetRawIncludePaths(iniText).Count;
+                var probeSkipNorm = D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath);
+                activeModCount = D3dxIniParser.GetRawIncludePaths(iniText)
+                    .Count(p => D3dxIniParser.NormalizeIncludeKey(p) != probeSkipNorm);
 
                 if (!hasNativePalette)
                 {
@@ -257,6 +263,7 @@ public sealed class Dx12ModService
         var includedHashes = new HashSet<string>(StringComparer.Ordinal);
         var catalog = LoadCharacterCatalog();
         var overrides = LoadCharacterOverrides(game);
+        var loadedProfiles = _profileService.LoadAllProfiles();
 
         var managedRoot = Path.Combine(game, StoreFolder, "mods");
         if (Directory.Exists(managedRoot))
@@ -294,18 +301,25 @@ public sealed class Dx12ModService
                     var entryHash = ComputeSha256Hex(iniBytes);
                     includedHashes.Add(entryHash);
 
+                    var isV3 = D3dxIniParser.HasV3PreSkinMarker(iniText);
+                    var hotkeys = D3dxIniParser.ExtractHotkeys(iniText);
+                    var skinMatch = _profileService.IdentifyModSkin(iniText, loadedProfiles);
+
                     catalog.TryGetValue(entryHash, out var known);
-                    var character = overrides.GetValueOrDefault(identifier)
+                    var rawCharacter = overrides.GetValueOrDefault(identifier)
                         ?? known?.Character
                         ?? (string.IsNullOrWhiteSpace(record.Character) ? null : record.Character)
+                        ?? skinMatch?.CharacterName
                         ?? Uncategorized;
+
+                    var canonicalChar = ZzzCharacterRegistry.Resolve(rawCharacter)
+                        ?? (skinMatch is not null ? ZzzCharacterRegistry.Resolve(skinMatch.CharacterId) : null);
+                    var characterId = canonicalChar?.Id ?? skinMatch?.CharacterId;
+                    var character = canonicalChar?.NameZh ?? rawCharacter;
 
                     var name = string.IsNullOrWhiteSpace(record.Character) && known is not null && !string.IsNullOrWhiteSpace(known.Name)
                         ? known.Name
                         : (record.Name ?? identifier);
-
-                    var isV3 = D3dxIniParser.HasV3PreSkinMarker(iniText);
-                    var hotkeys = D3dxIniParser.ExtractHotkeys(iniText);
 
                     pendingByInstalledId.TryGetValue(identifier, out var linkedPending);
                     var preview = FindPreviewImage(modDir) ?? linkedPending?.PreviewImagePath;
@@ -327,7 +341,10 @@ public sealed class Dx12ModService
                         PreviewImagePath: preview,
                         SourceUrl: sourceUrl,
                         Notes: record.Notes,
-                        Hotkeys: hotkeys));
+                        Hotkeys: hotkeys,
+                        SkinId: skinMatch?.SkinId,
+                        SkinName: skinMatch?.SkinName,
+                        CharacterId: characterId));
                 }
                 catch
                 {
@@ -337,10 +354,11 @@ public sealed class Dx12ModService
         }
 
         // Scan manually mounted includes in d3dx.ini to prevent hidden dual-mount conflicts.
+        var probeSkipNorm = D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath);
         foreach (var rawInc in D3dxIniParser.GetRawIncludePaths(mainText))
         {
             var normInc = D3dxIniParser.NormalizeIncludeKey(rawInc);
-            if (seenIncludeKeys.Contains(normInc))
+            if (seenIncludeKeys.Contains(normInc) || normInc == probeSkipNorm)
             {
                 continue;
             }
@@ -462,9 +480,14 @@ public sealed class Dx12ModService
     {
         var game = Path.GetFullPath(gameDirectory);
         var targetIniPath = Path.Combine(game, target.IncludePath);
-        var targetHashes = File.Exists(targetIniPath)
-            ? D3dxIniParser.ExtractOverrideTargets(D3dxIniParser.DecodeUtf8(File.ReadAllBytes(targetIniPath)))
-            : new HashSet<string>(StringComparer.Ordinal);
+        var targetIniText = File.Exists(targetIniPath)
+            ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(targetIniPath))
+            : string.Empty;
+        var targetHashes = string.IsNullOrEmpty(targetIniText)
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : D3dxIniParser.ExtractOverrideTargets(targetIniText);
+        var profiles = _profileService.LoadAllProfiles();
+        var targetSkin = _profileService.IdentifyModSkin(targetIniText, profiles);
 
         var targetNorm = D3dxIniParser.NormalizeIncludeKey(target.IncludePath);
         var targetDir = GetPosixParent(targetNorm);
@@ -491,10 +514,27 @@ public sealed class Dx12ModService
             var sameCharacter = target.Character != Uncategorized && string.Equals(other.Character, target.Character, StringComparison.Ordinal);
 
             var otherIniPath = Path.Combine(game, other.IncludePath);
-            var otherHashes = File.Exists(otherIniPath)
-                ? D3dxIniParser.ExtractOverrideTargets(D3dxIniParser.DecodeUtf8(File.ReadAllBytes(otherIniPath)))
-                : new HashSet<string>(StringComparer.Ordinal);
+            var otherIniText = File.Exists(otherIniPath)
+                ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(otherIniPath))
+                : string.Empty;
+            var otherHashes = string.IsNullOrEmpty(otherIniText)
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : D3dxIniParser.ExtractOverrideTargets(otherIniText);
             var sharedHashes = targetHashes.Count > 0 && targetHashes.Overlaps(otherHashes);
+
+            // Skin-aware coexistence: if both mods match known distinct skins of the same character
+            // and share no DX12 override hashes, allow them to remain enabled simultaneously.
+            if (sameCharacter && !sameManagedFolder && !sharedHashes)
+            {
+                var otherSkin = _profileService.IdentifyModSkin(otherIniText, profiles);
+                if (targetSkin is not null
+                    && otherSkin is not null
+                    && targetSkin.CharacterId.Equals(otherSkin.CharacterId, StringComparison.OrdinalIgnoreCase)
+                    && !targetSkin.SkinId.Equals(otherSkin.SkinId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+            }
 
             if (sameManagedFolder || sameCharacter || sharedHashes)
             {
@@ -979,6 +1019,65 @@ public sealed class Dx12ModService
             Includes = includes
         };
         AtomicReplaceFile(path, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, JsonOptions)));
+    }
+
+    public ModOperationResult SetProbeSkipHashes(string gameDirectory, IReadOnlyList<string> ibHashes, bool triggerHotReload = true)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        var cleanHashes = ibHashes
+            .Where(h => !string.IsNullOrWhiteSpace(h))
+            .Select(h => h.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return ExecuteWithLock(game, () =>
+        {
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var previous = File.ReadAllBytes(mainPath);
+            var probeFullPath = Path.Combine(game, ProbeSkipRelativePath);
+
+            byte[] updated;
+            if (cleanHashes.Count == 0)
+            {
+                updated = D3dxIniParser.ChangeIncludeBytes(previous, ProbeSkipRelativePath, enabled: false);
+                SaveD3dxConfig(game, previous, updated, allowLive: true);
+                if (File.Exists(probeFullPath))
+                {
+                    File.Delete(probeFullPath);
+                }
+
+                var reloadHint = triggerHotReload ? TryHotReloadAfterConfigChange(game) : string.Empty;
+                return new ModOperationResult(true, $"已恢复所有部位显示。{reloadHint}".Trim());
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(probeFullPath)!);
+            var sb = new StringBuilder();
+            sb.AppendLine("; Temporary Project Bunny Part-Skip Probe (Draw-level only, safe in capture mode)");
+            sb.AppendLine();
+            sb.AppendLine("[ShaderRegex_ProbeSkip_ArmPS]");
+            sb.AppendLine("shader_model = ps_6_0");
+            sb.AppendLine("CheckTextureOverride = ib");
+            sb.AppendLine();
+            sb.AppendLine("[ShaderRegex_ProbeSkip_ArmVS]");
+            sb.AppendLine("shader_model = vs_6_0");
+            sb.AppendLine("CheckTextureOverride = ib");
+            sb.AppendLine();
+            for (var i = 0; i < cleanHashes.Count; i++)
+            {
+                var h = cleanHashes[i];
+                sb.AppendLine($"[TextureOverride_ProbeSkip_{i + 1}_{h}]");
+                sb.AppendLine($"hash = {h}");
+                sb.AppendLine("handling = skip");
+                sb.AppendLine();
+            }
+
+            AtomicReplaceFile(probeFullPath, new UTF8Encoding(false).GetBytes(sb.ToString()));
+            updated = D3dxIniParser.ChangeIncludeBytes(previous, ProbeSkipRelativePath, enabled: true);
+            SaveD3dxConfig(game, previous, updated, allowLive: true);
+
+            var reloadMsg = triggerHotReload ? TryHotReloadAfterConfigChange(game) : string.Empty;
+            return new ModOperationResult(true, $"正在隐藏预览 {cleanHashes.Count} 个部位（{string.Join(", ", cleanHashes)}）。{reloadMsg}".Trim());
+        });
     }
 
     public ModOperationResult TriggerHotReload(string gameDirectory)
