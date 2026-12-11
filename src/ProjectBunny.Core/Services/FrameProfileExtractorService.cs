@@ -286,7 +286,13 @@ public sealed class FrameProfileExtractorService
             string suggestedId;
             string displayName;
 
-            if (acc.IsFace)
+            if (string.Equals(acc.MainPs, "f1daca099b1e665c", StringComparison.OrdinalIgnoreCase)
+                && !extractedParts.Any(p => p.SuggestedPartId == "FaceShadow"))
+            {
+                suggestedId = "FaceShadow";
+                displayName = "刘海阴影 (FaceShadow)";
+            }
+            else if (acc.IsFace)
             {
                 faceRank++;
                 if (faceRank == 1)

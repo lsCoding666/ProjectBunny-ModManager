@@ -219,7 +219,8 @@ public sealed class Dx11AutoConverterService
         string SourceIni,
         string SectionName,
         string Body,
-        string Dx11Hash);
+        string Dx11Hash,
+        bool IsSkipOnly = false);
 
     private sealed record ShapeKeyStep(
         bool IsAnim,
@@ -275,6 +276,7 @@ public sealed class Dx11AutoConverterService
         var texcoordByStem = new Dictionary<string, (string Ini, string Res, string Body)>(StringComparer.OrdinalIgnoreCase);
         var ibDraws = new List<IbDrawInfo>();
         var pureTexOverrides = new List<PureTexOverrideInfo>();
+        var skipOnlyOverrides = new List<PureTexOverrideInfo>();
         var resourcesByKey = new Dictionary<(string Ini, string Name), Dictionary<string, string>>();
         var allActiveFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -387,6 +389,20 @@ public sealed class Dx11AutoConverterService
                 {
                     pureTexOverrides.Add(new PureTexOverrideInfo(iniPath, name, body, hash));
                 }
+                else if (Regex.IsMatch(body, @"^[ \t]*handling[ \t]*=[ \t]*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    skipOnlyOverrides.Add(new PureTexOverrideInfo(iniPath, name, body, hash, IsSkipOnly: true));
+                }
+            }
+        }
+
+        // Keep genuine standalone skip-only overrides (e.g. FaceShadow / HairShadow) while ignoring DX11 IB wrapper stubs (e.g. HairIB) that share an IB hash with an ibDraw.
+        var ibDrawHashes = ibDraws.Select(d => d.Dx11Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var skipOv in skipOnlyOverrides)
+        {
+            if (!ibDrawHashes.Contains(skipOv.Dx11Hash))
+            {
+                pureTexOverrides.Add(skipOv);
             }
         }
 
@@ -484,6 +500,15 @@ public sealed class Dx11AutoConverterService
                     var part = skin.Parts.FirstOrDefault(p =>
                         p.KnownDx11Hashes is not null
                         && p.KnownDx11Hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
+                    if (part is null && isCharHinted)
+                    {
+                        var sem = ExtractSemanticPartFromSection(pt.SectionName);
+                        if (sem is not null)
+                        {
+                            part = skin.Parts.FirstOrDefault(p =>
+                                p.PartId.Equals(sem.Value.CanonicalPart, StringComparison.OrdinalIgnoreCase));
+                        }
+                    }
                     if (part is not null)
                     {
                         score += 3;
@@ -1253,12 +1278,22 @@ public sealed class Dx11AutoConverterService
             sb.AppendLine();
         }
 
-        // Emit matched pure texture overrides (e.g., Face / EyeBrows makeup).
+        // Emit matched pure texture overrides (e.g., Face / EyeBrows makeup) and standalone skip-only overrides (e.g., FaceShadow).
         var knownPureResNames = new HashSet<string>(allResources.Values.Select(r => r.OrigName), StringComparer.OrdinalIgnoreCase);
         var ptIdx = 0;
         foreach (var (pt, part) in analysis.MatchedPureTextures)
         {
             ptIdx++;
+            if (pt.IsSkipOnly)
+            {
+                sb.AppendLine($"[TextureOverride_{part.PartId}_Skip_{ptIdx}]");
+                sb.AppendLine($"hash = {part.Dx12IbHash}");
+                sb.AppendLine("match_indexed_draw = 1");
+                sb.AppendLine("handling = skip");
+                sb.AppendLine();
+                continue;
+            }
+
             sb.AppendLine($"[TextureOverride_{part.PartId}_{ptIdx}]");
             sb.AppendLine($"hash = {part.Dx12IbHash}");
             var translated = TranslatePureTextureBody(pt.Body, part.TextureSlotMap, referencedTextureResources, knownPureResNames);
@@ -1557,6 +1592,7 @@ public sealed class Dx11AutoConverterService
 
         var patterns = new (string Pattern, string Canonical)[]
         {
+            (@"(?:FaceShadow|HairShadow|BangsShadow)\d*$", "FaceShadow"),
             (@"(?:EyeBrows?|Brows?)\d*$", "EyeBrows"),
             (@"(?:Face|Head)\d*$", "Face"),
             (@"(?:Hair)\d*$", "Hair"),

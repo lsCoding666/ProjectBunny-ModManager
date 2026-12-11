@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-12T02:53:07+08:00",
+  "updatedAt": "2026-12-12T03:23:05+08:00",
   "profiles": [
     {
       "id": "belle",
@@ -24,6 +24,12 @@
       "id": "hoshimi-miyabi",
       "file": "hoshimi-miyabi.json",
       "displayName": "星见雅",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "ju-fufu",
+      "file": "ju-fufu.json",
+      "displayName": "橘福福",
       "gameVersion": "3.4.0"
     },
     {

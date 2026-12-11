@@ -22,7 +22,7 @@ public sealed record CaptureSkinOption(string SkinId, string DisplayName, string
 public sealed partial class CapturedPartRowVm : ObservableObject
 {
     public static IReadOnlyList<string> StandardPartNames { get; } =
-        ["Body", "Hair", "Legs", "Face", "EyeBrows", "Wings", "Cloak", "Horns", "Tail", "Weapon", "Accessory"];
+        ["Body", "Hair", "Legs", "Face", "FaceShadow", "EyeBrows", "Wings", "Cloak", "Horns", "Tail", "Weapon", "Accessory"];
 
     public CapturedPartRowVm(ExtractedCapturePart part)
     {
