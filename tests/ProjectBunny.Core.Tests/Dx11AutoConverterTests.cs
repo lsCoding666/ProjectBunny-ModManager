@@ -928,6 +928,121 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.DoesNotContain("endif\r\nendif", portIni);
     }
 
+    [Fact]
+    public void ConvertToDx12Zip_AutoLearnsDx11HashesSoSubsequentObfuscatedModsMatchViaTier1()
+    {
+        // Step 1: Fresh DX12-only profile for Wise (no KnownDx11Hashes at all!).
+        var skin = new CharacterSkinProfile(
+            "default",
+            "默认皮肤",
+            ["default"],
+            "3.4.0",
+            [
+                new CharacterPartProfile("Body", "主体 (Body)", "11223344", [new PartDrawRange("BodyA", 0, 25000)], new PreSkinSignature("0e413398e86f7c2d", "aaaabbbb", "ccccdddd"))
+            ]);
+        _profileSvc.SaveExtractedSkin("wise", "哲", skin);
+
+        // Step 2: Convert a standard named DX11 mod (matches via Tier 3 semantic name, no match_index_count).
+        var namedIni = """
+        [TextureOverrideWiseBodyBlend]
+        hash = 12345678
+        vb0 = ResourceWiseBodyPos
+        vb2 = ResourceWiseBodyBlend
+        [TextureOverrideWiseBodyTexcoord]
+        hash = 23456789
+        vb1 = ResourceWiseBodyTc
+        [TextureOverrideWiseBodyA]
+        hash = 9abcdef0
+        match_first_index = 0
+        ib = ResourceWiseBodyIB
+        drawindexed = 6, 0, 0
+        [ResourceWiseBodyPos]
+        type = Buffer
+        stride = 40
+        filename = p.buf
+        [ResourceWiseBodyBlend]
+        type = Buffer
+        stride = 32
+        filename = b.buf
+        [ResourceWiseBodyTc]
+        type = Buffer
+        stride = 20
+        filename = t.buf
+        [ResourceWiseBodyIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = i.ib
+        """;
+
+        var namedZip = Path.Combine(_tempRoot, "wise-named.zip");
+        using (var z = ZipFile.Open(namedZip, ZipArchiveMode.Create))
+        {
+            AddText(z, "WiseMod/Wise.ini", namedIni);
+            AddBytes(z, "WiseMod/p.buf", new byte[12 * 40]);
+            AddBytes(z, "WiseMod/b.buf", new byte[12 * 32]);
+            AddBytes(z, "WiseMod/t.buf", new byte[12 * 20]);
+            AddBytes(z, "WiseMod/i.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5]));
+        }
+
+        var res1 = _converter.ConvertToDx12Zip(namedZip, Path.Combine(_tempRoot, "wise-out1.zip"));
+        Assert.True(res1.Success, res1.Message);
+
+        // Verify DX11 IB + VB hashes were auto-learned into Wise's profile!
+        var updatedSkin = _profileSvc.GetSkin("wise", "default");
+        Assert.NotNull(updatedSkin);
+        var bodyPart = Assert.Single(updatedSkin!.Parts);
+        Assert.Contains("9abcdef0", bodyPart.KnownDx11Hashes ?? []);
+        Assert.Contains("12345678", bodyPart.KnownDx11VbHashes ?? []);
+        Assert.Contains("23456789", bodyPart.KnownDx11VbHashes ?? []);
+
+        // Step 3: Now convert a 100% OBFUSCATED mod (garbage names, no character hint, no match_index_count)!
+        var obfIni = """
+        [TextureOverride_X1]
+        hash = 12345678
+        vb0 = ResourceA
+        vb2 = ResourceB
+        [TextureOverride_X2]
+        hash = 23456789
+        vb1 = ResourceC
+        [TextureOverride_X3]
+        hash = 9abcdef0
+        match_first_index = 0
+        ib = ResourceD
+        drawindexed = 6, 0, 0
+        [ResourceA]
+        type = Buffer
+        stride = 40
+        filename = p.buf
+        [ResourceB]
+        type = Buffer
+        stride = 32
+        filename = b.buf
+        [ResourceC]
+        type = Buffer
+        stride = 20
+        filename = t.buf
+        [ResourceD]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = i.ib
+        """;
+
+        var obfZip = Path.Combine(_tempRoot, "obf-mod.zip");
+        using (var z = ZipFile.Open(obfZip, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/x.ini", obfIni);
+            AddBytes(z, "Mod/p.buf", new byte[12 * 40]);
+            AddBytes(z, "Mod/b.buf", new byte[12 * 32]);
+            AddBytes(z, "Mod/t.buf", new byte[12 * 20]);
+            AddBytes(z, "Mod/i.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5]));
+        }
+
+        var res2 = _converter.ConvertToDx12Zip(obfZip, Path.Combine(_tempRoot, "obf-out.zip"));
+        Assert.True(res2.Success, res2.Message);
+        Assert.Equal("wise", res2.MatchedSkin?.CharacterId);
+        Assert.Equal(0, res2.Diagnostics!.ErrorCount);
+    }
+
     private string CreateStubGameDir()
     {
         var g = Path.Combine(_tempRoot, "Game-" + Guid.NewGuid().ToString("N")[..6]);

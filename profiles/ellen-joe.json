@@ -1,27 +1,27 @@
 {
   "id": "ellen-joe",
-  "displayName": "艾莲",
+  "displayName": "\u827E\u83B2",
   "aliases": [
-    "艾莲",
-    "艾莲·乔",
+    "\u827E\u83B2",
     "Ellen Joe",
+    "\u827E\u83B2\u00B7\u4E54",
     "Ellen",
     "ellen-joe"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "默认皮肤",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
       "aliases": [
         "default",
         "OG",
-        "默认皮肤"
+        "\u9ED8\u8BA4\u76AE\u80A4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "ea9ad6ca",
           "ranges": [
             {
@@ -40,13 +40,18 @@
             "blendStride": 32,
             "threadsX": 64
           },
-          "knownDx11Hashes": [],
-          "knownDx11VbHashes": [],
+          "knownDx11Hashes": [
+            "e30fae03"
+          ],
+          "knownDx11VbHashes": [
+            "ed9cb852",
+            "5ac6d5ee"
+          ],
           "textureSlotMap": null
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "bc7bfcba",
           "ranges": [
             {
@@ -65,13 +70,18 @@
             "blendStride": 32,
             "threadsX": 64
           },
-          "knownDx11Hashes": [],
-          "knownDx11VbHashes": [],
+          "knownDx11Hashes": [
+            "d44a8015"
+          ],
+          "knownDx11VbHashes": [
+            "e91c93e0",
+            "a27a8e1a"
+          ],
           "textureSlotMap": null
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "fd129b18",
           "ranges": [
             {
@@ -96,7 +106,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "34feb859",
           "ranges": [
             {
@@ -128,7 +138,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "3d7223f9",
           "ranges": [
             {
@@ -157,25 +167,25 @@
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     }

@@ -1290,7 +1290,91 @@ internal static class Program
             return 0;
         }
 
-        return Fail($"未知 profile 子命令：{sub}（支持 list | show | extract | from-capture | capture | sync）", jsonMode);
+        if (sub == "learn")
+        {
+            var targetPath = GetPositional(args, 1)
+                ?? throw new InvalidOperationException("用法：pbmm profile learn <DX11压缩包、解压目录或PendingMods目录> [--character <id>] [--skin <skinId>] [--json]");
+            var charOpt = GetOption(args, "--character");
+            var skinOpt = GetOption(args, "--skin");
+            var converter = new Dx11AutoConverterService(profileSvc);
+            var sources = new List<string>();
+            if (File.Exists(targetPath))
+            {
+                sources.Add(targetPath);
+            }
+            else if (Directory.Exists(targetPath))
+            {
+                var exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".zip", ".7z", ".rar" };
+                foreach (var f in Directory.EnumerateFiles(targetPath, "*.*", SearchOption.AllDirectories)
+                             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!exts.Contains(Path.GetExtension(f))) continue;
+                    var fn = Path.GetFileName(f);
+                    if (fn.Contains("-DX12-v3", StringComparison.OrdinalIgnoreCase)
+                        || fn.Contains("_dx12", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    sources.Add(f);
+                }
+
+                if (sources.Count == 0
+                    && Directory.EnumerateFiles(targetPath, "*.ini", SearchOption.AllDirectories).Any())
+                {
+                    sources.Add(targetPath);
+                }
+            }
+            else
+            {
+                return Fail($"找不到路径：{targetPath}", jsonMode);
+            }
+
+            var results = new List<object>();
+            var totalLearned = 0;
+            var matchedCount = 0;
+            foreach (var src in sources)
+            {
+                try
+                {
+                    var (ok, added, matched, msg) = converter.LearnDx11HashesFromSource(src, charOpt, skinOpt);
+                    if (ok) matchedCount++;
+                    totalLearned += added;
+                    results.Add(new
+                    {
+                        source = src,
+                        matched = ok,
+                        newHashes = added,
+                        character = matched?.CharacterName,
+                        skin = matched?.SkinName,
+                        message = msg
+                    });
+                    if (!jsonMode)
+                    {
+                        Console.WriteLine($"  [{(ok ? "OK" : "SKIP")}] {Path.GetFileName(src)} -> {msg}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    results.Add(new { source = src, matched = false, newHashes = 0, message = ex.Message });
+                    if (!jsonMode)
+                    {
+                        Console.WriteLine($"  [ERR ] {Path.GetFileName(src)} -> {ex.Message}");
+                    }
+                }
+            }
+
+            if (jsonMode)
+            {
+                WriteJson(new { success = true, scanned = sources.Count, matched = matchedCount, totalNewHashes = totalLearned, results });
+            }
+            else
+            {
+                Console.WriteLine($"扫描完成：共扫描 {sources.Count} 个 DX11 源，命中 {matchedCount} 个，累计新学习 {totalLearned} 个 DX11→DX12 哈希映射。");
+            }
+            return 0;
+        }
+
+        return Fail($"未知 profile 子命令：{sub}（支持 list | show | extract | from-capture | capture | sync | learn）", jsonMode);
     }
 
     private static async Task<int> HandleConvertAsync(string[] args, AppSettings settings, bool jsonMode)

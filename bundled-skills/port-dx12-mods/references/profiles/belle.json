@@ -1,27 +1,27 @@
 {
   "id": "belle",
-  "displayName": "铃",
+  "displayName": "\u94C3",
   "aliases": [
-    "铃",
+    "\u94C3",
     "Belle",
-    "玲",
+    "\u6CD5\u5384\u540C",
     "Rin",
-    "belle"
+    "\u73B2"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "默认皮肤",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
       "aliases": [
         "default",
         "OG",
-        "默认皮肤"
+        "\u9ED8\u8BA4\u76AE\u80A4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "481e8b0a",
           "ranges": [
             {
@@ -59,7 +59,7 @@
         },
         {
           "partId": "Jacket",
-          "displayName": "外套/部件 (Jacket)",
+          "displayName": "\u5916\u5957/\u90E8\u4EF6 (Jacket)",
           "dx12IbHash": "91dbea7b",
           "ranges": [
             {
@@ -90,7 +90,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "36513718",
           "ranges": [
             {
@@ -123,7 +123,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "28e48dca",
           "ranges": [
             {
@@ -161,7 +161,7 @@
         },
         {
           "partId": "Part5",
-          "displayName": "配件/部件 (Part5)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
           "dx12IbHash": "311d98bd",
           "ranges": [
             {
@@ -186,7 +186,7 @@
         },
         {
           "partId": "Part6",
-          "displayName": "1-bone 配件 (Part6)",
+          "displayName": "1-bone \u914D\u4EF6 (Part6)",
           "dx12IbHash": "647fa06f",
           "ranges": [
             {
@@ -225,7 +225,7 @@
         },
         {
           "partId": "Part7",
-          "displayName": "配件/部件 (Part7)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part7)",
           "dx12IbHash": "ecff9b82",
           "ranges": [
             {
@@ -250,7 +250,7 @@
         },
         {
           "partId": "Part8",
-          "displayName": "1-bone 配件 (Part8)",
+          "displayName": "1-bone \u914D\u4EF6 (Part8)",
           "dx12IbHash": "9019b547",
           "ranges": [
             {
@@ -279,39 +279,39 @@
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     },
     {
-      "skinId": "曦色玲珑",
-      "displayName": "曦色玲珑",
+      "skinId": "\u66E6\u8272\u73B2\u73D1",
+      "displayName": "\u66E6\u8272\u73B2\u73D1",
       "aliases": [
-        "曦色玲珑"
+        "\u66E6\u8272\u73B2\u73D1"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "220b2eef",
           "ranges": [
             {
@@ -355,13 +355,19 @@
             "blendStride": 32,
             "threadsX": 64
           },
-          "knownDx11Hashes": null,
-          "knownDx11VbHashes": null,
+          "knownDx11Hashes": [
+            "aa9ffb85"
+          ],
+          "knownDx11VbHashes": [
+            "2cf18f34",
+            "76a50b18",
+            "a5e62ece"
+          ],
           "textureSlotMap": null
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "28e48dca",
           "ranges": [
             {
@@ -387,13 +393,18 @@
             "blendStride": 32,
             "threadsX": 64
           },
-          "knownDx11Hashes": null,
-          "knownDx11VbHashes": null,
+          "knownDx11Hashes": [
+            "9a9780a7"
+          ],
+          "knownDx11VbHashes": [
+            "6ade3fdc",
+            "228f5a8b"
+          ],
           "textureSlotMap": null
         },
         {
           "partId": "Part5",
-          "displayName": "配件/部件 (Part5)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
           "dx12IbHash": "27e228b1",
           "ranges": [
             {
@@ -418,7 +429,7 @@
         },
         {
           "partId": "Part7",
-          "displayName": "配件/部件 (Part7)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part7)",
           "dx12IbHash": "311d98bd",
           "ranges": [
             {
@@ -443,7 +454,7 @@
         },
         {
           "partId": "Part8",
-          "displayName": "配件/部件 (Part8)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part8)",
           "dx12IbHash": "33ecd069",
           "ranges": [
             {
@@ -468,7 +479,7 @@
         },
         {
           "partId": "Part9",
-          "displayName": "1-bone 配件 (Part9)",
+          "displayName": "1-bone \u914D\u4EF6 (Part9)",
           "dx12IbHash": "5cf64463",
           "ranges": [
             {
@@ -493,7 +504,7 @@
         },
         {
           "partId": "Part10",
-          "displayName": "配件/部件 (Part10)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part10)",
           "dx12IbHash": "9708bfef",
           "ranges": [
             {
@@ -525,7 +536,7 @@
         },
         {
           "partId": "Part15",
-          "displayName": "1-bone 配件 (Part15)",
+          "displayName": "1-bone \u914D\u4EF6 (Part15)",
           "dx12IbHash": "7092c8ae",
           "ranges": [
             {
@@ -550,7 +561,7 @@
         },
         {
           "partId": "Part16",
-          "displayName": "配件/部件 (Part16)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part16)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -579,41 +590,41 @@
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     },
     {
       "skinId": "suibian-temple",
-      "displayName": "随便观道服",
+      "displayName": "\u968F\u4FBF\u89C2\u9053\u670D",
       "aliases": [
         "suibian-temple",
-        "随便观道服",
-        "云岿山"
+        "\u968F\u4FBF\u89C2\u9053\u670D",
+        "\u4E91\u5CBF\u5C71"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "0c982fc6",
           "ranges": [
             {
@@ -644,7 +655,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "36513718",
           "ranges": [
             {
@@ -668,13 +679,15 @@
           ],
           "knownDx11VbHashes": [
             "2cf18f34",
-            "0f1d7b96"
+            "0f1d7b96",
+            "76a50b18",
+            "a5e62ece"
           ],
           "textureSlotMap": null
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "28e48dca",
           "ranges": [
             {
@@ -703,7 +716,10 @@
           "knownDx11Hashes": [
             "9a9780a7"
           ],
-          "knownDx11VbHashes": null,
+          "knownDx11VbHashes": [
+            "6ade3fdc",
+            "228f5a8b"
+          ],
           "textureSlotMap": null
         }
       ],

@@ -253,6 +253,8 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                 return;
             }
 
+            _state.RaiseProfilesChanged();
+
             var installRes = await _state.Elevation.ExecuteAsync(new WorkerRequest
             {
                 Action = "install",

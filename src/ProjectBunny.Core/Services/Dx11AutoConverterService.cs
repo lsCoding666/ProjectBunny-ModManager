@@ -161,15 +161,34 @@ public sealed class Dx11AutoConverterService
             }
             File.Move(tmpZip, outZipFull, overwrite: true);
 
+            // Auto-learn verified DX11 IB/VB hashes back into the local character profile so future mods (even obfuscated ones) hit Tier-1 hash match directly.
+            var learnedCount = 0;
+            try
+            {
+                var learnedMappings = CollectLearnedMappings(analysis);
+                if (learnedMappings.Count > 0)
+                {
+                    learnedCount = _profileService.LearnDx11Mappings(profile.Id, skin.SkinId, learnedMappings);
+                }
+            }
+            catch
+            {
+                // Best-effort profile enrichment; never fail a completed conversion.
+            }
+
             var warnings = report.Warnings.ToList();
             foreach (var w in diag.Findings.Where(f => f.Severity == "warning"))
             {
                 warnings.Add(w.Message);
             }
 
+            var learnedHint = learnedCount > 0
+                ? $" 已自动学习 {learnedCount} 个 DX11→DX12 哈希映射写入本地指纹库。"
+                : string.Empty;
+
             return new AutoConvertResult(
                 true,
-                $"已自动转换为 DX12 v3 安装包（命中 {profile.DisplayName} / {skin.DisplayName}，共转换 {report.MatchedMeshCount} 个网格，通过 v3 零错误自检）。",
+                $"已自动转换为 DX12 v3 安装包（命中 {profile.DisplayName} / {skin.DisplayName}，共转换 {report.MatchedMeshCount} 个网格，通过 v3 零错误自检）。{learnedHint}",
                 outZipFull,
                 report.MatchedSkin,
                 report,
@@ -180,6 +199,63 @@ public sealed class Dx11AutoConverterService
         {
             try { Directory.Delete(tempWork, recursive: true); } catch { }
         }
+    }
+
+    public (bool Success, int NewHashCount, SkinMatchResult? MatchedSkin, string Message) LearnDx11HashesFromSource(
+        string sourcePath,
+        string? characterOverride = null,
+        string? skinOverride = null,
+        string? outputProfilesDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath) || (!File.Exists(sourcePath) && !Directory.Exists(sourcePath)))
+        {
+            return (false, 0, null, $"找不到源 Mod 路径：{sourcePath}");
+        }
+
+        using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: true);
+        var analysis = AnalyzeVfs(vfs, sourcePath, characterOverride, skinOverride);
+        if (analysis.SelectedProfile is null || analysis.SelectedSkin is null || analysis.MatchedDraws.Count == 0)
+        {
+            return (false, 0, null, $"未命中角色指纹库（{Path.GetFileName(sourcePath)}）");
+        }
+
+        var learnedMappings = CollectLearnedMappings(analysis);
+        var added = _profileService.LearnDx11Mappings(
+            analysis.SelectedProfile.Id,
+            analysis.SelectedSkin.SkinId,
+            learnedMappings,
+            outputProfilesDirectory);
+
+        var msg = added > 0
+            ? $"命中 {analysis.SelectedProfile.DisplayName}/{analysis.SelectedSkin.DisplayName}，新学习 {added} 个 DX11 哈希映射。"
+            : $"命中 {analysis.SelectedProfile.DisplayName}/{analysis.SelectedSkin.DisplayName}（所有 DX11 哈希已收录）。";
+        return (true, added, analysis.Report.MatchedSkin, msg);
+    }
+
+    private static List<LearnedPartDx11Mapping> CollectLearnedMappings(InternalAnalysis analysis)
+    {
+        var list = new List<LearnedPartDx11Mapping>();
+        foreach (var (draw, part, _, vg) in analysis.MatchedDraws)
+        {
+            var vbHashes = new List<string>();
+            if (vg is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(vg.Dx11Hash)) vbHashes.Add(vg.Dx11Hash);
+                if (!string.IsNullOrWhiteSpace(vg.TexcoordDx11Hash)) vbHashes.Add(vg.TexcoordDx11Hash);
+            }
+            list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [draw.Dx11Hash], vbHashes));
+        }
+
+        foreach (var (pt, part) in analysis.MatchedPureTextures)
+        {
+            // Only learn IB-level hashes (skip-only or Face IB overrides), never individual .dds texture `this =` hashes.
+            if (pt.IsSkipOnly || !Regex.IsMatch(pt.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [pt.Dx11Hash]));
+            }
+        }
+
+        return list;
     }
 
     private sealed record ParsedIniDoc(
@@ -203,7 +279,8 @@ public sealed class Dx11AutoConverterService
         string? TexcoordResource,
         string? TexcoordSectionBody,
         List<string> ActiveFlags,
-        List<VbVariantPair> Variants);
+        List<VbVariantPair> Variants,
+        string? TexcoordDx11Hash = null);
 
     private sealed record IbDrawInfo(
         string SourceIni,
@@ -273,7 +350,7 @@ public sealed class Dx11AutoConverterService
 
         var vbGroups = new List<VbGroupInfo>();
         var texcoordByHash = new Dictionary<string, (string Ini, string Res, string Body)>(StringComparer.OrdinalIgnoreCase);
-        var texcoordByStem = new Dictionary<string, (string Ini, string Res, string Body)>(StringComparer.OrdinalIgnoreCase);
+        var texcoordByStem = new Dictionary<string, (string Ini, string Res, string Body, string Hash)>(StringComparer.OrdinalIgnoreCase);
         var ibDraws = new List<IbDrawInfo>();
         var pureTexOverrides = new List<PureTexOverrideInfo>();
         var skipOnlyOverrides = new List<PureTexOverrideInfo>();
@@ -355,7 +432,7 @@ public sealed class Dx11AutoConverterService
                     var stem = ExtractMeshStem(name);
                     if (!string.IsNullOrEmpty(stem))
                     {
-                        texcoordByStem[stem] = (iniPath, vb1!, body);
+                        texcoordByStem[stem] = (iniPath, vb1!, body, hash);
                     }
                     continue;
                 }
@@ -445,13 +522,15 @@ public sealed class Dx11AutoConverterService
         for (var i = 0; i < vbGroups.Count; i++)
         {
             var vg = vbGroups[i];
-            if (string.IsNullOrEmpty(vg.TexcoordResource))
+            var stem = ExtractMeshStem(vg.SectionName);
+            if (!string.IsNullOrEmpty(stem) && texcoordByStem.TryGetValue(stem, out var tc) && tc.Ini == vg.SourceIni)
             {
-                var stem = ExtractMeshStem(vg.SectionName);
-                if (!string.IsNullOrEmpty(stem) && texcoordByStem.TryGetValue(stem, out var tc) && tc.Ini == vg.SourceIni)
+                vbGroups[i] = vg with
                 {
-                    vbGroups[i] = vg with { TexcoordResource = tc.Res, TexcoordSectionBody = tc.Body };
-                }
+                    TexcoordResource = string.IsNullOrEmpty(vg.TexcoordResource) ? tc.Res : vg.TexcoordResource,
+                    TexcoordSectionBody = string.IsNullOrEmpty(vg.TexcoordSectionBody) ? tc.Body : vg.TexcoordSectionBody,
+                    TexcoordDx11Hash = tc.Hash
+                };
             }
         }
 
@@ -1709,6 +1788,24 @@ public sealed class Dx11AutoConverterService
                 v.SourceIni == draw.SourceIni
                 && ExtractMeshStem(v.SectionName).Equals(drawStem, StringComparison.OrdinalIgnoreCase));
             if (byStem is not null) return byStem;
+        }
+
+        // 2b. Inline vb1 Texcoord resource match (e.g. SSMT/XXMI draws with vb1 = Resourcee7d37ae7Texcoord).
+        if (!string.IsNullOrEmpty(draw.InlineVb1Texcoord))
+        {
+            var byTexcoord = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && string.Equals(v.TexcoordResource, draw.InlineVb1Texcoord, StringComparison.OrdinalIgnoreCase));
+            if (byTexcoord is not null) return byTexcoord;
+        }
+
+        // 2c. SSMT/XXMI convention where VB section name embeds the DX11 IB hash (e.g. TextureOverride_VB_e7d37ae7_e7d37ae7_Position).
+        if (!string.IsNullOrEmpty(draw.Dx11Hash))
+        {
+            var byIbInName = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && v.SectionName.Contains(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
+            if (byIbInName is not null) return byIbInName;
         }
 
         // 3. PartId keyword fallback within same INI (e.g. "Hair", "Body", "Legs", "Wings").

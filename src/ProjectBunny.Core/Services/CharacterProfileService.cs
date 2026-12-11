@@ -529,6 +529,110 @@ public sealed class CharacterProfileService
         return updated;
     }
 
+    private static readonly Regex EightHexRegex = new(@"^[0-9a-f]{8}$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Auto-learns verified DX11 IB/VB hashes into a (Character, Skin) profile keyed by DX12 IB hash.
+    /// Returns the count of newly learned hashes (0 if all mappings were already known).
+    /// </summary>
+    public int LearnDx11Mappings(
+        string characterId,
+        string skinId,
+        IReadOnlyList<LearnedPartDx11Mapping> mappings,
+        string? outputDirectory = null)
+    {
+        if (mappings.Count == 0) return 0;
+
+        var canonicalId = ZzzCharacterRegistry.Resolve(characterId)?.Id ?? NormalizeId(characterId);
+        var existing = GetProfile(canonicalId);
+        if (existing is null) return 0;
+
+        var normSkinId = NormalizeId(skinId);
+        var skinIdx = existing.Skins.ToList().FindIndex(s =>
+            s.SkinId.Equals(normSkinId, StringComparison.OrdinalIgnoreCase)
+            || s.SkinId.Equals(skinId, StringComparison.OrdinalIgnoreCase));
+        if (skinIdx < 0) return 0;
+
+        var skin = existing.Skins[skinIdx];
+        var byDx12Ib = new Dictionary<string, (HashSet<string> Ib, HashSet<string> Vb)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in mappings)
+        {
+            if (string.IsNullOrWhiteSpace(m.Dx12IbHash)) continue;
+            var key = m.Dx12IbHash.Trim().ToLowerInvariant();
+            if (!byDx12Ib.TryGetValue(key, out var bucket))
+            {
+                bucket = (new HashSet<string>(StringComparer.OrdinalIgnoreCase), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                byDx12Ib[key] = bucket;
+            }
+            foreach (var h in m.Dx11IbHashes ?? [])
+            {
+                var clean = h?.Trim().ToLowerInvariant();
+                if (!string.IsNullOrEmpty(clean) && EightHexRegex.IsMatch(clean)) bucket.Ib.Add(clean);
+            }
+            foreach (var h in m.Dx11VbHashes ?? [])
+            {
+                var clean = h?.Trim().ToLowerInvariant();
+                if (!string.IsNullOrEmpty(clean) && EightHexRegex.IsMatch(clean)) bucket.Vb.Add(clean);
+            }
+        }
+
+        var newlyAdded = 0;
+        var updatedSkins = new List<CharacterSkinProfile>(existing.Skins.Count);
+        for (var i = 0; i < existing.Skins.Count; i++)
+        {
+            var curSkin = existing.Skins[i];
+            var updatedParts = new List<CharacterPartProfile>(curSkin.Parts.Count);
+            foreach (var part in curSkin.Parts)
+            {
+                if (!byDx12Ib.TryGetValue(part.Dx12IbHash, out var learned))
+                {
+                    updatedParts.Add(part);
+                    continue;
+                }
+
+                var curIb = (part.KnownDx11Hashes ?? []).ToList();
+                var curIbSet = new HashSet<string>(curIb, StringComparer.OrdinalIgnoreCase);
+                foreach (var h in learned.Ib)
+                {
+                    if (curIbSet.Add(h))
+                    {
+                        curIb.Add(h);
+                        newlyAdded++;
+                    }
+                }
+
+                var curVb = (part.KnownDx11VbHashes ?? []).ToList();
+                var curVbSet = new HashSet<string>(curVb, StringComparer.OrdinalIgnoreCase);
+                foreach (var h in learned.Vb)
+                {
+                    if (curVbSet.Add(h))
+                    {
+                        curVb.Add(h);
+                        newlyAdded++;
+                    }
+                }
+
+                updatedParts.Add(part with
+                {
+                    KnownDx11Hashes = curIb.Count > 0 ? curIb : part.KnownDx11Hashes,
+                    KnownDx11VbHashes = curVb.Count > 0 ? curVb : part.KnownDx11VbHashes
+                });
+            }
+
+            updatedSkins.Add(curSkin with { Parts = updatedParts });
+        }
+
+        if (newlyAdded == 0) return 0;
+
+        var updatedProfile = CanonicalizeProfile(existing with { Skins = updatedSkins });
+
+        var targetDir = string.IsNullOrWhiteSpace(outputDirectory) ? _userProfilesDirectory : Path.GetFullPath(outputDirectory);
+        Directory.CreateDirectory(targetDir);
+        var targetFile = Path.Combine(targetDir, $"{updatedProfile.Id}.json");
+        File.WriteAllText(targetFile, JsonSerializer.Serialize(updatedProfile, JsonOptions), new UTF8Encoding(false));
+        return newlyAdded;
+    }
+
     public static string NormalizeId(string raw)
     {
         var cleaned = IdCleanRegex.Replace(raw.Trim().ToLowerInvariant(), "-").Trim('-');

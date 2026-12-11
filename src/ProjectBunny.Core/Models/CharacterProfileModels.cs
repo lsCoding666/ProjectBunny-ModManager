@@ -79,3 +79,8 @@ public sealed record ProfileSyncResult(
     int DownloadedCount,
     int SkippedCount,
     IReadOnlyList<string> UpdatedIds);
+
+public sealed record LearnedPartDx11Mapping(
+    string Dx12IbHash,
+    IReadOnlyList<string> Dx11IbHashes,
+    IReadOnlyList<string>? Dx11VbHashes = null);
