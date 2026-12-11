@@ -18,12 +18,12 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel>
-                <TextBlock Text="下载与转换库 (PendingMods)" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <TextBlock Text="{DynamicResource Loc_StagingHeader}" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                 <TextBlock Text="{Binding PendingDirectory}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <ui:Button Content="打开 PendingMods 目录" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding OpenPendingDirectoryCommand}" Margin="0,0,8,0" />
-                <ui:Button ToolTip="刷新" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+                <ui:Button Content="{DynamicResource Loc_OpenPendingDirBtn}" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding OpenPendingDirectoryCommand}" Margin="0,0,8,0" />
+                <ui:Button ToolTip="{DynamicResource Loc_RefreshShort}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
             </StackPanel>
         </Grid>
 
@@ -39,8 +39,8 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="下载任务" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                    <ui:Button Grid.Column="1" Content="清除已完成" Appearance="Transparent" Command="{Binding ClearFinishedDownloadsCommand}" Padding="8,4" />
+                    <TextBlock Text="{DynamicResource Loc_DownloadTasksHeader}" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <ui:Button Grid.Column="1" Content="{DynamicResource Loc_ClearFinishedBtn}" Appearance="Transparent" Command="{Binding ClearFinishedDownloadsCommand}" Padding="8,4" />
                 </Grid>
 
                 <ItemsControl ItemsSource="{Binding DownloadTasks}">
@@ -74,7 +74,7 @@
                                     <ui:Button
                                         Grid.Row="0"
                                         Grid.Column="1"
-                                        Content="取消"
+                                        Content="{DynamicResource Loc_CancelBtn}"
                                         Appearance="Transparent"
                                         Command="{Binding CancelCommand}"
                                         Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
@@ -138,7 +138,7 @@
 
             <TextBlock
                 Grid.Column="1"
-                Text="已导入游戏的皮肤会自动移出待转换队列进入「已导入归档」（可在设置开启导入后自动删除原包）。"
+                Text="{DynamicResource Loc_StagingArchiveHint}"
                 VerticalAlignment="Center"
                 HorizontalAlignment="Right"
                 FontSize="12"
@@ -148,7 +148,7 @@
 
             <ui:Button
                 Grid.Column="2"
-                Content="清空已导入原包"
+                Content="{DynamicResource Loc_ClearArchiveBtn}"
                 Appearance="Danger"
                 Icon="{ui:SymbolIcon Delete24}"
                 Command="{Binding ClearArchivedItemsCommand}"
@@ -210,7 +210,7 @@
                                     <!-- Action Buttons -->
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                         <ui:Button
-                                            Content="复制 AI 移植指令"
+                                            Content="{DynamicResource Loc_CopyAiPromptBtn}"
                                             Appearance="Primary"
                                             Icon="{ui:SymbolIcon Copy24}"
                                             Command="{Binding CopyAiPromptCommand}"
@@ -222,20 +222,20 @@
                                             Command="{Binding ImportConvertedZipCommand}"
                                             Margin="0,0,6,0" />
                                         <ui:Button
-                                            ToolTip="解压 ZIP 到 extracted/"
+                                            ToolTip="{DynamicResource Loc_ExtractZipTooltip}"
                                             Icon="{ui:SymbolIcon Document24}"
                                             Appearance="Transparent"
                                             Command="{Binding ExtractZipCommand}"
                                             Visibility="{Binding CanExtractZip, Converter={StaticResource BoolToVis}}"
                                             Padding="8,6" />
                                         <ui:Button
-                                            ToolTip="打开文件夹"
+                                            ToolTip="{DynamicResource Loc_OpenFolderSimple}"
                                             Icon="{ui:SymbolIcon FolderOpen24}"
                                             Appearance="Transparent"
                                             Command="{Binding OpenFolderCommand}"
                                             Padding="8,6" />
                                         <ui:Button
-                                            ToolTip="删除原包"
+                                            ToolTip="{DynamicResource Loc_DeletePendingTooltip}"
                                             Icon="{ui:SymbolIcon Delete24}"
                                             Appearance="Transparent"
                                             Command="{Binding DeleteCommand}"

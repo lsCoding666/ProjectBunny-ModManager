@@ -856,6 +856,7 @@ internal static class Program
                 Console.WriteLine($"PendingModsDirectory: {settings.ResolvedPendingModsDirectory}");
                 Console.WriteLine($"GameLaunchArguments: {settings.GameLaunchArguments}");
                 Console.WriteLine($"LaunchGameAsAdmin: {settings.LaunchGameAsAdmin}");
+                Console.WriteLine($"Language: {settings.Language} (resolved: {LocalizationHelper.ResolveLanguage(settings.Language)})");
                 Console.WriteLine($"NsfwFilterMode: {settings.NsfwFilterMode}");
                 Console.WriteLine($"HttpProxy: {settings.HttpProxy}");
             }
@@ -875,6 +876,8 @@ internal static class Program
             if (bool.TryParse(admin, out var bAdmin)) settings.LaunchGameAsAdmin = bAdmin;
             var nsfw = GetOption(rest, "--nsfw");
             if (nsfw is not null) settings.NsfwFilterMode = nsfw;
+            var lang = GetOption(rest, "--lang") ?? GetOption(rest, "--language");
+            if (lang is not null) settings.Language = LocalizationHelper.NormalizeSetting(lang);
             var proxy = GetOption(rest, "--proxy");
             if (proxy is not null) settings.HttpProxy = proxy;
 
@@ -1060,7 +1063,7 @@ AI Skill 管理 (~/.agents/skills):
 
 配置管理:
   pbmm config get [--json]
-  pbmm config set [--game <dir>] [--pending-dir <dir>] [--launch-args "<args>"] [--launch-admin true|false] [--nsfw blur|hide|show] [--proxy <url>] [--json]
+  pbmm config set [--game <dir>] [--pending-dir <dir>] [--launch-args "<args>"] [--launch-admin true|false] [--lang System|zh-CN|en-US] [--nsfw blur|hide|show] [--proxy <url>] [--json]
 """);
     }
 }

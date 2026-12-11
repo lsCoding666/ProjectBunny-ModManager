@@ -1,0 +1,146 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+
+    <!-- MainWindow -->
+    <sys:String x:Key="Loc_AppTitle">Project Bunny DX12 Mod Manager · Zenless Zone Zero</sys:String>
+    <sys:String x:Key="Loc_NavWorkspace">WORKSPACE</sys:String>
+    <sys:String x:Key="Loc_NavInstalled">Installed Mods</sys:String>
+    <sys:String x:Key="Loc_NavBrowse">GameBanana</sys:String>
+    <sys:String x:Key="Loc_NavStaging">Downloads &amp; Queue</sys:String>
+    <sys:String x:Key="Loc_NavSkills">AI Skills</sys:String>
+    <sys:String x:Key="Loc_NavSettings">Settings &amp; DX12</sys:String>
+    <sys:String x:Key="Loc_GameControl">Game Control</sys:String>
+    <sys:String x:Key="Loc_HotReloadBtn">Hot Reload (F10)</sys:String>
+
+    <!-- InstalledModsView -->
+    <sys:String x:Key="Loc_InstalledHeader">Installed DX12 Mods</sys:String>
+    <sys:String x:Key="Loc_SelectGameDir">Game Folder</sys:String>
+    <sys:String x:Key="Loc_InstallDx12Zip">Install DX12 ZIP</sys:String>
+    <sys:String x:Key="Loc_RefreshTooltip">Refresh List</sys:String>
+    <sys:String x:Key="Loc_IsolateModsBtn">Suspend Mods (Safe)</sys:String>
+    <sys:String x:Key="Loc_ExitCaptureBtn">Exit Capture &amp; Restore</sys:String>
+    <sys:String x:Key="Loc_RepairV3Btn">Fix v3 Gates</sys:String>
+    <sys:String x:Key="Loc_InstalledSearchPlaceholder">Search mod name, character, ID or path… (Drag &amp; drop DX12 ZIP anywhere to install)</sys:String>
+    <sys:String x:Key="Loc_PreviewTooltip">Click to view mod details, cover &amp; full hotkey sheet</sys:String>
+    <sys:String x:Key="Loc_OpenSourceUrlTooltip">Open original mod URL</sys:String>
+    <sys:String x:Key="Loc_HotkeysDetailsBtn">Hotkeys / Info</sys:String>
+    <sys:String x:Key="Loc_HotkeysDetailsTooltip">Details, hotkeys &amp; cover image</sys:String>
+    <sys:String x:Key="Loc_OpenFolderTooltip">Open mod folder</sys:String>
+    <sys:String x:Key="Loc_OpenIniTooltip">Open entry INI</sys:String>
+    <sys:String x:Key="Loc_EnabledOn">Enabled</sys:String>
+    <sys:String x:Key="Loc_EnabledOff">Disabled</sys:String>
+
+    <!-- BrowseModsView -->
+    <sys:String x:Key="Loc_BrowseHeader">GameBanana Mod Browser</sys:String>
+    <sys:String x:Key="Loc_BrowseSubtitle">Zenless Zone Zero (ID: 19567) · Direct API v11 · Downloads save to PendingMods</sys:String>
+    <sys:String x:Key="Loc_BrowseSearchPlaceholder">Search Zenless Zone Zero mods (press Enter)…</sys:String>
+    <sys:String x:Key="Loc_SearchBtn">Search</sys:String>
+    <sys:String x:Key="Loc_ClearSearchTooltip">Clear search</sys:String>
+    <sys:String x:Key="Loc_RootCategoryTooltip">Category</sys:String>
+    <sys:String x:Key="Loc_CharacterCategoryTooltip">Filter by character</sys:String>
+    <sys:String x:Key="Loc_InPendingBadge">In Queue</sys:String>
+    <sys:String x:Key="Loc_NsfwBlurCardHint">NSFW Blurred · Click to view</sys:String>
+    <sys:String x:Key="Loc_PrevPage">Previous</sys:String>
+    <sys:String x:Key="Loc_NextPage">Next</sys:String>
+    <sys:String x:Key="Loc_OpenExternalTooltip">Open on GameBanana in browser</sys:String>
+    <sys:String x:Key="Loc_CloseTooltip">Close</sys:String>
+    <sys:String x:Key="Loc_ClickUnblurHint">Click to toggle NSFW blur</sys:String>
+    <sys:String x:Key="Loc_DownloadableFilesHeader">Downloadable Files (Saved to PendingMods)</sys:String>
+    <sys:String x:Key="Loc_DownloadToPendingBtn">Download to Queue</sys:String>
+    <sys:String x:Key="Loc_ModDescriptionHeader">Description</sys:String>
+
+    <!-- StagingQueueView -->
+    <sys:String x:Key="Loc_StagingHeader">Downloads &amp; Conversion Library (PendingMods)</sys:String>
+    <sys:String x:Key="Loc_OpenPendingDirBtn">Open PendingMods Folder</sys:String>
+    <sys:String x:Key="Loc_DownloadTasksHeader">Active Downloads</sys:String>
+    <sys:String x:Key="Loc_ClearFinishedBtn">Clear Finished</sys:String>
+    <sys:String x:Key="Loc_CancelBtn">Cancel</sys:String>
+    <sys:String x:Key="Loc_StagingArchiveHint">Imported mods move automatically from the pending queue to "Imported Archive" (or enable auto-delete in Settings).</sys:String>
+    <sys:String x:Key="Loc_ClearArchiveBtn">Clear Archived Packages</sys:String>
+    <sys:String x:Key="Loc_CopyAiPromptBtn">Copy AI Port Prompt</sys:String>
+    <sys:String x:Key="Loc_ExtractZipTooltip">Extract ZIP to extracted/</sys:String>
+    <sys:String x:Key="Loc_DeletePendingTooltip">Delete source package</sys:String>
+
+    <!-- SkillsView -->
+    <sys:String x:Key="Loc_SkillsHeader">AI Skill Manager</sys:String>
+    <sys:String x:Key="Loc_SkillsTargetPrefix">Target folder: </sys:String>
+    <sys:String x:Key="Loc_InstallSkillZipBtn">Install from ZIP</sys:String>
+    <sys:String x:Key="Loc_InstallSkillDirBtn">Install from Folder</sys:String>
+    <sys:String x:Key="Loc_OpenSkillsDirTooltip">Open ~/.agents/skills folder</sys:String>
+    <sys:String x:Key="Loc_BundledSkillsHeader">Bundled Skills (One-Click Deploy to ~/.agents/skills)</sys:String>
+    <sys:String x:Key="Loc_InstalledSkillsHeader">Installed Skills in ~/.agents/skills</sys:String>
+    <sys:String x:Key="Loc_ViewSkillMdTooltip">View SKILL.md</sys:String>
+    <sys:String x:Key="Loc_OpenSkillDirTooltip">Open skill folder</sys:String>
+    <sys:String x:Key="Loc_ExportZipBtn">Export ZIP</sys:String>
+    <sys:String x:Key="Loc_UninstallSkillTooltip">Uninstall skill</sys:String>
+    <sys:String x:Key="Loc_SkillsEmptyHint">~/.agents/skills is currently empty. Click "Install to ~/.agents" above or import a local skill ZIP/folder.</sys:String>
+
+    <!-- SettingsView -->
+    <sys:String x:Key="Loc_SettingsHeader">Settings &amp; DX12 Diagnostics</sys:String>
+    <sys:String x:Key="Loc_SettingsSubtitle">Configure game paths, PendingMods folder, launch args, language, NSFW policy &amp; CLI</sys:String>
+    <sys:String x:Key="Loc_SaveAllSettingsBtn">Save Settings</sys:String>
+    <sys:String x:Key="Loc_DirsAndLaunchHeader">Directories &amp; Game Launch</sys:String>
+    <sys:String x:Key="Loc_GameDirLabel">Zenless Zone Zero Game Folder (contains ZenlessZoneZero.exe, d3d12.dll, d3dx.ini)</sys:String>
+    <sys:String x:Key="Loc_GameDirPlaceholder">e.g. D:\ZenlessZoneZero Game</sys:String>
+    <sys:String x:Key="Loc_BrowseBtn">Browse…</sys:String>
+    <sys:String x:Key="Loc_PendingDirLabel">PendingMods Staging Directory (ASCII path for downloads &amp; AI porting)</sys:String>
+    <sys:String x:Key="Loc_PendingDirPlaceholder">e.g. D:\ZZZ-Mods\PendingMods</sys:String>
+    <sys:String x:Key="Loc_LaunchArgsLabel">Extra Launch Arguments (optional, e.g. -popupwindow; DX12 flag is managed by the switch)</sys:String>
+    <sys:String x:Key="Loc_LaunchArgsPlaceholder">Leave blank to launch with -use-d3d12</sys:String>
+    <sys:String x:Key="Loc_ForceDx12On">Force DX12 (-use-d3d12)</sys:String>
+    <sys:String x:Key="Loc_ForceDx12Off">No DX12 flag</sys:String>
+    <sys:String x:Key="Loc_EffectiveLaunchPrefix">Effective command: </sys:String>
+    <sys:String x:Key="Loc_LaunchAdminOn">Launch game as Admin</sys:String>
+    <sys:String x:Key="Loc_LaunchAdminOff">Launch game normally</sys:String>
+    <sys:String x:Key="Loc_AutoDeletePendingOn">Auto-delete PendingMods package after import</sys:String>
+    <sys:String x:Key="Loc_AutoDeletePendingOff">Move to "Imported Archive" after import</sys:String>
+    <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 Runtime (d3d12.dll)</sys:String>
+    <sys:String x:Key="Loc_RuntimeUrlLabel">Online download source (GitHub Releases API or direct .dll / .zip URL; respects proxy below)</sys:String>
+    <sys:String x:Key="Loc_InstallBundledDllBtn">Install Bundled d3d12.dll</sys:String>
+    <sys:String x:Key="Loc_DownloadGithubDllBtn">Download from GitHub</sys:String>
+    <sys:String x:Key="Loc_PickLocalDllBtn">Pick Local DLL / ZIP</sys:String>
+    <sys:String x:Key="Loc_UninstallDllBtn">Uninstall Runtime</sys:String>
+    <sys:String x:Key="Loc_V3DiagHeader">Project Bunny DX12 v3 Gate Diagnostics</sys:String>
+    <sys:String x:Key="Loc_RecheckBtn">Recheck</sys:String>
+    <sys:String x:Key="Loc_CaptureModeTitle">Frame Capture Mode (toggles descriptor_native_palette_views)</sys:String>
+    <sys:String x:Key="Loc_CaptureModeNote">Note: Takes effect on cold launch only (F10 reload cannot switch this gate). Enabling automatically suspends active mods to avoid crashes; disable and restart to restore full v3 performance and mods.</sys:String>
+    <sys:String x:Key="Loc_CaptureModeOn">Capture Mode: ON</sys:String>
+    <sys:String x:Key="Loc_CaptureModeOff">Capture Mode: OFF</sys:String>
+    <sys:String x:Key="Loc_AppearanceNetworkHeader">Appearance, Language, GameBanana &amp; Network</sys:String>
+    <sys:String x:Key="Loc_LanguageLabel">Language (Default: System)</sys:String>
+    <sys:String x:Key="Loc_ThemeLabel">Theme</sys:String>
+    <sys:String x:Key="Loc_NsfwLabel">NSFW Filter Policy</sys:String>
+    <sys:String x:Key="Loc_DefaultSortLabel">Default Sort</sys:String>
+    <sys:String x:Key="Loc_HttpProxyLabel">HTTP Proxy (leave blank for system proxy, e.g. http://127.0.0.1:7890)</sys:String>
+    <sys:String x:Key="Loc_ImageCachePrefix">Image cache: </sys:String>
+    <sys:String x:Key="Loc_ClearCacheBtn">Clear Cache</sys:String>
+    <sys:String x:Key="Loc_CliHeader">CLI Interface (for AI Skills &amp; Automation)</sys:String>
+    <sys:String x:Key="Loc_CliDesc">Standalone console tool pbmm.exe shares settings with the GUI and outputs --json for AI skills such as port-dx12-mods:</sys:String>
+    <sys:String x:Key="Loc_CopyPathBtn">Copy Path</sys:String>
+    <sys:String x:Key="Loc_CliExamples">Commands: pbmm status --json | pbmm capture-mode on|off --json | pbmm capture --json | pbmm pending list --json | pbmm install &lt;zip&gt; --enable --json | pbmm pending mark &lt;id&gt; --status installed --json</sys:String>
+
+    <!-- ModDetailsDialog -->
+    <sys:String x:Key="Loc_ModDetailsNoPreview">No preview image</sys:String>
+    <sys:String x:Key="Loc_ModDetailsPickPreview">Choose / Replace Cover Image…</sys:String>
+    <sys:String x:Key="Loc_ModDetailsNameLabel">Mod Name</sys:String>
+    <sys:String x:Key="Loc_ModDetailsCharLabel">Character Group (leave blank for auto)</sys:String>
+    <sys:String x:Key="Loc_ModDetailsUrlLabel">Original Mod URL (e.g. GameBanana page)</sys:String>
+    <sys:String x:Key="Loc_ModDetailsNotesLabel">Notes (optional)</sys:String>
+    <sys:String x:Key="Loc_ModDetailsNotesPlaceholder">e.g. author, version, toggle notes</sys:String>
+    <sys:String x:Key="Loc_ModDetailsHotkeySub">Parsed automatically from [Key*] sections in the entry INI (active when viewing the character in-game)</sys:String>
+    <sys:String x:Key="Loc_CopyHotkeysBtn">Copy Hotkeys</sys:String>
+    <sys:String x:Key="Loc_NoHotkeysFound">No [Key*] toggle hotkeys defined in this entry INI.</sys:String>
+    <sys:String x:Key="Loc_CloseBtn">Close</sys:String>
+    <sys:String x:Key="Loc_SaveChangesBtn">Save Changes</sys:String>
+    <sys:String x:Key="Loc_ModDetailsOpenUrlTooltip">Open link in browser</sys:String>
+    <sys:String x:Key="Loc_RefreshShort">Refresh</sys:String>
+    <sys:String x:Key="Loc_OpenFolderSimple">Open folder</sys:String>
+    <sys:String x:Key="Loc_InputPromptPlaceholder">Enter character name (leave blank for auto-detect)</sys:String>
+    <sys:String x:Key="Loc_OkBtn">OK</sys:String>
+    <sys:String x:Key="Loc_AuthorRun"> · By </sys:String>
+    <sys:String x:Key="Loc_DownloadsPrefix"> · </sys:String>
+    <sys:String x:Key="Loc_DownloadsSuffix"> downloads</sys:String>
+
+</ResourceDictionary>

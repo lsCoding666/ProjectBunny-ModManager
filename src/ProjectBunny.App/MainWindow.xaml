@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:views="clr-namespace:ProjectBunny.App.Views"
-    Title="Project Bunny DX12 Mod 管理器"
+    Title="{DynamicResource Loc_AppTitle}"
     Width="1280"
     Height="820"
     MinWidth="980"
@@ -26,7 +26,7 @@
         <ui:TitleBar
             x:Name="MainTitleBar"
             Grid.Row="0"
-            Title="Project Bunny DX12 Mod 管理器 · 绝区零"
+            Title="{DynamicResource Loc_AppTitle}"
             Height="42" />
 
         <!-- Main Shell: Left Nav Rail + Content Host -->
@@ -44,11 +44,11 @@
                 BorderThickness="0,0,1,0">
                 <DockPanel LastChildFill="False">
                     <StackPanel DockPanel.Dock="Top">
-                        <TextBlock Text="工作台" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="10,4,0,8" />
+                        <TextBlock Text="{DynamicResource Loc_NavWorkspace}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="10,4,0,8" />
 
                         <ui:Button
                             x:Name="NavInstalledBtn"
-                            Content="已安装 Mod"
+                            Content="{DynamicResource Loc_NavInstalled}"
                             Icon="{ui:SymbolIcon Apps24}"
                             HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Left"
@@ -58,7 +58,7 @@
 
                         <ui:Button
                             x:Name="NavBrowseBtn"
-                            Content="GameBanana 浏览"
+                            Content="{DynamicResource Loc_NavBrowse}"
                             Icon="{ui:SymbolIcon Globe24}"
                             HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Left"
@@ -68,7 +68,7 @@
 
                         <ui:Button
                             x:Name="NavStagingBtn"
-                            Content="下载与转换库"
+                            Content="{DynamicResource Loc_NavStaging}"
                             Icon="{ui:SymbolIcon ArrowDownload24}"
                             HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Left"
@@ -78,7 +78,7 @@
 
                         <ui:Button
                             x:Name="NavSkillsBtn"
-                            Content="AI Skill 管理"
+                            Content="{DynamicResource Loc_NavSkills}"
                             Icon="{ui:SymbolIcon Wrench24}"
                             HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Left"
@@ -88,7 +88,7 @@
 
                         <ui:Button
                             x:Name="NavSettingsBtn"
-                            Content="设置与诊断"
+                            Content="{DynamicResource Loc_NavSettings}"
                             Icon="{ui:SymbolIcon Settings24}"
                             HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Left"
@@ -101,7 +101,7 @@
                     <StackPanel DockPanel.Dock="Bottom">
                         <Border Style="{StaticResource SectionCardStyle}" Padding="12">
                             <StackPanel>
-                                <TextBlock Text="游戏控制" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,8" />
+                                <TextBlock Text="{DynamicResource Loc_GameControl}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,8" />
 
                                 <ui:Button
                                     Content="{Binding LaunchButtonText}"
@@ -112,7 +112,7 @@
                                     Margin="0,0,0,8" />
 
                                 <ui:Button
-                                    Content="热重载 (F10)"
+                                    Content="{DynamicResource Loc_HotReloadBtn}"
                                     Icon="{ui:SymbolIcon ArrowSync24}"
                                     HorizontalAlignment="Stretch"
                                     Command="{Binding TriggerHotReloadCommand}"

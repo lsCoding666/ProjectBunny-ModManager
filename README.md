@@ -1,8 +1,12 @@
 # Project Bunny DX12 Mod Manager（绝区零）
 
+**简体中文** | [English](README.en.md)
+
 面向《绝区零》（Zenless Zone Zero, `-use-d3d12`）与 [Project Bunny DX12](https://github.com/StarBobis/ProjectBunny) v3 标准（`descriptor_native_palette_views = 1` + 单次 PreSkin）的桌面端 Mod 管理器、CLI 工具（`pbmm.exe`）与配套 AI 移植技能包（`port-dx12-mods`）。
 
 > 底层 DX12 注入加载器基于 [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) 及 v3 PreSkin 分支（[lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)）。
+>
+> 📖 **完整上手教程与常见问题请阅读：[使用说明文档（docs/USER_GUIDE.md）](docs/USER_GUIDE.md)**
 
 ---
 
@@ -40,13 +44,15 @@
   - 写入 `d3dx.ini` 时自动将 `[Include]` 路径规范为 Windows 反斜杠 `\`（规避 `PathRemoveFileSpecW` 正斜杠截断导致的 `failed to read resource`）；
   - 启用 Mod 时自动识别同目录、同角色或共享 `TextureOverride` 目标哈希的冲突项并互斥停用，防止双配置爆模；
   - 通过 Project Bunny 命名管道支持运行中 F10 热重载与一键 `-use-d3d12` 启动游戏。
-- **v3 门控体检与抓帧调试模式开关**
+- **v3 门控体检与抓帧安全隔离模式**
   - 实时检测 `[DX12Gates] descriptor_native_palette_views` 与 `[System] reserve_direct_draw_slots`，并读取运行中游戏 `STAGE_GATES` 区分“配置文件状态”与“当前进程生效状态”；
-  - 一键切换抓帧模式（开启时置 `descriptor_native_palette_views = 0` + `[Hunting] hunting = 2`，关闭时恢复 `1` 并清理临时 `[Hunting]`，重启游戏后生效）。
-- **内置 GameBanana 浏览器与 `PendingMods` 转换队列**
-  - 通过 GameBanana API v11 检索并下载原版 DX11 Mod 至 `PendingMods/`（自动记录 `source-meta.json` 与 `preview.jpg`）；
-  - 搭配内置 `port-dx12-mods` AI Skill 与 `pbmm.exe` CLI，实现“下载 DX11 原包 → 抓帧移植 → 打包 DX12 v3 ZIP → 一键导入并闭环队列状态”。
-- **零本机路径硬编码（开箱可移植）**
+  - 一键切换抓帧模式：开启时自动暂挂当前全部已启用 Mod（防止与全局描述符镜像冲突引发 `0x887a002b` 崩溃或污染原生抓帧）并置 `descriptor_native_palette_views = 0`、`reserve_direct_draw_slots = 0`、`hunting = 2`；关闭时恢复 v3 门控并智能合并还原之前暂挂的 Mod。
+- **内置 GameBanana 浏览器、`PendingMods` 转换库与 `--profile` 隔离模式**
+  - 通过 GameBanana API v11 检索并下载原版 DX11 Mod 至 `PendingMods/`（自动记录 `source-meta.json` 与 `preview.jpg`，导入后自动归档至「已导入归档」）；
+  - 搭配内置 `port-dx12-mods` AI Skill 与 `pbmm.exe` CLI，实现“下载 DX11 原包 → 安全抓帧移植 → 打包 DX12 v3 ZIP → 一键导入并闭环队列状态”；
+  - 支持 `--profile <name> [--reset-profile] [--isolated-skills]` 隔离配置档，方便录屏演示或干净测试。
+- **双语界面与零本机路径硬编码（开箱可移植）**
+  - 原生支持**简体中文 / English** 实时切换（默认跟随操作系统语言：非中文系统自动启用英文界面），可在设置页随时切换免重启；
   - 首次启动自动向 `%LOCALAPPDATA%\DX12ModManager\runtime.json` 登记本机安装路径，Skill 与脚本跨盘符/跨机器自动定位 `pbmm.exe`；
   - 设置页提供一键将 `pbmm.exe` 加入当前用户 `PATH`（免管理员权限）。
 
@@ -54,8 +60,10 @@
 
 ## 快速上手（普通用户）
 
+> 详细图文步骤、安全抓帧与 AI 移植全流程、以及常见报错排查请见 **[完整使用说明文档](docs/USER_GUIDE.md)**。
+
 1. 前往本仓库 [Releases](https://github.com/lsCoding666/ProjectBunny-ModManager/releases/latest) 下载 `ProjectBunny-ModManager-*-win-x64.zip` 并解压到任意英文路径（需系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)）；
-2. 双击运行 **`ProjectBunnyModManager.exe`**；
+2. 双击运行 **`ProjectBunnyModManager.exe`**（启动时会请求一次管理员权限，点「是」即可）；
 3. 按初次启动引导选择《绝区零》游戏目录（包含 `ZenlessZoneZero.exe`），确认自动下载/安装 Project Bunny DX12 v3 运行时（`d3d12.dll` 与 `d3dx.ini`）；
 4. 如需使用 AI 自动移植 DX11 Mod，在左侧 **「AI Skill 管理」** 一键安装内置 `port-dx12-mods` 技能，并在 **「设置与诊断」** 点击 **「加入用户 PATH」**。
 

@@ -6,6 +6,7 @@ using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
+using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
@@ -39,14 +40,16 @@ public sealed partial class InstalledModCardVm : ObservableObject
     public bool HasHotkeys => Hotkeys.Count > 0;
     public IReadOnlyList<ModHotkeyInfo> Hotkeys { get; }
     public IReadOnlyList<ModHotkeyInfo> PreviewHotkeys { get; }
-    public string ExtraHotkeysLabel => Hotkeys.Count > 4 ? $"+{Hotkeys.Count - 4} 更多热键" : string.Empty;
+    public string ExtraHotkeysLabel => Hotkeys.Count > 4 ? Loc.Pick($"+{Hotkeys.Count - 4} 更多热键", $"+{Hotkeys.Count - 4} more") : string.Empty;
     public bool HasExtraHotkeys => Hotkeys.Count > 4;
     public bool IsV3PreSkin => Model.IsV3PreSkin;
     public bool IsManualOrLegacy => Model.IsManual || Model.IsLegacy;
-    public string BadgeText => Model.IsLegacy ? "旧版 port.ini" : (Model.IsManual ? "手动挂载" : (Model.IsV3PreSkin ? "v3 PreSkin" : "DX12"));
+    public string BadgeText => Model.IsLegacy
+        ? Loc.Pick("旧版 port.ini", "Legacy port.ini")
+        : (Model.IsManual ? Loc.Pick("手动挂载", "Manual") : (Model.IsV3PreSkin ? "v3 PreSkin" : "DX12"));
     public string DeleteTooltip => Model.IsLegacy
-        ? "删除游戏根目录的旧版 port.ini"
-        : (Model.IsManual ? "从 d3dx.ini 移除此手动挂载项" : "卸载 Mod");
+        ? Loc.Pick("删除游戏根目录的旧版 port.ini", "Delete legacy port.ini from game root")
+        : (Model.IsManual ? Loc.Pick("从 d3dx.ini 移除此手动挂载项", "Remove manual include from d3dx.ini") : Loc.Pick("卸载 Mod", "Uninstall Mod"));
 
     [ObservableProperty] private bool _isEnabled;
     [ObservableProperty] private bool _isBusy;
@@ -115,29 +118,39 @@ public sealed partial class CharacterModGroupVm : ObservableObject
     public ObservableCollection<InstalledModCardVm> Mods { get; }
     public int TotalCount => Mods.Count;
     public int EnabledCount => Mods.Count(m => m.IsEnabled);
-    public string SummaryText => EnabledCount > 0 ? $"{EnabledCount}/{TotalCount} 已启用" : $"{TotalCount} 个 Mod";
+    public string SummaryText => EnabledCount > 0
+        ? Loc.Pick($"{EnabledCount}/{TotalCount} 已启用", $"{EnabledCount}/{TotalCount} enabled")
+        : Loc.Pick($"{TotalCount} 个 Mod", $"{TotalCount} mod(s)");
 }
 
 public sealed partial class InstalledModsViewModel : ObservableObject
 {
     private readonly AppState _state;
     private IReadOnlyList<Dx12ModItem> _allMods = [];
+    private bool _suppressFilterCallback;
+
+    private static string AllCharsLabel => Loc.Pick("全部角色", "All Characters");
+    private static string AllStatusLabel => Loc.Pick("全部状态", "All Status");
+    private static string EnabledOnlyLabel => Loc.Pick("仅已启用", "Enabled Only");
+    private static string DisabledOnlyLabel => Loc.Pick("仅已禁用", "Disabled Only");
 
     public InstalledModsViewModel(AppState state)
     {
         _state = state;
+        RebuildFilterOptions(preserveSelection: false);
         _state.SettingsChanged += () => _ = RefreshAsync();
         _state.InstalledModsChanged += () => _ = RefreshAsync();
+        Loc.LanguageChanged += OnLanguageChanged;
     }
 
     public ObservableCollection<CharacterModGroupVm> Groups { get; } = [];
-    public ObservableCollection<string> CharacterFilters { get; } = ["全部角色"];
-    public IReadOnlyList<string> StatusFilters { get; } = ["全部状态", "仅已启用", "仅已禁用"];
+    public ObservableCollection<string> CharacterFilters { get; } = [];
+    public ObservableCollection<string> StatusFilters { get; } = [];
 
     [ObservableProperty] private string _gameDirectory = string.Empty;
     [ObservableProperty] private string _searchText = string.Empty;
-    [ObservableProperty] private string _selectedCharacterFilter = "全部角色";
-    [ObservableProperty] private string _selectedStatusFilter = "全部状态";
+    [ObservableProperty] private string _selectedCharacterFilter = string.Empty;
+    [ObservableProperty] private string _selectedStatusFilter = string.Empty;
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private bool _hasHealthWarning;
     [ObservableProperty] private bool _needsRuntimeInstall;
@@ -145,16 +158,72 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     [ObservableProperty] private bool _showExitCaptureModeButton;
     [ObservableProperty] private bool _showIsolateCaptureModsButton;
     [ObservableProperty] private string _healthWarningText = string.Empty;
-    [ObservableProperty] private string _runtimeActionButtonText = "一键下载安装 d3d12.dll";
-    [ObservableProperty] private string _emptyHintText = "请先选择包含 ZenlessZoneZero.exe 的游戏目录。";
+    [ObservableProperty] private string _runtimeActionButtonText = Loc.Pick("一键下载安装 d3d12.dll", "Download & Install d3d12.dll");
+    [ObservableProperty] private string _emptyHintText = Loc.Pick("请先选择包含 ZenlessZoneZero.exe 的游戏目录。", "Select the game folder containing ZenlessZoneZero.exe first.");
     [ObservableProperty] private int _totalModCount;
     [ObservableProperty] private int _enabledModCount;
 
+    public string GameDirectoryDisplay => string.IsNullOrWhiteSpace(GameDirectory)
+        ? Loc.Pick("未配置游戏目录", "Game folder not configured")
+        : GameDirectory;
+
+    public string ModCountSummary => Loc.Pick(
+        $"共 {TotalModCount} 个，已启用 {EnabledModCount}",
+        $"{TotalModCount} total · {EnabledModCount} enabled");
+
     public bool ShowEmptyState => !IsBusy && Groups.Count == 0;
 
+    partial void OnGameDirectoryChanged(string value) => OnPropertyChanged(nameof(GameDirectoryDisplay));
+    partial void OnTotalModCountChanged(int value) => OnPropertyChanged(nameof(ModCountSummary));
+    partial void OnEnabledModCountChanged(int value) => OnPropertyChanged(nameof(ModCountSummary));
     partial void OnSearchTextChanged(string value) => RebuildGroups();
-    partial void OnSelectedCharacterFilterChanged(string value) => RebuildGroups();
-    partial void OnSelectedStatusFilterChanged(string value) => RebuildGroups();
+    partial void OnSelectedCharacterFilterChanged(string value)
+    {
+        if (!_suppressFilterCallback) RebuildGroups();
+    }
+    partial void OnSelectedStatusFilterChanged(string value)
+    {
+        if (!_suppressFilterCallback) RebuildGroups();
+    }
+
+    private void OnLanguageChanged()
+    {
+        RebuildFilterOptions(preserveSelection: true);
+        OnPropertyChanged(nameof(GameDirectoryDisplay));
+        OnPropertyChanged(nameof(ModCountSummary));
+        _ = RefreshAsync();
+    }
+
+    private void RebuildFilterOptions(bool preserveSelection)
+    {
+        var prevStatusIdx = preserveSelection ? Math.Max(0, StatusFilters.IndexOf(SelectedStatusFilter)) : 0;
+        var wasAllChars = !preserveSelection || CharacterFilters.Count == 0 || SelectedCharacterFilter == CharacterFilters[0];
+        var prevChar = SelectedCharacterFilter;
+
+        _suppressFilterCallback = true;
+        try
+        {
+            StatusFilters.Clear();
+            StatusFilters.Add(AllStatusLabel);
+            StatusFilters.Add(EnabledOnlyLabel);
+            StatusFilters.Add(DisabledOnlyLabel);
+            SelectedStatusFilter = StatusFilters[Math.Clamp(prevStatusIdx, 0, StatusFilters.Count - 1)];
+
+            CharacterFilters.Clear();
+            CharacterFilters.Add(AllCharsLabel);
+            foreach (var ch in _allMods.Select(m => m.Character).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c))
+            {
+                CharacterFilters.Add(ch);
+            }
+            SelectedCharacterFilter = !wasAllChars && CharacterFilters.Contains(prevChar)
+                ? prevChar
+                : AllCharsLabel;
+        }
+        finally
+        {
+            _suppressFilterCallback = false;
+        }
+    }
 
     [RelayCommand]
     public async Task RefreshAsync()
@@ -171,7 +240,9 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             ShowIsolateCaptureModsButton = false;
             TotalModCount = 0;
             EnabledModCount = 0;
-            EmptyHintText = "尚未配置游戏目录。点击上方「选择游戏目录」开始管理 Mod。";
+            EmptyHintText = Loc.Pick(
+                "尚未配置游戏目录。点击上方「选择游戏目录」开始管理 Mod。",
+                "Game folder not configured yet. Click \"Game Folder\" above to get started.");
             OnPropertyChanged(nameof(ShowEmptyState));
             return;
         }
@@ -192,6 +263,10 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             TotalModCount = mods.Count;
             EnabledModCount = mods.Count(m => m.Enabled);
 
+            var noModsHint = Loc.Pick(
+                "当前游戏目录还没有已安装的 DX12 Mod。可点击「安装 DX12 ZIP」或直接拖拽 ZIP 文件到窗口。",
+                "No DX12 mods installed yet. Click \"Install DX12 ZIP\" or drag & drop a ZIP file anywhere onto this window.");
+
             NeedsRuntimeInstall = health.NeedsRuntimeInstall;
             if (health.NeedsRuntimeInstall)
             {
@@ -201,9 +276,9 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 ShowIsolateCaptureModsButton = false;
                 RuntimeActionButtonText = health.InstalledDllKind switch
                 {
-                    RuntimeDllKind.ThirdPartyOrUnknown => "一键下载替换 d3d12.dll",
-                    RuntimeDllKind.ProjectBunnyLegacy => "一键升级 v3 d3d12.dll",
-                    _ => "一键下载安装 d3d12.dll"
+                    RuntimeDllKind.ThirdPartyOrUnknown => Loc.Pick("一键下载替换 d3d12.dll", "Download & Replace d3d12.dll"),
+                    RuntimeDllKind.ProjectBunnyLegacy => Loc.Pick("一键升级 v3 d3d12.dll", "Upgrade to v3 d3d12.dll"),
+                    _ => Loc.Pick("一键下载安装 d3d12.dll", "Download & Install d3d12.dll")
                 };
                 HealthWarningText = string.Join("；", health.Issues);
                 EmptyHintText = HealthWarningText;
@@ -224,11 +299,17 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 ShowExitCaptureModeButton = true;
                 ShowIsolateCaptureModsButton = health.ActiveModCount > 0;
                 HealthWarningText = health.ActiveModCount > 0
-                    ? $"当前处于抓帧模式（NativePaletteViews = 0），但仍有 {health.ActiveModCount} 个 Mod 处于启用状态，进图易引发 GPU 崩溃。建议点击「暂挂 Mod 隔离」安全抓帧，或「关闭抓帧并恢复」。"
+                    ? Loc.Pick(
+                        $"当前处于抓帧模式（NativePaletteViews = 0），但仍有 {health.ActiveModCount} 个 Mod 处于启用状态，进图易引发 GPU 崩溃。建议点击「暂挂 Mod 隔离」安全抓帧，或「关闭抓帧并恢复」。",
+                        $"Capture mode is ON (NativePaletteViews = 0), but {health.ActiveModCount} mod(s) are still enabled, which may crash on map load. Click \"Suspend Mods (Safe)\" or \"Exit Capture & Restore\".")
                     : health.SuspendedCaptureModCount > 0
-                        ? $"当前处于安全抓帧模式：已自动暂挂 {health.SuspendedCaptureModCount} 个 Mod（抓完帧点击「关闭抓帧并恢复」即可一键还原）。"
-                        : "当前处于安全抓帧模式（NativePaletteViews = 0，纯净无 Mod 环境）。抓帧完成后请关闭抓帧模式恢复满血 v3 性能。";
-                EmptyHintText = "当前游戏目录还没有已安装的 DX12 Mod。可点击「安装 DX12 ZIP」或直接拖拽 ZIP 文件到窗口。";
+                        ? Loc.Pick(
+                            $"当前处于安全抓帧模式：已自动暂挂 {health.SuspendedCaptureModCount} 个 Mod（抓完帧点击「关闭抓帧并恢复」即可一键还原）。",
+                            $"Safe Capture Mode ON: {health.SuspendedCaptureModCount} mod(s) auto-suspended. Click \"Exit Capture & Restore\" when finished.")
+                        : Loc.Pick(
+                            "当前处于安全抓帧模式（NativePaletteViews = 0，纯净无 Mod 环境）。抓帧完成后请关闭抓帧模式恢复满血 v3 性能。",
+                            "Safe Capture Mode ON (NativePaletteViews = 0, no active mods). Turn off after capture to restore full v3 performance.");
+                EmptyHintText = noModsHint;
             }
             else if (!health.HasNativePaletteGate || !health.HasReserveDirectDrawSlots || health.HasForwardSlashIncludes)
             {
@@ -237,7 +318,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 ShowExitCaptureModeButton = false;
                 ShowIsolateCaptureModsButton = false;
                 HealthWarningText = string.Join("；", health.Issues);
-                EmptyHintText = "当前游戏目录还没有已安装的 DX12 Mod。可点击「安装 DX12 ZIP」或直接拖拽 ZIP 文件到窗口。";
+                EmptyHintText = noModsHint;
             }
             else
             {
@@ -246,18 +327,10 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 ShowExitCaptureModeButton = false;
                 ShowIsolateCaptureModsButton = false;
                 HealthWarningText = string.Empty;
-                EmptyHintText = "当前游戏目录还没有已安装的 DX12 Mod。可点击「安装 DX12 ZIP」或直接拖拽 ZIP 文件到窗口。";
+                EmptyHintText = noModsHint;
             }
 
-            var currentChar = SelectedCharacterFilter;
-            CharacterFilters.Clear();
-            CharacterFilters.Add("全部角色");
-            foreach (var ch in mods.Select(m => m.Character).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c))
-            {
-                CharacterFilters.Add(ch);
-            }
-            SelectedCharacterFilter = CharacterFilters.Contains(currentChar) ? currentChar : "全部角色";
-
+            RebuildFilterOptions(preserveSelection: true);
             RebuildGroups();
         }
         catch (Exception ex)
@@ -290,16 +363,16 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 || m.IncludePath.Contains(needle, StringComparison.OrdinalIgnoreCase));
         }
 
-        if (!string.IsNullOrWhiteSpace(SelectedCharacterFilter) && SelectedCharacterFilter != "全部角色")
+        if (!string.IsNullOrWhiteSpace(SelectedCharacterFilter) && SelectedCharacterFilter != AllCharsLabel)
         {
             query = query.Where(m => m.Character.Equals(SelectedCharacterFilter, StringComparison.OrdinalIgnoreCase));
         }
 
-        if (SelectedStatusFilter == "仅已启用")
+        if (SelectedStatusFilter == EnabledOnlyLabel)
         {
             query = query.Where(m => m.Enabled);
         }
-        else if (SelectedStatusFilter == "仅已禁用")
+        else if (SelectedStatusFilter == DisabledOnlyLabel)
         {
             query = query.Where(m => !m.Enabled);
         }
@@ -322,7 +395,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "选择包含 ZenlessZoneZero.exe 的游戏目录",
+            Title = Loc.Pick("选择包含 ZenlessZoneZero.exe 的游戏目录", "Select Game Folder containing ZenlessZoneZero.exe"),
             InitialDirectory = Directory.Exists(GameDirectory) ? GameDirectory : string.Empty
         };
 
@@ -345,10 +418,14 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         if (!hasValidExe)
         {
             var pick = MessageBox.Show(
-                "欢迎使用 Project Bunny DX12 Mod 管理器！\n\n" +
-                "尚未检测到有效的《绝区零》游戏目录。是否现在选择包含 ZenlessZoneZero.exe 的游戏目录？\n" +
-                "选好目录后将自动检测并为你下载安装 Project Bunny DX12 运行时（d3d12.dll）。",
-                "初次启动引导",
+                Loc.Pick(
+                    "欢迎使用 Project Bunny DX12 Mod 管理器！\n\n" +
+                    "尚未检测到有效的《绝区零》游戏目录。是否现在选择包含 ZenlessZoneZero.exe 的游戏目录？\n" +
+                    "选好目录后将自动检测并为你下载安装 Project Bunny DX12 运行时（d3d12.dll）。",
+                    "Welcome to Project Bunny DX12 Mod Manager!\n\n" +
+                    "No valid Zenless Zone Zero game directory was detected. Would you like to select the folder containing ZenlessZoneZero.exe now?\n" +
+                    "The manager will automatically detect and install the Project Bunny DX12 runtime (d3d12.dll)."),
+                Loc.Pick("初次启动引导", "First-Time Setup"),
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Information);
 
@@ -359,7 +436,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
             var dialog = new OpenFolderDialog
             {
-                Title = "选择包含 ZenlessZoneZero.exe 的游戏目录"
+                Title = Loc.Pick("选择包含 ZenlessZoneZero.exe 的游戏目录", "Select Game Folder containing ZenlessZoneZero.exe")
             };
             if (dialog.ShowDialog() != true)
             {
@@ -368,7 +445,12 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
             if (!File.Exists(Path.Combine(dialog.FolderName, GameLauncherService.GameExeName)))
             {
-                _state.Notify("目录无效", $"所选目录里找不到 {GameLauncherService.GameExeName}，请重新选择游戏根目录。", isError: true);
+                _state.Notify(
+                    Loc.Pick("目录无效", "Invalid Folder"),
+                    Loc.Pick(
+                        $"所选目录里找不到 {GameLauncherService.GameExeName}，请重新选择游戏根目录。",
+                        $"{GameLauncherService.GameExeName} was not found in the selected folder."),
+                    isError: true);
                 return;
             }
 
@@ -397,22 +479,29 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
         var promptText = rt.InstalledDllKind switch
         {
-            RuntimeDllKind.ThirdPartyOrUnknown =>
+            RuntimeDllKind.ThirdPartyOrUnknown => Loc.Pick(
                 "检测到游戏目录中的 d3d12.dll 不是 Project Bunny DX12 加载器（可能是原生或第三方代理 DLL）。\n\n" +
                 "是否立即自动下载并替换为 Project Bunny DX12 v3？（原文件会自动备份至 DX12ModManager\\backups\\）",
-            RuntimeDllKind.ProjectBunnyLegacy =>
+                "The d3d12.dll in your game folder is not the Project Bunny DX12 loader.\n\n" +
+                "Download and replace it with Project Bunny DX12 v3 now? (Existing file will be backed up to DX12ModManager\\backups\\)"),
+            RuntimeDllKind.ProjectBunnyLegacy => Loc.Pick(
                 "检测到游戏目录中的 Project Bunny d3d12.dll 为旧版，不支持 v3 NativePaletteViews / 单次 PreSkin。\n\n" +
                 "是否立即自动下载并升级至最新 v3 运行时？",
-            RuntimeDllKind.Missing =>
+                "A legacy Project Bunny d3d12.dll was detected (missing v3 NativePaletteViews / single-pass PreSkin).\n\n" +
+                "Download and upgrade to the latest v3 runtime now?"),
+            RuntimeDllKind.Missing => Loc.Pick(
                 "游戏目录尚未安装 Project Bunny DX12 运行时（d3d12.dll）。\n\n" +
                 "是否立即自动下载并安装（同时生成标准 v3 d3dx.ini）？",
-            _ =>
-                "游戏目录缺少标准 d3dx.ini 配置，是否立即自动安装并补全 Project Bunny DX12 v3 运行时？"
+                "Project Bunny DX12 runtime (d3d12.dll) is not installed in the game folder.\n\n" +
+                "Download and install it now (also generates a standard v3 d3dx.ini)?"),
+            _ => Loc.Pick(
+                "游戏目录缺少标准 d3dx.ini 配置，是否立即自动安装并补全 Project Bunny DX12 v3 运行时？",
+                "Standard d3dx.ini is missing. Install and initialize Project Bunny DX12 v3 runtime now?")
         };
 
         var answer = MessageBox.Show(
             promptText,
-            "安装 Project Bunny DX12 运行时",
+            Loc.Pick("安装 Project Bunny DX12 运行时", "Install Project Bunny DX12 Runtime"),
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
 
@@ -433,28 +522,33 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         var dir = _state.Settings.GameDirectory;
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
         {
-            _state.Notify("未配置游戏目录", "请先选择包含 ZenlessZoneZero.exe 的游戏目录。", isError: true);
+            _state.Notify(
+                Loc.Pick("未配置游戏目录", "Game Folder Not Set"),
+                Loc.Pick("请先选择包含 ZenlessZoneZero.exe 的游戏目录。", "Select the game folder containing ZenlessZoneZero.exe first."),
+                isError: true);
             return;
         }
 
         IsBusy = true;
         var prevLabel = RuntimeActionButtonText;
-        RuntimeActionButtonText = "正在获取并安装…";
+        RuntimeActionButtonText = Loc.Pick("正在获取并安装…", "Downloading & Installing…");
         string? tempFile = null;
         try
         {
             string? localSource = null;
-            string sourceTag = "内置版本";
+            string sourceTag = Loc.Pick("内置版本", "Bundled");
             var url = _state.Settings.ResolvedRuntimeDownloadUrl;
             Exception? downloadError = null;
 
             try
             {
-                _state.Notify("正在下载运行时", "正在尝试从在线源获取 Project Bunny d3d12.dll…");
+                _state.Notify(
+                    Loc.Pick("正在下载运行时", "Downloading Runtime"),
+                    Loc.Pick("正在尝试从在线源获取 Project Bunny d3d12.dll…", "Fetching Project Bunny d3d12.dll from online source…"));
                 var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(url, _state.Settings.HttpProxy);
                 localSource = downloaded;
                 tempFile = downloaded;
-                sourceTag = $"在线下载 ({label})";
+                sourceTag = Loc.Pick($"在线下载 ({label})", $"Online ({label})");
             }
             catch (Exception ex)
             {
@@ -463,15 +557,17 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 if (!string.IsNullOrWhiteSpace(bundled))
                 {
                     localSource = bundled;
-                    sourceTag = "内置离线版本（在线下载暂不可用，已自动回退）";
+                    sourceTag = Loc.Pick("内置离线版本（在线下载暂不可用，已自动回退）", "Bundled Offline Fallback");
                 }
             }
 
             if (string.IsNullOrWhiteSpace(localSource))
             {
                 _state.Notify(
-                    "自动下载运行时失败",
-                    $"{downloadError?.Message ?? "无法获取 d3d12.dll"} 可前往「设置」页配置代理、更换下载地址或选择本地 DLL/ZIP 安装。",
+                    Loc.Pick("自动下载运行时失败", "Auto Runtime Download Failed"),
+                    Loc.Pick(
+                        $"{downloadError?.Message ?? "无法获取 d3d12.dll"} 可前往「设置」页配置代理、更换下载地址或选择本地 DLL/ZIP 安装。",
+                        $"{downloadError?.Message ?? "Failed to fetch d3d12.dll."} Configure a proxy, change the URL, or pick a local DLL/ZIP in Settings."),
                     isError: true);
                 return;
             }
@@ -485,7 +581,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             });
 
             _state.Notify(
-                res.Success ? $"运行时安装完成 · {sourceTag}" : "运行时安装失败",
+                res.Success ? Loc.Pick($"运行时安装完成 · {sourceTag}", $"Runtime Installed · {sourceTag}") : Loc.Pick("运行时安装失败", "Runtime Install Failed"),
                 res.Message,
                 isError: !res.Success);
         }
@@ -518,14 +614,14 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     {
         if (string.IsNullOrWhiteSpace(GameDirectory))
         {
-            _state.Notify("未配置游戏目录", "请先选择游戏目录。", isError: true);
+            _state.Notify(Loc.Pick("未配置游戏目录", "Game Folder Not Set"), Loc.Pick("请先选择游戏目录。", "Select the game folder first."), isError: true);
             return;
         }
 
         var dialog = new OpenFileDialog
         {
-            Title = "选择 DX12 Mod ZIP 安装包",
-            Filter = "DX12 Mod 安装包 (*.zip)|*.zip",
+            Title = Loc.Pick("选择 DX12 Mod ZIP 安装包", "Select DX12 Mod ZIP Package"),
+            Filter = Loc.Pick("DX12 Mod 安装包 (*.zip)|*.zip", "DX12 Mod Package (*.zip)|*.zip"),
             Multiselect = true
         };
 
@@ -542,7 +638,10 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     {
         if (string.IsNullOrWhiteSpace(GameDirectory))
         {
-            _state.Notify("未配置游戏目录", "请先选择游戏目录后再拖入或安装 ZIP。", isError: true);
+            _state.Notify(
+                Loc.Pick("未配置游戏目录", "Game Folder Not Set"),
+                Loc.Pick("请先选择游戏目录后再拖入或安装 ZIP。", "Select the game folder before installing a ZIP."),
+                isError: true);
             return;
         }
 
@@ -557,7 +656,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 
-            _state.Notify(res.Success ? "安装成功" : "安装失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("安装成功", "Installed") : Loc.Pick("安装失败", "Install Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
         }
         finally
@@ -584,7 +683,12 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 card.SyncEnabledWithoutCallback(!enable);
             }
 
-            _state.Notify(res.Success ? (enable ? "已启用 Mod" : "已禁用 Mod") : "切换失败", res.Message, isError: !res.Success);
+            _state.Notify(
+                res.Success
+                    ? (enable ? Loc.Pick("已启用 Mod", "Mod Enabled") : Loc.Pick("已禁用 Mod", "Mod Disabled"))
+                    : Loc.Pick("切换失败", "Toggle Failed"),
+                res.Message,
+                isError: !res.Success);
             await RefreshAsync();
         }
         finally
@@ -596,14 +700,20 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     public async Task UninstallModAsync(InstalledModCardVm card)
     {
         var promptText = card.Model.IsLegacy
-            ? $"确定要删除游戏根目录的旧版配置「{card.Name}」吗？\n\n这会先取消挂载，并仅删除单个文件：\n{Path.Combine(GameDirectory, Dx12ModService.LegacyIni)}\n（不会影响游戏目录其他文件。）"
+            ? Loc.Pick(
+                $"确定要删除游戏根目录的旧版配置「{card.Name}」吗？\n\n这会先取消挂载，并仅删除单个文件：\n{Path.Combine(GameDirectory, Dx12ModService.LegacyIni)}\n（不会影响游戏目录其他文件。）",
+                $"Delete legacy config \"{card.Name}\" from game root?\n\nThis will unmount it and remove only:\n{Path.Combine(GameDirectory, Dx12ModService.LegacyIni)}\n(No other game files will be touched.)")
             : card.Model.IsManual
-                ? $"确定要从 d3dx.ini 移除手动挂载项「{card.Name}」吗？\n\n（仅取消挂载，不会删除你的本地文件。）"
-                : $"确定要卸载「{card.Name}」吗？\n\n这会先停用该 Mod（如已启用），并删除 DX12ModManager\\mods\\{card.Id} 目录。";
+                ? Loc.Pick(
+                    $"确定要从 d3dx.ini 移除手动挂载项「{card.Name}」吗？\n\n（仅取消挂载，不会删除你的本地文件。）",
+                    $"Remove manual include \"{card.Name}\" from d3dx.ini?\n\n(Your local files will NOT be deleted.)")
+                : Loc.Pick(
+                    $"确定要卸载「{card.Name}」吗？\n\n这会先停用该 Mod（如已启用），并删除 DX12ModManager\\mods\\{card.Id} 目录。",
+                    $"Uninstall \"{card.Name}\"?\n\nThis will disable the mod if enabled and delete DX12ModManager\\mods\\{card.Id}.");
 
         var confirm = MessageBox.Show(
             promptText,
-            card.Model.IsLegacy ? "确认删除旧版 port.ini" : "确认卸载 Mod",
+            card.Model.IsLegacy ? Loc.Pick("确认删除旧版 port.ini", "Confirm Delete port.ini") : Loc.Pick("确认卸载 Mod", "Confirm Uninstall Mod"),
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
 
@@ -620,7 +730,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 
-            _state.Notify(res.Success ? "已移除" : "移除失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("已移除", "Removed") : Loc.Pick("移除失败", "Remove Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
         }
         finally
@@ -655,7 +765,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 
-            _state.Notify(res.Success ? "已保存详情" : "保存失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("已保存详情", "Details Saved") : Loc.Pick("保存失败", "Save Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
         }
         finally
@@ -676,7 +786,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 GameDirectory = GameDirectory,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
-            _state.Notify(res.Success ? "修复完成" : "修复失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("修复完成", "Repair Complete") : Loc.Pick("修复失败", "Repair Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
         }
         finally
@@ -697,7 +807,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 GameDirectory = GameDirectory,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
-            _state.Notify(res.Success ? "已安全隔离 Mod" : "隔离失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("已安全隔离 Mod", "Mods Safely Suspended") : Loc.Pick("隔离失败", "Isolation Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
         }
         finally
@@ -718,7 +828,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 GameDirectory = GameDirectory,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
-            _state.Notify(res.Success ? "已关闭抓帧并恢复 Mod" : "关闭抓帧失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("已关闭抓帧并恢复 Mod", "Capture Mode Off & Mods Restored") : Loc.Pick("关闭抓帧失败", "Exit Capture Mode Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
         }
         finally

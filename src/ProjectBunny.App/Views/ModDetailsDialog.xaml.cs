@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using ProjectBunny.App.Localization;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
 using Wpf.Ui.Controls;
@@ -21,13 +22,13 @@ public partial class ModDetailsDialog : FluentWindow
         _mod = mod;
         _hotkeys = mod.Hotkeys ?? [];
 
-        Title = $"Mod 详情 · {mod.Name}";
-        DialogTitleBar.Title = $"Mod 详情与热键 · {mod.Name}";
+        Title = Loc.Pick($"Mod 详情 · {mod.Name}", $"Mod Details · {mod.Name}");
+        DialogTitleBar.Title = Loc.Pick($"Mod 详情与热键 · {mod.Name}", $"Mod Details & Hotkeys · {mod.Name}");
         NameBox.Text = mod.Name;
         CharacterBox.Text = mod.Character == Dx12ModService.Uncategorized ? string.Empty : mod.Character;
         SourceUrlBox.Text = mod.SourceUrl ?? string.Empty;
         NotesBox.Text = mod.Notes ?? string.Empty;
-        PathHintText.Text = $"入口：{mod.IncludePath}";
+        PathHintText.Text = Loc.Pick($"入口：{mod.IncludePath}", $"Entry: {mod.IncludePath}");
 
         var isManaged = !mod.IsManual && !mod.IsLegacy;
         NameBox.IsEnabled = isManaged;
@@ -41,7 +42,7 @@ public partial class ModDetailsDialog : FluentWindow
             NoPreviewPlaceholder.Visibility = Visibility.Collapsed;
         }
 
-        HotkeyHeaderText.Text = $"热键速查表（共 {_hotkeys.Count} 项）";
+        HotkeyHeaderText.Text = Loc.Pick($"热键速查表（共 {_hotkeys.Count} 项）", $"Hotkey Cheat Sheet ({_hotkeys.Count})");
         HotkeysList.ItemsSource = _hotkeys;
         NoHotkeysText.Visibility = _hotkeys.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -56,8 +57,8 @@ public partial class ModDetailsDialog : FluentWindow
     {
         var dialog = new OpenFileDialog
         {
-            Title = "选择 Mod 封面预览图",
-            Filter = "图片文件 (*.jpg;*.jpeg;*.png)|*.jpg;*.jpeg;*.png"
+            Title = Loc.Pick("选择 Mod 封面预览图", "Select Mod Cover Image"),
+            Filter = Loc.Pick("图片文件 (*.jpg;*.jpeg;*.png)|*.jpg;*.jpeg;*.png", "Image Files (*.jpg;*.jpeg;*.png)|*.jpg;*.jpeg;*.png")
         };
 
         if (dialog.ShowDialog() != true) return;
@@ -101,7 +102,7 @@ public partial class ModDetailsDialog : FluentWindow
     {
         if (_hotkeys.Count == 0) return;
         var sb = new StringBuilder();
-        sb.AppendLine($"【{_mod.Character} - {_mod.Name}】热键速查：");
+        sb.AppendLine(Loc.Pick($"【{_mod.Character} - {_mod.Name}】热键速查：", $"[{_mod.Character} - {_mod.Name}] Hotkeys:"));
         foreach (var hk in _hotkeys)
         {
             sb.AppendLine($"- [{hk.FormattedKey}] {hk.Label} ({hk.StateSummary})");

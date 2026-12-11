@@ -19,20 +19,18 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel>
-                <TextBlock Text="已安装 DX12 Mod" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <TextBlock Text="{DynamicResource Loc_InstalledHeader}" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                    <TextBlock Text="{Binding GameDirectory, TargetNullValue='未配置游戏目录'}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="520" />
+                    <TextBlock Text="{Binding GameDirectoryDisplay}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="520" />
                     <TextBlock Text="  ·  " FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                    <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
-                        <Run Text="共 " /><Run Text="{Binding TotalModCount, Mode=OneWay}" /><Run Text=" 个，已启用 " /><Run Text="{Binding EnabledModCount, Mode=OneWay}" FontWeight="SemiBold" />
-                    </TextBlock>
+                    <TextBlock Text="{Binding ModCountSummary}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
             </StackPanel>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <ui:Button Content="选择游戏目录" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding BrowseGameDirectoryCommand}" Margin="0,0,8,0" />
-                <ui:Button Content="安装 DX12 ZIP" Appearance="Primary" Icon="{ui:SymbolIcon Add24}" Command="{Binding InstallZipDialogCommand}" Margin="0,0,8,0" />
-                <ui:Button ToolTip="刷新列表" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+                <ui:Button Content="{DynamicResource Loc_SelectGameDir}" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding BrowseGameDirectoryCommand}" Margin="0,0,8,0" />
+                <ui:Button Content="{DynamicResource Loc_InstallDx12Zip}" Appearance="Primary" Icon="{ui:SymbolIcon Add24}" Command="{Binding InstallZipDialogCommand}" Margin="0,0,8,0" />
+                <ui:Button ToolTip="{DynamicResource Loc_RefreshTooltip}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
             </StackPanel>
         </Grid>
 
@@ -62,18 +60,18 @@
                         Command="{Binding AutoInstallRuntimeCommand}"
                         Visibility="{Binding NeedsRuntimeInstall, Converter={StaticResource BoolToVis}}" />
                     <ui:Button
-                        Content="暂挂 Mod 安全隔离"
+                        Content="{DynamicResource Loc_IsolateModsBtn}"
                         Appearance="Caution"
                         Command="{Binding IsolateCaptureModsCommand}"
                         Margin="0,0,6,0"
                         Visibility="{Binding ShowIsolateCaptureModsButton, Converter={StaticResource BoolToVis}}" />
                     <ui:Button
-                        Content="关闭抓帧并恢复 Mod"
+                        Content="{DynamicResource Loc_ExitCaptureBtn}"
                         Appearance="Primary"
                         Command="{Binding ExitCaptureModeCommand}"
                         Visibility="{Binding ShowExitCaptureModeButton, Converter={StaticResource BoolToVis}}" />
                     <ui:Button
-                        Content="一键修复 v3 门控"
+                        Content="{DynamicResource Loc_RepairV3Btn}"
                         Appearance="Caution"
                         Command="{Binding RepairV3GatesCommand}"
                         Visibility="{Binding ShowRepairV3Button, Converter={StaticResource BoolToVis}}" />
@@ -92,7 +90,7 @@
             <ui:TextBox
                 Grid.Column="0"
                 Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                PlaceholderText="搜索 Mod 名称、角色、ID 或路径…（支持直接拖拽 DX12 ZIP 到窗口安装）"
+                PlaceholderText="{DynamicResource Loc_InstalledSearchPlaceholder}"
                 Icon="{ui:SymbolIcon Search24}"
                 Margin="0,0,10,0" />
 
@@ -154,7 +152,7 @@
                                                         Background="{DynamicResource SubtleFillColorSecondaryBrush}"
                                                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                                         BorderThickness="1"
-                                                        ToolTip="点击查看 Mod 详情、封面与完整热键表"
+                                                        ToolTip="{DynamicResource Loc_PreviewTooltip}"
                                                         MouseLeftButtonUp="ModPreview_Click">
                                                         <Grid>
                                                             <ui:SymbolIcon Symbol="Apps24" FontSize="22" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -226,15 +224,15 @@
                                                     <!-- Action Buttons -->
                                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,14,0">
                                                         <ui:Button
-                                                            ToolTip="打开原 Mod 链接"
+                                                            ToolTip="{DynamicResource Loc_OpenSourceUrlTooltip}"
                                                             Icon="{ui:SymbolIcon Globe24}"
                                                             Appearance="Transparent"
                                                             Command="{Binding OpenSourceUrlCommand}"
                                                             Visibility="{Binding HasSourceUrl, Converter={StaticResource BoolToVis}}"
                                                             Padding="8,6" />
-                                                        <ui:Button ToolTip="详情、热键表与封面设置" Content="热键/详情" Appearance="Secondary" Command="{Binding OpenDetailsCommand}" Margin="2,0,4,0" Padding="10,5" />
-                                                        <ui:Button ToolTip="打开所在目录" Icon="{ui:SymbolIcon FolderOpen24}" Appearance="Transparent" Command="{Binding OpenFolderCommand}" Padding="8,6" />
-                                                        <ui:Button ToolTip="打开入口 INI" Icon="{ui:SymbolIcon Document24}" Appearance="Transparent" Command="{Binding OpenIniCommand}" Padding="8,6" />
+                                                        <ui:Button ToolTip="{DynamicResource Loc_HotkeysDetailsTooltip}" Content="{DynamicResource Loc_HotkeysDetailsBtn}" Appearance="Secondary" Command="{Binding OpenDetailsCommand}" Margin="2,0,4,0" Padding="10,5" />
+                                                        <ui:Button ToolTip="{DynamicResource Loc_OpenFolderTooltip}" Icon="{ui:SymbolIcon FolderOpen24}" Appearance="Transparent" Command="{Binding OpenFolderCommand}" Padding="8,6" />
+                                                        <ui:Button ToolTip="{DynamicResource Loc_OpenIniTooltip}" Icon="{ui:SymbolIcon Document24}" Appearance="Transparent" Command="{Binding OpenIniCommand}" Padding="8,6" />
                                                         <ui:Button
                                                             ToolTip="{Binding DeleteTooltip}"
                                                             Icon="{ui:SymbolIcon Delete24}"
@@ -249,8 +247,8 @@
                                                         VerticalAlignment="Center"
                                                         IsChecked="{Binding IsEnabled, Mode=TwoWay}"
                                                         IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBoolToVis}}"
-                                                        OnContent="已启用"
-                                                        OffContent="已禁用" />
+                                                        OnContent="{DynamicResource Loc_EnabledOn}"
+                                                        OffContent="{DynamicResource Loc_EnabledOff}" />
                                                 </Grid>
                                             </Border>
                                         </DataTemplate>

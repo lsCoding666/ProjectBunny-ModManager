@@ -19,10 +19,10 @@
 
         <StackPanel Grid.Row="1" Margin="20,8,20,18">
             <TextBlock x:Name="PromptLabel" TextWrapping="Wrap" Margin="0,0,0,10" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-            <ui:TextBox x:Name="InputBox" PlaceholderText="输入角色名称（留空恢复自动识别）" />
+            <ui:TextBox x:Name="InputBox" PlaceholderText="{DynamicResource Loc_InputPromptPlaceholder}" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-                <ui:Button Content="取消" Margin="0,0,8,0" Click="Cancel_Click" />
-                <ui:Button Content="确定" Appearance="Primary" Click="Ok_Click" IsDefault="True" />
+                <ui:Button Content="{DynamicResource Loc_CancelBtn}" Margin="0,0,8,0" Click="Cancel_Click" />
+                <ui:Button Content="{DynamicResource Loc_OkBtn}" Appearance="Primary" Click="Ok_Click" IsDefault="True" />
             </StackPanel>
         </StackPanel>
     </Grid>

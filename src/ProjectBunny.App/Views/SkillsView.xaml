@@ -17,17 +17,17 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel>
-                <TextBlock Text="AI Skill 管理" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <TextBlock Text="{DynamicResource Loc_SkillsHeader}" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                 <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0">
-                    <Run Text="安装目标目录：" /><Run Text="{Binding SkillsRootPath, Mode=OneWay}" />
+                    <Run Text="{DynamicResource Loc_SkillsTargetPrefix}" /><Run Text="{Binding SkillsRootPath, Mode=OneWay}" />
                 </TextBlock>
             </StackPanel>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <ui:Button Content="从 ZIP 安装 Skill" Icon="{ui:SymbolIcon Add24}" Command="{Binding InstallFromZipCommand}" Margin="0,0,8,0" />
-                <ui:Button Content="从目录安装" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding InstallFromFolderCommand}" Margin="0,0,8,0" />
-                <ui:Button ToolTip="打开 ~/.agents/skills 目录" Icon="{ui:SymbolIcon Document24}" Command="{Binding OpenSkillsDirectoryCommand}" Margin="0,0,8,0" />
-                <ui:Button ToolTip="刷新" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+                <ui:Button Content="{DynamicResource Loc_InstallSkillZipBtn}" Icon="{ui:SymbolIcon Add24}" Command="{Binding InstallFromZipCommand}" Margin="0,0,8,0" />
+                <ui:Button Content="{DynamicResource Loc_InstallSkillDirBtn}" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding InstallFromFolderCommand}" Margin="0,0,8,0" />
+                <ui:Button ToolTip="{DynamicResource Loc_OpenSkillsDirTooltip}" Icon="{ui:SymbolIcon Document24}" Command="{Binding OpenSkillsDirectoryCommand}" Margin="0,0,8,0" />
+                <ui:Button ToolTip="{DynamicResource Loc_RefreshShort}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
             </StackPanel>
         </Grid>
 
@@ -36,7 +36,7 @@
             <StackPanel Margin="0,0,6,18">
                 <!-- Bundled Skills Section -->
                 <StackPanel Margin="0,0,0,18" Visibility="{Binding HasBundledSkills, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Text="随管理器内置的 Skill（一键部署到 ~/.agents/skills）" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="{DynamicResource Loc_BundledSkillsHeader}" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
 
                     <ItemsControl ItemsSource="{Binding BundledSkills}">
                         <ItemsControl.ItemTemplate>
@@ -54,9 +54,7 @@
                                                 <Border Style="{StaticResource PillBadgeStyle}" Margin="10,0,0,0">
                                                     <TextBlock Text="{Binding StatusBadge}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                                 </Border>
-                                                <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" Margin="10,0,0,0">
-                                                    <Run Text="共 " /><Run Text="{Binding FileCount, Mode=OneWay}" /><Run Text=" 个文件" />
-                                                </TextBlock>
+                                                <TextBlock Text="{Binding FileCountText}" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" Margin="10,0,0,0" />
                                             </StackPanel>
                                             <TextBlock
                                                 Text="{Binding Description}"
@@ -86,7 +84,7 @@
                 </StackPanel>
 
                 <!-- Installed Skills Section -->
-                <TextBlock Text="已安装在 ~/.agents/skills 中的全部 Skill" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <TextBlock Text="{DynamicResource Loc_InstalledSkillsHeader}" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
 
                 <ItemsControl ItemsSource="{Binding InstalledSkills}">
                     <ItemsControl.ItemTemplate>
@@ -124,10 +122,10 @@
                                     </StackPanel>
 
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <ui:Button ToolTip="查看 SKILL.md" Icon="{ui:SymbolIcon Document24}" Appearance="Transparent" Command="{Binding OpenSkillMdCommand}" Padding="8,6" />
-                                        <ui:Button ToolTip="打开 Skill 目录" Icon="{ui:SymbolIcon FolderOpen24}" Appearance="Transparent" Command="{Binding OpenFolderCommand}" Padding="8,6" />
-                                        <ui:Button Content="导出 ZIP" Appearance="Secondary" Command="{Binding ExportZipCommand}" Margin="4,0,4,0" />
-                                        <ui:Button ToolTip="卸载 Skill" Icon="{ui:SymbolIcon Delete24}" Appearance="Transparent" Command="{Binding UninstallCommand}" Padding="8,6" />
+                                        <ui:Button ToolTip="{DynamicResource Loc_ViewSkillMdTooltip}" Icon="{ui:SymbolIcon Document24}" Appearance="Transparent" Command="{Binding OpenSkillMdCommand}" Padding="8,6" />
+                                        <ui:Button ToolTip="{DynamicResource Loc_OpenSkillDirTooltip}" Icon="{ui:SymbolIcon FolderOpen24}" Appearance="Transparent" Command="{Binding OpenFolderCommand}" Padding="8,6" />
+                                        <ui:Button Content="{DynamicResource Loc_ExportZipBtn}" Appearance="Secondary" Command="{Binding ExportZipCommand}" Margin="4,0,4,0" />
+                                        <ui:Button ToolTip="{DynamicResource Loc_UninstallSkillTooltip}" Icon="{ui:SymbolIcon Delete24}" Appearance="Transparent" Command="{Binding UninstallCommand}" Padding="8,6" />
                                     </StackPanel>
                                 </Grid>
                             </Border>
@@ -136,7 +134,7 @@
                 </ItemsControl>
 
                 <TextBlock
-                    Text="~/.agents/skills 目录当前为空。点击上方「一键安装到 ~/.agents」或从本地 ZIP/目录导入 Skill。"
+                    Text="{DynamicResource Loc_SkillsEmptyHint}"
                     FontSize="13"
                     Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                     Margin="0,12,0,0"

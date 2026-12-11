@@ -40,7 +40,7 @@
                             <Grid>
                                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" x:Name="NoPreviewPlaceholder">
                                     <ui:SymbolIcon Symbol="Apps24" FontSize="32" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
-                                    <TextBlock Text="暂无封面预览图" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,6,0,0" />
+                                    <TextBlock Text="{DynamicResource Loc_ModDetailsNoPreview}" FontSize="12" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,6,0,0" />
                                 </StackPanel>
                                 <Image x:Name="PreviewImg" Stretch="UniformToFill" />
                             </Grid>
@@ -48,7 +48,7 @@
 
                         <ui:Button
                             x:Name="PickPreviewBtn"
-                            Content="选择 / 更换封面图…"
+                            Content="{DynamicResource Loc_ModDetailsPickPreview}"
                             Icon="{ui:SymbolIcon FolderOpen24}"
                             HorizontalAlignment="Stretch"
                             Margin="0,8,0,0"
@@ -57,24 +57,24 @@
 
                     <!-- Metadata Form -->
                     <StackPanel Grid.Column="1">
-                        <TextBlock Text="Mod 名称" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
+                        <TextBlock Text="{DynamicResource Loc_ModDetailsNameLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
                         <ui:TextBox x:Name="NameBox" Margin="0,0,0,8" />
 
-                        <TextBlock Text="角色分组（留空恢复自动识别）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
+                        <TextBlock Text="{DynamicResource Loc_ModDetailsCharLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
                         <ui:TextBox x:Name="CharacterBox" Margin="0,0,0,8" />
 
-                        <TextBlock Text="原 Mod 链接（例如 GameBanana 页面）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
+                        <TextBlock Text="{DynamicResource Loc_ModDetailsUrlLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <ui:TextBox x:Name="SourceUrlBox" Grid.Column="0" PlaceholderText="https://gamebanana.com/mods/..." Margin="0,0,6,0" />
-                            <ui:Button Grid.Column="1" ToolTip="在浏览器打开链接" Icon="{ui:SymbolIcon Globe24}" Click="OpenSourceUrl_Click" />
+                            <ui:Button Grid.Column="1" ToolTip="{DynamicResource Loc_ModDetailsOpenUrlTooltip}" Icon="{ui:SymbolIcon Globe24}" Click="OpenSourceUrl_Click" />
                         </Grid>
 
-                        <TextBlock Text="备注说明（可选）" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
-                        <ui:TextBox x:Name="NotesBox" PlaceholderText="例如：搭配某个热键、版本说明等" />
+                        <TextBlock Text="{DynamicResource Loc_ModDetailsNotesLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,3" />
+                        <ui:TextBox x:Name="NotesBox" PlaceholderText="{DynamicResource Loc_ModDetailsNotesPlaceholder}" />
                     </StackPanel>
                 </Grid>
 
@@ -87,10 +87,10 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock x:Name="HotkeyHeaderText" Text="热键速查表" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                <TextBlock Text="自动从当前入口 INI 的 [Key*] 段解析（游戏内切出角色时按键生效）" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,2,0,0" />
+                                <TextBlock x:Name="HotkeyHeaderText" Text="Hotkeys" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{DynamicResource Loc_ModDetailsHotkeySub}" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,2,0,0" />
                             </StackPanel>
-                            <ui:Button Grid.Column="1" Content="复制热键表" Icon="{ui:SymbolIcon Copy24}" Click="CopyHotkeys_Click" VerticalAlignment="Center" />
+                            <ui:Button Grid.Column="1" Content="{DynamicResource Loc_CopyHotkeysBtn}" Icon="{ui:SymbolIcon Copy24}" Click="CopyHotkeys_Click" VerticalAlignment="Center" />
                         </Grid>
 
                         <ItemsControl x:Name="HotkeysList">
@@ -125,7 +125,7 @@
 
                         <TextBlock
                             x:Name="NoHotkeysText"
-                            Text="当前入口 INI 未定义 [Key*] 切换热键。"
+                            Text="{DynamicResource Loc_NoHotkeysFound}"
                             FontSize="12.5"
                             Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                             Visibility="Collapsed" />
@@ -139,8 +139,8 @@
             <Grid>
                 <TextBlock x:Name="PathHintText" VerticalAlignment="Center" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,16,0" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <ui:Button Content="关闭" Margin="0,0,8,0" Click="Cancel_Click" />
-                    <ui:Button Content="保存修改" Appearance="Primary" Click="Save_Click" IsDefault="True" />
+                    <ui:Button Content="{DynamicResource Loc_CloseBtn}" Margin="0,0,8,0" Click="Cancel_Click" />
+                    <ui:Button Content="{DynamicResource Loc_SaveChangesBtn}" Appearance="Primary" Click="Save_Click" IsDefault="True" />
                 </StackPanel>
             </Grid>
         </Border>

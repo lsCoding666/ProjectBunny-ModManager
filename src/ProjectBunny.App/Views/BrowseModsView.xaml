@@ -21,13 +21,13 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="GameBanana Mod 浏览器" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                    <TextBlock Text="Zenless Zone Zero (ID: 19567) · 纯 API 直连 · 下载自动保存至 PendingMods" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
+                    <TextBlock Text="{DynamicResource Loc_BrowseHeader}" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="{DynamicResource Loc_BrowseSubtitle}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <ui:Button Content="{Binding NsfwToggleLabel}" Icon="{ui:SymbolIcon Eye24}" Command="{Binding CycleNsfwModeCommand}" Margin="0,0,8,0" />
-                    <ui:Button ToolTip="刷新" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+                    <ui:Button ToolTip="{DynamicResource Loc_RefreshShort}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
                 </StackPanel>
             </Grid>
 
@@ -44,15 +44,15 @@
                 <ui:TextBox
                     Grid.Column="0"
                     Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
-                    PlaceholderText="输入关键词搜索绝区零 Mod（按回车搜索）…"
+                    PlaceholderText="{DynamicResource Loc_BrowseSearchPlaceholder}"
                     Icon="{ui:SymbolIcon Search24}"
                     KeyDown="SearchBox_KeyDown"
                     Margin="0,0,8,0" />
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,10,0">
-                    <ui:Button Content="搜索" Appearance="Primary" Command="{Binding SearchCommand}" />
+                    <ui:Button Content="{DynamicResource Loc_SearchBtn}" Appearance="Primary" Command="{Binding SearchCommand}" />
                     <ui:Button
-                        ToolTip="清除搜索"
+                        ToolTip="{DynamicResource Loc_ClearSearchTooltip}"
                         Icon="{ui:SymbolIcon Dismiss24}"
                         Command="{Binding ClearSearchCommand}"
                         Margin="4,0,0,0"
@@ -65,7 +65,7 @@
                     SelectedItem="{Binding SelectedRootCategory}"
                     DisplayMemberPath="DisplayName"
                     IsEnabled="{Binding IsSearchMode, Converter={StaticResource InvertBoolToVis}}"
-                    ToolTip="一级分类"
+                    ToolTip="{DynamicResource Loc_RootCategoryTooltip}"
                     Margin="0,0,8,0" />
 
                 <ComboBox
@@ -74,7 +74,7 @@
                     SelectedItem="{Binding SelectedCharacterCategory}"
                     DisplayMemberPath="DisplayName"
                     IsEnabled="{Binding IsSearchMode, Converter={StaticResource InvertBoolToVis}}"
-                    ToolTip="按角色筛选"
+                    ToolTip="{DynamicResource Loc_CharacterCategoryTooltip}"
                     Margin="0,0,8,0" />
 
                 <Grid Grid.Column="4">
@@ -159,7 +159,7 @@
                                                 CornerRadius="6"
                                                 Background="#DD107C10"
                                                 Visibility="{Binding IsDownloaded, Converter={StaticResource BoolToVis}}">
-                                                <TextBlock Text="已在待转换" FontSize="10.5" Foreground="White" FontWeight="SemiBold" />
+                                                <TextBlock Text="{DynamicResource Loc_InPendingBadge}" FontSize="10.5" Foreground="White" FontWeight="SemiBold" />
                                             </Border>
 
                                             <!-- NSFW Overlay Label -->
@@ -170,7 +170,7 @@
                                                 CornerRadius="6"
                                                 Background="#CC000000"
                                                 Visibility="{Binding IsBlurred, Converter={StaticResource BoolToVis}}">
-                                                <TextBlock Text="NSFW 模糊遮罩 · 点击查看" FontSize="11.5" Foreground="White" />
+                                                <TextBlock Text="{DynamicResource Loc_NsfwBlurCardHint}" FontSize="11.5" Foreground="White" />
                                             </Border>
                                         </Grid>
 
@@ -235,8 +235,8 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding PageSummary}" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <ui:Button Content="上一页" Icon="{ui:SymbolIcon ChevronLeft24}" Command="{Binding PrevPageCommand}" IsEnabled="{Binding CanGoPrev}" Margin="0,0,8,0" />
-                    <ui:Button Content="下一页" Icon="{ui:SymbolIcon ChevronRight24}" Command="{Binding NextPageCommand}" IsEnabled="{Binding CanGoNext}" />
+                    <ui:Button Content="{DynamicResource Loc_PrevPage}" Icon="{ui:SymbolIcon ChevronLeft24}" Command="{Binding PrevPageCommand}" IsEnabled="{Binding CanGoPrev}" Margin="0,0,8,0" />
+                    <ui:Button Content="{DynamicResource Loc_NextPage}" Icon="{ui:SymbolIcon ChevronRight24}" Command="{Binding NextPageCommand}" IsEnabled="{Binding CanGoNext}" />
                 </StackPanel>
             </Grid>
         </Grid>
@@ -265,7 +265,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock
-                                Text="{Binding SelectedDetail.Name, FallbackValue='正在加载 Mod 详情…'}"
+                                Text="{Binding DetailHeaderTitle}"
                                 FontSize="18"
                                 FontWeight="SemiBold"
                                 TextWrapping="Wrap"
@@ -276,7 +276,7 @@
                                 Margin="0,4,0,0"
                                 Visibility="{Binding SelectedDetail, Converter={StaticResource NotEmptyToVis}}">
                                 <Run Text="{Binding SelectedDetail.DisplayCategory, Mode=OneWay}" />
-                                <Run Text=" · 作者：" />
+                                <Run Text="{DynamicResource Loc_AuthorRun}" />
                                 <Run Text="{Binding SelectedDetail.SubmitterName, Mode=OneWay}" />
                                 <Run Text=" · ♥ " />
                                 <Run Text="{Binding SelectedDetail.LikeCount, Mode=OneWay}" />
@@ -286,8 +286,8 @@
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="10,0,0,0">
-                            <ui:Button ToolTip="在外部浏览器查看原帖" Icon="{ui:SymbolIcon Globe24}" Appearance="Transparent" Command="{Binding OpenProfileInExternalBrowserCommand}" Margin="0,0,4,0" />
-                            <ui:Button ToolTip="关闭" Icon="{ui:SymbolIcon Dismiss24}" Appearance="Transparent" Command="{Binding CloseDetailCommand}" />
+                            <ui:Button ToolTip="{DynamicResource Loc_OpenExternalTooltip}" Icon="{ui:SymbolIcon Globe24}" Appearance="Transparent" Command="{Binding OpenProfileInExternalBrowserCommand}" Margin="0,0,4,0" />
+                            <ui:Button ToolTip="{DynamicResource Loc_CloseTooltip}" Icon="{ui:SymbolIcon Dismiss24}" Appearance="Transparent" Command="{Binding CloseDetailCommand}" />
                         </StackPanel>
                     </Grid>
 
@@ -315,7 +315,7 @@
                                         CornerRadius="8"
                                         Background="#CC000000"
                                         Visibility="{Binding IsDetailImageBlurred, Converter={StaticResource BoolToVis}}">
-                                        <TextBlock Text="点击解除 NSFW 模糊预览" Foreground="White" FontSize="13" />
+                                        <TextBlock Text="{DynamicResource Loc_ClickUnblurHint}" Foreground="White" FontSize="13" />
                                     </Border>
                                 </Grid>
                             </Border>
@@ -348,7 +348,7 @@
                             </ScrollViewer>
 
                             <!-- Download Files Section -->
-                            <TextBlock Text="可下载文件（将保存至 PendingMods 待转换目录）" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="{DynamicResource Loc_DownloadableFilesHeader}" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                             <ItemsControl ItemsSource="{Binding SelectedDetail.Files}" Margin="0,0,0,16">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
@@ -362,7 +362,7 @@
                                                     <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                                                     <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0">
                                                         <Run Text="{Binding FormattedSize, Mode=OneWay}" />
-                                                        <Run Text=" · 下载 " /><Run Text="{Binding DownloadCount, Mode=OneWay}" /><Run Text=" 次" />
+                                                        <Run Text="{DynamicResource Loc_DownloadsPrefix}" /><Run Text="{Binding DownloadCount, Mode=OneWay}" /><Run Text="{DynamicResource Loc_DownloadsSuffix}" />
                                                         <Run Text=" · AV: " /><Run Text="{Binding AvResult, TargetNullValue='-'}" />
                                                     </TextBlock>
                                                     <TextBlock
@@ -376,7 +376,7 @@
 
                                                 <ui:Button
                                                     Grid.Column="1"
-                                                    Content="下载到待转换"
+                                                    Content="{DynamicResource Loc_DownloadToPendingBtn}"
                                                     Appearance="Primary"
                                                     Icon="{ui:SymbolIcon ArrowDownload24}"
                                                     Command="{Binding DataContext.DownloadFileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
@@ -388,7 +388,7 @@
                             </ItemsControl>
 
                             <!-- Description -->
-                            <TextBlock Text="Mod 说明" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="{DynamicResource Loc_ModDescriptionHeader}" FontSize="14.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                             <Border Style="{StaticResource SectionCardStyle}" Padding="14">
                                 <TextBox
                                     Text="{Binding SelectedDetail.PlainTextBody, Mode=OneWay}"

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ProjectBunny.App.Localization;
 using ProjectBunny.Core.GameBanana;
 
 namespace ProjectBunny.App.Services;
@@ -16,7 +17,7 @@ public sealed partial class DownloadTaskItem : ObservableObject
         ModName = modName;
         FileName = fileName;
         FileSize = fileSize;
-        StageMessage = "排队中…";
+        StageMessage = Loc.Pick("排队中…", "Queued…");
         IsRunning = true;
     }
 
@@ -40,7 +41,7 @@ public sealed partial class DownloadTaskItem : ObservableObject
     {
         if (IsRunning && !_cts.IsCancellationRequested)
         {
-            StageMessage = "正在取消…";
+            StageMessage = Loc.Pick("正在取消…", "Cancelling…");
             _cts.Cancel();
         }
     }
@@ -62,7 +63,9 @@ public sealed partial class DownloadTaskItem : ObservableObject
         Percentage = 100;
         SpeedText = string.Empty;
         SavedPath = savedPath;
-        StageMessage = md5Verified ? "已完成（MD5 校验通过）" : "已完成";
+        StageMessage = md5Verified
+            ? Loc.Pick("已完成（MD5 校验通过）", "Completed (MD5 verified)")
+            : Loc.Pick("已完成", "Completed");
     }
 
     public void MarkFailed(string error)
@@ -110,7 +113,10 @@ public sealed class DownloadManagerService
                 await Application.Current.Dispatcher.InvokeAsync(() =>
                 {
                     taskItem.MarkCompleted(result.ArchivePath, result.Md5Verified);
-                    state.Notify("下载完成", $"{mod.Name} 已保存到 PendingMods 目录。", isError: false);
+                    state.Notify(
+                        Loc.Pick("下载完成", "Download Complete"),
+                        Loc.Pick($"{mod.Name} 已保存到 PendingMods 目录。", $"{mod.Name} saved to PendingMods."),
+                        isError: false);
                     DownloadCompleted?.Invoke(mod.Id, result);
                 });
             }
@@ -118,16 +124,16 @@ public sealed class DownloadManagerService
             {
                 await Application.Current.Dispatcher.InvokeAsync(() =>
                 {
-                    taskItem.MarkFailed("已取消下载");
-                    state.Notify("下载已取消", $"{mod.Name} ({file.FileName})", isError: false);
+                    taskItem.MarkFailed(Loc.Pick("已取消下载", "Cancelled"));
+                    state.Notify(Loc.Pick("下载已取消", "Download Cancelled"), $"{mod.Name} ({file.FileName})", isError: false);
                 });
             }
             catch (Exception ex)
             {
                 await Application.Current.Dispatcher.InvokeAsync(() =>
                 {
-                    taskItem.MarkFailed($"失败：{ex.Message}");
-                    state.Notify("下载失败", $"{mod.Name}：{ex.Message}", isError: true);
+                    taskItem.MarkFailed(Loc.Pick($"失败：{ex.Message}", $"Failed: {ex.Message}"));
+                    state.Notify(Loc.Pick("下载失败", "Download Failed"), $"{mod.Name}: {ex.Message}", isError: true);
                 });
             }
         });

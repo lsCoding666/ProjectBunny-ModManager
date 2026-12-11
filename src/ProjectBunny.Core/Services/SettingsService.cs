@@ -124,6 +124,7 @@ public sealed class SettingsService
                     {
                         loaded.NsfwFilterMode = "Blur";
                     }
+                    loaded.Language = LocalizationHelper.NormalizeSetting(loaded.Language);
                     if (string.IsNullOrWhiteSpace(loaded.DefaultSort))
                     {
                         loaded.DefaultSort = "Generic_Newest";

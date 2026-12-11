@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.Core.GameBanana;
 
@@ -57,23 +58,30 @@ public sealed partial class BrowseModsViewModel : ObservableObject
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _detailCts;
     private bool _initialized;
+    private bool _suppressReloadOnOptionSwap;
 
     public BrowseModsViewModel(AppState state)
     {
         _state = state;
-        _selectedSort = SortOptions.FirstOrDefault(s => s.Key == state.Settings.DefaultSort) ?? SortOptions[0];
-        _selectedSearchOrder = SearchOrderOptions[0];
+        _sortOptions = Loc.GetSortOptions();
+        _searchOrderOptions = Loc.GetSearchOrderOptions();
+        _selectedSort = _sortOptions.FirstOrDefault(s => s.Key == state.Settings.DefaultSort) ?? _sortOptions[0];
+        _selectedSearchOrder = _searchOrderOptions[0];
         _nsfwMode = state.Settings.NsfwFilterMode;
+
+        RootCategories.Add(new(null, Loc.Pick("全部分类", "All Categories"), 0));
+        CharacterCategories.Add(new(null, Loc.Pick("全部角色", "All Characters"), 0));
 
         _state.Downloads.DownloadCompleted += (modId, _) => MarkModDownloaded(modId);
         _state.SettingsChanged += OnSettingsChanged;
         _state.PendingModsChanged += RefreshDownloadedBadges;
+        Loc.LanguageChanged += OnLanguageChanged;
     }
 
-    public ObservableCollection<CategoryFilterItem> RootCategories { get; } = [new(null, "全部分类", 0)];
-    public ObservableCollection<CategoryFilterItem> CharacterCategories { get; } = [new(null, "全部角色", 0)];
-    public IReadOnlyList<GbSortOption> SortOptions => GameBananaConstants.SortOptions;
-    public IReadOnlyList<GbSortOption> SearchOrderOptions => GameBananaConstants.SearchOrderOptions;
+    public ObservableCollection<CategoryFilterItem> RootCategories { get; } = [];
+    public ObservableCollection<CategoryFilterItem> CharacterCategories { get; } = [];
+    [ObservableProperty] private IReadOnlyList<GbSortOption> _sortOptions;
+    [ObservableProperty] private IReadOnlyList<GbSortOption> _searchOrderOptions;
     public ObservableCollection<GbModCardVm> Mods { get; } = [];
 
     [ObservableProperty] private CategoryFilterItem? _selectedRootCategory;
@@ -97,15 +105,60 @@ public sealed partial class BrowseModsViewModel : ObservableObject
     public ObservableCollection<GbPreviewThumbVm> DetailThumbnails { get; } = [];
 
     public bool IsSearchMode => !string.IsNullOrWhiteSpace(SearchQuery);
-    public string PageSummary => $"第 {CurrentPage} / {TotalPages} 页 · 共 {TotalCount:N0} 个 Mod";
+    public string DetailHeaderTitle => SelectedDetail?.Name ?? Loc.Pick("正在加载 Mod 详情…", "Loading mod details…");
+    public string PageSummary => Loc.Pick(
+        $"第 {CurrentPage} / {TotalPages} 页 · 共 {TotalCount:N0} 个 Mod",
+        $"Page {CurrentPage} / {TotalPages} · {TotalCount:N0} mods");
     public bool CanGoPrev => CurrentPage > 1 && !IsLoading;
     public bool CanGoNext => CurrentPage < TotalPages && !IsLoading;
     public string NsfwToggleLabel => NsfwMode switch
     {
-        "Hide" => "NSFW：已隐藏",
-        "Show" => "NSFW：直接显示",
-        _ => "NSFW：模糊遮罩"
+        "Hide" => Loc.Pick("NSFW：已隐藏", "NSFW: Hidden"),
+        "Show" => Loc.Pick("NSFW：直接显示", "NSFW: Shown"),
+        _ => Loc.Pick("NSFW：模糊遮罩", "NSFW: Blurred")
     };
+
+    partial void OnSelectedDetailChanged(GbModDetail? value) => OnPropertyChanged(nameof(DetailHeaderTitle));
+
+    private void OnLanguageChanged()
+    {
+        _suppressReloadOnOptionSwap = true;
+        try
+        {
+            var sortKey = SelectedSort.Key;
+            var searchKey = SelectedSearchOrder.Key;
+            SortOptions = Loc.GetSortOptions();
+            SearchOrderOptions = Loc.GetSearchOrderOptions();
+            SelectedSort = SortOptions.FirstOrDefault(s => s.Key == sortKey) ?? SortOptions[0];
+            SelectedSearchOrder = SearchOrderOptions.FirstOrDefault(s => s.Key == searchKey) ?? SearchOrderOptions[0];
+
+            if (RootCategories.Count > 0 && RootCategories[0].CategoryId is null)
+            {
+                var wasFirst = SelectedRootCategory?.CategoryId is null;
+                RootCategories[0] = new CategoryFilterItem(null, Loc.Pick("全部分类", "All Categories"), 0);
+                if (wasFirst) SelectedRootCategory = RootCategories[0];
+            }
+
+            if (CharacterCategories.Count > 0 && CharacterCategories[0].CategoryId is null)
+            {
+                var wasFirst = SelectedCharacterCategory?.CategoryId is null;
+                var count = Math.Max(0, CharacterCategories.Count - 1);
+                var label = count > 0
+                    ? Loc.Pick($"全部角色 ({count})", $"All Characters ({count})")
+                    : Loc.Pick("全部角色", "All Characters");
+                CharacterCategories[0] = new CategoryFilterItem(null, label, 0);
+                if (wasFirst) SelectedCharacterCategory = CharacterCategories[0];
+            }
+        }
+        finally
+        {
+            _suppressReloadOnOptionSwap = false;
+        }
+
+        OnPropertyChanged(nameof(PageSummary));
+        OnPropertyChanged(nameof(NsfwToggleLabel));
+        OnPropertyChanged(nameof(DetailHeaderTitle));
+    }
 
     public async Task EnsureInitializedAsync()
     {
@@ -123,7 +176,7 @@ public sealed partial class BrowseModsViewModel : ObservableObject
         {
             var roots = await _state.ApiClient.GetRootCategoriesAsync();
             RootCategories.Clear();
-            RootCategories.Add(new CategoryFilterItem(null, "全部分类", 0));
+            RootCategories.Add(new CategoryFilterItem(null, Loc.Pick("全部分类", "All Categories"), 0));
             foreach (var r in roots)
             {
                 RootCategories.Add(new CategoryFilterItem(r.Id, $"{r.Name} ({r.ItemCount})", r.ItemCount));
@@ -132,7 +185,7 @@ public sealed partial class BrowseModsViewModel : ObservableObject
 
             var chars = await _state.ApiClient.GetSubCategoriesAsync(GameBananaConstants.CharacterSkinsCategoryId);
             CharacterCategories.Clear();
-            CharacterCategories.Add(new CategoryFilterItem(null, "全部角色 (67)", 0));
+            CharacterCategories.Add(new CategoryFilterItem(null, Loc.Pick($"全部角色 ({chars.Count})", $"All Characters ({chars.Count})"), 0));
             foreach (var c in chars)
             {
                 CharacterCategories.Add(new CategoryFilterItem(c.Id, $"{c.Name} ({c.ItemCount})", c.ItemCount));
@@ -141,13 +194,13 @@ public sealed partial class BrowseModsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"加载分类失败：{ex.Message}";
+            ErrorMessage = Loc.Pick($"加载分类失败：{ex.Message}", $"Failed to load categories: {ex.Message}");
         }
     }
 
     partial void OnSelectedRootCategoryChanged(CategoryFilterItem? value)
     {
-        if (!_initialized || value is null) return;
+        if (!_initialized || _suppressReloadOnOptionSwap || value is null) return;
         if (value.CategoryId is not null && SelectedCharacterCategory?.CategoryId is not null)
         {
             SelectedCharacterCategory = CharacterCategories[0];
@@ -157,7 +210,7 @@ public sealed partial class BrowseModsViewModel : ObservableObject
 
     partial void OnSelectedCharacterCategoryChanged(CategoryFilterItem? value)
     {
-        if (!_initialized || value is null) return;
+        if (!_initialized || _suppressReloadOnOptionSwap || value is null) return;
         if (value.CategoryId is not null && SelectedRootCategory?.CategoryId is not null)
         {
             SelectedRootCategory = RootCategories[0];
@@ -167,13 +220,13 @@ public sealed partial class BrowseModsViewModel : ObservableObject
 
     partial void OnSelectedSortChanged(GbSortOption value)
     {
-        if (!_initialized) return;
+        if (!_initialized || _suppressReloadOnOptionSwap) return;
         _ = LoadModsAsync(resetPage: true);
     }
 
     partial void OnSelectedSearchOrderChanged(GbSortOption value)
     {
-        if (!_initialized || !IsSearchMode) return;
+        if (!_initialized || _suppressReloadOnOptionSwap || !IsSearchMode) return;
         _ = LoadModsAsync(resetPage: true);
     }
 
@@ -279,7 +332,7 @@ public sealed partial class BrowseModsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"拉取 GameBanana 数据失败：{ex.Message}";
+            ErrorMessage = Loc.Pick($"拉取 GameBanana 数据失败：{ex.Message}", $"Failed to load GameBanana catalog: {ex.Message}");
         }
         finally
         {
@@ -355,7 +408,7 @@ public sealed partial class BrowseModsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            _state.Notify("加载详情失败", ex.Message, isError: true);
+            _state.Notify(Loc.Pick("加载详情失败", "Failed to Load Details"), ex.Message, isError: true);
         }
         finally
         {
@@ -392,7 +445,9 @@ public sealed partial class BrowseModsViewModel : ObservableObject
     {
         if (SelectedDetail is null || file is null) return;
         _state.Downloads.StartDownload(_state, SelectedDetail, file);
-        _state.Notify("已加入下载队列", $"正在下载 {file.FileName} 到 PendingMods…");
+        _state.Notify(
+            Loc.Pick("已加入下载队列", "Download Started"),
+            Loc.Pick($"正在下载 {file.FileName} 到 PendingMods…", $"Downloading {file.FileName} to PendingMods…"));
     }
 
     [RelayCommand]

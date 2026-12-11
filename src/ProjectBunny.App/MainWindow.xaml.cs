@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.App.ViewModels;
 using Wpf.Ui;
@@ -23,12 +24,8 @@ public partial class MainWindow : FluentWindow
         InitializeComponent();
         _state = state;
 
-        if (state.SettingsService.Profile.IsIsolated)
-        {
-            var suffix = $" [Profile: {state.SettingsService.Profile.ProfileName}]";
-            Title += suffix;
-            MainTitleBar.Title += suffix;
-        }
+        UpdateWindowTitle();
+        Loc.LanguageChanged += UpdateWindowTitle;
 
         _mainVm = new MainWindowViewModel(state);
         _installedVm = new InstalledModsViewModel(state);
@@ -57,7 +54,21 @@ public partial class MainWindow : FluentWindow
             await _installedVm.RunStartupOnboardingAsync();
         };
 
-        Closed += (_, _) => _mainVm.Dispose();
+        Closed += (_, _) =>
+        {
+            Loc.LanguageChanged -= UpdateWindowTitle;
+            _mainVm.Dispose();
+        };
+    }
+
+    private void UpdateWindowTitle()
+    {
+        var baseTitle = Loc.T("Loc_AppTitle", "Project Bunny DX12 Mod Manager");
+        var fullTitle = _state.SettingsService.Profile.IsIsolated
+            ? $"{baseTitle} [Profile: {_state.SettingsService.Profile.ProfileName}]"
+            : baseTitle;
+        Title = fullTitle;
+        MainTitleBar.Title = fullTitle;
     }
 
     private void OnNotificationRequested(string title, string message, bool isError)

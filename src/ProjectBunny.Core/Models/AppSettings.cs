@@ -13,6 +13,7 @@ public sealed class AppSettings
     public string PendingModsDirectory { get; set; } = DefaultPendingModsDirectory;
     public string RuntimeDownloadUrl { get; set; } = DefaultRuntimeDownloadUrl;
     public string Theme { get; set; } = "Dark"; // Dark | Light | System
+    public string Language { get; set; } = "System"; // System | zh-CN | en-US
     public string NsfwFilterMode { get; set; } = "Blur"; // Blur | Hide | Show
     public string DefaultSort { get; set; } = "Generic_Newest";
     public string GameLaunchArguments { get; set; } = string.Empty;

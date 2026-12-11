@@ -3,6 +3,7 @@ using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
+using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.Core.GameBanana;
 using ProjectBunny.Core.Models;
@@ -12,21 +13,28 @@ using Wpf.Ui.Controls;
 
 namespace ProjectBunny.App.ViewModels;
 
+public sealed record LanguageOption(string Key, string Label);
+
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly AppState _state;
+    private bool _suppressLanguageApply;
 
     public SettingsViewModel(AppState state)
     {
         _state = state;
+        RebuildLocalizedOptions();
         LoadFromSettings();
         CliExecutablePath = Path.Combine(AppContext.BaseDirectory, "pbmm.exe");
         RefreshCliPathState();
+        Loc.LanguageChanged += OnLanguageChanged;
     }
 
     public IReadOnlyList<string> ThemeOptions { get; } = ["Dark", "Light", "System"];
     public IReadOnlyList<string> NsfwOptions { get; } = ["Blur", "Hide", "Show"];
-    public IReadOnlyList<GbSortOption> SortOptions => GameBananaConstants.SortOptions;
+    [ObservableProperty] private IReadOnlyList<LanguageOption> _languageOptions = [];
+    [ObservableProperty] private LanguageOption? _selectedLanguageOption;
+    [ObservableProperty] private IReadOnlyList<GbSortOption> _sortOptions = GameBananaConstants.SortOptions;
 
     [ObservableProperty] private string _gameDirectory = string.Empty;
     [ObservableProperty] private string _pendingModsDirectory = string.Empty;
@@ -39,15 +47,15 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private GbSortOption _selectedDefaultSort = GameBananaConstants.SortOptions[0];
     [ObservableProperty] private string _httpProxy = string.Empty;
     [ObservableProperty] private string _runtimeDownloadUrl = AppSettings.DefaultRuntimeDownloadUrl;
-    [ObservableProperty] private string _imageCacheSizeText = "计算中…";
+    [ObservableProperty] private string _imageCacheSizeText = "...";
     [ObservableProperty] private string _cliExecutablePath = string.Empty;
     [ObservableProperty] private bool _isCliOnUserPath;
     [ObservableProperty] private bool _canAddCliToUserPath = true;
-    [ObservableProperty] private string _cliPathButtonText = "加入用户 PATH";
+    [ObservableProperty] private string _cliPathButtonText = Loc.Pick("加入用户 PATH", "Add to User PATH");
 
     // Runtime (d3d12.dll) management state
-    [ObservableProperty] private string _runtimeStatusSummary = "未检查";
-    [ObservableProperty] private string _bundledRuntimeBadge = "未内置离线 d3d12.dll";
+    [ObservableProperty] private string _runtimeStatusSummary = Loc.Pick("未检查", "Not checked");
+    [ObservableProperty] private string _bundledRuntimeBadge = Loc.Pick("未内置离线 d3d12.dll", "No bundled offline d3d12.dll");
     [ObservableProperty] private bool _hasBundledRuntime;
     [ObservableProperty] private bool _canInstallRuntime;
     [ObservableProperty] private bool _canInstallBundledRuntime;
@@ -55,7 +63,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _isRuntimeBusy;
 
     // Health diagnostic flags
-    [ObservableProperty] private string _diagSummary = "未检查";
+    [ObservableProperty] private string _diagSummary = Loc.Pick("未检查", "Not checked");
     [ObservableProperty] private bool _hasGameExe;
     [ObservableProperty] private bool _hasD3d12Dll;
     [ObservableProperty] private bool _hasD3dxIni;
@@ -66,13 +74,58 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _isGameDirValid;
     [ObservableProperty] private bool _isCaptureModeConfigured;
     [ObservableProperty] private bool _isTogglingCaptureMode;
-    [ObservableProperty] private string _captureModeStatusText = "未检查";
+    [ObservableProperty] private string _captureModeStatusText = Loc.Pick("未检查", "Not checked");
 
     public string EffectiveLaunchCommandPreview =>
         $"ZenlessZoneZero.exe {GameLauncherService.BuildLaunchArguments(GameLaunchArguments, ForceD3d12Launch)}".Trim();
 
     partial void OnGameLaunchArgumentsChanged(string value) => OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
     partial void OnForceD3d12LaunchChanged(bool value) => OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
+
+    partial void OnSelectedLanguageOptionChanged(LanguageOption? value)
+    {
+        if (_suppressLanguageApply || value is null) return;
+        var normalized = LocalizationHelper.NormalizeSetting(value.Key);
+        if (!string.Equals(_state.Settings.Language, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            _state.Settings.Language = normalized;
+            _state.SettingsService.Save(_state.Settings);
+        }
+        Loc.Apply(normalized);
+    }
+
+    private void RebuildLocalizedOptions()
+    {
+        var currentLangKey = SelectedLanguageOption?.Key ?? _state.Settings.Language;
+        var currentSortKey = SelectedDefaultSort?.Key ?? _state.Settings.DefaultSort;
+
+        _suppressLanguageApply = true;
+        try
+        {
+            LanguageOptions =
+            [
+                new(LocalizationHelper.SystemLanguage, Loc.Pick("跟随系统 (自动)", "Follow System (Auto)")),
+                new(LocalizationHelper.ChineseLanguage, "简体中文"),
+                new(LocalizationHelper.EnglishLanguage, "English")
+            ];
+            var normalizedLang = LocalizationHelper.NormalizeSetting(currentLangKey);
+            SelectedLanguageOption = LanguageOptions.FirstOrDefault(x => x.Key == normalizedLang) ?? LanguageOptions[0];
+
+            SortOptions = Loc.GetSortOptions();
+            SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == currentSortKey) ?? SortOptions[0];
+        }
+        finally
+        {
+            _suppressLanguageApply = false;
+        }
+    }
+
+    private void OnLanguageChanged()
+    {
+        RebuildLocalizedOptions();
+        RefreshCliPathState();
+        _ = RunDiagnosticsAsync();
+    }
 
     public void LoadFromSettings()
     {
@@ -85,6 +138,16 @@ public sealed partial class SettingsViewModel : ObservableObject
         DeletePendingAfterImport = s.DeletePendingAfterImport;
         SelectedTheme = s.Theme;
         SelectedNsfwMode = s.NsfwFilterMode;
+        _suppressLanguageApply = true;
+        try
+        {
+            var normalizedLang = LocalizationHelper.NormalizeSetting(s.Language);
+            SelectedLanguageOption = LanguageOptions.FirstOrDefault(x => x.Key == normalizedLang) ?? LanguageOptions[0];
+        }
+        finally
+        {
+            _suppressLanguageApply = false;
+        }
         SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == s.DefaultSort) ?? SortOptions[0];
         HttpProxy = s.HttpProxy;
         RuntimeDownloadUrl = s.ResolvedRuntimeDownloadUrl;
@@ -98,7 +161,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "选择包含 ZenlessZoneZero.exe 的游戏目录",
+            Title = Loc.Pick("选择包含 ZenlessZoneZero.exe 的游戏目录", "Select Game Folder containing ZenlessZoneZero.exe"),
             InitialDirectory = Directory.Exists(GameDirectory) ? GameDirectory : string.Empty
         };
         if (dialog.ShowDialog() == true)
@@ -113,7 +176,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "选择 PendingMods 待转换目录",
+            Title = Loc.Pick("选择 PendingMods 待转换目录", "Select PendingMods Staging Folder"),
             InitialDirectory = Directory.Exists(PendingModsDirectory) ? PendingModsDirectory : string.Empty
         };
         if (dialog.ShowDialog() == true)
@@ -126,6 +189,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private void Save()
     {
         var proxyChanged = !string.Equals(_state.Settings.HttpProxy?.Trim(), HttpProxy?.Trim(), StringComparison.OrdinalIgnoreCase);
+        var selectedLang = LocalizationHelper.NormalizeSetting(SelectedLanguageOption?.Key);
 
         var updated = new AppSettings
         {
@@ -138,6 +202,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             LaunchGameAsAdmin = LaunchGameAsAdmin,
             DeletePendingAfterImport = DeletePendingAfterImport,
             Theme = SelectedTheme,
+            Language = selectedLang,
             NsfwFilterMode = SelectedNsfwMode,
             DefaultSort = SelectedDefaultSort.Key,
             HttpProxy = (HttpProxy ?? string.Empty).Trim(),
@@ -151,7 +216,10 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         _state.SaveSettings(updated, rebuildNetworkClient: proxyChanged);
         ApplyTheme(SelectedTheme);
-        _state.Notify("设置已保存", "所有配置已持久化并生效。");
+        Loc.Apply(selectedLang);
+        _state.Notify(
+            Loc.Pick("设置已保存", "Settings Saved"),
+            Loc.Pick("所有配置已持久化并生效。", "All settings have been saved and applied."));
         _ = RunDiagnosticsAsync();
     }
 
@@ -171,7 +239,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         CanRepairV3 = report.IsValid && (!report.HasNativePaletteGate || !report.HasReserveDirectDrawSlots || report.HasForwardSlashIncludes);
         CaptureModeStatusText = BuildCaptureModeStatusText(report);
         DiagSummary = report.Issues.Count == 0
-            ? "所有 DX12 v3 门控与路径规范检查均通过。"
+            ? Loc.Pick("所有 DX12 v3 门控与路径规范检查均通过。", "All DX12 v3 gate and path hygiene checks passed.")
             : string.Join("\n", report.Issues.Select(i => "• " + i));
 
         HasBundledRuntime = rt.HasBundledRuntime;
@@ -179,8 +247,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         CanInstallBundledRuntime = rt.HasGameExe && rt.HasBundledRuntime && !IsRuntimeBusy;
         CanUninstallRuntime = rt.HasGameExe && rt.IsInstalled && !IsRuntimeBusy;
         BundledRuntimeBadge = rt.HasBundledRuntime
-            ? $"内置离线包可用：{rt.BundledRuntimeVersion ?? "d3d12.dll"}（SHA-256: {rt.BundledRuntimeSha256?[..12]}…）"
-            : "当前发布目录未内置 runtime\\d3d12.dll，可使用在线下载或选择本地 DLL/ZIP 安装。";
+            ? Loc.Pick(
+                $"内置离线包可用：{rt.BundledRuntimeVersion ?? "d3d12.dll"}（SHA-256: {rt.BundledRuntimeSha256?[..12]}…）",
+                $"Bundled offline package available: {rt.BundledRuntimeVersion ?? "d3d12.dll"} (SHA-256: {rt.BundledRuntimeSha256?[..12]}…)")
+            : Loc.Pick(
+                "当前发布目录未内置 runtime\\d3d12.dll，可使用在线下载或选择本地 DLL/ZIP 安装。",
+                "No bundled runtime\\d3d12.dll found in publish folder; use online download or pick a local DLL/ZIP.");
         RuntimeStatusSummary = BuildRuntimeStatusSummary(rt);
     }
 
@@ -188,28 +260,36 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (!rt.HasGameExe)
         {
-            return "请先选择包含 ZenlessZoneZero.exe 的游戏目录。";
+            return Loc.Pick("请先选择包含 ZenlessZoneZero.exe 的游戏目录。", "Select the game folder containing ZenlessZoneZero.exe first.");
         }
 
         if (!rt.IsInstalled)
         {
-            return "游戏目录尚未安装 Project Bunny d3d12.dll（点击下方按钮可一键安装并生成标准 v3 d3dx.ini）。";
+            return Loc.Pick(
+                "游戏目录尚未安装 Project Bunny d3d12.dll（点击下方按钮可一键安装并生成标准 v3 d3dx.ini）。",
+                "Project Bunny d3d12.dll is not installed yet (use the buttons below to install and generate a v3 d3dx.ini).");
         }
 
         var sizeMb = rt.InstalledDllSize / 1024.0 / 1024.0;
-        var shortSha = string.IsNullOrEmpty(rt.InstalledDllSha256) ? "未知" : rt.InstalledDllSha256[..Math.Min(12, rt.InstalledDllSha256.Length)];
+        var shortSha = string.IsNullOrEmpty(rt.InstalledDllSha256) ? Loc.Pick("未知", "unknown") : rt.InstalledDllSha256[..Math.Min(12, rt.InstalledDllSha256.Length)];
         var kindLabel = rt.InstalledDllKind switch
         {
             RuntimeDllKind.ProjectBunnyV3 => "✓ Project Bunny DX12 v3",
-            RuntimeDllKind.ProjectBunnyLegacy => "⚠ 旧版 Project Bunny（缺少 v3 PreSkin / NativePaletteViews，建议更新）",
-            RuntimeDllKind.ThirdPartyOrUnknown => "⚠ 非 Project Bunny 的 d3d12.dll（可能是其他代理 DLL，建议安装替换并自动备份）",
-            _ => "未安装"
+            RuntimeDllKind.ProjectBunnyLegacy => Loc.Pick(
+                "⚠ 旧版 Project Bunny（缺少 v3 PreSkin / NativePaletteViews，建议更新）",
+                "⚠ Legacy Project Bunny DLL (missing v3 PreSkin / NativePaletteViews; upgrade recommended)"),
+            RuntimeDllKind.ThirdPartyOrUnknown => Loc.Pick(
+                "⚠ 非 Project Bunny 的 d3d12.dll（可能是其他代理 DLL，建议安装替换并自动备份）",
+                "⚠ Non-Project Bunny d3d12.dll detected (replace to install v3; existing file will be backed up)"),
+            _ => Loc.Pick("未安装", "Not installed")
         };
         var matchText = rt.HasBundledRuntime && rt.InstalledDllKind == RuntimeDllKind.ProjectBunnyV3
-            ? (rt.MatchesBundled ? " · 与内置版本一致" : " · 与内置版本不同")
+            ? (rt.MatchesBundled ? Loc.Pick(" · 与内置版本一致", " · matches bundled") : Loc.Pick(" · 与内置版本不同", " · differs from bundled"))
             : string.Empty;
-        var iniText = rt.HasD3dxIni ? "d3dx.ini 已就绪" : "缺少 d3dx.ini（重新安装会自动生成）";
-        return $"{kindLabel}（{sizeMb:F2} MB，SHA-256: {shortSha}…{matchText}）· {iniText}";
+        var iniText = rt.HasD3dxIni
+            ? Loc.Pick("d3dx.ini 已就绪", "d3dx.ini ready")
+            : Loc.Pick("缺少 d3dx.ini（重新安装会自动生成）", "d3dx.ini missing (reinstalling generates it)");
+        return $"{kindLabel} ({sizeMb:F2} MB, SHA-256: {shortSha}…{matchText}) · {iniText}";
     }
 
     [RelayCommand]
@@ -219,7 +299,10 @@ public sealed partial class SettingsViewModel : ObservableObject
         var bundled = _state.Runtime.FindBundledRuntimeSource();
         if (string.IsNullOrWhiteSpace(bundled))
         {
-            _state.Notify("未找到内置运行时", "发布目录 runtime\\ 下没有 d3d12.dll，请使用在线下载或选择本地文件。", isError: true);
+            _state.Notify(
+                Loc.Pick("未找到内置运行时", "Bundled Runtime Not Found"),
+                Loc.Pick("发布目录 runtime\\ 下没有 d3d12.dll，请使用在线下载或选择本地文件。", "No d3d12.dll under runtime\\. Use online download or pick a local DLL/ZIP."),
+                isError: true);
             return;
         }
         await ExecuteRuntimeInstallFromLocalAsync(bundled);
@@ -231,8 +314,10 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (IsRuntimeBusy) return;
         var dialog = new OpenFileDialog
         {
-            Title = "选择 Project Bunny d3d12.dll 或发布包 ZIP",
-            Filter = "Project Bunny 运行时 (*.dll;*.zip)|*.dll;*.zip|d3d12.dll|d3d12.dll|ZIP 压缩包|*.zip"
+            Title = Loc.Pick("选择 Project Bunny d3d12.dll 或发布包 ZIP", "Select Project Bunny d3d12.dll or Release ZIP"),
+            Filter = Loc.Pick(
+                "Project Bunny 运行时 (*.dll;*.zip)|*.dll;*.zip|d3d12.dll|d3d12.dll|ZIP 压缩包|*.zip",
+                "Project Bunny Runtime (*.dll;*.zip)|*.dll;*.zip|d3d12.dll|d3d12.dll|ZIP Archive|*.zip")
         };
         if (dialog.ShowDialog() == true)
         {
@@ -252,7 +337,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             var url = string.IsNullOrWhiteSpace(RuntimeDownloadUrl)
                 ? AppSettings.DefaultRuntimeDownloadUrl
                 : RuntimeDownloadUrl.Trim();
-            _state.Notify("正在下载运行时", $"正在从 {url} 拉取 Project Bunny d3d12.dll…");
+            _state.Notify(
+                Loc.Pick("正在下载运行时", "Downloading Runtime"),
+                Loc.Pick($"正在从 {url} 拉取 Project Bunny d3d12.dll…", $"Fetching Project Bunny d3d12.dll from {url}…"));
             var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(url, HttpProxy);
             tempFile = downloaded;
 
@@ -264,13 +351,13 @@ public sealed partial class SettingsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
             _state.Notify(
-                res.Success ? $"在线安装完成 ({label})" : "安装失败",
+                res.Success ? Loc.Pick($"在线安装完成 ({label})", $"Runtime Installed ({label})") : Loc.Pick("安装失败", "Install Failed"),
                 res.Message,
                 isError: !res.Success);
         }
         catch (Exception ex)
         {
-            _state.Notify("下载或安装失败", ex.Message, isError: true);
+            _state.Notify(Loc.Pick("下载或安装失败", "Download / Install Failed"), ex.Message, isError: true);
         }
         finally
         {
@@ -305,7 +392,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 GameDirectory = GameDirectory,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
-            _state.Notify(res.Success ? "已卸载加载器" : "卸载失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("已卸载加载器", "Runtime Uninstalled") : Loc.Pick("卸载失败", "Uninstall Failed"), res.Message, isError: !res.Success);
         }
         finally
         {
@@ -327,7 +414,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 Target = localPath,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
-            _state.Notify(res.Success ? "运行时安装完成" : "安装失败", res.Message, isError: !res.Success);
+            _state.Notify(res.Success ? Loc.Pick("运行时安装完成", "Runtime Installed") : Loc.Pick("安装失败", "Install Failed"), res.Message, isError: !res.Success);
         }
         finally
         {
@@ -347,36 +434,50 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (!report.IsValid)
         {
-            return "请先配置有效的游戏目录。";
+            return Loc.Pick("请先配置有效的游戏目录。", "Configure a valid game folder first.");
         }
 
         if (report.IsCaptureModeConfigured)
         {
             var modStateHint = report.ActiveModCount > 0
-                ? $"⚠ 当前仍有 {report.ActiveModCount} 个 Mod 挂载，进图易崩溃，建议重新点击开启安全隔离或关闭抓帧。"
+                ? Loc.Pick(
+                    $"⚠ 当前仍有 {report.ActiveModCount} 个 Mod 挂载，进图易崩溃，建议重新点击开启安全隔离或关闭抓帧。",
+                    $"⚠ {report.ActiveModCount} mod(s) are still mounted; entering a map may crash. Isolate mods or exit capture mode.")
                 : report.SuspendedCaptureModCount > 0
-                    ? $"已安全暂挂 {report.SuspendedCaptureModCount} 个 Mod（关闭抓帧后自动恢复）。"
-                    : "当前无挂载 Mod（纯净抓帧环境）。";
+                    ? Loc.Pick(
+                        $"已安全暂挂 {report.SuspendedCaptureModCount} 个 Mod（关闭抓帧后自动恢复）。",
+                        $"Safely suspended {report.SuspendedCaptureModCount} mod(s) (auto-restored when capture mode turns off).")
+                    : Loc.Pick("当前无挂载 Mod（纯净抓帧环境）。", "No mods mounted (clean capture environment).");
 
             if (report.RunningGamePids.Count == 0)
             {
-                return $"已开启安全抓帧模式（NativePaletteViews = 0，ReserveSlots = 0，hunting = 2）；{modStateHint}下次启动游戏即可抓帧。";
+                return Loc.Pick(
+                    $"已开启安全抓帧模式（NativePaletteViews = 0，ReserveSlots = 0，hunting = 2）；{modStateHint}下次启动游戏即可抓帧。",
+                    $"Safe capture mode enabled (NativePaletteViews = 0, ReserveSlots = 0, hunting = 2). {modStateHint} Ready on next game launch.");
             }
 
             if (report.LiveFrameCaptureReady == true)
             {
-                return $"抓帧模式已生效（可直接 F8 / MCP 抓帧）；{modStateHint}抓帧完成后请关闭以恢复满血 v3 性能。";
+                return Loc.Pick(
+                    $"抓帧模式已生效（可直接 F8 / MCP 抓帧）；{modStateHint}抓帧完成后请关闭以恢复满血 v3 性能。",
+                    $"Capture mode active (ready for F8 / MCP capture). {modStateHint} Turn off after capture to restore full v3 performance.");
             }
 
-            return $"配置已开启抓帧模式，但当前运行中的游戏仍为 v3 性能模式；{modStateHint}请重启游戏使抓帧模式生效。";
+            return Loc.Pick(
+                $"配置已开启抓帧模式，但当前运行中的游戏仍为 v3 性能模式；{modStateHint}请重启游戏使抓帧模式生效。",
+                $"Capture mode configured, but the running game is still in v3 mode. {modStateHint} Restart the game to take effect.");
         }
 
         if (report.RunningGamePids.Count > 0 && report.LiveFrameCaptureReady == true)
         {
-            return "抓帧模式已关闭（d3dx.ini 已恢复 NativePaletteViews = 1），下次重启游戏后恢复满血 v3 性能。";
+            return Loc.Pick(
+                "抓帧模式已关闭（d3dx.ini 已恢复 NativePaletteViews = 1），下次重启游戏后恢复满血 v3 性能。",
+                "Capture mode turned off (d3dx.ini restored to NativePaletteViews = 1). Restart the game to restore full v3 performance.");
         }
 
-        return "当前为标准 v3 高性能模式（descriptor_native_palette_views = 1，抓帧已关闭）。";
+        return Loc.Pick(
+            "当前为标准 v3 高性能模式（descriptor_native_palette_views = 1，抓帧已关闭）。",
+            "Standard v3 high-performance mode (descriptor_native_palette_views = 1, capture off).");
     }
 
     [RelayCommand]
@@ -398,7 +499,9 @@ public sealed partial class SettingsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
             _state.Notify(
-                res.Success ? (enableCapture ? "已开启安全抓帧模式" : "已关闭抓帧模式") : "切换抓帧模式失败",
+                res.Success
+                    ? (enableCapture ? Loc.Pick("已开启安全抓帧模式", "Safe Capture Mode Enabled") : Loc.Pick("已关闭抓帧模式", "Capture Mode Disabled"))
+                    : Loc.Pick("切换抓帧模式失败", "Toggle Capture Mode Failed"),
                 res.Message,
                 isError: !res.Success);
             _state.RaiseInstalledModsChanged();
@@ -419,7 +522,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             GameDirectory = GameDirectory,
             CharacterCatalogPath = _state.Settings.CharacterCatalogPath
         });
-        _state.Notify(res.Success ? "修复完成" : "修复失败", res.Message, isError: !res.Success);
+        _state.Notify(res.Success ? Loc.Pick("修复完成", "Repair Complete") : Loc.Pick("修复失败", "Repair Failed"), res.Message, isError: !res.Success);
         await RunDiagnosticsAsync();
     }
 
@@ -428,14 +531,16 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         _state.ImageCache.ClearCache();
         RefreshCacheSize();
-        _state.Notify("缓存已清理", "GameBanana 图片磁盘缓存已清空。");
+        _state.Notify(
+            Loc.Pick("缓存已清理", "Cache Cleared"),
+            Loc.Pick("GameBanana 图片磁盘缓存已清空。", "GameBanana image disk cache has been cleared."));
     }
 
     [RelayCommand]
     private void CopyCliPath()
     {
         Clipboard.SetText(CliExecutablePath);
-        _state.Notify("已复制路径", CliExecutablePath);
+        _state.Notify(Loc.Pick("已复制路径", "Path Copied"), CliExecutablePath);
     }
 
     [RelayCommand]
@@ -444,7 +549,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var (success, _, message) = RuntimeRegistryService.AddDirectoryToUserPath(baseDir);
         RefreshCliPathState();
-        _state.Notify(success ? "用户 PATH 已更新" : "更新 PATH 失败", message, isError: !success);
+        _state.Notify(success ? Loc.Pick("用户 PATH 已更新", "User PATH Updated") : Loc.Pick("更新 PATH 失败", "Update PATH Failed"), message, isError: !success);
     }
 
     private void RefreshCliPathState()
@@ -452,7 +557,9 @@ public sealed partial class SettingsViewModel : ObservableObject
         var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         IsCliOnUserPath = RuntimeRegistryService.IsDirectoryOnUserPath(baseDir);
         CanAddCliToUserPath = !IsCliOnUserPath;
-        CliPathButtonText = IsCliOnUserPath ? "已在用户 PATH 中" : "加入用户 PATH";
+        CliPathButtonText = IsCliOnUserPath
+            ? Loc.Pick("已在用户 PATH 中", "In User PATH")
+            : Loc.Pick("加入用户 PATH", "Add to User PATH");
     }
 
     private void RefreshCacheSize()
