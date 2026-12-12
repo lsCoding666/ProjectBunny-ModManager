@@ -699,7 +699,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                     if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                     {
                         await InstallZipFileAsync(conv.OutputDx12ZipPath);
-                        if (conv.Warnings.Count > 0)
+                        if (conv.Warnings is { Count: > 0 })
                         {
                             _state.Notify(
                                 Loc.Pick("兼容性预警", "Compatibility Warning"),

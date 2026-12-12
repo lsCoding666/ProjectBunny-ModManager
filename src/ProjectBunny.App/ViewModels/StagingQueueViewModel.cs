@@ -315,7 +315,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                         installedModId: installRes.InstalledModId);
                 }
 
-                if (conv.Warnings.Count > 0)
+                if (conv.Warnings is { Count: > 0 })
                 {
                     var warnBody = string.Join("\n• ", conv.Warnings);
                     _state.Notify(

@@ -47,7 +47,7 @@ public sealed class Dx11AutoConverterService
 
         if (report.Readiness == AutoConvertReadiness.AlreadyDx12)
         {
-            return new AutoConvertResult(false, "该压缩包已经是 DX12 Mod，无需转换，可直接安装。", null, report.MatchedSkin, report, null);
+            return new AutoConvertResult(false, "该压缩包已经是 DX12 Mod，无需转换，可直接安装。", null, report.MatchedSkin, report, null, []);
         }
 
         if (report.Readiness == AutoConvertReadiness.NeedsManualOrAi)
@@ -154,7 +154,7 @@ public sealed class Dx11AutoConverterService
                 report.MatchedSkin,
                 report,
                 diag,
-                warnings.Count > 0 ? warnings : null);
+                warnings);
         }
         finally
         {
