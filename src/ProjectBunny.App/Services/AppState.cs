@@ -31,6 +31,7 @@ public sealed class AppState : IDisposable
         Runtime = new ProjectBunnyRuntimeService(Launcher);
         ImageCache = new ImageCacheService();
         Downloads = new DownloadManagerService();
+        AppUpdate = new AppUpdateService();
         _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
     }
 
@@ -45,6 +46,7 @@ public sealed class AppState : IDisposable
     public ProjectBunnyRuntimeService Runtime { get; }
     public ImageCacheService ImageCache { get; }
     public DownloadManagerService Downloads { get; }
+    public AppUpdateService AppUpdate { get; }
     public GameBananaApiClient ApiClient => _apiClient;
 
     public event Action<string, string, bool>? NotificationRequested;
@@ -109,6 +111,19 @@ public sealed class AppState : IDisposable
         try
         {
             Process.Start(new ProcessStartInfo(filePath) { UseShellExecute = true });
+        }
+        catch
+        {
+            // Ignore shell open failure.
+        }
+    }
+
+    public static void OpenUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url.Trim()) { UseShellExecute = true });
         }
         catch
         {

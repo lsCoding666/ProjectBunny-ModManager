@@ -51,6 +51,13 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private GbSortOption _selectedDefaultSort = GameBananaConstants.SortOptions[0];
     [ObservableProperty] private string _httpProxy = string.Empty;
     [ObservableProperty] private string _detectedProxyStatusText = string.Empty;
+    [ObservableProperty] private string _appVersionStatusText = $"v{AppUpdateService.GetCurrentVersion()}";
+    [ObservableProperty] private bool _isCheckingAppUpdate;
+    [ObservableProperty] private bool _hasAppUpdateAvailable;
+    [ObservableProperty] private string? _latestAppReleaseUrl;
+
+    public bool CanCheckAppUpdate => !IsCheckingAppUpdate;
+    partial void OnIsCheckingAppUpdateChanged(bool value) => OnPropertyChanged(nameof(CanCheckAppUpdate));
     [ObservableProperty] private bool _isCustomProxyEnabled;
     [ObservableProperty] private bool _isTestingProxy;
     [ObservableProperty] private string _runtimeDownloadUrl = AppSettings.DefaultRuntimeDownloadUrl;
@@ -643,6 +650,68 @@ public sealed partial class SettingsViewModel : ObservableObject
         _state.Notify(
             Loc.Pick("缓存已清理", "Cache Cleared"),
             Loc.Pick("GameBanana 图片磁盘缓存已清空。", "GameBanana image disk cache has been cleared."));
+    }
+
+    [RelayCommand]
+    private async Task CheckAppUpdateAsync()
+    {
+        if (IsCheckingAppUpdate) return;
+        IsCheckingAppUpdate = true;
+        AppVersionStatusText = Loc.Pick(
+            $"当前版本 v{AppUpdateService.GetCurrentVersion()} · 正在检查 GitHub 最新版本…",
+            $"Current v{AppUpdateService.GetCurrentVersion()} · Checking GitHub for updates…");
+
+        try
+        {
+            var mode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
+            var result = await _state.AppUpdate.CheckForUpdatesAsync(mode, HttpProxy);
+            if (!result.Success)
+            {
+                HasAppUpdateAvailable = false;
+                LatestAppReleaseUrl = result.ReleaseUrl;
+                AppVersionStatusText = Loc.Pick(
+                    $"当前版本 v{result.CurrentVersion} · 检查更新失败：{result.ErrorMessage}",
+                    $"Current v{result.CurrentVersion} · Update check failed: {result.ErrorMessage}");
+                _state.Notify(
+                    Loc.Pick("检查更新失败", "Update Check Failed"),
+                    result.ErrorMessage ?? string.Empty,
+                    isError: true);
+                return;
+            }
+
+            LatestAppReleaseUrl = result.ReleaseUrl;
+            HasAppUpdateAvailable = result.HasUpdate;
+            if (result.HasUpdate)
+            {
+                AppVersionStatusText = Loc.Pick(
+                    $"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）！点击右侧按钮前往 GitHub Releases 下载更新。",
+                    $"New version v{result.LatestVersion} available (current v{result.CurrentVersion})! Click the button to download from GitHub Releases.");
+                _state.Notify(
+                    Loc.Pick($"发现新版本 v{result.LatestVersion}", $"Update Available: v{result.LatestVersion}"),
+                    Loc.Pick("可点击「前往下载新版」打开 GitHub Release 页面。", "Click 'Download New Version' to open GitHub Releases."));
+            }
+            else
+            {
+                AppVersionStatusText = Loc.Pick(
+                    $"✓ 当前已是最新版本 v{result.CurrentVersion}（GitHub 最新 v{result.LatestVersion}）。",
+                    $"✓ You are up to date on v{result.CurrentVersion} (latest v{result.LatestVersion}).");
+                _state.Notify(
+                    Loc.Pick("已是最新版本", "Up to Date"),
+                    Loc.Pick($"当前版本 v{result.CurrentVersion} 已是最新。", $"v{result.CurrentVersion} is the latest release."));
+            }
+        }
+        finally
+        {
+            IsCheckingAppUpdate = false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenAppReleasePage()
+    {
+        AppState.OpenUrl(string.IsNullOrWhiteSpace(LatestAppReleaseUrl)
+            ? AppUpdateService.DefaultReleasesPageUrl
+            : LatestAppReleaseUrl);
     }
 
     [RelayCommand]

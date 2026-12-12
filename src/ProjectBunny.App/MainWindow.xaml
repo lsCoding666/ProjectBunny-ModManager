@@ -145,14 +145,61 @@
 
             <!-- Content Views Host -->
             <Grid Grid.Column="1">
-                <views:InstalledModsView x:Name="InstalledView" Visibility="Visible" />
-                <views:BrowseModsView x:Name="BrowseView" Visibility="Collapsed" />
-                <views:StagingQueueView x:Name="StagingView" Visibility="Collapsed" />
-                <views:ProfilesView x:Name="ProfilesView" Visibility="Collapsed" />
-                <views:SkillsView x:Name="SkillsView" Visibility="Collapsed" />
-                <views:SettingsView x:Name="SettingsView" Visibility="Collapsed" />
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
 
-                <ui:SnackbarPresenter x:Name="RootSnackbarPresenter" VerticalAlignment="Bottom" Margin="20,0,20,14" />
+                <!-- Non-blocking New Version Update Banner -->
+                <Border
+                    Grid.Row="0"
+                    Margin="20,12,20,0"
+                    Padding="14,9"
+                    CornerRadius="8"
+                    Background="{DynamicResource SystemFillColorAttentionBackgroundBrush}"
+                    BorderBrush="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                    BorderThickness="1"
+                    Visibility="{Binding IsUpdateBannerVisible, Converter={StaticResource BoolToVis}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Grid.Column="0"
+                            Text="{Binding UpdateBannerText}"
+                            VerticalAlignment="Center"
+                            TextWrapping="Wrap"
+                            FontSize="12.5"
+                            FontWeight="SemiBold"
+                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                            Margin="0,0,12,0" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button
+                                Content="{DynamicResource Loc_ViewUpdateBtn}"
+                                Appearance="Primary"
+                                Icon="{ui:SymbolIcon ArrowDownload24}"
+                                Padding="10,5"
+                                Margin="0,0,6,0"
+                                Command="{Binding OpenUpdateReleaseCommand}" />
+                            <ui:Button
+                                Content="{DynamicResource Loc_CloseBtn}"
+                                Padding="10,5"
+                                Command="{Binding DismissUpdateBannerCommand}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="1">
+                    <views:InstalledModsView x:Name="InstalledView" Visibility="Visible" />
+                    <views:BrowseModsView x:Name="BrowseView" Visibility="Collapsed" />
+                    <views:StagingQueueView x:Name="StagingView" Visibility="Collapsed" />
+                    <views:ProfilesView x:Name="ProfilesView" Visibility="Collapsed" />
+                    <views:SkillsView x:Name="SkillsView" Visibility="Collapsed" />
+                    <views:SettingsView x:Name="SettingsView" Visibility="Collapsed" />
+
+                    <ui:SnackbarPresenter x:Name="RootSnackbarPresenter" VerticalAlignment="Bottom" Margin="20,0,20,14" />
+                </Grid>
             </Grid>
         </Grid>
 
@@ -166,6 +213,7 @@
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -200,7 +248,14 @@
                     Text="{Binding V3StatusBadge}"
                     FontSize="12"
                     Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                    Margin="0,0,14,0"
                     Visibility="{Binding V3StatusBadge, Converter={StaticResource NotEmptyToVis}}" />
+
+                <TextBlock
+                    Grid.Column="3"
+                    Text="{Binding AppVersionBadge}"
+                    FontSize="12"
+                    Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
             </Grid>
         </Border>
     </Grid>

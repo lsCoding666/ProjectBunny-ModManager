@@ -167,5 +167,9 @@
     <sys:String x:Key="Loc_AuthorRun"> · By </sys:String>
     <sys:String x:Key="Loc_DownloadsPrefix"> · </sys:String>
     <sys:String x:Key="Loc_DownloadsSuffix"> downloads</sys:String>
+    <sys:String x:Key="Loc_AppUpdateHeader">App Version &amp; Updates</sys:String>
+    <sys:String x:Key="Loc_CheckUpdateBtn">Check for Updates</sys:String>
+    <sys:String x:Key="Loc_OpenReleaseBtn">Download New Version</sys:String>
+    <sys:String x:Key="Loc_ViewUpdateBtn">View Release</sys:String>
 
 </ResourceDictionary>

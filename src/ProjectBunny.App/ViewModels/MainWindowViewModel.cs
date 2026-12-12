@@ -31,6 +31,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _pollTimer.Start();
 
         _ = RefreshStatusAsync();
+        _ = CheckAppUpdateSilentlyAsync();
     }
 
     [ObservableProperty] private bool _isGameRunning;
@@ -42,6 +43,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _launchButtonText = Loc.Pick("Mod 版本启动", "Launch Modded");
     [ObservableProperty] private string _v3StatusBadge = string.Empty;
     [ObservableProperty] private string _activeDownloadSummary = string.Empty;
+    [ObservableProperty] private string _appVersionBadge = $"v{AppUpdateService.GetCurrentVersion()}";
+    [ObservableProperty] private bool _isUpdateBannerVisible;
+    [ObservableProperty] private string _updateBannerText = string.Empty;
+    private string? _updateReleaseUrl;
 
     public bool CanLaunchModGame => !IsLaunchBusy;
     public bool CanLaunchVanillaGame => !IsLaunchBusy && !IsGameRunning;
@@ -340,6 +345,42 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         await RefreshStatusAsync();
     }
 
+    private async Task CheckAppUpdateSilentlyAsync()
+    {
+        try
+        {
+            await Task.Delay(1800);
+            var settings = _state.Settings;
+            var result = await _state.AppUpdate.CheckForUpdatesAsync(settings.ResolvedProxyMode, settings.HttpProxy);
+            if (result.Success && result.HasUpdate && !string.IsNullOrWhiteSpace(result.LatestVersion))
+            {
+                _updateReleaseUrl = result.ReleaseUrl;
+                UpdateBannerText = Loc.Pick(
+                    $"发现新版 Mod 管理器 v{result.LatestVersion}（当前 v{result.CurrentVersion}），点击查看更新内容与下载链接。",
+                    $"New Mod Manager v{result.LatestVersion} is available (current v{result.CurrentVersion}).");
+                IsUpdateBannerVisible = true;
+            }
+        }
+        catch
+        {
+            // Silent startup check: never disrupt offline users.
+        }
+    }
+
+    [RelayCommand]
+    private void OpenUpdateRelease()
+    {
+        AppState.OpenUrl(string.IsNullOrWhiteSpace(_updateReleaseUrl)
+            ? AppUpdateService.DefaultReleasesPageUrl
+            : _updateReleaseUrl);
+    }
+
+    [RelayCommand]
+    private void DismissUpdateBanner()
+    {
+        IsUpdateBannerVisible = false;
+    }
+
     private void UpdateDownloadSummary()
     {
         var active = _state.Downloads.ActiveCount;
@@ -351,6 +392,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void OnLanguageChanged()
     {
         _ = RefreshStatusAsync();
+        _ = CheckAppUpdateSilentlyAsync();
     }
 
     public void Dispose()

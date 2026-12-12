@@ -167,5 +167,9 @@
     <sys:String x:Key="Loc_AuthorRun"> · 作者：</sys:String>
     <sys:String x:Key="Loc_DownloadsPrefix"> · 下载 </sys:String>
     <sys:String x:Key="Loc_DownloadsSuffix"> 次</sys:String>
+    <sys:String x:Key="Loc_AppUpdateHeader">软件版本与检查更新</sys:String>
+    <sys:String x:Key="Loc_CheckUpdateBtn">检查更新</sys:String>
+    <sys:String x:Key="Loc_OpenReleaseBtn">前往下载新版</sys:String>
+    <sys:String x:Key="Loc_ViewUpdateBtn">查看更新</sys:String>
 
 </ResourceDictionary>

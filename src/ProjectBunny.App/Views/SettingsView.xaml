@@ -201,6 +201,34 @@
                 </StackPanel>
             </Border>
 
+            <!-- App Version & Update Card -->
+            <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                        <TextBlock Text="{DynamicResource Loc_AppUpdateHeader}" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        <TextBlock Text="{Binding AppVersionStatusText}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:Button
+                            Content="{DynamicResource Loc_CheckUpdateBtn}"
+                            Icon="{ui:SymbolIcon ArrowSync24}"
+                            Command="{Binding CheckAppUpdateCommand}"
+                            IsEnabled="{Binding CanCheckAppUpdate}"
+                            Margin="0,0,8,0" />
+                        <ui:Button
+                            Content="{DynamicResource Loc_OpenReleaseBtn}"
+                            Appearance="Primary"
+                            Icon="{ui:SymbolIcon ArrowDownload24}"
+                            Command="{Binding OpenAppReleasePageCommand}"
+                            Visibility="{Binding HasAppUpdateAvailable, Converter={StaticResource BoolToVis}}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
             <!-- CLI Integration Card -->
             <Border Style="{StaticResource SectionCardStyle}">
                 <StackPanel>
