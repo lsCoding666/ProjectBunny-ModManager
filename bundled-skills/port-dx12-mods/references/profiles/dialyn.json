@@ -1,0 +1,571 @@
+{
+  "id": "dialyn",
+  "displayName": "\u7409\u97F3",
+  "aliases": [
+    "\u7409\u97F3",
+    "Dialyn"
+  ],
+  "skins": [
+    {
+      "skinId": "default",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "aliases": [
+        "default",
+        "\u9ED8\u8BA4\u76AE\u80A4"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "\u4E3B\u4F53 (Body)",
+          "dx12IbHash": "7cf75550",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 60159,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "dbc98878",
+            "t1BlendHash": "bfa79855",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 199,
+            "originalVertexCount": 15715
+          },
+          "knownDx11Hashes": [
+            "af39a873",
+            "26dc8754",
+            "5ab32ca9"
+          ],
+          "knownDx11VbHashes": [
+            "3d7e53cf",
+            "b49b7ce8",
+            "8bb2aeaf",
+            "2e77bd1d",
+            "8960d05a",
+            "c7e2ea44",
+            "4e07c563",
+            "876a74c2",
+            "141dc4dc",
+            "3f2079bc",
+            "b6c5569b",
+            "41e9428c"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "06511d6f",
+              "47967df6"
+            ],
+            "ps-t4": [
+              "938c2b23",
+              "f3d001bc",
+              "2e12e833",
+              "4e4ec2ac"
+            ],
+            "ps-t5": [
+              "087a301f",
+              "aa6fbb2b"
+            ],
+            "ps-t6": [
+              "7c1a41e0",
+              "9fc8aa4d"
+            ]
+          }
+        },
+        {
+          "partId": "Hair",
+          "displayName": "\u5934\u53D1 (Hair)",
+          "dx12IbHash": "52665f0b",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 6630,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "HairB",
+              "firstIndex": 6630,
+              "indexCount": 31062,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "72c99d70",
+            "t1BlendHash": "927151e3",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 106,
+            "originalVertexCount": 10915
+          },
+          "knownDx11Hashes": [
+            "68f00074",
+            "e1152f53",
+            "de2cdb33"
+          ],
+          "knownDx11VbHashes": [
+            "339f41eb",
+            "ba7a6ecc",
+            "8553bc8b",
+            "00e453e9",
+            "a7f33eae",
+            "9c529b64",
+            "15b7b443",
+            "dcda05e2",
+            "3a8e2a28",
+            "46019c5e",
+            "cfe4b379",
+            "b5aef57b"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "1b36d173",
+              "5af1b1ea"
+            ],
+            "ps-t4": [
+              "6215113d",
+              "02493ba2",
+              "2a45afc7",
+              "4a198558"
+            ],
+            "ps-t5": [
+              "f74c0a9c",
+              "555981a8"
+            ],
+            "ps-t6": [
+              "43119f17",
+              "e1041423"
+            ]
+          }
+        },
+        {
+          "partId": "Face",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "dx12IbHash": "062e3f0a",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 7596,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 7596,
+              "indexCount": 2394,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceC",
+              "firstIndex": 9990,
+              "indexCount": 1248,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "275379be",
+            "t1BlendHash": "aa9d454e",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 10,
+            "originalVertexCount": 2838
+          },
+          "knownDx11Hashes": [
+            "facb2461",
+            "732e0b46",
+            "4a0a06d0"
+          ],
+          "knownDx11VbHashes": [
+            "08923d3e",
+            "81771219",
+            "be5ec05e",
+            "fe5fb676",
+            "5948db31",
+            "60208768",
+            "e9c5a84f",
+            "20a819ee",
+            "c435cfb7",
+            "dafc9647",
+            "5319b960",
+            "8554da1a"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "f9deee5e",
+              "b8198ec7"
+            ],
+            "ps-t4": [
+              "2cb1b60e",
+              "3dd2151a"
+            ]
+          }
+        },
+        {
+          "partId": "FaceShadow",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "dx12IbHash": "c4e1d00c",
+          "ranges": [
+            {
+              "subpartName": "FaceShadowA",
+              "firstIndex": 0,
+              "indexCount": 6630,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "8634012d",
+            "t1BlendHash": "e72dcadd",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 106,
+            "originalVertexCount": 1141
+          },
+          "knownDx11Hashes": [
+            "59390f5a",
+            "d0dc207d",
+            "f6e1cd37"
+          ],
+          "knownDx11VbHashes": [
+            "923b7623",
+            "1bde5904",
+            "24f78b43",
+            "3c007110",
+            "9b171c57",
+            "7a8476da",
+            "f36159fd",
+            "3a0ce85c",
+            "066a08d1",
+            "ec1f7331",
+            "65fa5c16",
+            "92d64801"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        },
+        {
+          "partId": "Part3",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
+          "dx12IbHash": "9afce87e",
+          "ranges": [
+            {
+              "subpartName": "Part3A",
+              "firstIndex": 0,
+              "indexCount": 4023,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "ac8daef2",
+            "t1BlendHash": "9263e5a2",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 24,
+            "originalVertexCount": 929
+          },
+          "knownDx11Hashes": [
+            "cd519abe",
+            "44b4b599",
+            "4d75f86a"
+          ],
+          "knownDx11VbHashes": [
+            "312b6e12",
+            "b8ce4135",
+            "87e79372",
+            "38ce65ff",
+            "9fd908b8",
+            "e893698e",
+            "617646a9",
+            "a81bf708",
+            "02a41c3e",
+            "2e6484db",
+            "a781abfc",
+            "ddcbedfe"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "1b36d173",
+              "5af1b1ea"
+            ],
+            "ps-t4": [
+              "6215113d",
+              "02493ba2",
+              "2a45afc7",
+              "4a198558"
+            ],
+            "ps-t5": [
+              "f74c0a9c",
+              "555981a8"
+            ],
+            "ps-t6": [
+              "43119f17",
+              "e1041423"
+            ]
+          }
+        },
+        {
+          "partId": "Part4",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
+          "dx12IbHash": "204ead33",
+          "ranges": [
+            {
+              "subpartName": "Part4A",
+              "firstIndex": 0,
+              "indexCount": 3438,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "98e2d553",
+            "t1BlendHash": "2545c7c9",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 4,
+            "originalVertexCount": 1150
+          },
+          "knownDx11Hashes": [
+            "aae47bf3",
+            "230154d4",
+            "95313460"
+          ],
+          "knownDx11VbHashes": [
+            "52c5de56",
+            "db20f171",
+            "e4092336",
+            "257c4603",
+            "826b2b44",
+            "018a5379",
+            "886f7c5e",
+            "4102cdff",
+            "1f163fc2",
+            "4df6fb6d",
+            "c413d44a",
+            "be599248"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "77de330f",
+              "36195396"
+            ],
+            "ps-t4": [
+              "970b0240",
+              "f75728df",
+              "84704fc6",
+              "e42c6559"
+            ],
+            "ps-t5": [
+              "57d43752",
+              "f5c1bc66"
+            ],
+            "ps-t6": [
+              "1bb68115",
+              "b9a30a21"
+            ]
+          }
+        },
+        {
+          "partId": "Part5",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
+          "dx12IbHash": "7fc8a132",
+          "ranges": [
+            {
+              "subpartName": "Part5A",
+              "firstIndex": 0,
+              "indexCount": 1620,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "cdea03a5",
+            "t1BlendHash": "9a3ad802",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 6,
+            "originalVertexCount": 468
+          },
+          "knownDx11Hashes": [
+            "1d8f8de6",
+            "946aa2c1",
+            "c5fd1c60"
+          ],
+          "knownDx11VbHashes": [
+            "35709db4",
+            "bc95b293",
+            "83bc60d4",
+            "25f309c9",
+            "82e4648e",
+            "4128004a",
+            "c8cd2f6d",
+            "01a09ecc",
+            "1f997008",
+            "c0f5d550",
+            "4910fa77",
+            "335abc75"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "77de330f",
+              "36195396"
+            ],
+            "ps-t4": [
+              "970b0240",
+              "f75728df",
+              "84704fc6",
+              "e42c6559"
+            ],
+            "ps-t5": [
+              "57d43752",
+              "f5c1bc66"
+            ],
+            "ps-t6": [
+              "1bb68115",
+              "b9a30a21"
+            ]
+          }
+        },
+        {
+          "partId": "EyeBrows",
+          "displayName": "\u7709\u6BDB/\u773C\u90E8\u7EC6\u8282 (EyeBrows)",
+          "dx12IbHash": "61c094ca",
+          "ranges": [
+            {
+              "subpartName": "EyeBrowsA",
+              "firstIndex": 0,
+              "indexCount": 282,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "02987f8f",
+            "t1BlendHash": "bead2eff",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64,
+            "boneCount": 1,
+            "originalVertexCount": 76
+          },
+          "knownDx11Hashes": [
+            "d860525e",
+            "51857d79",
+            "a6fbe3ee"
+          ],
+          "knownDx11VbHashes": [
+            "7ec67741",
+            "f7235866",
+            "640daf59",
+            "fecc9606",
+            "59dbfb41",
+            "03b013f7",
+            "8a553cd0",
+            "43388d71",
+            "c4a6efc7",
+            "27fd9193",
+            "ae18beb4",
+            "7855ddce"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "f9deee5e",
+              "b8198ec7"
+            ],
+            "ps-t4": [
+              "2cb1b60e",
+              "3dd2151a"
+            ]
+          }
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+        }
+      ]
+    }
+  ],
+  "sharedShaderFilters": null,
+  "displayNameEn": "Dialyn"
+}
