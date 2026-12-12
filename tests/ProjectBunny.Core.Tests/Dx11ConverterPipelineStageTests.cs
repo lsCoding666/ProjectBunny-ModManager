@@ -234,4 +234,32 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.Contains("post $active = 0", text, StringComparison.Ordinal);
         Assert.Contains("if $r5_Vestido == 1", text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ProfileMatcher_DetectCharacterHints_DoesNotFalseMatchCosplayTitleWhenIniNamesAnotherAgent()
+    {
+        var lindverneProfile = new ProjectBunny.Core.Models.CharacterProfile(
+            "lindverne",
+            "林德薇恩",
+            ["Lindverne", "Lindverne Sunbringer"],
+            [],
+            DisplayNameEn: "Lindverne");
+        var docs = new List<ParsedIniDoc>
+        {
+            new("VivianWearsItBetterLol/Vivian.ini", "VivianWearsItBetterLol", "", [])
+        };
+        var draws = new List<IbDrawInfo>
+        {
+            new("VivianWearsItBetterLol/Vivian.ini", "TextureOverrideVivianBodyAIB", "", "cd609d98", 0, null, "ResourceVivianBodyAIB", null)
+        };
+
+        var hints = Dx11ProfileMatcher.DetectCharacterHints(
+            @"D:\PendingMods\Vivian Banshee\752911-Vivian wears Lindverne's Skin But Better\vivianwearsitbetterlol.zip",
+            docs,
+            draws,
+            [lindverneProfile],
+            characterOverride: null);
+
+        Assert.Empty(hints);
+    }
 }

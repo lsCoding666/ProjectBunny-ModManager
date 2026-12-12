@@ -473,27 +473,23 @@ internal static class Dx11ProfileMatcher
             return hints;
         }
 
-        // Build normalized haystack from INI filenames, IB section names, and archive path.
-        var corpusSb = new StringBuilder();
-        corpusSb.Append(' ').Append(sourcePath);
+        // Tier A: Authoritative internal INI corpus (INI relative paths + TextureOverride IB section names).
+        // Never let a cosplay/outfit title in the outer archive name (e.g. "Vivian wears Lindverne's Skin")
+        // override a known character explicitly named inside the mod's own INI (e.g. Vivian.ini / TextureOverrideVivianBodyA).
+        var iniCorpusSb = new StringBuilder();
         foreach (var d in docs)
         {
-            corpusSb.Append(' ').Append(d.RelativePosixPath);
+            iniCorpusSb.Append(' ').Append(d.RelativePosixPath);
         }
         foreach (var draw in ibDraws)
         {
-            corpusSb.Append(' ').Append(draw.SectionName);
+            iniCorpusSb.Append(' ').Append(draw.SectionName);
         }
-        var rawCorpus = corpusSb.ToString();
-        var compactCorpus = Regex.Replace(rawCorpus.ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+        var compactIniCorpus = Regex.Replace(iniCorpusSb.ToString().ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
 
-        foreach (var prof in candidates)
+        static bool MatchesAnyToken(string compactCorpus, IEnumerable<string?> rawTokens)
         {
-            var tokens = new List<string> { prof.Id, prof.DisplayName };
-            if (!string.IsNullOrWhiteSpace(prof.DisplayNameEn)) tokens.Add(prof.DisplayNameEn!);
-            if (prof.Aliases is not null) tokens.AddRange(prof.Aliases);
-
-            foreach (var tok in tokens)
+            foreach (var tok in rawTokens)
             {
                 if (string.IsNullOrWhiteSpace(tok)) continue;
                 var compactTok = Regex.Replace(tok.Trim().ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
@@ -504,9 +500,49 @@ internal static class Dx11ProfileMatcher
 
                 if (compactCorpus.Contains(compactTok, StringComparison.Ordinal))
                 {
-                    hints.Add(prof.Id);
-                    break;
+                    return true;
                 }
+            }
+            return false;
+        }
+
+        // Check if the internal INI explicitly names ANY known ZZZ agent (even one not yet captured in candidateProfiles, e.g. Vivian Banshee).
+        var iniRecognizedAnyKnownAgent = false;
+        foreach (var reg in ZzzCharacterRegistry.GetAllCharacters())
+        {
+            var regTokens = new List<string?> { reg.Id, reg.NameZh, reg.NameEn };
+            regTokens.AddRange(reg.Aliases);
+            if (MatchesAnyToken(compactIniCorpus, regTokens))
+            {
+                iniRecognizedAnyKnownAgent = true;
+                break;
+            }
+        }
+
+        foreach (var prof in candidates)
+        {
+            var tokens = new List<string?> { prof.Id, prof.DisplayName, prof.DisplayNameEn };
+            if (prof.Aliases is not null) tokens.AddRange(prof.Aliases);
+            if (MatchesAnyToken(compactIniCorpus, tokens))
+            {
+                hints.Add(prof.Id);
+            }
+        }
+
+        if (hints.Count > 0 || iniRecognizedAnyKnownAgent)
+        {
+            return hints;
+        }
+
+        // Tier B: Fallback to outer archive/folder path only when internal INI contains no recognizable character name (e.g. obfuscated mod.ini).
+        var compactSourcePath = Regex.Replace(sourcePath.ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+        foreach (var prof in candidates)
+        {
+            var tokens = new List<string?> { prof.Id, prof.DisplayName, prof.DisplayNameEn };
+            if (prof.Aliases is not null) tokens.AddRange(prof.Aliases);
+            if (MatchesAnyToken(compactSourcePath, tokens))
+            {
+                hints.Add(prof.Id);
             }
         }
 
@@ -606,10 +642,15 @@ internal static class Dx11ProfileMatcher
                 && nonZeroSiblings.All(fi => part.Ranges.Any(r => r.FirstIndex == fi));
             var hasNonZeroSiblingConflict = nonZeroSiblings.Count > 0 && !allNonZeroSiblingsMatch;
 
-            // Never allow a multi-subpart DX11 IB (e.g. {0, 17364}) to fuzzy-match a profile part missing those subparts!
+            // Never allow a multi-subpart DX11 IB (e.g. {0, 17364}) to fuzzy-match a profile part missing those subparts,
+            // and never allow pure 0-hash semantic fallback onto a part that ALREADY knows its exact DX11 IB/VB hashes
+            // (prevents cross-character cosplay mods or different official skins from falsely matching and polluting profiles).
+            var partHasKnownDx11Hashes = (part.KnownDx11Hashes is { Count: > 0 })
+                || (part.KnownDx11VbHashes is { Count: > 0 });
             var semanticPartHit = semantic is not null
                 && !draw.IndexCount.HasValue
                 && !hasNonZeroSiblingConflict
+                && !partHasKnownDx11Hashes
                 && part.PartId.Equals(semantic.Value.CanonicalPart, StringComparison.OrdinalIgnoreCase);
 
             for (var rIdx = 0; rIdx < part.Ranges.Count; rIdx++)
