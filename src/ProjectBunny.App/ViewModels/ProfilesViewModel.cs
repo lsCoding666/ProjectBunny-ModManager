@@ -80,6 +80,16 @@ public sealed class ProfilePartRowVm
                 }
             }
         }
+        if (part.KnownDx11TextureHashes is { Count: > 0 })
+        {
+            foreach (var (slot, hashes) in part.KnownDx11TextureHashes.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (hashes is { Count: > 0 })
+                {
+                    dx11Tokens.Add($"{slot}:{hashes[0]}");
+                }
+            }
+        }
         Dx11HashesSummary = dx11Tokens.Count > 0
             ? string.Join(", ", dx11Tokens)
             : "-";
