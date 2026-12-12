@@ -1,0 +1,452 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
+
+namespace ProjectBunny.Core.Services.Converter;
+
+internal sealed record ParsedIniDoc(
+    string RelativePosixPath,
+    string BaseDirPosix,
+    string RawText,
+    List<(string Name, string Body)> Sections);
+
+internal sealed record VbVariantPair(
+    string? Condition,
+    string PositionResource,
+    string BlendResource);
+
+internal sealed record VbGroupInfo(
+    string SourceIni,
+    string SectionName,
+    string Body,
+    string Dx11Hash,
+    string? PositionResource,
+    string? BlendResource,
+    string? TexcoordResource,
+    string? TexcoordSectionBody,
+    List<string> ActiveFlags,
+    List<VbVariantPair> Variants,
+    string? TexcoordDx11Hash = null,
+    List<(int Slot, string ResourceName)>? ExtraTextureBindings = null,
+    List<string>? So0AliasResources = null,
+    string? VlrDx11Hash = null);
+
+internal sealed record IbDrawInfo(
+    string SourceIni,
+    string SectionName,
+    string Body,
+    string Dx11Hash,
+    int FirstIndex,
+    int? IndexCount,
+    string? IndexResource,
+    string? InlineVb1Texcoord,
+    bool IsNullIb = false,
+    List<(string SlotKind, string RawBody, string? Dx11TexHash)>? SiblingTextures = null);
+
+internal sealed record PureTexOverrideInfo(
+    string SourceIni,
+    string SectionName,
+    string Body,
+    string Dx11Hash,
+    bool IsSkipOnly = false);
+
+internal sealed record EmittedPreSkinInfo(
+    string PartId,
+    string SkinnedOutRes,
+    string? TexcoordBlock,
+    string? BlendBlock,
+    int VertexCount,
+    int PosStride,
+    int BlendStride,
+    string? PrimaryTexcoordVfs,
+    int PrimaryTexcoordStride,
+    string? PrimaryBlendVfs);
+
+internal sealed record CrossPartSo0MergePlan(
+    List<string> MergeShaderNames,
+    string MergedOutResName,
+    string MergedTexcoordResName,
+    string MergedBlendResName,
+    string MergedIndexResName,
+    Dictionary<int, (int Count, int Start, int Base)> LineDrawRemap);
+
+internal sealed record ShapeKeyStep(
+    bool IsAnim,
+    string ParamExpr,
+    string ShapeResource,
+    string? Condition,
+    List<string> PreStatements);
+
+internal sealed record ShapeKeyPipeline(
+    string TargetPosResource,
+    string BasePosResource,
+    List<ShapeKeyStep> Steps,
+    HashSet<string> SourceShaderNames);
+
+internal sealed record LiveMorphRetargetPipeline(
+    string OutputMorphedResource,
+    string BasisPosResource,
+    string TargetCurrentResource,
+    string WeightsResource,
+    string RecoverSectionName,
+    string RecoverHlslVfsPath,
+    int RecoverTargetSlot,
+    List<(int Slot, string ResourceName)> RecoverExtraSrvs,
+    int RecoverWeightsUavSlot,
+    (int X, int Y, int Z) RecoverDispatch,
+    string ApplySectionName,
+    string ApplyHlslVfsPath,
+    int ApplyBasisSlot,
+    List<(int Slot, string ResourceName)> ApplyExtraSrvs,
+    int ApplyWeightsSrvSlot,
+    int ApplyResultUavSlot,
+    (int X, int Y, int Z) ApplyDispatch);
+
+internal sealed record TextureComputeShaderInfo(
+    string IniPath,
+    string BaseDir,
+    string Name,
+    string Body,
+    string CsRelPath,
+    string HlslVfsPath);
+
+internal sealed record Dx11FrontendIr(
+    bool HasActiveInis,
+    bool AnyDx12,
+    bool HasCustomHlsl,
+    List<string> Blockers,
+    List<string> Warnings,
+    List<ParsedIniDoc> Inis,
+    List<VbGroupInfo> VbGroups,
+    Dictionary<string, (string Ini, string Res, string Body)> TexcoordByHash,
+    Dictionary<(string Ini, string Stem), string> VlrByStem,
+    List<IbDrawInfo> IbDraws,
+    List<PureTexOverrideInfo> PureTexOverrides,
+    Dictionary<string, string> AllClassicTexByHash,
+    int AttachedClassicXxmiCount,
+    bool HasAnyZzmiTextureSlot,
+    Dictionary<(string Ini, string Name), Dictionary<string, string>> ResourcesByKey,
+    List<string> ActiveFlagsToInject,
+    Dictionary<string, ShapeKeyPipeline> ShapeKeyPipelines,
+    HashSet<string> StrippedSectionNames,
+    Dictionary<string, LiveMorphRetargetPipeline> LiveMorphPipelines,
+    Dictionary<string, TextureComputeShaderInfo> TextureComputeShaders,
+    HashSet<string> IbWrapperHasDrawAutoHashes,
+    HashSet<string> IbWrapperHasUnconditionalSkipHashes);
+
+internal sealed record Dx11MatchedModIr(
+    AutoConvertPreflightReport Report,
+    List<ParsedIniDoc> Inis,
+    CharacterProfile? SelectedProfile,
+    CharacterSkinProfile? SelectedSkin,
+    List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)> MatchedDraws,
+    List<(PureTexOverrideInfo Override, CharacterPartProfile Part, string? TargetSlot)> MatchedPureTextures,
+    List<string> ActiveFlagsToInject,
+    Dictionary<string, ShapeKeyPipeline> ShapeKeyPipelines,
+    HashSet<string> StrippedSectionNames,
+    Dictionary<string, LiveMorphRetargetPipeline>? LiveMorphPipelines = null,
+    Dictionary<string, TextureComputeShaderInfo>? TextureComputeShaders = null,
+    HashSet<string>? IbWrapperHasDrawAutoHashes = null,
+    HashSet<string>? IbWrapperHasUnconditionalSkipHashes = null);
+
+internal sealed record BuiltPackageInfo(string ModId, string EntryIniPath);
+
+internal static class Dx11IniSyntax
+{
+    public static readonly Regex SectionRegex = new(
+        @"^\[[ \t]*([^\]\r\n]+)[ \t]*\][ \t]*\r?\n(.*?)(?=^\[|\z)",
+        RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    public static readonly Regex AssignmentRegex = new(
+        @"^[ \t]*([\w.\\-]+)[ \t]*=[ \t]*([^;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.Compiled);
+
+    public static readonly Regex DrawIndexedRegex = new(
+        @"drawindexed[ \t]*=[ \t]*(\d+)[ \t]*,[ \t]*(\d+)[ \t]*,[ \t]*(-?\d+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex LodNamedRangeRegex = new(
+        @"^TextureOverride_LOD\d+\.[0-9a-f]{8}_(\d+)_(\d+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex HlslShaderBindRegex = new(
+        @"^[ \t]*(?:cs|ps|vs|gs|hs|ds)[ \t]*=[ \t]*([^;\r\n]+\.(?:hlsl|cso|dxil|dxbc|asm|txt))\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex ZzmiSlotRegex = new(
+        @"^([ \t]*)Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)(.*)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex GlobalDeclRegex = new(
+        @"^[ \t]*global(?:[ \t]+persist)?[ \t]+(\$[A-Za-z0-9_]+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex ActiveSetRegex = new(
+        @"^[ \t]*(\$active[A-Za-z0-9_]*)[ \t]*=[ \t]*1\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex TopLevelFlagSetRegex = new(
+        @"^[ \t]*(\$[A-Za-z0-9_]+)[ \t]*=[ \t]*([0-9]+)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static List<(string Name, string Body)> ParseSections(string iniText)
+    {
+        var list = new List<(string, string)>();
+        foreach (Match m in SectionRegex.Matches(iniText))
+        {
+            list.Add((m.Groups[1].Value.Trim(), m.Groups[2].Value));
+        }
+        return list;
+    }
+
+    public static Dictionary<string, string> ParseAssignments(string body)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in AssignmentRegex.Matches(body))
+        {
+            map[m.Groups[1].Value.Trim()] = m.Groups[2].Value.Trim();
+        }
+        return map;
+    }
+
+    public static string? CleanRef(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim();
+        if (s.StartsWith("ref ", StringComparison.OrdinalIgnoreCase)) s = s[4..].Trim();
+        return string.IsNullOrWhiteSpace(s) ? null : s;
+    }
+
+    public static string SanitizeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(name.Length);
+        foreach (var ch in name)
+        {
+            sb.Append(Array.IndexOf(invalid, ch) >= 0 ? '_' : ch);
+        }
+        return sb.ToString();
+    }
+
+    public static string GetPosixParent(string posixPath)
+    {
+        var idx = posixPath.LastIndexOf('/');
+        return idx < 0 ? string.Empty : posixPath[..idx];
+    }
+
+    public static string ExtractMeshStem(string sectionName)
+    {
+        var s = Regex.Replace(sectionName, @"^TextureOverride(?:_VB_|_IB_|_LOD\d+\.)?", string.Empty, RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"(?:Blend|Texcoord|Position|VertexLimitRaise|Draw|A|B|C|D|_[0-9]+_[0-9]+)$", string.Empty, RegexOptions.IgnoreCase);
+        return s.Trim('_', '.').ToLowerInvariant();
+    }
+
+    public static bool ContainsTextureBinding(string body) =>
+        Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|Resource\\ZZMI\\)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+    public static string ResolveTextureSlot(string kind, Dictionary<string, string>? slotMap)
+    {
+        if (slotMap is not null && slotMap.TryGetValue(kind, out var custom))
+        {
+            return custom;
+        }
+
+        if (kind.StartsWith("ps-t", StringComparison.OrdinalIgnoreCase))
+        {
+            return kind.ToLowerInvariant();
+        }
+
+        return kind.ToLowerInvariant() switch
+        {
+            "diffuse" => "ps-t3",
+            "normalmap" => "ps-t4",
+            "lightmap" => "ps-t5",
+            "materialmap" => "ps-t6",
+            _ => "ps-t3"
+        };
+    }
+
+    public static HashSet<string> CollectBoundPsSlots(string body, Dictionary<string, string>? slotMap)
+    {
+        var slots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*(ps-t\d+)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            slots.Add(m.Groups[1].Value.Trim());
+        }
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            slots.Add(ResolveTextureSlot(m.Groups[1].Value.Trim(), slotMap));
+        }
+        return slots;
+    }
+
+    public static string NegateConditionExpr(string expr)
+    {
+        var t = expr.Trim();
+        // Avoid unary `!` which some 3DMigoto expression versions reject; rewrite simple comparisons directly.
+        if (!t.Contains("&&") && !t.Contains("||"))
+        {
+            var seq = Regex.Match(t, @"^(.+?)\s*===\s*(.+)$");
+            if (seq.Success) return $"{seq.Groups[1].Value.Trim()} !== {seq.Groups[2].Value.Trim()}";
+            var sneq = Regex.Match(t, @"^(.+?)\s*!==\s*(.+)$");
+            if (sneq.Success) return $"{sneq.Groups[1].Value.Trim()} === {sneq.Groups[2].Value.Trim()}";
+            var eq = Regex.Match(t, @"^(.+?)\s*==\s*(.+)$");
+            if (eq.Success) return $"{eq.Groups[1].Value.Trim()} != {eq.Groups[2].Value.Trim()}";
+            var neq = Regex.Match(t, @"^(.+?)\s*!=\s*(.+)$");
+            if (neq.Success) return $"{neq.Groups[1].Value.Trim()} == {neq.Groups[2].Value.Trim()}";
+        }
+        return $"({t}) == 0";
+    }
+
+    public static string SanitizeUnbalancedControlFlow(string body)
+    {
+        var outLines = new List<string>();
+        var depth = 0;
+        foreach (var raw in body.Split(['\r', '\n']))
+        {
+            var t = raw.Trim();
+            if (Regex.IsMatch(t, @"^if\b", RegexOptions.IgnoreCase))
+            {
+                depth++;
+                outLines.Add(raw);
+            }
+            else if (Regex.IsMatch(t, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+            {
+                if (depth > 0) outLines.Add(raw);
+            }
+            else if (Regex.IsMatch(t, @"^endif\b", RegexOptions.IgnoreCase))
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    outLines.Add(raw);
+                }
+            }
+            else
+            {
+                outLines.Add(raw);
+            }
+        }
+        while (depth > 0)
+        {
+            outLines.Add("endif");
+            depth--;
+        }
+        return string.Join(Environment.NewLine, outLines).TrimEnd();
+    }
+
+    public static bool HasTopLevelHandlingSkip(string body)
+    {
+        var depth = 0;
+        foreach (var raw in body.Split(['\r', '\n']))
+        {
+            var t = raw.Split(';')[0].Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+            if (Regex.IsMatch(t, @"^if\b", RegexOptions.IgnoreCase)) { depth++; continue; }
+            if (Regex.IsMatch(t, @"^endif\b", RegexOptions.IgnoreCase)) { if (depth > 0) depth--; continue; }
+            if (depth == 0 && Regex.IsMatch(t, @"^handling\s*=\s*skip\b", RegexOptions.IgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool HasTopLevelAssignment(string body, string key)
+    {
+        var depth = 0;
+        foreach (var raw in body.Split(['\r', '\n']))
+        {
+            var t = raw.Split(';')[0].Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+            if (Regex.IsMatch(t, @"^if\b", RegexOptions.IgnoreCase)) { depth++; continue; }
+            if (Regex.IsMatch(t, @"^endif\b", RegexOptions.IgnoreCase)) { if (depth > 0) depth--; continue; }
+            if (depth == 0 && Regex.IsMatch(t, $@"^{Regex.Escape(key)}\s*=", RegexOptions.IgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static List<(int Count, int Start, int Base)> CollectDrawCalls(
+        string body,
+        Dictionary<string, string> callableSections)
+    {
+        var draws = new List<(int, int, int)>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Visit(string text)
+        {
+            foreach (var rawLine in text.Split(['\r', '\n']))
+            {
+                var line = rawLine.Split(';')[0].Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+
+                var dm = DrawIndexedRegex.Match(line);
+                if (dm.Success)
+                {
+                    draws.Add((int.Parse(dm.Groups[1].Value), int.Parse(dm.Groups[2].Value), int.Parse(dm.Groups[3].Value)));
+                    continue;
+                }
+
+                var rm = Regex.Match(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*((?:CustomShader|CommandList)[^\s;]+)", RegexOptions.IgnoreCase);
+                if (rm.Success)
+                {
+                    var target = rm.Groups[1].Value.Trim();
+                    if (visited.Add(target) && callableSections.TryGetValue(target, out var childBody))
+                    {
+                        Visit(childBody);
+                    }
+                }
+            }
+        }
+
+        Visit(body);
+        return draws;
+    }
+
+    public static bool HasTransitiveDrawCall(
+        string body,
+        Dictionary<string, string> callableSections)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool Visit(string text)
+        {
+            foreach (var rawLine in text.Split(['\r', '\n']))
+            {
+                var line = rawLine.Split(';')[0].Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+
+                if (Regex.IsMatch(line, @"^(?:drawindexed|draw)\s*=", RegexOptions.IgnoreCase))
+                {
+                    return true;
+                }
+
+                var rm = Regex.Match(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+                if (rm.Success)
+                {
+                    var target = rm.Groups[1].Value.Trim();
+                    if (target.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!callableSections.TryGetValue(target, out var csBody) || Visit(csBody))
+                        {
+                            return true;
+                        }
+                    }
+                    else if (target.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                             && visited.Add(target)
+                             && callableSections.TryGetValue(target, out var cmdBody)
+                             && Visit(cmdBody))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        return Visit(body);
+    }
+}

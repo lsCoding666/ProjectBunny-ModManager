@@ -1,0 +1,779 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
+
+namespace ProjectBunny.Core.Services.Converter;
+
+internal static class Dx11ProfileMatcher
+{
+    public static Dx11MatchedModIr Match(
+        ModSourceVfs vfs,
+        Dx11FrontendIr frontend,
+        string sourcePath,
+        IReadOnlyList<CharacterProfile> candidateProfiles,
+        string? characterOverride,
+        string? skinOverride)
+    {
+        var blockers = frontend.Blockers.ToList();
+        var warnings = frontend.Warnings.ToList();
+
+        if (!frontend.HasActiveInis)
+        {
+            return new Dx11MatchedModIr(
+                new AutoConvertPreflightReport(AutoConvertReadiness.NeedsManualOrAi, sourcePath, null, 0, 0, 0, false, blockers, warnings, []),
+                [], null, null, [], [], [], frontend.ShapeKeyPipelines, frontend.StrippedSectionNames);
+        }
+
+        if (frontend.AnyDx12)
+        {
+            return new Dx11MatchedModIr(
+                new AutoConvertPreflightReport(AutoConvertReadiness.AlreadyDx12, sourcePath, null, 0, 0, 0, false, ["已是 DX12 Mod"], [], []),
+                frontend.Inis, null, null, [], [], [], frontend.ShapeKeyPipelines, frontend.StrippedSectionNames);
+        }
+
+        var docs = frontend.Inis;
+        var vbGroups = frontend.VbGroups;
+        var texcoordByHash = frontend.TexcoordByHash;
+        var vlrByStem = frontend.VlrByStem;
+        var ibDraws = frontend.IbDraws;
+        var pureTexOverrides = frontend.PureTexOverrides;
+        var allClassicTexByHash = frontend.AllClassicTexByHash;
+        var attachedClassicXxmiCount = frontend.AttachedClassicXxmiCount;
+        var hasAnyZzmiTextureSlot = frontend.HasAnyZzmiTextureSlot;
+        var resourcesByKey = frontend.ResourcesByKey;
+
+        // Pre-link INI sibling VbGroupInfo per draw so MatchDrawToSkin can use Blend/Texcoord/VLR DX11 hashes even on brand-new profiles!
+        var iniSiblingVbByDraw = new Dictionary<IbDrawInfo, HashSet<string>>();
+        foreach (var d in ibDraws)
+        {
+            var iniVg = TryFindIniSiblingVbGroup(d, vbGroups);
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (iniVg is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(iniVg.Dx11Hash)) set.Add(iniVg.Dx11Hash);
+                if (!string.IsNullOrWhiteSpace(iniVg.TexcoordDx11Hash)) set.Add(iniVg.TexcoordDx11Hash);
+                if (!string.IsNullOrWhiteSpace(iniVg.VlrDx11Hash)) set.Add(iniVg.VlrDx11Hash);
+            }
+            var drawStem = Dx11IniSyntax.ExtractMeshStem(d.SectionName);
+            if (!string.IsNullOrEmpty(drawStem) && vlrByStem.TryGetValue((d.SourceIni, drawStem.ToLowerInvariant()), out var directVlr))
+            {
+                set.Add(directVlr);
+            }
+            if (set.Count > 0)
+            {
+                iniSiblingVbByDraw[d] = set;
+            }
+        }
+
+        // Precompute sibling first_index sets per DX11 IB hash so geometric subpart fingerprints can both
+        // uniquely identify auto-labeled parts (e.g. Part3 with {0, 17364}) and prevent mis-mapping onto 1-subpart parts.
+        var siblingFirstIndicesByHash = ibDraws
+            .GroupBy(d => d.Dx11Hash, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(d => d.FirstIndex).Distinct().ToHashSet(),
+                StringComparer.OrdinalIgnoreCase);
+
+        var hintedCharIds = DetectCharacterHints(sourcePath, docs, ibDraws, candidateProfiles, characterOverride);
+        var hintedSkinTokens = ExtractHintTokens(sourcePath, docs);
+
+        CharacterProfile? bestProfile = null;
+        CharacterSkinProfile? bestSkin = null;
+        List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)> bestMatches = [];
+        List<(PureTexOverrideInfo Override, CharacterPartProfile Part, string? TargetSlot)> bestPureTex = [];
+        var bestScore = 0;
+
+        foreach (var prof in candidateProfiles)
+        {
+            var isCharHinted = hintedCharIds.Contains(prof.Id);
+            foreach (var skin in prof.Skins)
+            {
+                if (!string.IsNullOrWhiteSpace(skinOverride)
+                    && !skin.SkinId.Equals(skinOverride, StringComparison.OrdinalIgnoreCase)
+                    && !skin.DisplayName.Equals(skinOverride, StringComparison.OrdinalIgnoreCase)
+                    && !skin.Aliases.Any(a => a.Equals(skinOverride, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                var score = 0;
+                var curMatches = new List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)>();
+                var curPureTex = new List<(PureTexOverrideInfo Override, CharacterPartProfile Part, string? TargetSlot)>();
+
+                foreach (var draw in ibDraws)
+                {
+                    siblingFirstIndicesByHash.TryGetValue(draw.Dx11Hash, out var siblingFirsts);
+                    iniSiblingVbByDraw.TryGetValue(draw, out var candidateVbHashes);
+                    var match = MatchDrawToSkin(draw, skin, isCharHinted, siblingFirsts, candidateVbHashes);
+                    if (match is null) continue;
+                    score += match.Value.Score;
+                    var vg = ResolveVbGroup(draw, match.Value.Part, vbGroups, texcoordByHash);
+                    curMatches.Add((draw, match.Value.Part, match.Value.Range, vg));
+                }
+
+                var replacedPartIbs = curMatches
+                    .Where(m => !m.Draw.IsNullIb && !string.IsNullOrEmpty(m.Draw.IndexResource))
+                    .Select(m => m.Part.Dx12IbHash)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var pt in pureTexOverrides)
+                {
+                    string? targetSlot = null;
+                    var part = skin.Parts.FirstOrDefault(p =>
+                        p.KnownDx11Hashes is not null
+                        && p.KnownDx11Hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
+
+                    if (part is null && !pt.IsSkipOnly)
+                    {
+                        foreach (var candidatePart in skin.Parts)
+                        {
+                            if (replacedPartIbs.Contains(candidatePart.Dx12IbHash)) continue;
+                            if (candidatePart.KnownDx11TextureHashes is null) continue;
+                            foreach (var (slotKey, hashes) in candidatePart.KnownDx11TextureHashes)
+                            {
+                                if (hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    part = candidatePart;
+                                    targetSlot = slotKey;
+                                    break;
+                                }
+                            }
+                            if (part is not null) break;
+                        }
+                    }
+
+                    if (part is null && isCharHinted)
+                    {
+                        var sem = ExtractSemanticPartFromSection(pt.SectionName);
+                        if (sem is not null)
+                        {
+                            part = skin.Parts.FirstOrDefault(p =>
+                                p.PartId.Equals(sem.Value.CanonicalPart, StringComparison.OrdinalIgnoreCase));
+                            targetSlot ??= InferTextureSlotFromSectionName(pt.SectionName, part?.TextureSlotMap);
+                        }
+                    }
+                    else if (part is not null && targetSlot is null)
+                    {
+                        targetSlot = InferTextureSlotFromSectionName(pt.SectionName, part.TextureSlotMap);
+                    }
+                    if (part is not null)
+                    {
+                        score += 3;
+                        curPureTex.Add((pt, part, targetSlot));
+                    }
+                }
+
+                if (curMatches.Count > 0 || curPureTex.Count > 0)
+                {
+                    if (isCharHinted) score += 2;
+                    var explicitSkinMentioned = !skin.SkinId.Equals("default", StringComparison.OrdinalIgnoreCase)
+                        && (hintedSkinTokens.Contains(skin.SkinId) || hintedSkinTokens.Contains(skin.DisplayName));
+                    if (explicitSkinMentioned)
+                    {
+                        score += 4;
+                    }
+                    else if (skin.SkinId.Equals("default", StringComparison.OrdinalIgnoreCase))
+                    {
+                        score += 1;
+                    }
+                }
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestProfile = prof;
+                    bestSkin = skin;
+                    bestMatches = curMatches;
+                    bestPureTex = curPureTex;
+                }
+            }
+        }
+
+        if (bestProfile is null || bestSkin is null || (bestMatches.Count == 0 && bestPureTex.Count == 0))
+        {
+            var isPureRabbitFx = ibDraws.Count == 0
+                && pureTexOverrides.Count == 0
+                && docs.Any(d => Regex.IsMatch(d.RawText, @"\bRabbitFX\b", RegexOptions.IgnoreCase));
+            if (isPureRabbitFx)
+            {
+                blockers.Add("该 Mod 为纯 RabbitFX 外部发光着色器特效包（不包含模型或原生贴图槽替换），当前 DX12 环境暂未内置 RabbitFX 插件。");
+            }
+            else if (bestMatches.Count == 0)
+            {
+                blockers.Add("未命中内置角色皮肤指纹库（可能是尚未收录的新角色或新官方皮肤），需抓帧或使用 AI 移植。");
+            }
+            if (bestProfile is null || bestSkin is null || bestMatches.Count == 0)
+            {
+                if (blockers.Count == 0)
+                {
+                    blockers.Add("未命中内置角色皮肤指纹库（可能是尚未收录的新角色或新官方皮肤），需抓帧或使用 AI 移植。");
+                }
+                return new Dx11MatchedModIr(
+                    new AutoConvertPreflightReport(AutoConvertReadiness.NeedsManualOrAi, sourcePath, null, 0, ibDraws.Count, pureTexOverrides.Count, frontend.HasCustomHlsl, blockers, warnings, []),
+                    docs, null, null, [], [], [], frontend.ShapeKeyPipelines, frontend.StrippedSectionNames, frontend.LiveMorphPipelines, frontend.TextureComputeShaders, frontend.IbWrapperHasDrawAutoHashes, frontend.IbWrapperHasUnconditionalSkipHashes);
+            }
+        }
+
+        // Auto-distribute shared DX11 texture-hash overrides (`this = Resource...`) onto every matched 3D mesh part
+        // whose live-probed `KnownDx11TextureHashes` uses that exact DX11 texture hash (e.g. Legs sharing Body's `be85f061`!).
+        if (allClassicTexByHash.Count > 0)
+        {
+            foreach (var (draw, part, _, vg) in bestMatches)
+            {
+                if (draw.IsNullIb || part.KnownDx11TextureHashes is not { Count: > 0 }) continue;
+                var alreadyBound = Dx11IniSyntax.CollectBoundPsSlots(draw.Body, part.TextureSlotMap);
+                if (draw.SiblingTextures is not null)
+                {
+                    foreach (var (sk, _, _) in draw.SiblingTextures)
+                    {
+                        alreadyBound.Add(Dx11IniSyntax.ResolveTextureSlot(sk, part.TextureSlotMap));
+                    }
+                }
+                if (vg?.ExtraTextureBindings is not null)
+                {
+                    foreach (var (sn, _) in vg.ExtraTextureBindings)
+                    {
+                        alreadyBound.Add($"ps-t{sn}");
+                    }
+                }
+
+                foreach (var (slotName, texHashes) in part.KnownDx11TextureHashes)
+                {
+                    var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotName, part.TextureSlotMap);
+                    if (alreadyBound.Contains(normSlot)) continue;
+                    var hitHash = texHashes.FirstOrDefault(h => allClassicTexByHash.ContainsKey(h));
+                    if (hitHash is null) continue;
+                    draw.SiblingTextures?.Add((normSlot, allClassicTexByHash[hitHash], hitHash));
+                    alreadyBound.Add(normSlot);
+                    attachedClassicXxmiCount++;
+                }
+            }
+        }
+
+        var plans = new List<MatchedMeshPlan>();
+        var checkedBoneParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (draw, part, range, vg) in bestMatches)
+        {
+            if (part.PreSkin is not null && !draw.IsNullIb && !string.IsNullOrEmpty(draw.IndexResource) && (vg is null || (vg.Variants.Count == 0 && (string.IsNullOrEmpty(vg.PositionResource) || string.IsNullOrEmpty(vg.BlendResource)))))
+            {
+                warnings.Add($"部位 {part.PartId} ({draw.SectionName}) 未关联到新的 Position/Blend 顶点流，将按静态/跳过方式处理。");
+            }
+
+            var blendStride = part.PreSkin?.BlendStride ?? 32;
+            Dictionary<string, string>? blendKv = null;
+            if (vg?.BlendResource is not null
+                && resourcesByKey.TryGetValue((vg.SourceIni, vg.BlendResource.ToLowerInvariant()), out blendKv)
+                && blendKv.TryGetValue("stride", out var strideStr)
+                && int.TryParse(strideStr, out var parsedStride))
+            {
+                blendStride = parsedStride;
+            }
+
+            // Early/outdated DX11 mod skeleton compatibility check (compares Blend.buf bone indices against live game BoneCount).
+            if (part.PreSkin?.BoneCount is int liveBoneCount
+                && liveBoneCount > 0
+                && !draw.IsNullIb
+                && vg?.BlendResource is not null
+                && blendKv is not null
+                && blendKv.TryGetValue("filename", out var blendRawFile)
+                && checkedBoneParts.Add(part.Dx12IbHash))
+            {
+                var blendVfs = vfs.ResolvePath(Dx11IniSyntax.GetPosixParent(vg.SourceIni), blendRawFile);
+                if (blendVfs is not null && vfs.HasBytes(blendVfs))
+                {
+                    var (maxBone, distinctBones) = Dx11AssetUpgrader.InspectBlendBoneRange(vfs.ReadBytes(blendVfs), blendStride);
+                    if (maxBone >= liveBoneCount)
+                    {
+                        warnings.Add($"【早期/旧版 Mod 骨骼预警】部位 {part.PartId} ({draw.SectionName}) 含有越界骨骼索引（最大 {maxBone} >= 当前游戏 {liveBoneCount} 根），进游戏极易爆模；建议寻找适配当前版本的修复版 Mod。");
+                    }
+                    else if (liveBoneCount >= 16
+                        && maxBone >= 8
+                        && distinctBones >= (int)Math.Ceiling((maxBone + 1) * 0.90)
+                        && (maxBone + 1) <= (int)(liveBoneCount * 0.75))
+                    {
+                        warnings.Add($"【早期/旧版 Mod 骨骼预警】部位 {part.PartId} ({draw.SectionName}) 仅连续覆盖 0..{maxBone} 共 {maxBone + 1} 根骨骼，而当前游戏该部位为 {liveBoneCount} 根骨骼，疑似早期版本 Mod（游戏更新后骨骼表已变化），进游戏可能爆模或错位；建议寻找评论区修复版，或在 port_v2.ini 中移除该部位替换以保留原版模型。");
+                    }
+                }
+            }
+
+            plans.Add(new MatchedMeshPlan(
+                draw.SourceIni,
+                draw.SectionName,
+                draw.Dx11Hash,
+                part.PartId,
+                range.SubpartName,
+                part.Dx12IbHash,
+                range.FirstIndex,
+                range.IndexCount,
+                HasPreSkin: part.PreSkin is not null && vg is not null && !string.IsNullOrEmpty(vg.PositionResource) && !string.IsNullOrEmpty(vg.BlendResource),
+                BlendStride: blendStride,
+                PositionResource: vg?.PositionResource,
+                BlendResource: vg?.BlendResource,
+                TexcoordResource: vg?.TexcoordResource ?? draw.InlineVb1Texcoord,
+                IndexResource: draw.IndexResource));
+        }
+
+        // Early/legacy XXMI texture-hash warning: old mods using `this =` without `Resource\ZZMI\*` often omit
+        // explicit Diffuse overrides on secondary meshes that previously piggybacked on a shared DX11 texture hash.
+        if (attachedClassicXxmiCount > 0 && !hasAnyZzmiTextureSlot)
+        {
+            var partsWithDiffuse = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var partsMissingDiffuse = new List<string>();
+            var seenParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (draw, part, _, vg) in bestMatches)
+            {
+                if (draw.IsNullIb || part.PreSkin is null || string.IsNullOrEmpty(draw.IndexResource)) continue;
+                var boundSlots = Dx11IniSyntax.CollectBoundPsSlots(draw.Body, part.TextureSlotMap);
+                var hasDiffuse = boundSlots.Contains("ps-t3")
+                    || (draw.SiblingTextures?.Any(t => Dx11IniSyntax.ResolveTextureSlot(t.SlotKind, part.TextureSlotMap).Equals("ps-t3", StringComparison.OrdinalIgnoreCase)) == true)
+                    || (vg?.ExtraTextureBindings?.Any(t => t.Slot == 3) == true);
+                if (hasDiffuse)
+                {
+                    partsWithDiffuse.Add(part.PartId);
+                }
+                else if (seenParts.Add(part.PartId))
+                {
+                    partsMissingDiffuse.Add(part.PartId);
+                }
+            }
+
+            partsMissingDiffuse.RemoveAll(partsWithDiffuse.Contains);
+            if (partsWithDiffuse.Count > 0 && partsMissingDiffuse.Count > 0)
+            {
+                warnings.Add($"【早期/旧版 Mod 贴图预警】该 Mod 使用早期 XXMI 贴图哈希写法（this =，未声明 Resource\\ZZMI\\*），部位 {string.Join(", ", partsMissingDiffuse)} 未单独绑定主贴图（旧版 DX11 常依赖与其他部位共享贴图哈希生效）；若进游戏出现发黑或混入原版衣服贴图，建议先使用评论区修复版 INI。");
+            }
+        }
+
+        var unmatchedCount = ibDraws.Count - bestMatches.Count;
+        if (unmatchedCount > 0)
+        {
+            var unmatchedNames = ibDraws
+                .Where(d => !bestMatches.Any(m => ReferenceEquals(m.Draw, d)))
+                .Select(d => $"{d.SectionName}({d.Dx11Hash})")
+                .Take(6);
+            warnings.Add($"有 {unmatchedCount} 个附加网格未在当前皮肤指纹中登记，转换时将跳过：{string.Join(", ", unmatchedNames)}（如该部位已抓帧为 Part3/Part4，可在「抓帧建档」用「隐藏看部位」确认并改名为对应部位名如 Tail/Wings 后覆盖入库）");
+        }
+
+        var skinMatch = new SkinMatchResult(
+            bestProfile.Id,
+            bestProfile.DisplayName,
+            bestSkin.SkinId,
+            bestSkin.DisplayName,
+            bestSkin.GameVersion,
+            bestMatches.Select(m => m.Part.PartId)
+                .Concat(bestPureTex.Select(p => p.Part.PartId))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList(),
+            bestScore,
+            IsExactSkinMatch: true);
+
+        var readiness = blockers.Count > 0
+            ? AutoConvertReadiness.NeedsManualOrAi
+            : (warnings.Count > 0 ? AutoConvertReadiness.ReadyWithWarnings : AutoConvertReadiness.Ready);
+
+        var report = new AutoConvertPreflightReport(
+            readiness,
+            sourcePath,
+            skinMatch,
+            bestMatches.Count,
+            unmatchedCount,
+            bestPureTex.Count,
+            frontend.HasCustomHlsl,
+            blockers,
+            warnings,
+            plans);
+
+        return new Dx11MatchedModIr(
+            report,
+            docs,
+            bestProfile,
+            bestSkin,
+            bestMatches,
+            bestPureTex,
+            frontend.ActiveFlagsToInject,
+            frontend.ShapeKeyPipelines,
+            frontend.StrippedSectionNames,
+            frontend.LiveMorphPipelines,
+            frontend.TextureComputeShaders,
+            frontend.IbWrapperHasDrawAutoHashes,
+            frontend.IbWrapperHasUnconditionalSkipHashes);
+    }
+
+    public static List<LearnedPartDx11Mapping> CollectLearnedMappings(Dx11MatchedModIr analysis)
+    {
+        var list = new List<LearnedPartDx11Mapping>();
+        foreach (var (draw, part, _, vg) in analysis.MatchedDraws)
+        {
+            var vbHashes = new List<string>();
+            if (vg is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(vg.Dx11Hash)) vbHashes.Add(vg.Dx11Hash);
+                if (!string.IsNullOrWhiteSpace(vg.TexcoordDx11Hash)) vbHashes.Add(vg.TexcoordDx11Hash);
+                if (!string.IsNullOrWhiteSpace(vg.VlrDx11Hash)) vbHashes.Add(vg.VlrDx11Hash);
+            }
+
+            Dictionary<string, List<string>>? texHashes = null;
+            if (draw.SiblingTextures is { Count: > 0 })
+            {
+                foreach (var (slotKind, _, dx11TexHash) in draw.SiblingTextures)
+                {
+                    if (string.IsNullOrWhiteSpace(dx11TexHash)) continue;
+                    var slot = Dx11IniSyntax.ResolveTextureSlot(slotKind, part.TextureSlotMap);
+                    texHashes ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    if (!texHashes.TryGetValue(slot, out var slotList))
+                    {
+                        slotList = [];
+                        texHashes[slot] = slotList;
+                    }
+                    if (!slotList.Contains(dx11TexHash, StringComparer.OrdinalIgnoreCase))
+                    {
+                        slotList.Add(dx11TexHash);
+                    }
+                }
+            }
+
+            list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [draw.Dx11Hash], vbHashes, texHashes));
+        }
+
+        foreach (var (pt, part, matchedSlot) in analysis.MatchedPureTextures)
+        {
+            if (pt.IsSkipOnly || !Regex.IsMatch(pt.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [pt.Dx11Hash]));
+            }
+            else if (!string.IsNullOrWhiteSpace(matchedSlot))
+            {
+                list.Add(new LearnedPartDx11Mapping(
+                    part.Dx12IbHash,
+                    [],
+                    Dx11TextureHashes: new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        [matchedSlot] = [pt.Dx11Hash]
+                    }));
+            }
+        }
+
+        return list;
+    }
+
+    public static HashSet<string> DetectCharacterHints(
+        string sourcePath,
+        List<ParsedIniDoc> docs,
+        List<IbDrawInfo> ibDraws,
+        IReadOnlyList<CharacterProfile> candidates,
+        string? characterOverride)
+    {
+        var hints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(characterOverride))
+        {
+            var resolved = ZzzCharacterRegistry.Resolve(characterOverride);
+            if (resolved is not null) hints.Add(resolved.Id);
+            hints.Add(CharacterProfileService.NormalizeId(characterOverride));
+            return hints;
+        }
+
+        // Build normalized haystack from INI filenames, IB section names, and archive path.
+        var corpusSb = new StringBuilder();
+        corpusSb.Append(' ').Append(sourcePath);
+        foreach (var d in docs)
+        {
+            corpusSb.Append(' ').Append(d.RelativePosixPath);
+        }
+        foreach (var draw in ibDraws)
+        {
+            corpusSb.Append(' ').Append(draw.SectionName);
+        }
+        var rawCorpus = corpusSb.ToString();
+        var compactCorpus = Regex.Replace(rawCorpus.ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+
+        foreach (var prof in candidates)
+        {
+            var tokens = new List<string> { prof.Id, prof.DisplayName };
+            if (!string.IsNullOrWhiteSpace(prof.DisplayNameEn)) tokens.Add(prof.DisplayNameEn!);
+            if (prof.Aliases is not null) tokens.AddRange(prof.Aliases);
+
+            foreach (var tok in tokens)
+            {
+                if (string.IsNullOrWhiteSpace(tok)) continue;
+                var compactTok = Regex.Replace(tok.Trim().ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+                // Avoid short 1-2 char ASCII false positives like "yi", "an", etc.
+                var hasCjk = compactTok.Any(c => c >= 0x4E00 && c <= 0x9FFF);
+                if (!hasCjk && compactTok.Length < 4) continue;
+                if (hasCjk && compactTok.Length < 2) continue;
+
+                if (compactCorpus.Contains(compactTok, StringComparison.Ordinal))
+                {
+                    hints.Add(prof.Id);
+                    break;
+                }
+            }
+        }
+
+        return hints;
+    }
+
+    public static (string CanonicalPart, int SubpartIndex)? ExtractSemanticPartFromSection(string sectionName)
+    {
+        var cleaned = Regex.Replace(sectionName, @"^TextureOverride", string.Empty, RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap)$", string.Empty, RegexOptions.IgnoreCase);
+
+        var subpartIdx = 0;
+        var subM = Regex.Match(cleaned, @"([A-D])$");
+        if (subM.Success && cleaned.Length >= 4)
+        {
+            var before = cleaned[..^1];
+            // Only treat trailing A-D as subpart letter if preceded by a known part word (also handles WeaponAA -> WeaponA + subpart A).
+            if (Regex.IsMatch(before, @"(?:Body|Hair|Head|Face|Legs?|Wings?|Tail|Cloak|Cape|Horns?|Weapon[A-D]?|Umbrella|Jacket|Coat|Dress|Skirt|EyeBrows?|Hat|Shoes?|Accessory|Tanuki|Kama|Lans|Backpack|Bag)\d*$", RegexOptions.IgnoreCase))
+            {
+                subpartIdx = subM.Groups[1].Value[0] - 'A';
+                cleaned = before;
+            }
+        }
+
+        var patterns = new (string Pattern, string Canonical)[]
+        {
+            (@"(?:FaceShadow|HairShadow|BangsShadow)\d*$", "FaceShadow"),
+            (@"(?:EyeBrows?|Brows?)\d*$", "EyeBrows"),
+            (@"(?:Face|Head)\d*$", "Face"),
+            (@"(?:Hair)\d*$", "Hair"),
+            (@"(?:Body)\d*$", "Body"),
+            (@"(?:Legs?|Lower)\d*$", "Legs"),
+            (@"(?:Wings?)\d*$", "Wings"),
+            (@"(?:Tail)\d*$", "Tail"),
+            (@"(?:Cloak|Cape)\d*$", "Cloak"),
+            (@"(?:Horns?)\d*$", "Horns"),
+            (@"(?:Weapon|Umbrella|Sword|Staff|Gun|Wheel)[A-D]?\d*$", "Weapon"),
+            (@"(?:Accessory|Tanuki|Kama|Lans|Pet|Mascot|Backpack|Bag)\d*$", "Accessory"),
+            (@"(?:Jacket|Coat)\d*$", "Jacket"),
+            (@"(?:Dress)\d*$", "Dress"),
+            (@"(?:Skirt)\d*$", "Skirt"),
+            (@"(?:Hat)\d*$", "Hat")
+        };
+
+        foreach (var (pat, canon) in patterns)
+        {
+            if (Regex.IsMatch(cleaned, pat, RegexOptions.IgnoreCase))
+            {
+                return (canon, subpartIdx);
+            }
+        }
+        return null;
+    }
+
+    public static HashSet<string> GetEffectiveDx11VbHashes(CharacterPartProfile part)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (part.KnownDx11VbHashes is not null)
+        {
+            foreach (var h in part.KnownDx11VbHashes)
+            {
+                if (!string.IsNullOrWhiteSpace(h)) set.Add(h.Trim());
+            }
+        }
+        if (part.PreSkin?.OriginalVertexCount is int ov && ov > 0)
+        {
+            foreach (var vlr in Dx11HashCalculator.ComputeVertexLimitRaiseHashes(ov, 40))
+            {
+                set.Add(vlr);
+            }
+        }
+        return set;
+    }
+
+    public static (CharacterPartProfile Part, PartDrawRange Range, int Score)? MatchDrawToSkin(
+        IbDrawInfo draw,
+        CharacterSkinProfile skin,
+        bool isCharacterHinted = false,
+        HashSet<int>? siblingFirstIndices = null,
+        HashSet<string>? candidateVbHashes = null)
+    {
+        (CharacterPartProfile Part, PartDrawRange Range, int Score)? best = null;
+        var semantic = isCharacterHinted ? ExtractSemanticPartFromSection(draw.SectionName) : null;
+        var nonZeroSiblings = siblingFirstIndices is null
+            ? []
+            : siblingFirstIndices.Where(fi => fi > 0).ToList();
+
+        foreach (var part in skin.Parts)
+        {
+            var hashHit = part.KnownDx11Hashes is not null
+                && part.KnownDx11Hashes.Any(h => h.Equals(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
+            var effectiveVbs = GetEffectiveDx11VbHashes(part);
+            var vbHashHit = candidateVbHashes is { Count: > 0 } && effectiveVbs.Overlaps(candidateVbHashes);
+            var anyExactHashHit = hashHit || vbHashHit;
+
+            var allNonZeroSiblingsMatch = nonZeroSiblings.Count > 0
+                && nonZeroSiblings.All(fi => part.Ranges.Any(r => r.FirstIndex == fi));
+            var hasNonZeroSiblingConflict = nonZeroSiblings.Count > 0 && !allNonZeroSiblingsMatch;
+
+            // Never allow a multi-subpart DX11 IB (e.g. {0, 17364}) to fuzzy-match a profile part missing those subparts!
+            var semanticPartHit = semantic is not null
+                && !draw.IndexCount.HasValue
+                && !hasNonZeroSiblingConflict
+                && part.PartId.Equals(semantic.Value.CanonicalPart, StringComparison.OrdinalIgnoreCase);
+
+            for (var rIdx = 0; rIdx < part.Ranges.Count; rIdx++)
+            {
+                var rng = part.Ranges[rIdx];
+                var rangeHit = draw.IndexCount.HasValue
+                    && rng.FirstIndex == draw.FirstIndex
+                    && rng.IndexCount == draw.IndexCount.Value;
+                var firstOnlyHit = !draw.IndexCount.HasValue && anyExactHashHit && rng.FirstIndex == draw.FirstIndex;
+                var semanticRangeHit = semanticPartHit
+                    && (rng.FirstIndex == draw.FirstIndex || (draw.FirstIndex == 0 && rIdx == semantic!.Value.SubpartIndex));
+                // Geometric proof: when a character is hinted and the DX11 IB declares non-zero subpart first_index
+                // values that ALL match this profile part's ranges, match it even if auto-labeled Part3/Part4!
+                var geometricSiblingHit = isCharacterHinted
+                    && allNonZeroSiblingsMatch
+                    && rng.FirstIndex == draw.FirstIndex;
+
+                var score = (hashHit ? 10 : 0)
+                    + (vbHashHit ? 10 : 0)
+                    + (rangeHit ? 6 : 0)
+                    + (firstOnlyHit ? 3 : 0)
+                    + (geometricSiblingHit ? 12 : 0)
+                    + (semanticRangeHit ? 4 : 0);
+                if (score <= 0) continue;
+                // Require exact range match, explicit known DX11 IB/VB/VLR hash match, geometric sibling match, or character-hinted semantic part match.
+                if (!anyExactHashHit && !rangeHit && !geometricSiblingHit && !semanticRangeHit) continue;
+                if (anyExactHashHit && !draw.IndexCount.HasValue && !firstOnlyHit && part.Ranges.Any(r => r.FirstIndex == draw.FirstIndex))
+                {
+                    continue;
+                }
+                if (anyExactHashHit && draw.IndexCount.HasValue && !rangeHit && part.Ranges.Any(r => r.FirstIndex == draw.FirstIndex && r.IndexCount == draw.IndexCount.Value))
+                {
+                    continue;
+                }
+
+                if (best is null || score > best.Value.Score)
+                {
+                    best = (part, rng, score);
+                }
+            }
+        }
+        return best;
+    }
+
+    public static VbGroupInfo? ResolveVbGroup(
+        IbDrawInfo draw,
+        CharacterPartProfile part,
+        List<VbGroupInfo> vbGroups,
+        Dictionary<string, (string Ini, string Res, string Body)> texcoordByHash)
+    {
+        // 1. Exact profile KnownDx11VbHashes + analytical VLR hash match (works even for obfuscated mods!).
+        var knownSet = GetEffectiveDx11VbHashes(part);
+        if (knownSet.Count > 0)
+        {
+            bool MatchesVbGroup(VbGroupInfo v) =>
+                knownSet.Contains(v.Dx11Hash)
+                || (!string.IsNullOrEmpty(v.TexcoordDx11Hash) && knownSet.Contains(v.TexcoordDx11Hash))
+                || (!string.IsNullOrEmpty(v.VlrDx11Hash) && knownSet.Contains(v.VlrDx11Hash));
+
+            var byHash = vbGroups.FirstOrDefault(v => v.SourceIni == draw.SourceIni && MatchesVbGroup(v))
+                ?? vbGroups.FirstOrDefault(MatchesVbGroup);
+            if (byHash is not null)
+            {
+                var tcHash = knownSet.FirstOrDefault(h => texcoordByHash.ContainsKey(h));
+                if (tcHash is not null)
+                {
+                    var tc = texcoordByHash[tcHash];
+                    byHash = byHash with
+                    {
+                        TexcoordResource = string.IsNullOrEmpty(byHash.TexcoordResource) ? tc.Res : byHash.TexcoordResource,
+                        TexcoordSectionBody = tc.Body
+                    };
+                }
+                return byHash;
+            }
+        }
+
+        // 2. Naming stem match (e.g. TextureOverrideMiyabiHairA -> TextureOverrideMiyabiHairBlend).
+        var drawStem = Dx11IniSyntax.ExtractMeshStem(draw.SectionName);
+        if (!string.IsNullOrEmpty(drawStem))
+        {
+            var byStem = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && Dx11IniSyntax.ExtractMeshStem(v.SectionName).Equals(drawStem, StringComparison.OrdinalIgnoreCase));
+            if (byStem is not null) return byStem;
+        }
+
+        // 2b. Inline vb1 Texcoord resource match (e.g. SSMT/XXMI draws with vb1 = Resourcee7d37ae7Texcoord).
+        if (!string.IsNullOrEmpty(draw.InlineVb1Texcoord))
+        {
+            var byTexcoord = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && string.Equals(v.TexcoordResource, draw.InlineVb1Texcoord, StringComparison.OrdinalIgnoreCase));
+            if (byTexcoord is not null) return byTexcoord;
+        }
+
+        // 2c. SSMT/XXMI convention where VB section name embeds the DX11 IB hash (e.g. TextureOverride_VB_e7d37ae7_e7d37ae7_Position).
+        if (!string.IsNullOrEmpty(draw.Dx11Hash))
+        {
+            var byIbInName = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && v.SectionName.Contains(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
+            if (byIbInName is not null) return byIbInName;
+        }
+
+        // 3. PartId keyword fallback within same INI (e.g. "Hair", "Body", "Legs", "Wings").
+        var byPart = vbGroups.FirstOrDefault(v =>
+            v.SourceIni == draw.SourceIni
+            && v.SectionName.Contains(part.PartId, StringComparison.OrdinalIgnoreCase));
+        if (byPart is not null) return byPart;
+
+        // 4. Single VB group in same INI fallback.
+        var sameIniVbs = vbGroups.Where(v => v.SourceIni == draw.SourceIni).ToList();
+        return sameIniVbs.Count == 1 ? sameIniVbs[0] : null;
+    }
+
+    private static string ExtractHintTokens(string sourcePath, List<ParsedIniDoc> docs)
+    {
+        var sb = new StringBuilder();
+        sb.Append(sourcePath);
+        foreach (var d in docs) sb.Append(' ').Append(d.RelativePosixPath);
+        return sb.ToString();
+    }
+
+    private static VbGroupInfo? TryFindIniSiblingVbGroup(IbDrawInfo draw, List<VbGroupInfo> vbGroups)
+    {
+        var drawStem = Dx11IniSyntax.ExtractMeshStem(draw.SectionName);
+        if (!string.IsNullOrEmpty(drawStem))
+        {
+            var byStem = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && Dx11IniSyntax.ExtractMeshStem(v.SectionName).Equals(drawStem, StringComparison.OrdinalIgnoreCase));
+            if (byStem is not null) return byStem;
+        }
+
+        if (!string.IsNullOrEmpty(draw.InlineVb1Texcoord))
+        {
+            var byTc = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && string.Equals(v.TexcoordResource, draw.InlineVb1Texcoord, StringComparison.OrdinalIgnoreCase));
+            if (byTc is not null) return byTc;
+        }
+
+        if (!string.IsNullOrEmpty(draw.Dx11Hash))
+        {
+            var byIbInName = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && v.SectionName.Contains(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
+            if (byIbInName is not null) return byIbInName;
+        }
+
+        return null;
+    }
+
+    private static string? InferTextureSlotFromSectionName(string sectionName, Dictionary<string, string>? slotMap)
+    {
+        if (sectionName.EndsWith("NormalMap", StringComparison.OrdinalIgnoreCase))
+            return Dx11IniSyntax.ResolveTextureSlot("NormalMap", slotMap);
+        if (sectionName.EndsWith("LightMap", StringComparison.OrdinalIgnoreCase))
+            return Dx11IniSyntax.ResolveTextureSlot("LightMap", slotMap);
+        if (sectionName.EndsWith("MaterialMap", StringComparison.OrdinalIgnoreCase))
+            return Dx11IniSyntax.ResolveTextureSlot("MaterialMap", slotMap);
+        if (sectionName.EndsWith("Diffuse", StringComparison.OrdinalIgnoreCase))
+            return Dx11IniSyntax.ResolveTextureSlot("Diffuse", slotMap);
+        return null;
+    }
+}

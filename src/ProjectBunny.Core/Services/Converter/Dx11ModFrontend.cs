@@ -1,0 +1,995 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace ProjectBunny.Core.Services.Converter;
+
+internal static class Dx11ModFrontend
+{
+    public static Dx11FrontendIr Parse(ModSourceVfs vfs)
+    {
+        var iniPaths = vfs.ListActiveIniPaths();
+        var blockers = new List<string>();
+        var warnings = new List<string>();
+
+        if (iniPaths.Count == 0)
+        {
+            blockers.Add("压缩包或目录中未找到有效的 .ini 配置文件。");
+            return new Dx11FrontendIr(
+                HasActiveInis: false,
+                AnyDx12: false,
+                HasCustomHlsl: false,
+                Blockers: blockers,
+                Warnings: warnings,
+                Inis: [],
+                VbGroups: [],
+                TexcoordByHash: new Dictionary<string, (string Ini, string Res, string Body)>(StringComparer.OrdinalIgnoreCase),
+                VlrByStem: new Dictionary<(string Ini, string Stem), string>(),
+                IbDraws: [],
+                PureTexOverrides: [],
+                AllClassicTexByHash: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                AttachedClassicXxmiCount: 0,
+                HasAnyZzmiTextureSlot: false,
+                ResourcesByKey: new Dictionary<(string Ini, string Name), Dictionary<string, string>>(),
+                ActiveFlagsToInject: [],
+                ShapeKeyPipelines: new Dictionary<string, ShapeKeyPipeline>(StringComparer.OrdinalIgnoreCase),
+                StrippedSectionNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                LiveMorphPipelines: new Dictionary<string, LiveMorphRetargetPipeline>(StringComparer.OrdinalIgnoreCase),
+                TextureComputeShaders: new Dictionary<string, TextureComputeShaderInfo>(StringComparer.OrdinalIgnoreCase),
+                IbWrapperHasDrawAutoHashes: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                IbWrapperHasUnconditionalSkipHashes: new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        }
+
+        var docs = new List<ParsedIniDoc>();
+        var anyDx12 = false;
+        var hasCustomHlsl = false;
+        var hlslNames = new List<string>();
+        var uiOverlayShaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var gsShaderVfsPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var gsStrippedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var shapeShaderSections = new Dictionary<string, (string IniPath, string BaseDir, string Name, string Body, bool IsAnim)>(StringComparer.OrdinalIgnoreCase);
+        var customComputeShaders = new Dictionary<string, (string IniPath, string BaseDir, string Name, string Body)>(StringComparer.OrdinalIgnoreCase);
+        var textureComputeShaders = new Dictionary<string, TextureComputeShaderInfo>(StringComparer.OrdinalIgnoreCase);
+
+        var vbGroups = new List<VbGroupInfo>();
+        var texcoordByHash = new Dictionary<string, (string Ini, string Res, string Body)>(StringComparer.OrdinalIgnoreCase);
+        var texcoordByStem = new Dictionary<string, (string Ini, string Res, string Body, string Hash)>(StringComparer.OrdinalIgnoreCase);
+        var vlrByStem = new Dictionary<(string Ini, string Stem), string>();
+        var ibDraws = new List<IbDrawInfo>();
+        var pureTexOverrides = new List<PureTexOverrideInfo>();
+        var skipOnlyOverrides = new List<PureTexOverrideInfo>();
+        var ibWrapperHasDrawAutoHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ibWrapperHasUnconditionalSkipHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var callableSectionBodies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var resourcesByKey = new Dictionary<(string Ini, string Name), Dictionary<string, string>>();
+        var allActiveFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var rawIniList = new List<(string IniPath, string BaseDir, string Text)>(iniPaths.Count);
+        foreach (var iniPath in iniPaths)
+        {
+            var rawBytes = vfs.ReadBytes(iniPath);
+            var text = D3dxIniParser.DecodeUtf8(rawBytes);
+            if (D3dxIniParser.HasDx12Marker(text))
+            {
+                anyDx12 = true;
+            }
+            rawIniList.Add((iniPath, Dx11IniSyntax.GetPosixParent(iniPath), text));
+        }
+
+        if (!anyDx12)
+        {
+            rawIniList = FlattenModNamespaces(rawIniList);
+        }
+
+        foreach (var (iniPath, baseDir, text) in rawIniList)
+        {
+            var sections = Dx11IniSyntax.ParseSections(text);
+            docs.Add(new ParsedIniDoc(iniPath, baseDir, text, sections));
+
+            foreach (var (name, body) in sections)
+            {
+                var kv = Dx11IniSyntax.ParseAssignments(body);
+                if (name.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase))
+                {
+                    callableSectionBodies[name] = body;
+                }
+                else if (name.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    resourcesByKey[(iniPath, name.ToLowerInvariant())] = kv;
+                }
+                else if (name.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
+                {
+                    callableSectionBodies[name] = body;
+                    if (Dx11IniSyntax.HlslShaderBindRegex.IsMatch(body))
+                    {
+                        var gsMatch = Regex.Match(body, @"^[ \t]*gs[ \t]*=[ \t]*(?!null\b)([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                        if (gsMatch.Success)
+                        {
+                            gsStrippedShaders.Add(name);
+                            var gsVfs = vfs.ResolvePath(baseDir, gsMatch.Groups[1].Value.Trim());
+                            if (gsVfs is not null) gsShaderVfsPaths.Add(gsVfs);
+                        }
+                        else if (HlslDx12Shim.Is2dUiOverlayShader(name, body))
+                        {
+                            uiOverlayShaders[name] = body;
+                        }
+                        else if (HlslDx12Shim.TryClassifyShapeKeyShader(vfs, baseDir, name, body, out var isAnim))
+                        {
+                            shapeShaderSections[name] = (iniPath, baseDir, name, body, isAnim);
+                        }
+                        else
+                        {
+                            customComputeShaders[name] = (iniPath, baseDir, name, body);
+                        }
+                    }
+                }
+            }
+
+            foreach (var (name, body) in sections)
+            {
+                if (!name.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var kv = Dx11IniSyntax.ParseAssignments(body);
+                if (!kv.TryGetValue("hash", out var rawHash)) continue;
+                var hash = rawHash.Trim().ToLowerInvariant();
+
+                // Collect active flags set in VB/IB override blocks.
+                var localActives = Dx11IniSyntax.ActiveSetRegex.Matches(body).Select(m => m.Groups[1].Value).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                foreach (var a in localActives) allActiveFlags.Add(a);
+
+                kv.TryGetValue("vb0", out var vb0);
+                kv.TryGetValue("vb1", out var vb1);
+                kv.TryGetValue("vb2", out var vb2);
+                kv.TryGetValue("ib", out var ibRes);
+
+                vb0 = Dx11IniSyntax.CleanRef(vb0);
+                vb1 = Dx11IniSyntax.CleanRef(vb1);
+                vb2 = Dx11IniSyntax.CleanRef(vb2);
+                ibRes = Dx11IniSyntax.CleanRef(ibRes);
+                var isNullIb = string.Equals(ibRes, "null", StringComparison.OrdinalIgnoreCase);
+                if (isNullIb) ibRes = null;
+
+                var hasVb02 = !string.IsNullOrEmpty(vb0) || !string.IsNullOrEmpty(vb2);
+                var hasOnlyVb1 = !hasVb02 && !string.IsNullOrEmpty(vb1) && string.IsNullOrEmpty(ibRes) && !isNullIb;
+
+                if (hasOnlyVb1)
+                {
+                    texcoordByHash[hash] = (iniPath, vb1!, body);
+                    var stem = Dx11IniSyntax.ExtractMeshStem(name);
+                    if (!string.IsNullOrEmpty(stem))
+                    {
+                        texcoordByStem[stem] = (iniPath, vb1!, body, hash);
+                    }
+                    continue;
+                }
+
+                if (hasVb02 && string.IsNullOrEmpty(ibRes) && !isNullIb)
+                {
+                    var variants = ExtractVbVariants(body);
+                    var vbFlags = ExtractTopLevelFlagAssignments(body);
+                    var vbExtraTextures = ExtractTopLevelPsTextureBindings(body);
+                    var so0Aliases = ExtractSo0AliasResources(body);
+                    vbGroups.Add(new VbGroupInfo(iniPath, name, body, hash, vb0, vb2, vb1, null, vbFlags, variants, null, vbExtraTextures, so0Aliases));
+                    continue;
+                }
+
+                if (name.Contains("VertexLimitRaise", StringComparison.OrdinalIgnoreCase))
+                {
+                    var vlrStem = Dx11IniSyntax.ExtractMeshStem(name);
+                    if (!string.IsNullOrEmpty(vlrStem))
+                    {
+                        vlrByStem[(iniPath, vlrStem.ToLowerInvariant())] = hash;
+                    }
+                    continue;
+                }
+
+                var lodMatch = Dx11IniSyntax.LodNamedRangeRegex.Match(name);
+                int? count = kv.TryGetValue("match_index_count", out var cStr) && int.TryParse(cStr, out var cVal)
+                    ? cVal
+                    : (lodMatch.Success ? int.Parse(lodMatch.Groups[1].Value) : null);
+                int fVal = 0;
+                var hasFirst = kv.TryGetValue("match_first_index", out var fStr) && int.TryParse(fStr, out fVal);
+                var first = hasFirst ? fVal : (lodMatch.Success ? int.Parse(lodMatch.Groups[2].Value) : 0);
+
+                if (!string.IsNullOrEmpty(ibRes) || isNullIb || count.HasValue || hasFirst)
+                {
+                    ibDraws.Add(new IbDrawInfo(iniPath, name, body, hash, first, count, ibRes, vb1, isNullIb, []));
+                }
+                else if (Dx11IniSyntax.ContainsTextureBinding(body))
+                {
+                    pureTexOverrides.Add(new PureTexOverrideInfo(iniPath, name, body, hash));
+                }
+                else if (Regex.IsMatch(body, @"^[ \t]*handling[ \t]*=[ \t]*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    skipOnlyOverrides.Add(new PureTexOverrideInfo(iniPath, name, body, hash, IsSkipOnly: true));
+                    if (Dx11IniSyntax.HasTopLevelHandlingSkip(body))
+                    {
+                        ibWrapperHasUnconditionalSkipHashes.Add(hash);
+                    }
+                    if (Regex.IsMatch(body, @"^[ \t]*drawindexed[ \t]*=[ \t]*auto\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        ibWrapperHasDrawAutoHashes.Add(hash);
+                    }
+                }
+            }
+        }
+
+        // Convert IB draw sections whose outer IB wrapper skipped drawing (without `drawindexed = auto`) and whose body has no active draw calls
+        // (e.g. commented-out `; drawindexed = ...` in Bag.ini to hide an accessory) into clean IsNullIb skip overrides.
+        for (var i = 0; i < ibDraws.Count; i++)
+        {
+            var d = ibDraws[i];
+            if (d.IsNullIb) continue;
+
+            // Convert 0-byte empty .ib files exported by Blender XXMI for hidden subparts (e.g. VelinaBodyB.ib = 0 bytes) into clean IsNullIb skip overrides.
+            if (!string.IsNullOrEmpty(d.IndexResource)
+                && resourcesByKey.TryGetValue((d.SourceIni, d.IndexResource.ToLowerInvariant()), out var ibKvCheck)
+                && ibKvCheck.TryGetValue("filename", out var ibRawCheck))
+            {
+                var ibVfsCheck = vfs.ResolvePath(Dx11IniSyntax.GetPosixParent(d.SourceIni), ibRawCheck);
+                if (ibVfsCheck is not null && vfs.GetEntryLength(ibVfsCheck) == 0)
+                {
+                    ibDraws[i] = d with { IndexResource = null, IsNullIb = true };
+                    continue;
+                }
+            }
+
+            var hasIbAssignment = !string.IsNullOrEmpty(d.IndexResource)
+                || Regex.IsMatch(d.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if (!hasIbAssignment) continue;
+
+            if (!Dx11IniSyntax.HasTransitiveDrawCall(d.Body, callableSectionBodies)
+                && !ibWrapperHasDrawAutoHashes.Contains(d.Dx11Hash)
+                && (ibWrapperHasUnconditionalSkipHashes.Contains(d.Dx11Hash) || Dx11IniSyntax.HasTopLevelHandlingSkip(d.Body)))
+            {
+                ibDraws[i] = d with { IndexResource = null, IsNullIb = true };
+            }
+        }
+
+        // Keep genuine standalone skip-only overrides (e.g. FaceShadow / HairShadow) while ignoring DX11 IB wrapper stubs (e.g. HairIB) that share an IB hash with an ibDraw.
+        var ibDrawHashes = ibDraws.Select(d => d.Dx11Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var skipOv in skipOnlyOverrides)
+        {
+            if (!ibDrawHashes.Contains(skipOv.Dx11Hash))
+            {
+                pureTexOverrides.Add(skipOv);
+            }
+        }
+
+        if (anyDx12)
+        {
+            return new Dx11FrontendIr(
+                HasActiveInis: true,
+                AnyDx12: true,
+                HasCustomHlsl: false,
+                Blockers: ["已是 DX12 Mod"],
+                Warnings: [],
+                Inis: docs,
+                VbGroups: vbGroups,
+                TexcoordByHash: texcoordByHash,
+                VlrByStem: vlrByStem,
+                IbDraws: ibDraws,
+                PureTexOverrides: pureTexOverrides,
+                AllClassicTexByHash: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                AttachedClassicXxmiCount: 0,
+                HasAnyZzmiTextureSlot: false,
+                ResourcesByKey: resourcesByKey,
+                ActiveFlagsToInject: [],
+                ShapeKeyPipelines: new Dictionary<string, ShapeKeyPipeline>(StringComparer.OrdinalIgnoreCase),
+                StrippedSectionNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                LiveMorphPipelines: new Dictionary<string, LiveMorphRetargetPipeline>(StringComparer.OrdinalIgnoreCase),
+                TextureComputeShaders: new Dictionary<string, TextureComputeShaderInfo>(StringComparer.OrdinalIgnoreCase),
+                IbWrapperHasDrawAutoHashes: ibWrapperHasDrawAutoHashes,
+                IbWrapperHasUnconditionalSkipHashes: ibWrapperHasUnconditionalSkipHashes);
+        }
+
+        // Also strip sibling compute shaders that share the exact same .hlsl file as a Geometry-Shader text pipeline (e.g. CustomShaderFormatText -> Text.hlsl).
+        if (gsShaderVfsPaths.Count > 0)
+        {
+            foreach (var (csKey, csEntry) in customComputeShaders.ToList())
+            {
+                var csM = Regex.Match(csEntry.Body, @"^[ \t]*cs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (!csM.Success) continue;
+                var csVfs = vfs.ResolvePath(csEntry.BaseDir, csM.Groups[1].Value.Trim());
+                if (csVfs is not null && gsShaderVfsPaths.Contains(csVfs))
+                {
+                    gsStrippedShaders.Add(csKey);
+                    customComputeShaders.Remove(csKey);
+                }
+            }
+        }
+
+        // Parse recognized DX11 ShapeKey/Anim CustomShader sections, 2-stage Live Morph Retargeting, and 2D RWTexture2D baking/HSL compute shaders.
+        var shapeKeyPipelines = HlslDx12Shim.BuildShapeKeyPipelines(docs, shapeShaderSections, out var parsedShapeShaderNames);
+        var liveMorphPipelines = HlslDx12Shim.BuildLiveMorphRetargetPipelines(vfs, docs, customComputeShaders, resourcesByKey, out var parsedLiveMorphNames);
+        var parsedTextureComputeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (csKey, csEntry) in customComputeShaders)
+        {
+            if (parsedLiveMorphNames.Contains(csKey)) continue;
+            if (HlslDx12Shim.TryClassifyTextureComputeShader(vfs, csEntry.IniPath, csEntry.BaseDir, csEntry.Name, csEntry.Body, out var texCsInfo))
+            {
+                textureComputeShaders[csKey] = texCsInfo!;
+                parsedTextureComputeNames.Add(csKey);
+            }
+        }
+
+        var unconsumedShapeShaders = shapeShaderSections.Keys
+            .Where(k => !parsedShapeShaderNames.Contains(k))
+            .Concat(customComputeShaders.Keys.Where(k => !parsedLiveMorphNames.Contains(k) && !parsedTextureComputeNames.Contains(k)))
+            .ToList();
+        if (unconsumedShapeShaders.Count > 0)
+        {
+            hasCustomHlsl = true;
+            hlslNames.AddRange(unconsumedShapeShaders);
+        }
+        if (shapeKeyPipelines.Count > 0)
+        {
+            var skShaderLabels = parsedShapeShaderNames.Where(n => n.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase));
+            warnings.Add($"已自动转换 DX11 形态键/循环动画着色器（{string.Join(", ", skShaderLabels)}）为 DX12 脏标记按需计算管线。");
+        }
+        if (liveMorphPipelines.Count > 0)
+        {
+            warnings.Add($"已自动转换 DX11 实时表情/形态重映射管线（{string.Join(", ", parsedLiveMorphNames)}）为 DX12 PreSkin 零拷贝原生计算管线。");
+        }
+        if (textureComputeShaders.Count > 0)
+        {
+            warnings.Add($"已自动转换 DX11 实时贴图烘焙/HSL 调色着色器（{string.Join(", ", textureComputeShaders.Keys)}）为 DX12 持久 RWTexture2D 按需计算管线。");
+        }
+        if (uiOverlayShaders.Count > 0)
+        {
+            warnings.Add($"已自动转换 DX11 2D 交互菜单（{string.Join(", ", uiOverlayShaders.Keys)}）为 DX12 原生 Present 叠加菜单。");
+        }
+        if (gsStrippedShaders.Count > 0)
+        {
+            warnings.Add($"已自动降级跳过 DX11 几何着色器动态文本管线（{string.Join(", ", gsStrippedShaders)}），保留完整 2D 图标/滑块/数字面板交互。");
+        }
+
+        // Strip translated DX11 ShapeKey / LiveMorph / GS-Text CustomShaders and any CommandLists referencing missing external DX11 ShaderFixes\help.ini helpers.
+        var strippedSections = new HashSet<string>(parsedShapeShaderNames, StringComparer.OrdinalIgnoreCase);
+        foreach (var lmName in parsedLiveMorphNames) strippedSections.Add(lmName);
+        foreach (var gsName in gsStrippedShaders) strippedSections.Add(gsName);
+        CollectUnsupportedPresentCommandLists(docs, strippedSections);
+
+        if (hasCustomHlsl)
+        {
+            blockers.Add($"包含自定义 HLSL 着色器（{string.Join(", ", hlslNames)}），需要人工/AI 适配 DX12 管线。");
+        }
+
+        // Fill missing texcoord resources and VertexLimitRaise hashes on VB groups via stem match.
+        for (var i = 0; i < vbGroups.Count; i++)
+        {
+            var vg = vbGroups[i];
+            var stem = Dx11IniSyntax.ExtractMeshStem(vg.SectionName);
+            if (!string.IsNullOrEmpty(stem))
+            {
+                if (texcoordByStem.TryGetValue(stem, out var tc) && tc.Ini == vg.SourceIni)
+                {
+                    vg = vg with
+                    {
+                        TexcoordResource = string.IsNullOrEmpty(vg.TexcoordResource) ? tc.Res : vg.TexcoordResource,
+                        TexcoordSectionBody = string.IsNullOrEmpty(vg.TexcoordSectionBody) ? tc.Body : vg.TexcoordSectionBody,
+                        TexcoordDx11Hash = tc.Hash
+                    };
+                }
+
+                if (vlrByStem.TryGetValue((vg.SourceIni, stem.ToLowerInvariant()), out var vlrHash))
+                {
+                    vg = vg with { VlrDx11Hash = vlrHash };
+                }
+
+                vbGroups[i] = vg;
+            }
+        }
+
+        // Snapshot all `this =` texture-hash sections BEFORE AttachClassicXxmiSiblingTextures consumes named siblings,
+        // so shared DX11 texture hashes (e.g. Body & Legs sharing `be85f061`) can be distributed via KnownDx11TextureHashes!
+        var allClassicTexByHash = pureTexOverrides
+            .Where(p => !p.IsSkipOnly && Regex.IsMatch(p.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            .GroupBy(p => p.Dx11Hash, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Body, StringComparer.OrdinalIgnoreCase);
+
+        // Attach classic XXMI sibling texture-hash sections (e.g. [TextureOverrideYZHairADiffuse] `this = Resource...`)
+        // directly to their parent IB draw (and inherit across subparts sharing the same DX11 IB hash, e.g. HairA -> HairB).
+        var attachedClassicXxmiCount = AttachClassicXxmiSiblingTextures(ibDraws, pureTexOverrides);
+        var hasAnyZzmiTextureSlot = docs.Any(d => d.Sections.Any(s => Dx11IniSyntax.ZzmiSlotRegex.IsMatch(s.Body)));
+
+        return new Dx11FrontendIr(
+            HasActiveInis: true,
+            AnyDx12: false,
+            HasCustomHlsl: hasCustomHlsl,
+            Blockers: blockers,
+            Warnings: warnings,
+            Inis: docs,
+            VbGroups: vbGroups,
+            TexcoordByHash: texcoordByHash,
+            VlrByStem: vlrByStem,
+            IbDraws: ibDraws,
+            PureTexOverrides: pureTexOverrides,
+            AllClassicTexByHash: allClassicTexByHash,
+            AttachedClassicXxmiCount: attachedClassicXxmiCount,
+            HasAnyZzmiTextureSlot: hasAnyZzmiTextureSlot,
+            ResourcesByKey: resourcesByKey,
+            ActiveFlagsToInject: allActiveFlags.ToList(),
+            ShapeKeyPipelines: shapeKeyPipelines,
+            StrippedSectionNames: strippedSections,
+            LiveMorphPipelines: liveMorphPipelines,
+            TextureComputeShaders: textureComputeShaders,
+            IbWrapperHasDrawAutoHashes: ibWrapperHasDrawAutoHashes,
+            IbWrapperHasUnconditionalSkipHashes: ibWrapperHasUnconditionalSkipHashes);
+    }
+
+    public static List<(string IniPath, string BaseDir, string Text)> FlattenModNamespaces(
+        List<(string IniPath, string BaseDir, string Text)> rawDocs)
+    {
+        var docNamespaces = new string?[rawDocs.Count];
+        var declaredNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < rawDocs.Count; i++)
+        {
+            foreach (var rawLine in rawDocs[i].Text.Split(['\r', '\n']))
+            {
+                var line = rawLine.Split(';')[0].Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                if (line.StartsWith('[')) break;
+                var nsM = Regex.Match(line, @"^namespace\s*=\s*([^\s;]+)$", RegexOptions.IgnoreCase);
+                if (nsM.Success)
+                {
+                    var ns = nsM.Groups[1].Value.Trim();
+                    docNamespaces[i] = ns;
+                    declaredNamespaces.Add(ns);
+                    break;
+                }
+            }
+        }
+
+        if (declaredNamespaces.Count == 0)
+        {
+            return rawDocs;
+        }
+
+        static string SanitizeNs(string ns) => Regex.Replace(ns, @"[^A-Za-z0-9_]", "_");
+
+        // Index all Resource / CommandList / CustomShader / Key sections declared inside each namespace.
+        var definedInNs = new HashSet<(string NsLower, string KindLower, string LocalLower)>();
+        var prefixes = new[] { "Resource", "CommandList", "CustomShader", "Key" };
+
+        for (var i = 0; i < rawDocs.Count; i++)
+        {
+            var docNs = docNamespaces[i];
+            if (string.IsNullOrEmpty(docNs)) continue;
+            var nsLower = docNs.ToLowerInvariant();
+
+            foreach (var (secName, _) in Dx11IniSyntax.ParseSections(rawDocs[i].Text))
+            {
+                if (secName.Contains('\\')) continue;
+                foreach (var pfx in prefixes)
+                {
+                    if (secName.StartsWith(pfx, StringComparison.OrdinalIgnoreCase) && secName.Length > pfx.Length)
+                    {
+                        var local = secName[pfx.Length..];
+                        definedInNs.Add((nsLower, pfx.ToLowerInvariant(), local.ToLowerInvariant()));
+                        break;
+                    }
+                }
+            }
+        }
+
+        var result = new List<(string IniPath, string BaseDir, string Text)>(rawDocs.Count);
+        for (var i = 0; i < rawDocs.Count; i++)
+        {
+            var (iniPath, baseDir, rawText) = rawDocs[i];
+            var docNs = docNamespaces[i];
+            var docNsLower = docNs?.ToLowerInvariant();
+            var safeDocNs = docNs is not null ? SanitizeNs(docNs) : null;
+
+            var lines = rawText.Split(["\r\n", "\n"], StringSplitOptions.None);
+            var sb = new StringBuilder(rawText.Length + 256);
+            var sectionLocals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (var li = 0; li < lines.Length; li++)
+            {
+                var rawLine = lines[li];
+                var semiIdx = rawLine.IndexOf(';');
+                var codePart = semiIdx >= 0 ? rawLine[..semiIdx] : rawLine;
+                var commentPart = semiIdx >= 0 ? rawLine[semiIdx..] : string.Empty;
+                var trimmedCode = codePart.Trim();
+
+                if (string.IsNullOrEmpty(trimmedCode))
+                {
+                    sb.AppendLine(rawLine);
+                    continue;
+                }
+
+                if (Regex.IsMatch(trimmedCode, @"^namespace\s*=", RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
+
+                var secM = Regex.Match(trimmedCode, @"^\[\s*([^\]\r\n]+?)\s*\]$");
+                if (secM.Success)
+                {
+                    sectionLocals.Clear();
+                    for (var scan = li + 1; scan < lines.Length; scan++)
+                    {
+                        var scanCode = lines[scan].Split(';')[0].Trim();
+                        if (scanCode.StartsWith('[')) break;
+                        var locM = Regex.Match(scanCode, @"^local\s+\$([A-Za-z_][A-Za-z0-9_]*)\b", RegexOptions.IgnoreCase);
+                        if (locM.Success)
+                        {
+                            sectionLocals.Add(locM.Groups[1].Value);
+                        }
+                    }
+
+                    var secName = secM.Groups[1].Value.Trim();
+                    if (safeDocNs is not null && !secName.Contains('\\'))
+                    {
+                        foreach (var pfx in prefixes)
+                        {
+                            if (secName.StartsWith(pfx, StringComparison.OrdinalIgnoreCase) && secName.Length > pfx.Length)
+                            {
+                                secName = $"{pfx}_ns_{safeDocNs}_{secName[pfx.Length..]}";
+                                break;
+                            }
+                        }
+                    }
+                    sb.Append('[').Append(secName).Append(']').AppendLine(commentPart);
+                    continue;
+                }
+
+                // Never rewrite RHS file paths (`filename =`, `cs =`, `vs =`, `ps =`, `gs =`, `hs =`, `ds =`).
+                if (Regex.IsMatch(trimmedCode, @"^(?:filename|cs|vs|ps|gs|hs|ds)\s*=", RegexOptions.IgnoreCase))
+                {
+                    sb.AppendLine(rawLine);
+                    continue;
+                }
+
+                // 1. Cross-namespace qualified section/resource identifiers: Resource\Ns\Name, CommandList\Ns\Name, CustomShader\Ns\Name.
+                var rewritten = Regex.Replace(
+                    codePart,
+                    @"\b(Resource|CommandList|CustomShader)\\([A-Za-z0-9_.\-\\]+)\\([A-Za-z0-9_.\-]+)",
+                    m =>
+                    {
+                        var kind = m.Groups[1].Value;
+                        var targetNs = m.Groups[2].Value;
+                        var local = m.Groups[3].Value;
+                        return declaredNamespaces.Contains(targetNs)
+                            ? $"{kind}_ns_{SanitizeNs(targetNs)}_{local}"
+                            : m.Value;
+                    },
+                    RegexOptions.IgnoreCase);
+
+                // 2. Qualified `$\Ns\var` and unqualified namespace-local `$var` (excluding section `local $var`) in one single pass.
+                rewritten = Regex.Replace(
+                    rewritten,
+                    @"\$\\([A-Za-z0-9_.\-\\]+)\\([A-Za-z_][A-Za-z0-9_]*)\b|\$(?!\\)([A-Za-z_][A-Za-z0-9_]*)\b",
+                    m =>
+                    {
+                        if (m.Groups[1].Success)
+                        {
+                            var targetNs = m.Groups[1].Value;
+                            var varName = m.Groups[2].Value.ToLowerInvariant();
+                            return declaredNamespaces.Contains(targetNs)
+                                ? $"$ns_{SanitizeNs(targetNs).ToLowerInvariant()}_{varName}"
+                                : m.Value;
+                        }
+
+                        var localVar = m.Groups[3].Value;
+                        if (safeDocNs is not null && !sectionLocals.Contains(localVar))
+                        {
+                            return $"$ns_{safeDocNs.ToLowerInvariant()}_{localVar.ToLowerInvariant()}";
+                        }
+                        return m.Value;
+                    });
+
+                // 3. Unqualified namespace-local ResourceFoo / CommandListBar / CustomShaderBaz references.
+                if (safeDocNs is not null && docNsLower is not null)
+                {
+                    rewritten = Regex.Replace(
+                        rewritten,
+                        @"(?<![\\A-Za-z0-9_.])(Resource|CommandList|CustomShader)(?!_ns_)(?!\\)([A-Za-z0-9_.\-]+)(?!\\)",
+                        m =>
+                        {
+                            var kind = m.Groups[1].Value;
+                            var local = m.Groups[2].Value;
+                            return definedInNs.Contains((docNsLower, kind.ToLowerInvariant(), local.ToLowerInvariant()))
+                                ? $"{kind}_ns_{safeDocNs}_{local}"
+                                : m.Value;
+                        },
+                        RegexOptions.IgnoreCase);
+                }
+
+                sb.Append(rewritten).AppendLine(commentPart);
+            }
+
+            result.Add((iniPath, baseDir, sb.ToString()));
+        }
+
+        return result;
+    }
+
+    public static List<VbVariantPair> ExtractVbVariants(string body)
+    {
+        // Walk lines tracking non-DRAW_TYPE if/elif/else conditions and collect vb0 and vb2 branches independently
+        // so both combined and split (vb2 block + DRAW_TYPE==1 vb0 block) multi-variant mods pair accurately.
+        var posBranches = new List<(string? Cond, string Res)>();
+        var blendBranches = new List<(string? Cond, string Res)>();
+        var condStack = new Stack<(string Current, List<string> Siblings)>();
+
+        static bool IsDx11Vb0NullCheckClause(string clause) =>
+            Regex.IsMatch(clause.Trim(), @"^!?\(?\s*vb0\s*[!=]==?\s*null\s*\)?$", RegexOptions.IgnoreCase);
+
+        static bool IsDx11Vb0IsNullBranch(IEnumerable<string> stackClauses) =>
+            stackClauses.Any(c =>
+                Regex.IsMatch(c.Trim(), @"^(?:vb0\s*===?\s*null|!\s*\(\s*vb0\s*!==?\s*null\s*\))$", RegexOptions.IgnoreCase));
+
+        string? BuildEffectiveCond()
+        {
+            var nonDraw = condStack.Reverse()
+                .Select(f => f.Current)
+                .Where(c => !string.IsNullOrWhiteSpace(c)
+                    && !c.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase)
+                    && !IsDx11Vb0NullCheckClause(c))
+                .ToList();
+            return nonDraw.Count == 0 ? null : string.Join(" && ", nonDraw);
+        }
+
+        foreach (var rawLine in body.Split(['\r', '\n']))
+        {
+            var t = rawLine.Split(';')[0].Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+
+            if (t.StartsWith("if ", StringComparison.OrdinalIgnoreCase))
+            {
+                var expr = t[3..].Trim();
+                condStack.Push((expr, [expr]));
+                continue;
+            }
+            if (t.StartsWith("elif ", StringComparison.OrdinalIgnoreCase) || t.StartsWith("else if ", StringComparison.OrdinalIgnoreCase))
+            {
+                var expr = t.StartsWith("elif", StringComparison.OrdinalIgnoreCase) ? t[5..].Trim() : t[8..].Trim();
+                if (condStack.Count > 0)
+                {
+                    var prev = condStack.Pop();
+                    prev.Siblings.Add(expr);
+                    condStack.Push((expr, prev.Siblings));
+                }
+                else
+                {
+                    condStack.Push((expr, [expr]));
+                }
+                continue;
+            }
+            if (t.Equals("else", StringComparison.OrdinalIgnoreCase))
+            {
+                if (condStack.Count > 0)
+                {
+                    var prev = condStack.Pop();
+                    var negated = string.Join(" && ", prev.Siblings.Select(Dx11IniSyntax.NegateConditionExpr));
+                    condStack.Push((negated, prev.Siblings));
+                }
+                continue;
+            }
+            if (t.Equals("endif", StringComparison.OrdinalIgnoreCase))
+            {
+                if (condStack.Count > 0) condStack.Pop();
+                continue;
+            }
+
+            var vb0m = Regex.Match(t, @"^vb0\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            if (vb0m.Success)
+            {
+                if (IsDx11Vb0IsNullBranch(condStack.Select(f => f.Current)))
+                {
+                    continue;
+                }
+                var res = vb0m.Groups[1].Value.Trim();
+                if (!res.Equals("null", StringComparison.OrdinalIgnoreCase))
+                {
+                    posBranches.Add((BuildEffectiveCond(), res));
+                }
+                continue;
+            }
+
+            var vb2m = Regex.Match(t, @"^vb2\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            if (vb2m.Success)
+            {
+                var res = vb2m.Groups[1].Value.Trim();
+                if (!res.Equals("null", StringComparison.OrdinalIgnoreCase))
+                {
+                    blendBranches.Add((BuildEffectiveCond(), res));
+                }
+                continue;
+            }
+        }
+
+        // Pair each Position branch with its matching Blend branch (exact condition -> suffix match -> single fallback).
+        var variants = new List<VbVariantPair>();
+        foreach (var (pCond, pRes) in posBranches)
+        {
+            string? bRes = null;
+            var exact = blendBranches.FirstOrDefault(b => string.Equals(b.Cond, pCond, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(exact.Res))
+            {
+                bRes = exact.Res;
+            }
+            if (bRes is null)
+            {
+                var suffixIdx = pRes.IndexOf("Position", StringComparison.OrdinalIgnoreCase);
+                if (suffixIdx >= 0)
+                {
+                    var suffix = pRes[(suffixIdx + "Position".Length)..];
+                    var bySuffix = blendBranches.FirstOrDefault(b =>
+                    {
+                        var bi = b.Res.IndexOf("Blend", StringComparison.OrdinalIgnoreCase);
+                        return bi >= 0 && b.Res[(bi + "Blend".Length)..].Equals(suffix, StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (!string.IsNullOrEmpty(bySuffix.Res)) bRes = bySuffix.Res;
+                }
+            }
+            bRes ??= blendBranches.FirstOrDefault().Res;
+            if (string.IsNullOrEmpty(bRes)) continue;
+
+            if (!variants.Any(v =>
+                    v.PositionResource.Equals(pRes, StringComparison.OrdinalIgnoreCase)
+                    && v.BlendResource.Equals(bRes, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(v.Condition, pCond, StringComparison.OrdinalIgnoreCase)))
+            {
+                variants.Add(new VbVariantPair(pCond, pRes, bRes));
+            }
+        }
+
+        // Filter out outer wrapper condition if all variants share only 1 unique (Pos, Blend) pair,
+        // UNLESS the VB section only performs conditional `handling = skip` inside an `if` branch (e.g. conditional Ahegao face mesh swap!).
+        if (variants.Count == 1)
+        {
+            var hasConditionalOnlySkip = !Dx11IniSyntax.HasTopLevelHandlingSkip(body)
+                && Regex.IsMatch(body, @"^[ \t]*handling[ \t]*=[ \t]*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            return hasConditionalOnlySkip ? variants : [variants[0] with { Condition = null }];
+        }
+
+        // Strip common outer guard like `$i == 0 && ` if present on every variant.
+        if (variants.Count > 1 && variants.All(v => v.Condition is not null && v.Condition.Contains(" && ")))
+        {
+            var firstPrefix = variants[0].Condition!.Split(" && ")[0] + " && ";
+            if (variants.All(v => v.Condition!.StartsWith(firstPrefix, StringComparison.Ordinal)))
+            {
+                variants = variants.Select(v => v with { Condition = v.Condition![firstPrefix.Length..] }).ToList();
+            }
+        }
+
+        return variants;
+    }
+
+    public static int AttachClassicXxmiSiblingTextures(
+        List<IbDrawInfo> ibDraws,
+        List<PureTexOverrideInfo> pureTexOverrides)
+    {
+        if (ibDraws.Count == 0 || pureTexOverrides.Count == 0) return 0;
+
+        var siblingRegex = new Regex(
+            @"^(TextureOverride.+?)(Diffuse|NormalMap|LightMap|MaterialMap)$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        var consumed = new HashSet<PureTexOverrideInfo>();
+        foreach (var pt in pureTexOverrides)
+        {
+            if (pt.IsSkipOnly) continue;
+            var m = siblingRegex.Match(pt.SectionName);
+            if (!m.Success) continue;
+
+            var parentName = m.Groups[1].Value;
+            var slotKind = m.Groups[2].Value;
+
+            var target = ibDraws.FirstOrDefault(d =>
+                d.SourceIni == pt.SourceIni
+                && !d.IsNullIb
+                && d.SectionName.Equals(parentName, StringComparison.OrdinalIgnoreCase));
+
+            if (target is null)
+            {
+                var stem = Dx11IniSyntax.ExtractMeshStem(parentName);
+                if (!string.IsNullOrEmpty(stem))
+                {
+                    target = ibDraws.FirstOrDefault(d =>
+                        d.SourceIni == pt.SourceIni
+                        && !d.IsNullIb
+                        && Dx11IniSyntax.ExtractMeshStem(d.SectionName).Equals(stem, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+
+            if (target is null) continue;
+
+            target.SiblingTextures?.Add((slotKind, pt.Body, pt.Dx11Hash));
+            consumed.Add(pt);
+        }
+
+        if (consumed.Count == 0) return 0;
+        pureTexOverrides.RemoveAll(consumed.Contains);
+
+        // Propagate sibling textures across non-null subparts sharing the same DX11 IB hash (e.g. HairA -> HairB),
+        // because DX11 texture-hash overrides apply to every subpart of that mesh using the shared material.
+        foreach (var grp in ibDraws.Where(d => !d.IsNullIb).GroupBy(d => (d.SourceIni, Hash: d.Dx11Hash.ToLowerInvariant())))
+        {
+            var draws = grp.ToList();
+            if (draws.Count < 2) continue;
+            var sourceDraw = draws.FirstOrDefault(d => d.SiblingTextures is { Count: > 0 });
+            if (sourceDraw?.SiblingTextures is not { Count: > 0 }) continue;
+
+            foreach (var other in draws)
+            {
+                if (ReferenceEquals(other, sourceDraw) || other.SiblingTextures is null) continue;
+                foreach (var (slotKind, rawBody, dx11TexHash) in sourceDraw.SiblingTextures)
+                {
+                    if (other.SiblingTextures.Any(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                    other.SiblingTextures.Add((slotKind, rawBody, dx11TexHash));
+                }
+            }
+        }
+        return consumed.Count;
+    }
+
+    public static void CollectUnsupportedPresentCommandLists(
+        List<ParsedIniDoc> docs,
+        HashSet<string> strippedOut)
+    {
+        var definedLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in docs)
+        {
+            foreach (var (sName, _) in doc.Sections)
+            {
+                if (sName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                    || sName.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
+                {
+                    definedLists.Add(sName);
+                }
+            }
+        }
+
+        // Seed with any CommandList calling external ShaderFixes\help.ini, AND add any undefined run = <target> directly to strippedOut
+        // so dangling single lines (e.g. run = CommandListDrawUITitle) are stripped without discarding valid sibling menu commands.
+        foreach (var doc in docs)
+        {
+            foreach (var (sName, sBody) in doc.Sections)
+            {
+                if (!sName.Equals("Present", StringComparison.OrdinalIgnoreCase)
+                    && !sName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (sName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                    && Regex.IsMatch(sBody, @"ShaderFixes\\help\.ini", RegexOptions.IgnoreCase))
+                {
+                    strippedOut.Add(sName);
+                    continue;
+                }
+
+                foreach (Match m in Regex.Matches(sBody, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    var target = m.Groups[1].Value.Trim();
+                    if (Regex.IsMatch(target, @"^(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|BuiltInCommandList)", RegexOptions.IgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (!definedLists.Contains(target))
+                    {
+                        strippedOut.Add(target);
+                    }
+                }
+            }
+        }
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var doc in docs)
+            {
+                foreach (var (sName, sBody) in doc.Sections)
+                {
+                    if (!sName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (strippedOut.Contains(sName)) continue;
+                    if (Regex.IsMatch(sBody, @"^[ \t]*(?:drawindexed|draw|ps-t\d+|Resource\\ZZMI\\)\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        continue;
+                    }
+                    var runTargets = Regex.Matches(sBody, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                        .Select(m => m.Groups[1].Value.Trim())
+                        .ToList();
+                    if (runTargets.Count > 0 && runTargets.All(strippedOut.Contains))
+                    {
+                        strippedOut.Add(sName);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<string> ExtractTopLevelFlagAssignments(string body)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var depth = 0;
+        foreach (var raw in body.Split(['\r', '\n']))
+        {
+            var trimmed = raw.Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+            if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase)) { depth++; continue; }
+            if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase)) { if (depth > 0) depth--; continue; }
+            if (depth > 0) continue;
+
+            var m = Dx11IniSyntax.TopLevelFlagSetRegex.Match(trimmed);
+            if (m.Success && seen.Add(m.Groups[1].Value))
+            {
+                result.Add($"{m.Groups[1].Value} = {m.Groups[2].Value}");
+            }
+        }
+        return result;
+    }
+
+    private static List<(int Slot, string ResourceName)> ExtractTopLevelPsTextureBindings(string body)
+    {
+        var result = new List<(int, string)>();
+        var seenSlots = new HashSet<int>();
+        var depth = 0;
+        foreach (var raw in body.Split(['\r', '\n']))
+        {
+            var trimmed = raw.Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+            if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase)) { depth++; continue; }
+            if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase)) { if (depth > 0) depth--; continue; }
+            if (depth > 0) continue;
+
+            var zm = Dx11IniSyntax.ZzmiSlotRegex.Match(raw);
+            if (zm.Success)
+            {
+                var kind = zm.Groups[2].Value.ToLowerInvariant();
+                var slot = kind switch
+                {
+                    "diffuse" => 3,
+                    "normalmap" => 4,
+                    "lightmap" => 5,
+                    "materialmap" => 6,
+                    _ => -1
+                };
+                var resName = zm.Groups[3].Value.Trim();
+                if (slot >= 3 && !string.IsNullOrWhiteSpace(resName) && seenSlots.Add(slot))
+                {
+                    result.Add((slot, resName));
+                }
+                continue;
+            }
+
+            var m = Regex.Match(trimmed, @"^ps-t(\d+)\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            if (!m.Success) continue;
+            var psSlot = int.Parse(m.Groups[1].Value);
+            var psResName = m.Groups[2].Value.Trim();
+            if (psSlot is >= 3 and <= 7 && !string.IsNullOrWhiteSpace(psResName) && seenSlots.Add(psSlot))
+            {
+                result.Add((psSlot, psResName));
+            }
+        }
+        return result;
+    }
+
+    private static List<string> ExtractSo0AliasResources(string body)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*(Resource[^\s=]+)[ \t]*=[ \t]*(?:ref|copy)[ \t]+so0\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            var name = m.Groups[1].Value.Trim();
+            if (seen.Add(name))
+            {
+                list.Add(name);
+            }
+        }
+        return list;
+    }
+}
