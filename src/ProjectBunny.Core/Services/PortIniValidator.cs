@@ -26,6 +26,10 @@ public static class PortIniValidator
         @"\$[A-Za-z_][A-Za-z0-9_]*",
         RegexOptions.Compiled);
 
+    private static readonly Regex UnresolvedCrossNsVarRegex = new(
+        @"\$\\[A-Za-z0-9_.\-\\]+",
+        RegexOptions.Compiled);
+
     private static readonly Regex ResourceAssignRegex = new(
         @"^[ \t]*(?:pre\s+|post\s+)?(?:vb\d+|ib|(?:ps|vs|cs|gs|hs|ds)-t\d+|(?:ps|cs)-u\d+|cs_preskin_output_resource)\s*=\s*(?:ref\s+|copy\s+|unless_null\s+)*([^\s;\r\n]+)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -215,6 +219,22 @@ public static class PortIniValidator
                             name,
                             $"在 [Constants] 中添加 global {vName} = 0，或核对变量命名空间拼写。"));
                     }
+                }
+            }
+
+            // 3b. Unresolved cross-namespace variable references ($\other_ns\var) that evaluate to 0 when the external DX11 plugin is absent.
+            var reportedCrossNsVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match cvm in UnresolvedCrossNsVarRegex.Matches(stripped))
+            {
+                var rawCrossVar = cvm.Value;
+                if (reportedCrossNsVars.Add(rawCrossVar))
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-unresolved-namespace-var",
+                        "error",
+                        $"段 [{name}] 引用了未解析的外部跨命名空间变量 {rawCrossVar}（如第三方 DX11 Mod 管理器槽位开关），在 DX12 下恒为 0 会导致分支失效。",
+                        name,
+                        "移除外部管理器槽位条件包装或将该跨命名空间变量展平为本地 [Constants] 变量。"));
                 }
             }
 

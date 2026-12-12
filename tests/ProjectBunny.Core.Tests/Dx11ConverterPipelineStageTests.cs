@@ -195,4 +195,43 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.DoesNotContain("WengineFX", translated, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ResourceEllenFaceADiffuse", refs);
     }
+
+    [Fact]
+    public void Frontend_UnwrapExternalModManagerGuards_StripsAglSlotWrappers_AndSynthesizesActiveCondition()
+    {
+        var docs = new List<(string IniPath, string BaseDir, string Text)>
+        {
+            ("Robin.ini", "", """
+            [Constants]
+            global $managed_slot_id = 2
+            global persist $r5_Vestido = 1
+
+            [KeyToggleDress]
+            condition = $managed_slot_id == $\modmanageragl\group_13\active_slot
+            key = 5
+            type = cycle
+            $r5_Vestido = 0,1
+
+            [TextureOverrideRobinBodyA]
+            hash = e7d37ae7
+            if $managed_slot_id == $\modmanageragl\group_13\active_slot
+                handling = skip
+                ib = ResourceRobinBodyAIB
+                if $r5_Vestido == 1
+                    drawindexed = 120, 0, 0
+                endif
+            endif
+            """)
+        };
+
+        var unwrapped = Dx11ModFrontend.UnwrapExternalModManagerGuards(docs, out var injectedActive);
+        Assert.True(injectedActive);
+        var text = unwrapped[0].Text;
+        Assert.DoesNotContain("$managed_slot_id", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("modmanageragl", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("condition = $active == 1", text, StringComparison.Ordinal);
+        Assert.Contains("global $active = 0", text, StringComparison.Ordinal);
+        Assert.Contains("post $active = 0", text, StringComparison.Ordinal);
+        Assert.Contains("if $r5_Vestido == 1", text, StringComparison.Ordinal);
+    }
 }

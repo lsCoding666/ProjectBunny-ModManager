@@ -77,6 +77,12 @@ internal static class Dx11ModFrontend
 
         if (!anyDx12)
         {
+            rawIniList = UnwrapExternalModManagerGuards(rawIniList, out var injectedActive);
+            if (injectedActive)
+            {
+                allActiveFlags.Add("$active");
+                warnings.Add("已自动剥离第三方 DX11 管理器槽位包装条件（如 modmanageragl / managed_slot_id），恢复独立运行与在场热键响应。");
+            }
             rawIniList = FlattenModNamespaces(rawIniList);
         }
 
@@ -422,6 +428,244 @@ internal static class Dx11ModFrontend
             TextureComputeShaders: textureComputeShaders,
             IbWrapperHasDrawAutoHashes: ibWrapperHasDrawAutoHashes,
             IbWrapperHasUnconditionalSkipHashes: ibWrapperHasUnconditionalSkipHashes);
+    }
+
+    public static List<(string IniPath, string BaseDir, string Text)> UnwrapExternalModManagerGuards(
+        List<(string IniPath, string BaseDir, string Text)> rawDocs,
+        out bool injectedSyntheticActive)
+    {
+        injectedSyntheticActive = false;
+        if (!rawDocs.Any(d => Regex.IsMatch(d.Text, @"\$managed_slot_id\b|\$\\(?:modmanageragl|dmm|dynamicmodmanager|skinselect)\\", RegexOptions.IgnoreCase)))
+        {
+            return rawDocs;
+        }
+
+        var declaredNamespaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, _, txt) in rawDocs)
+        {
+            foreach (var rawLine in txt.Split(['\r', '\n']))
+            {
+                var line = rawLine.Split(';')[0].Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                if (line.StartsWith('[')) break;
+                var nsM = Regex.Match(line, @"^namespace\s*=\s*([^\s;]+)$", RegexOptions.IgnoreCase);
+                if (nsM.Success)
+                {
+                    declaredNamespaces.Add(nsM.Groups[1].Value.Trim());
+                    break;
+                }
+            }
+        }
+
+        bool IsExternalSlotGuardClause(string clause)
+        {
+            var c = clause.Trim();
+            while (c.StartsWith('(') && c.EndsWith(')') && c.Length >= 2)
+            {
+                c = c[1..^1].Trim();
+            }
+
+            if (Regex.IsMatch(c, @"\$\\(?:modmanageragl|dmm|dynamicmodmanager|skinselect)\\", RegexOptions.IgnoreCase))
+            {
+                return true;
+            }
+
+            var slotM = Regex.Match(
+                c,
+                @"^(?:\$managed_slot_id\s*[!=]==?\s*\$\\([A-Za-z0-9_.\-\\]+)\\[A-Za-z_][A-Za-z0-9_]*|\$\\([A-Za-z0-9_.\-\\]+)\\[A-Za-z_][A-Za-z0-9_]*\s*[!=]==?\s*\$managed_slot_id)$",
+                RegexOptions.IgnoreCase);
+            if (slotM.Success)
+            {
+                var ns = slotM.Groups[1].Success ? slotM.Groups[1].Value : slotM.Groups[2].Value;
+                return !declaredNamespaces.Contains(ns);
+            }
+
+            return false;
+        }
+
+        static bool HasSiblingElseAtSameDepth(string[] lines, int startIfIdx)
+        {
+            var depth = 0;
+            for (var j = startIfIdx + 1; j < lines.Length; j++)
+            {
+                var t = lines[j].Split(';')[0].Trim();
+                if (string.IsNullOrEmpty(t)) continue;
+                if (t.StartsWith('[')) break;
+                if (Regex.IsMatch(t, @"^if\b", RegexOptions.IgnoreCase))
+                {
+                    depth++;
+                    continue;
+                }
+                if (Regex.IsMatch(t, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+                {
+                    if (depth == 0) return true;
+                    continue;
+                }
+                if (Regex.IsMatch(t, @"^endif\b", RegexOptions.IgnoreCase))
+                {
+                    if (depth == 0) return false;
+                    depth--;
+                }
+            }
+            return false;
+        }
+
+        var hasExistingActiveGlobal = rawDocs.Any(d =>
+            Regex.IsMatch(d.Text, @"^[ \t]*global(?:[ \t]+persist)?[ \t]+\$active\b", RegexOptions.Multiline | RegexOptions.IgnoreCase));
+
+        var needsActiveCondition = false;
+        var modifiedAny = false;
+        var firstModifiedIdx = -1;
+        var outDocs = new List<(string IniPath, string BaseDir, string Text)>(rawDocs.Count);
+
+        for (var docIdx = 0; docIdx < rawDocs.Count; docIdx++)
+        {
+            var (iniPath, baseDir, rawText) = rawDocs[docIdx];
+            if (!Regex.IsMatch(rawText, @"\$managed_slot_id\b|\$\\(?:modmanageragl|dmm|dynamicmodmanager|skinselect)\\", RegexOptions.IgnoreCase))
+            {
+                outDocs.Add((iniPath, baseDir, rawText));
+                continue;
+            }
+
+            var lines = rawText.Split(["\r\n", "\n"], StringSplitOptions.None);
+            var sb = new StringBuilder(rawText.Length);
+            var ifUnwrapStack = new Stack<bool>();
+            var currentSection = string.Empty;
+            var docModified = false;
+
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var rawLine = lines[i];
+                var codeTrim = rawLine.Split(';')[0].Trim();
+                if (string.IsNullOrEmpty(codeTrim))
+                {
+                    sb.AppendLine(rawLine);
+                    continue;
+                }
+
+                var secM = Regex.Match(codeTrim, @"^\[\s*([^\]\r\n]+?)\s*\]$");
+                if (secM.Success)
+                {
+                    currentSection = secM.Groups[1].Value.Trim();
+                    ifUnwrapStack.Clear();
+                    sb.AppendLine(rawLine);
+                    continue;
+                }
+
+                // Strip `global $managed_slot_id = ...` declarations injected by AGL/DMM.
+                if (currentSection.Equals("Constants", StringComparison.OrdinalIgnoreCase)
+                    && Regex.IsMatch(codeTrim, @"^global(?:\s+persist)?\s+\$managed_slot_id\b", RegexOptions.IgnoreCase))
+                {
+                    docModified = true;
+                    continue;
+                }
+
+                // Rewrite `condition = $managed_slot_id == $\modmanageragl\...` in [Key*] sections.
+                if (currentSection.StartsWith("Key", StringComparison.OrdinalIgnoreCase))
+                {
+                    var condM = Regex.Match(codeTrim, @"^condition\s*=\s*(.+)$", RegexOptions.IgnoreCase);
+                    if (condM.Success)
+                    {
+                        var expr = condM.Groups[1].Value.Trim();
+                        if (!expr.Contains("||", StringComparison.Ordinal))
+                        {
+                            var parts = expr.Split("&&").Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+                            var kept = parts.Where(p => !IsExternalSlotGuardClause(p)).ToList();
+                            if (kept.Count != parts.Count)
+                            {
+                                docModified = true;
+                                if (kept.Count > 0)
+                                {
+                                    sb.AppendLine($"condition = {string.Join(" && ", kept)}");
+                                }
+                                else
+                                {
+                                    sb.AppendLine("condition = $active == 1");
+                                    needsActiveCondition = true;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // Unwrap `if $managed_slot_id == $\modmanageragl\...` blocks.
+                var ifM = Regex.Match(codeTrim, @"^if\s+(.+)$", RegexOptions.IgnoreCase);
+                if (ifM.Success)
+                {
+                    var expr = ifM.Groups[1].Value.Trim();
+                    if (!expr.Contains("||", StringComparison.Ordinal))
+                    {
+                        var parts = expr.Split("&&").Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+                        var kept = parts.Where(p => !IsExternalSlotGuardClause(p)).ToList();
+                        if (kept.Count == 0 && parts.Count > 0)
+                        {
+                            docModified = true;
+                            if (!HasSiblingElseAtSameDepth(lines, i))
+                            {
+                                ifUnwrapStack.Push(true);
+                                continue;
+                            }
+
+                            sb.AppendLine("if 1 == 1");
+                            ifUnwrapStack.Push(false);
+                            continue;
+                        }
+
+                        if (kept.Count < parts.Count)
+                        {
+                            docModified = true;
+                            var indent = rawLine[..rawLine.IndexOf("if", StringComparison.OrdinalIgnoreCase)];
+                            sb.AppendLine($"{indent}if {string.Join(" && ", kept)}");
+                            ifUnwrapStack.Push(false);
+                            continue;
+                        }
+                    }
+
+                    ifUnwrapStack.Push(false);
+                    sb.AppendLine(rawLine);
+                    continue;
+                }
+
+                if (Regex.IsMatch(codeTrim, @"^endif\b", RegexOptions.IgnoreCase))
+                {
+                    if (ifUnwrapStack.Count > 0 && ifUnwrapStack.Pop())
+                    {
+                        docModified = true;
+                        continue;
+                    }
+                    sb.AppendLine(rawLine);
+                    continue;
+                }
+
+                sb.AppendLine(rawLine);
+            }
+
+            if (docModified)
+            {
+                modifiedAny = true;
+                if (firstModifiedIdx < 0) firstModifiedIdx = docIdx;
+            }
+            outDocs.Add((iniPath, baseDir, sb.ToString()));
+        }
+
+        if (modifiedAny && needsActiveCondition && !hasExistingActiveGlobal && firstModifiedIdx >= 0)
+        {
+            var target = outDocs[firstModifiedIdx];
+            var appended = target.Text + Environment.NewLine
+                + "[Constants]" + Environment.NewLine
+                + "global $active = 0" + Environment.NewLine
+                + "[Present]" + Environment.NewLine
+                + "post $active = 0" + Environment.NewLine;
+            outDocs[firstModifiedIdx] = (target.IniPath, target.BaseDir, appended);
+            injectedSyntheticActive = true;
+        }
+        else if (modifiedAny)
+        {
+            injectedSyntheticActive = hasExistingActiveGlobal;
+        }
+
+        return outDocs;
     }
 
     public static List<(string IniPath, string BaseDir, string Text)> FlattenModNamespaces(
