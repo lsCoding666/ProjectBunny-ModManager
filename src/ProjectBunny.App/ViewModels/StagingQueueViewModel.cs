@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -77,12 +78,30 @@ public sealed partial class PendingModItemVm : ObservableObject
 
 public sealed partial class StagingQueueViewModel : ObservableObject
 {
+    private sealed record CachedPreflightEntry(
+        long FileSize,
+        long LastWriteUtcTicks,
+        bool CanAutoConvert,
+        string BadgeZh,
+        string BadgeEn,
+        string TooltipZh,
+        string TooltipEn);
+
+    private static readonly JsonSerializerOptions CacheJsonOptions = new() { WriteIndented = true };
+    private static readonly string PreflightCachePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Dx12ModService.StoreFolder,
+        "preflight-cache.json");
+
     private readonly AppState _state;
+    private readonly object _cacheLock = new();
+    private Dictionary<string, CachedPreflightEntry> _preflightCache = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<PendingModEntry> _allEntries = [];
 
     public StagingQueueViewModel(AppState state)
     {
         _state = state;
+        LoadPreflightCache();
         _state.Downloads.DownloadCompleted += (_, _) => _ = RefreshAsync();
         _state.SettingsChanged += () => _ = RefreshAsync();
         _state.ProfilesChanged += () => _ = RefreshAsync();
@@ -94,7 +113,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         OnPropertyChanged(nameof(PendingTabLabel));
         OnPropertyChanged(nameof(ArchivedTabLabel));
         OnPropertyChanged(nameof(EmptyHintText));
-        RebuildVisibleList();
+        RebuildVisibleList(forceReprobe: false);
     }
 
     public ObservableCollection<DownloadTaskItem> DownloadTasks => _state.Downloads.Tasks;
@@ -126,7 +145,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         OnPropertyChanged(nameof(IsViewingPending));
         OnPropertyChanged(nameof(CanClearArchive));
         OnPropertyChanged(nameof(EmptyHintText));
-        RebuildVisibleList();
+        RebuildVisibleList(forceReprobe: false);
     }
 
     [RelayCommand]
@@ -136,12 +155,12 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     private void ShowArchivedTab() => IsViewingArchived = true;
 
     [RelayCommand]
-    public Task RefreshAsync() => RefreshCoreAsync(notifySummary: false);
+    public Task RefreshAsync() => RefreshCoreAsync(forceReprobe: false, notifySummary: false);
 
     [RelayCommand]
-    private Task ManualRefreshAsync() => RefreshCoreAsync(notifySummary: true);
+    private Task ManualRefreshAsync() => RefreshCoreAsync(forceReprobe: true, notifySummary: true);
 
-    private async Task RefreshCoreAsync(bool notifySummary)
+    private async Task RefreshCoreAsync(bool forceReprobe, bool notifySummary)
     {
         PendingDirectory = _state.Settings.ResolvedPendingModsDirectory;
         IsLoading = true;
@@ -158,10 +177,11 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             OnPropertyChanged(nameof(PendingTabLabel));
             OnPropertyChanged(nameof(ArchivedTabLabel));
             OnPropertyChanged(nameof(CanClearArchive));
-            probeTasks = RebuildVisibleList();
+            probeTasks = RebuildVisibleList(forceReprobe);
             if (probeTasks.Count > 0)
             {
                 await Task.WhenAll(probeTasks);
+                SavePreflightCache();
             }
 
             if (notifySummary && IsViewingPending)
@@ -184,7 +204,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         }
     }
 
-    private List<Task> RebuildVisibleList()
+    private List<Task> RebuildVisibleList(bool forceReprobe)
     {
         Items.Clear();
         var probeTasks = new List<Task>();
@@ -199,6 +219,11 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             Items.Add(vm);
             if (vm.IsActiveQueueItem && !string.IsNullOrWhiteSpace(entry.ArchivePath) && File.Exists(entry.ArchivePath))
             {
+                if (!forceReprobe && TryApplyCachedPreflight(vm, entry.ArchivePath))
+                {
+                    continue;
+                }
+
                 vm.AutoConvertBadge = Loc.Pick("正在重新判定…", "Checking portability…");
                 vm.AutoConvertTooltip = vm.AutoConvertBadge;
                 probeTasks.Add(ProbeAutoConvertAsync(vm));
@@ -209,45 +234,146 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         return probeTasks;
     }
 
-    private async Task ProbeAutoConvertAsync(PendingModItemVm item)
+    private bool TryApplyCachedPreflight(PendingModItemVm item, string archivePath)
     {
         try
         {
+            var fi = new FileInfo(archivePath);
+            CachedPreflightEntry? cached;
+            lock (_cacheLock)
+            {
+                _preflightCache.TryGetValue(archivePath, out cached);
+            }
+            if (cached is null
+                || cached.FileSize != fi.Length
+                || cached.LastWriteUtcTicks != fi.LastWriteTimeUtc.Ticks)
+            {
+                return false;
+            }
+
+            item.CanAutoConvert = cached.CanAutoConvert;
+            item.AutoConvertBadge = Loc.Pick(cached.BadgeZh, cached.BadgeEn);
+            item.AutoConvertTooltip = Loc.Pick(cached.TooltipZh, cached.TooltipEn);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void LoadPreflightCache()
+    {
+        try
+        {
+            if (!File.Exists(PreflightCachePath)) return;
+            var json = File.ReadAllText(PreflightCachePath);
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, CachedPreflightEntry>>(json);
+            if (loaded is null) return;
+            lock (_cacheLock)
+            {
+                _preflightCache = new Dictionary<string, CachedPreflightEntry>(loaded, StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        catch
+        {
+            // Ignore corrupt cache; will regenerate cleanly on next probe.
+        }
+    }
+
+    private void SavePreflightCache()
+    {
+        try
+        {
+            Dictionary<string, CachedPreflightEntry> snapshot;
+            lock (_cacheLock)
+            {
+                snapshot = _preflightCache
+                    .Where(kv => File.Exists(kv.Key))
+                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                _preflightCache = snapshot;
+            }
+            var dir = Path.GetDirectoryName(PreflightCachePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(PreflightCachePath, JsonSerializer.Serialize(snapshot, CacheJsonOptions));
+        }
+        catch
+        {
+            // Best-effort cache persistence.
+        }
+    }
+
+    private async Task ProbeAutoConvertAsync(PendingModItemVm item)
+    {
+        var archivePath = item.Entry.ArchivePath!;
+        try
+        {
             var converter = new Dx11AutoConverterService();
-            var preflight = await Task.Run(() => converter.AnalyzePreflight(item.Entry.ArchivePath!));
+            var preflight = await Task.Run(() => converter.AnalyzePreflight(archivePath));
+            bool canConvert;
+            string badgeZh;
+            string badgeEn;
+            string tooltipZh;
+            string tooltipEn;
+
             if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
             {
-                item.CanAutoConvert = true;
-                item.AutoConvertBadge = Loc.Pick(
-                    $"可免 AI 转换 · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})",
-                    $"Auto-Convert Ready · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})");
-                item.AutoConvertTooltip = preflight.Warnings.Count > 0
-                    ? string.Join("\n", preflight.Warnings)
-                    : item.AutoConvertBadge;
+                canConvert = true;
+                badgeZh = $"可免 AI 转换 · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
+                badgeEn = $"Auto-Convert Ready · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
+                tooltipZh = preflight.Warnings.Count > 0 ? string.Join("\n", preflight.Warnings) : badgeZh;
+                tooltipEn = preflight.Warnings.Count > 0 ? string.Join("\n", preflight.Warnings) : badgeEn;
             }
             else if (preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
             {
-                item.CanAutoConvert = false;
-                item.AutoConvertBadge = Loc.Pick("已是 DX12 包", "Already DX12");
-                item.AutoConvertTooltip = item.AutoConvertBadge;
+                canConvert = false;
+                badgeZh = "已是 DX12 包";
+                badgeEn = "Already DX12";
+                tooltipZh = badgeZh;
+                tooltipEn = badgeEn;
             }
             else if (preflight.BlockingReasons.Count > 0)
             {
-                item.CanAutoConvert = false;
+                canConvert = false;
                 var isRabbitFx = preflight.BlockingReasons.Any(r => r.Contains("RabbitFX", StringComparison.OrdinalIgnoreCase));
-                item.AutoConvertBadge = isRabbitFx
-                    ? Loc.Pick("暂不支持（纯 RabbitFX 发光包）", "Unsupported (Pure RabbitFX)")
-                    : (preflight.HasCustomHlslShader
-                        ? Loc.Pick("需 AI 移植（含自定义 HLSL）", "Needs AI (Custom HLSL)")
-                        : Loc.Pick("需抓帧 / AI 介入", "Needs Capture / AI"));
-                item.AutoConvertTooltip = string.Join("\n", preflight.BlockingReasons);
+                badgeZh = isRabbitFx
+                    ? "暂不支持（纯 RabbitFX 发光包）"
+                    : (preflight.HasCustomHlslShader ? "需 AI 移植（含自定义 HLSL）" : "需抓帧 / AI 介入");
+                badgeEn = isRabbitFx
+                    ? "Unsupported (Pure RabbitFX)"
+                    : (preflight.HasCustomHlslShader ? "Needs AI (Custom HLSL)" : "Needs Capture / AI");
+                tooltipZh = string.Join("\n", preflight.BlockingReasons);
+                tooltipEn = tooltipZh;
             }
             else
             {
-                item.CanAutoConvert = false;
-                item.AutoConvertBadge = Loc.Pick("需抓帧 / AI 介入", "Needs Capture / AI");
-                item.AutoConvertTooltip = item.AutoConvertBadge;
+                canConvert = false;
+                badgeZh = "需抓帧 / AI 介入";
+                badgeEn = "Needs Capture / AI";
+                tooltipZh = badgeZh;
+                tooltipEn = badgeEn;
             }
+
+            item.CanAutoConvert = canConvert;
+            item.AutoConvertBadge = Loc.Pick(badgeZh, badgeEn);
+            item.AutoConvertTooltip = Loc.Pick(tooltipZh, tooltipEn);
+
+            try
+            {
+                var fi = new FileInfo(archivePath);
+                lock (_cacheLock)
+                {
+                    _preflightCache[archivePath] = new CachedPreflightEntry(
+                        fi.Length,
+                        fi.LastWriteTimeUtc.Ticks,
+                        canConvert,
+                        badgeZh,
+                        badgeEn,
+                        tooltipZh,
+                        tooltipEn);
+                }
+            }
+            catch { }
         }
         catch (Exception ex)
         {
