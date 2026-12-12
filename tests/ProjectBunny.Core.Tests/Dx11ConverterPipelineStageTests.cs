@@ -166,4 +166,33 @@ public sealed class Dx11ConverterPipelineStageTests
         // Empty `if $show_credits == 1 / endif` shell around stripped external helper must be dropped cleanly.
         Assert.DoesNotContain(presentLines, l => l.Contains("$show_credits", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Syntax_ContainsTextureBinding_RecognizesZzmiDiffuseAndClassicBindings()
+    {
+        Assert.True(Dx11IniSyntax.ContainsTextureBinding("Resource\\ZZMI\\Diffuse = ref ResourceFaceADiffuse\nrun = CommandList\\ZZMI\\SetTextures"));
+        Assert.True(Dx11IniSyntax.ContainsTextureBinding("this = ResourceBodyDiffuse"));
+        Assert.True(Dx11IniSyntax.ContainsTextureBinding("ps-t3 = ResourceHairDiffuse"));
+        Assert.False(Dx11IniSyntax.ContainsTextureBinding("handling = skip\ndrawindexed = auto"));
+    }
+
+    [Fact]
+    public void Emitter_TranslatePureTextureBody_StripsExternalDx11FrameworkCalls()
+    {
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceEllenFaceADiffuse" };
+        const string rawBody = """
+        hash = f6ef8f3a
+        Resource\ZZMI\Diffuse = ref ResourceEllenFaceADiffuse
+        Resource\ZZMI\WengineFX = ref ResourceMissingFx
+        run = CommandList\ZZMI\SetTextures
+        run = CommandListSkinTexture
+        """;
+
+        var translated = V3ScheduleEmitter.TranslatePureTextureBody(rawBody, null, refs, known);
+        Assert.Contains("ps-t3 = ResourceEllenFaceADiffuse", translated, StringComparison.Ordinal);
+        Assert.DoesNotContain("CommandList", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("WengineFX", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ResourceEllenFaceADiffuse", refs);
+    }
 }

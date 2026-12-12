@@ -242,7 +242,7 @@ internal static class Dx11IniSyntax
     }
 
     public static bool ContainsTextureBinding(string body) =>
-        Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|Resource\\ZZMI\\)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|Resource\\ZZMI\\[A-Za-z0-9_]+)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
     public static string ResolveTextureSlot(string kind, Dictionary<string, string>? slotMap)
     {

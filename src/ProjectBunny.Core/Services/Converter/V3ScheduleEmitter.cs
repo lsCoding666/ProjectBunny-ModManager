@@ -933,6 +933,32 @@ internal static class V3ScheduleEmitter
             var hasT7InDraw = Regex.IsMatch(draw.Body, @"^[ \t]*ps-t7[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
             if (hasT7InDraw) needsOriginalT7 = true;
 
+            var hasAnyDrawTextures = Dx11IniSyntax.ContainsTextureBinding(draw.Body)
+                || (draw.SiblingTextures is { Count: > 0 })
+                || (vg?.ExtraTextureBindings is { Count: > 0 });
+
+            var isSkipOnlyRangeDraw = so0MergePlan is null
+                && distinctIbResources.Count == 0
+                && !hasAnyDrawTextures
+                && !Dx11IniSyntax.HasTransitiveDrawCall(draw.Body, callableBodiesForDraws)
+                && Regex.IsMatch(draw.Body, @"^[ \t]*handling[ \t]*=[ \t]*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+            if (isSkipOnlyRangeDraw)
+            {
+                sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
+                sb.AppendLine($"hash = {part.Dx12IbHash}");
+                sb.AppendLine("match_indexed_draw = 1");
+                sb.AppendLine($"match_first_index = {range.FirstIndex}");
+                if (range.IndexCount > 0)
+                {
+                    sb.AppendLine($"match_index_count = {range.IndexCount}");
+                }
+                sb.AppendLine($"match_instance_count = {Math.Max(1, range.Instances)}");
+                sb.AppendLine(BuildCleanSkipBody(draw.Body, analysis.StrippedSectionNames));
+                sb.AppendLine();
+                continue;
+            }
+
             var isPureTextureRangeDraw = so0MergePlan is null
                 && distinctIbResources.Count == 0
                 && !Dx11IniSyntax.HasTransitiveDrawCall(draw.Body, callableBodiesForDraws);
@@ -1115,12 +1141,12 @@ internal static class V3ScheduleEmitter
                 sb.AppendLine($"[TextureOverride_{part.PartId}_Skip_{ptIdx}]");
                 sb.AppendLine($"hash = {part.Dx12IbHash}");
                 sb.AppendLine("match_indexed_draw = 1");
-                sb.AppendLine(BuildCleanSkipBody(pt.Body));
+                sb.AppendLine(BuildCleanSkipBody(pt.Body, analysis.StrippedSectionNames));
                 sb.AppendLine();
                 continue;
             }
 
-            var translated = TranslatePureTextureBody(pt.Body, part.TextureSlotMap, referencedTextureResources, knownPureResNames, targetSlot);
+            var translated = TranslatePureTextureBody(pt.Body, part.TextureSlotMap, referencedTextureResources, knownPureResNames, targetSlot, analysis.StrippedSectionNames);
             var isFacePart = part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
 
             void EmitPureTextureLines(StringBuilder dst)
@@ -1682,19 +1708,33 @@ internal static class V3ScheduleEmitter
         Dictionary<string, string>? slotMap,
         HashSet<string> referencedResources,
         HashSet<string>? knownResourceNames = null,
-        string? targetSlotOverride = null)
+        string? targetSlotOverride = null,
+        HashSet<string>? strippedSections = null)
     {
         var sb = new StringBuilder();
         foreach (var rawLine in body.Split(['\r', '\n']))
         {
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
-            if (Regex.IsMatch(trimmed, @"^(?:hash|match_priority|filter_index)\s*=", RegexOptions.IgnoreCase)) continue;
+            if (Regex.IsMatch(trimmed, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index|checktextureoverride)\s*=", RegexOptions.IgnoreCase)) continue;
+            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|Resource\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase)) continue;
+
+            var runMatch = Regex.Match(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+            if (runMatch.Success && strippedSections is not null && strippedSections.Contains(runMatch.Groups[1].Value.Trim()))
+            {
+                continue;
+            }
 
             var thisMatch = Regex.Match(rawLine, @"^([ \t]*)this[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
             if (thisMatch.Success)
             {
                 var resName = thisMatch.Groups[2].Value.Trim();
+                if (knownResourceNames is not null
+                    && resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && !knownResourceNames.Contains(resName))
+                {
+                    continue;
+                }
                 referencedResources.Add(resName);
                 var slot = Dx11IniSyntax.ResolveTextureSlot(string.IsNullOrWhiteSpace(targetSlotOverride) ? "Diffuse" : targetSlotOverride, slotMap);
                 sb.AppendLine($"{thisMatch.Groups[1].Value}{slot} = {resName}");
@@ -1716,15 +1756,22 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
+            if (Regex.IsMatch(trimmed, @"^Resource\\ZZMI\\", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+
             var psMatch = Regex.Match(trimmed, @"^ps-t\d+\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
             if (psMatch.Success && psMatch.Groups[1].Value.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
             {
-                referencedResources.Add(psMatch.Groups[1].Value.Trim());
+                var psRes = psMatch.Groups[1].Value.Trim();
+                if (knownResourceNames is not null && !knownResourceNames.Contains(psRes)) continue;
+                referencedResources.Add(psRes);
             }
 
             sb.AppendLine(rawLine.TrimEnd());
         }
-        return sb.ToString().TrimEnd();
+        return Dx11IniSyntax.SanitizeUnbalancedControlFlow(sb.ToString().TrimEnd());
     }
 
     public static (List<string> PresentLines, List<string> DeferredPreSkinComputeLines) PartitionPresentBodies(
@@ -1898,14 +1945,22 @@ internal static class V3ScheduleEmitter
         return false;
     }
 
-    private static string BuildCleanSkipBody(string rawBody)
+    private static string BuildCleanSkipBody(string rawBody, HashSet<string>? strippedSections = null)
     {
         var sb = new StringBuilder();
         foreach (var raw in rawBody.Split(['\r', '\n']))
         {
             var t = raw.Trim();
             if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
-            if (Regex.IsMatch(t, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index)\s*=", RegexOptions.IgnoreCase)) continue;
+            if (Regex.IsMatch(t, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index|checktextureoverride)\s*=", RegexOptions.IgnoreCase)) continue;
+            if (Regex.IsMatch(t, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|Resource\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase)) continue;
+
+            var runMatch = Regex.Match(t, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+            if (runMatch.Success && strippedSections is not null && strippedSections.Contains(runMatch.Groups[1].Value.Trim()))
+            {
+                continue;
+            }
+
             sb.AppendLine(raw.TrimEnd());
         }
         var cleaned = Dx11IniSyntax.SanitizeUnbalancedControlFlow(sb.ToString());

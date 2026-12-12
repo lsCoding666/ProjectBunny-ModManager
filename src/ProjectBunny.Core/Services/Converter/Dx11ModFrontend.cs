@@ -203,14 +203,18 @@ internal static class Dx11ModFrontend
                 }
                 else if (Regex.IsMatch(body, @"^[ \t]*handling[ \t]*=[ \t]*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
-                    skipOnlyOverrides.Add(new PureTexOverrideInfo(iniPath, name, body, hash, IsSkipOnly: true));
                     if (Dx11IniSyntax.HasTopLevelHandlingSkip(body))
                     {
                         ibWrapperHasUnconditionalSkipHashes.Add(hash);
                     }
                     if (Regex.IsMatch(body, @"^[ \t]*drawindexed[ \t]*=[ \t]*auto\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                     {
+                        // DX11 IB wrapper stub (`handling = skip` + `drawindexed = auto`), never a standalone mesh-hiding skip override.
                         ibWrapperHasDrawAutoHashes.Add(hash);
+                    }
+                    else
+                    {
+                        skipOnlyOverrides.Add(new PureTexOverrideInfo(iniPath, name, body, hash, IsSkipOnly: true));
                     }
                 }
             }
