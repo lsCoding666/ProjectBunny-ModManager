@@ -480,6 +480,13 @@ public sealed partial class SettingsViewModel : ObservableObject
                 "Capture mode turned off (d3dx.ini restored to NativePaletteViews = 1). Restart the game to restore full v3 performance.");
         }
 
+        if (report.LiveSkinProbeSupported == true)
+        {
+            return Loc.Pick(
+                "当前为标准 v3 高性能模式（descriptor_native_palette_views = 1），且已支持免重启运行时蒙皮探针（无需切抓帧模式即可秒级建档）。",
+                "Standard v3 high-performance mode (descriptor_native_palette_views = 1) with zero-restart Skin Probe ready.");
+        }
+
         return Loc.Pick(
             "当前为标准 v3 高性能模式（descriptor_native_palette_views = 1，抓帧已关闭）。",
             "Standard v3 high-performance mode (descriptor_native_palette_views = 1, capture off).");

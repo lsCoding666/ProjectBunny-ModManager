@@ -184,7 +184,11 @@ public sealed class ModDiagnosticService
             }
         }
 
-        // 5. Check active conflicts with other enabled mods.
+        // 5. Deep static compiler lint (dangling Resource/CommandList, RenderPass compute dispatches,
+        //    undeclared $variables, orphan handling=skip without draw, and DX12 HLSL rules).
+        findings.AddRange(PortIniValidator.Validate(iniPath, strictVariables: false));
+
+        // 6. Check active conflicts with other enabled mods.
         var conflicts = _modService.FindConflictingMods(game, mod, allMods);
         foreach (var c in conflicts)
         {

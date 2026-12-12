@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Numerics;
+
 namespace ProjectBunny.Core.Models;
 
 public sealed record PartDrawRange(
@@ -13,7 +16,9 @@ public sealed record PreSkinSignature(
     string T1BlendHash,
     int PaletteSrvSlot = 2,
     int BlendStride = 32,
-    int ThreadsX = 64);
+    int ThreadsX = 64,
+    int? BoneCount = null,
+    int? OriginalVertexCount = null);
 
 public sealed record CharacterPartProfile(
     string PartId,
@@ -23,7 +28,72 @@ public sealed record CharacterPartProfile(
     PreSkinSignature? PreSkin = null,
     IReadOnlyList<string>? KnownDx11Hashes = null,
     IReadOnlyList<string>? KnownDx11VbHashes = null,
-    Dictionary<string, string>? TextureSlotMap = null);
+    Dictionary<string, string>? TextureSlotMap = null,
+    Dictionary<string, List<string>>? KnownDx11TextureHashes = null);
+
+public static class Dx11HashCalculator
+{
+    public const uint BindVertexBuffer = 0x1;
+    public const uint BindIndexBuffer = 0x2;
+    public const uint BindShaderResource = 0x8;
+    public const uint BindStreamOutput = 0x10;
+    public const uint BindUnorderedAccess = 0x20;
+
+    public static uint AppendCrc32C(uint crc, ReadOnlySpan<byte> data)
+    {
+        // Standard RFC 3720 / 3DMigoto crc32c_hw / crc32c_append pre- and post-inverts with 0xFFFFFFFFu
+        // so chaining AppendCrc32C(AppendCrc32C(0, partA), partB) cancels the intermediate inversion seamlessly.
+        crc ^= 0xFFFFFFFFu;
+        var i = 0;
+        while (i + 8 <= data.Length)
+        {
+            crc = BitOperations.Crc32C(crc, BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(i, 8)));
+            i += 8;
+        }
+        if (i + 4 <= data.Length)
+        {
+            crc = BitOperations.Crc32C(crc, BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(i, 4)));
+            i += 4;
+        }
+        while (i < data.Length)
+        {
+            crc = BitOperations.Crc32C(crc, data[i]);
+            i++;
+        }
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    public static string ComputeBufferDescHash(uint dataHash, int byteWidth, uint bindFlags, uint miscFlags = 0, uint structureByteStride = 0)
+    {
+        Span<byte> desc = stackalloc byte[24];
+        BinaryPrimitives.WriteUInt32LittleEndian(desc[0..4], (uint)byteWidth);
+        BinaryPrimitives.WriteUInt32LittleEndian(desc[4..8], 0u); // D3D11_USAGE_DEFAULT
+        BinaryPrimitives.WriteUInt32LittleEndian(desc[8..12], bindFlags);
+        BinaryPrimitives.WriteUInt32LittleEndian(desc[12..16], 0u); // CPUAccessFlags
+        BinaryPrimitives.WriteUInt32LittleEndian(desc[16..20], miscFlags);
+        BinaryPrimitives.WriteUInt32LittleEndian(desc[20..24], structureByteStride);
+        return AppendCrc32C(dataHash, desc).ToString("x8");
+    }
+
+    public static string ComputeBufferHash(ReadOnlySpan<byte> bytes, uint bindFlags)
+    {
+        var dataCrc = AppendCrc32C(0u, bytes);
+        return ComputeBufferDescHash(dataCrc, bytes.Length, bindFlags);
+    }
+
+    public static IReadOnlyList<string> ComputeVertexLimitRaiseHashes(int vertexCount, int stride = 40)
+    {
+        if (vertexCount <= 0 || stride <= 0 || (long)vertexCount * stride > int.MaxValue)
+        {
+            return [];
+        }
+
+        var bw = vertexCount * stride;
+        var h1 = ComputeBufferDescHash(0u, bw, BindVertexBuffer | BindShaderResource | BindStreamOutput);
+        var h2 = ComputeBufferDescHash(0u, bw, BindVertexBuffer | BindShaderResource | BindUnorderedAccess);
+        return h1 == h2 ? [h1] : [h1, h2];
+    }
+}
 
 public sealed record CharacterShaderFilterProfile(
     string Name,
@@ -83,4 +153,5 @@ public sealed record ProfileSyncResult(
 public sealed record LearnedPartDx11Mapping(
     string Dx12IbHash,
     IReadOnlyList<string> Dx11IbHashes,
-    IReadOnlyList<string>? Dx11VbHashes = null);
+    IReadOnlyList<string>? Dx11VbHashes = null,
+    Dictionary<string, List<string>>? Dx11TextureHashes = null);

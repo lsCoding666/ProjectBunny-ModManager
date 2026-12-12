@@ -1,0 +1,433 @@
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
+
+namespace ProjectBunny.Core.Services;
+
+/// <summary>
+/// Post-generation and diagnostic static compiler linter for Project Bunny DX12 v3 INI packages.
+/// Catches dangling Resource/CommandList/CustomShader references, compute dispatches inside 3D RenderPasses,
+/// undeclared/case-mismatched $variables, orphan handling=skip draws, and invalid DX12 HLSL constructs.
+/// </summary>
+public static class PortIniValidator
+{
+    private static readonly Regex SectionRegex = new(
+        @"^\[[ \t]*([^\]\r\n]+)[ \t]*\][ \t]*\r?\n(.*?)(?=^\[|\z)",
+        RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex GlobalVarRegex = new(
+        @"^[ \t]*global(?:\s+persist)?(?:\s+export)?\s+(\$[A-Za-z_][A-Za-z0-9_]*)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex LocalVarRegex = new(
+        @"^[ \t]*local\s+(\$[A-Za-z_][A-Za-z0-9_]*)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex VarTokenRegex = new(
+        @"\$[A-Za-z_][A-Za-z0-9_]*",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ResourceAssignRegex = new(
+        @"^[ \t]*(?:pre\s+|post\s+)?(?:vb\d+|ib|(?:ps|vs|cs|gs|hs|ds)-t\d+|(?:ps|cs)-u\d+|cs_preskin_output_resource)\s*=\s*(?:ref\s+|copy\s+|unless_null\s+)*([^\s;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex PaletteResRegex = new(
+        @"^[ \t]*cs_preskin_palette_resource\s*=\s*([^\s;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex RunTargetRegex = new(
+        @"^[ \t]*(?:pre\s+|post\s+)?(?:run|cs_preskin_command_list)\s*=\s*([^\s;\r\n]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex DrawCallRegex = new(
+        @"^[ \t]*(?:drawindexed|draw|drawindexedinstanced|drawinstanced)\s*=",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HlslRefRegex = new(
+        @"^[ \t]*(cs|vs|ps|gs|hs|ds)\s*=\s*([^\r\n;]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static IReadOnlyList<DiagnosticFinding> Validate(
+        string entryIniPath,
+        bool strictVariables = false)
+    {
+        var findings = new List<DiagnosticFinding>();
+        if (!File.Exists(entryIniPath))
+        {
+            return findings;
+        }
+
+        var allDocs = LoadIniTree(Path.GetFullPath(entryIniPath));
+        var allSections = new List<(string Name, string Body, string FileDir)>();
+        foreach (var (filePath, text) in allDocs)
+        {
+            var dir = Path.GetDirectoryName(filePath) ?? string.Empty;
+            foreach (Match m in SectionRegex.Matches(text))
+            {
+                allSections.Add((m.Groups[1].Value.Trim(), m.Groups[2].Value, dir));
+            }
+        }
+
+        var definedSections = new HashSet<string>(
+            allSections.Select(s => s.Name),
+            StringComparer.OrdinalIgnoreCase);
+
+        var dynamicPaletteResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var declaredGlobals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var callableBodies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var computeCustomShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var commandListScopedComputeShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var commandListScopedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (name, body, _) in allSections)
+        {
+            if (name.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                && Regex.IsMatch(body, @"^[ \t]*compute_scope\s*=\s*command_list\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                commandListScopedResources.Add(name);
+            }
+        }
+
+        foreach (var (name, body, fileDir) in allSections)
+        {
+            foreach (Match pm in PaletteResRegex.Matches(body))
+            {
+                dynamicPaletteResources.Add(pm.Groups[1].Value.Trim());
+            }
+
+            if (name.Equals("Constants", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (Match gm in GlobalVarRegex.Matches(body))
+                {
+                    declaredGlobals.Add(gm.Groups[1].Value);
+                }
+            }
+
+            if (name.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
+            {
+                callableBodies[name] = callableBodies.TryGetValue(name, out var prev)
+                    ? prev + "\n" + body
+                    : body;
+            }
+
+            if (name.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
+            {
+                var stripped = StripIniComments(body);
+                if (Regex.IsMatch(stripped, @"^[ \t]*(?:cs\s*=\s*(?!null\b)\S+|dispatch\s*=)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    computeCustomShaders.Add(name);
+                    var uavMatches = Regex.Matches(stripped, @"^[ \t]*cs-u\d+\s*=\s*(?:ref\s+|copy\s+)*([^\s;\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    if (uavMatches.Count > 0 && uavMatches.All(m => commandListScopedResources.Contains(m.Groups[1].Value.Trim())))
+                    {
+                        commandListScopedComputeShaders.Add(name);
+                    }
+                }
+
+                // Validate referenced custom HLSL shaders.
+                foreach (Match hm in HlslRefRegex.Matches(stripped))
+                {
+                    var stage = hm.Groups[1].Value.Trim().ToLowerInvariant();
+                    var relPath = hm.Groups[2].Value.Trim();
+                    if (!relPath.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var fullHlsl = Path.GetFullPath(Path.Combine(fileDir, relPath.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!File.Exists(fullHlsl))
+                    {
+                        continue; // Missing file is reported by file-reference check.
+                    }
+
+                    ValidateHlslFile(fullHlsl, stage, name, findings);
+                }
+            }
+        }
+
+        // Check every section for dangling resources, dangling run= targets, undeclared variables,
+        // RenderPass compute dispatches, and orphan handling=skip on 3D Draw overrides.
+        foreach (var (name, body, _) in allSections)
+        {
+            if (name.StartsWith("ShaderRegex", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var stripped = StripIniComments(body);
+
+            // 1. Dangling Resource* references.
+            foreach (Match rm in ResourceAssignRegex.Matches(stripped))
+            {
+                var targetRes = rm.Groups[1].Value.Trim();
+                if (IsBuiltInResourceToken(targetRes) || dynamicPaletteResources.Contains(targetRes))
+                {
+                    continue;
+                }
+
+                if (targetRes.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && !definedSections.Contains(targetRes))
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-dangling-resource-ref",
+                        "error",
+                        $"段 [{name}] 引用了未定义的资源 [{targetRes}]。",
+                        name,
+                        "请检查资源是否因缺失文件被剔除，或将其安全降级为 null。"));
+                }
+            }
+
+            // 2. Dangling CommandList / CustomShader targets.
+            foreach (Match runM in RunTargetRegex.Matches(stripped))
+            {
+                var targetSec = runM.Groups[1].Value.Trim();
+                if ((targetSec.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                     || targetSec.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
+                    && !definedSections.Contains(targetSec))
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-dangling-run-target",
+                        "error",
+                        $"段 [{name}] 调用了未定义的段落 [{targetSec}]。",
+                        name,
+                        "移除悬空的 run 调用或补齐目标 CommandList/CustomShader 定义。"));
+                }
+            }
+
+            // 3. Undeclared $variable references (catches cross-namespace casing bugs & typos).
+            if (!name.Equals("Constants", StringComparison.OrdinalIgnoreCase) && declaredGlobals.Count > 0)
+            {
+                var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Match lm in LocalVarRegex.Matches(stripped))
+                {
+                    locals.Add(lm.Groups[1].Value);
+                }
+
+                var reportedVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Match vm in VarTokenRegex.Matches(stripped))
+                {
+                    var vName = vm.Value;
+                    if (!declaredGlobals.Contains(vName) && !locals.Contains(vName) && reportedVars.Add(vName))
+                    {
+                        findings.Add(new DiagnosticFinding(
+                            "v3-undeclared-variable",
+                            strictVariables ? "error" : "warning",
+                            $"段 [{name}] 使用了未在 [Constants] 或 local 中声明的变量 {vName}。",
+                            name,
+                            $"在 [Constants] 中添加 global {vName} = 0，或核对变量命名空间拼写。"));
+                    }
+                }
+            }
+
+            // 4a. [Present] overlay composer cannot execute compute dispatches.
+            if (name.Equals("Present", StringComparison.OrdinalIgnoreCase))
+            {
+                var hitPresentCs = FindTransitiveComputeShader(stripped, callableBodies, computeCustomShaders);
+                if (hitPresentCs is not null)
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-present-compute-dispatch",
+                        "error",
+                        $"[Present] 直接或间接调用了计算着色器 [{hitPresentCs}]；DX12 Present 2D 叠加层不支持执行 Compute Dispatch。",
+                        name,
+                        "请将该 Compute Dispatch 迁移至 [CommandList_PreSkin_*] 中执行。"));
+                }
+            }
+
+            // 4b. 3D Draw TextureOverride checks: no persistent/RWTexture2D compute dispatches, no orphan handling=skip without draw.
+            if (name.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase)
+                && !IsPreSkinSection(name, stripped))
+            {
+                var nonTransientCompute = new HashSet<string>(computeCustomShaders, StringComparer.OrdinalIgnoreCase);
+                nonTransientCompute.ExceptWith(commandListScopedComputeShaders);
+                var hitCompute = FindTransitiveComputeShader(stripped, callableBodies, nonTransientCompute);
+                if (hitCompute is not null)
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-draw-compute-dispatch",
+                        "error",
+                        $"3D 绘制段 [{name}] 直接或间接调用了非瞬态计算着色器 [{hitCompute}]（如 RWTexture2D 贴图烘烤或 ShapeKey）。",
+                        name,
+                        "请将该 Compute Dispatch 迁移至 [CommandList_PreSkin_*] 执行，避免逐 Pass 重复派发或状态冲突。"));
+                }
+
+                var hasSkip = Regex.IsMatch(stripped, @"^[ \t]*handling\s*=\s*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                var hasBindings = Regex.IsMatch(stripped, @"^[ \t]*(?:vb\d+|ib|ps-t\d+)\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (hasSkip && hasBindings && !HasTransitiveDraw(stripped, callableBodies))
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-skip-missing-draw",
+                        "error",
+                        $"3D 绘制段 [{name}] 设置了 handling = skip 且绑定了缓冲区/贴图，但未执行任何 drawindexed / draw，会导致该部位直接消失。",
+                        name,
+                        "补齐对应的 drawindexed 调用，或移除非预期的资源绑定。"));
+                }
+            }
+        }
+
+        return findings;
+    }
+
+    private static List<(string FilePath, string Text)> LoadIniTree(string entryIniPath)
+    {
+        var results = new List<(string, string)>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+        queue.Enqueue(entryIniPath);
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!visited.Add(cur) || !File.Exists(cur))
+            {
+                continue;
+            }
+
+            var text = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(cur));
+            results.Add((cur, text));
+
+            var dir = Path.GetDirectoryName(cur) ?? string.Empty;
+            foreach (var (cmd, rawVal) in D3dxIniParser.ExtractFileReferences(text))
+            {
+                if (cmd.Equals("include", StringComparison.OrdinalIgnoreCase))
+                {
+                    var incPath = Path.GetFullPath(Path.Combine(dir, rawVal.Replace('/', Path.DirectorySeparatorChar)));
+                    if (File.Exists(incPath))
+                    {
+                        queue.Enqueue(incPath);
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private static void ValidateHlslFile(
+        string fullHlslPath,
+        string stage,
+        string sectionName,
+        List<DiagnosticFinding> findings)
+    {
+        var code = StripHlslCommentsAndStrings(File.ReadAllText(fullHlslPath));
+        var fileName = Path.GetFileName(fullHlslPath);
+
+        // 1. Balanced braces check.
+        var depth = 0;
+        foreach (var ch in code)
+        {
+            if (ch == '{') depth++;
+            else if (ch == '}') depth--;
+            if (depth < 0) break;
+        }
+
+        if (depth != 0)
+        {
+            findings.Add(new DiagnosticFinding(
+                "v3-hlsl-unbalanced-braces",
+                "error",
+                $"自定义 HLSL 着色器 {fileName}（由 [{sectionName}] 引用）花括号不闭合。",
+                sectionName,
+                "检查 HLSL 转换或源码中的 '{' 与 '}' 配对。"));
+        }
+
+        // 2. Compute shaders in Unity D3D12 cannot rely on bound SamplerState tables (.Sample / .SampleLevel).
+        if (stage == "cs" && Regex.IsMatch(code, @"\.\s*Sample(?:Level|Grad|Bias|Cmp|CmpLevelZero)?\s*\("))
+        {
+            findings.Add(new DiagnosticFinding(
+                "v3-hlsl-compute-sampler",
+                "error",
+                $"计算着色器 {fileName}（[{sectionName}]）使用了依赖 SamplerState 的 Sample/SampleLevel；Unity D3D12 计算根签名未绑定采样器表会导致运行期跳过。",
+                sectionName,
+                "改用 Texture2D.Load / GetDimensions 零采样器插值采样。"));
+        }
+    }
+
+    private static string? FindTransitiveComputeShader(
+        string body,
+        IReadOnlyDictionary<string, string> callableBodies,
+        IReadOnlySet<string> computeCustomShaders)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+        EnqueueRuns(body, queue);
+
+        while (queue.Count > 0)
+        {
+            var target = queue.Dequeue();
+            if (!visited.Add(target)) continue;
+            if (computeCustomShaders.Contains(target)) return target;
+            if (callableBodies.TryGetValue(target, out var subBody))
+            {
+                EnqueueRuns(StripIniComments(subBody), queue);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool HasTransitiveDraw(
+        string body,
+        IReadOnlyDictionary<string, string> callableBodies)
+    {
+        if (DrawCallRegex.IsMatch(body)) return true;
+
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+        EnqueueRuns(body, queue);
+
+        while (queue.Count > 0)
+        {
+            var target = queue.Dequeue();
+            if (!visited.Add(target)) continue;
+            if (!callableBodies.TryGetValue(target, out var subBody)) continue;
+            var stripped = StripIniComments(subBody);
+            if (DrawCallRegex.IsMatch(stripped)) return true;
+            EnqueueRuns(stripped, queue);
+        }
+
+        return false;
+    }
+
+    private static void EnqueueRuns(string strippedBody, Queue<string> queue)
+    {
+        foreach (Match m in RunTargetRegex.Matches(strippedBody))
+        {
+            queue.Enqueue(m.Groups[1].Value.Trim());
+        }
+    }
+
+    private static bool IsPreSkinSection(string name, string strippedBody) =>
+        name.Contains("PreSkin", StringComparison.OrdinalIgnoreCase)
+        || Regex.IsMatch(strippedBody, @"^[ \t]*(?:cs_hash|cs_preskin_command_list)\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+    private static bool IsBuiltInResourceToken(string token) =>
+        token.Equals("null", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("this", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("ps-", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("vs-", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("cs-", StringComparison.OrdinalIgnoreCase)
+        || token.StartsWith("vb", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("ib", StringComparison.OrdinalIgnoreCase);
+
+    private static string StripIniComments(string body)
+    {
+        var lines = body.Split(['\r', '\n']);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].TrimStart();
+            if (trimmed.StartsWith(';'))
+            {
+                lines[i] = string.Empty;
+            }
+        }
+
+        return string.Join('\n', lines);
+    }
+
+    private static string StripHlslCommentsAndStrings(string code)
+    {
+        var noBlock = Regex.Replace(code, @"/\*.*?\*/", " ", RegexOptions.Singleline);
+        var noLine = Regex.Replace(noBlock, @"//[^\r\n]*", " ");
+        return Regex.Replace(noLine, @"""(?:\\.|[^""\\])*""", "\"\"");
+    }
+}

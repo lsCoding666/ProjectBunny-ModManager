@@ -23,7 +23,7 @@
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <ui:Button Content="{DynamicResource Loc_OpenPendingDirBtn}" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding OpenPendingDirectoryCommand}" Margin="0,0,8,0" />
-                <ui:Button ToolTip="{DynamicResource Loc_RefreshShort}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RefreshCommand}" />
+                <ui:Button ToolTip="{DynamicResource Loc_RefreshShort}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding ManualRefreshCommand}" />
             </StackPanel>
         </Grid>
 

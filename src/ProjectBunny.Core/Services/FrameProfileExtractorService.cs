@@ -12,7 +12,29 @@ public sealed record ExtractedCapturePart(
     int TotalIndexCount,
     string? MainPixelShader,
     string? DiffuseDdsPath,
-    bool IsAutoClassifiedFace);
+    bool IsAutoClassifiedFace,
+    IReadOnlyList<string>? KnownDx11Hashes = null,
+    IReadOnlyList<string>? KnownDx11VbHashes = null,
+    Dictionary<string, List<string>>? KnownDx11TextureHashes = null)
+{
+    public CharacterPartProfile ToPartProfile(string? partIdOverride = null)
+    {
+        var pid = string.IsNullOrWhiteSpace(partIdOverride) ? SuggestedPartId : partIdOverride.Trim();
+        var ranges = Ranges
+            .Select((rng, idx) => rng with { SubpartName = $"{pid}{(char)('A' + idx)}" })
+            .ToList();
+        return new CharacterPartProfile(
+            pid,
+            pid == SuggestedPartId ? DisplayName : pid,
+            Dx12IbHash,
+            ranges,
+            PreSkin,
+            KnownDx11Hashes is { Count: > 0 } ? KnownDx11Hashes : null,
+            KnownDx11VbHashes is { Count: > 0 } ? KnownDx11VbHashes : null,
+            TextureSlotMap: null,
+            KnownDx11TextureHashes is { Count: > 0 } ? KnownDx11TextureHashes : null);
+    }
+}
 
 public sealed record FrameCaptureExtractionResult(
     string CaptureDirectory,
@@ -28,6 +50,7 @@ public sealed class FrameProfileExtractorService
     public static readonly HashSet<string> KnownSkinningComputeShaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "0e413398e86f7c2d", // ZZZ 4-bone LBS GPU skinning CS
+        "0ddfde86216bfbee", // ZZZ 2-bone LBS GPU skinning CS
         "943a90d03368f560"  // ZZZ 1-bone GPU skinning CS
     };
 
@@ -230,14 +253,24 @@ public sealed class FrameProfileExtractorService
                     acc.MainPs = ib.Ps.ToLowerInvariant();
                 }
 
-                // Look up ps-t3 diffuse texture hash for preview thumbnail.
-                if (acc.DiffuseDdsPath is null
-                    && pixelSrvs.TryGetValue((callIdx, pso), out var srvs))
+                // Look up ps-t2..6 texture hashes for preview thumbnail + DX11 texture hash bridge.
+                if (pixelSrvs.TryGetValue((callIdx, pso), out var srvs))
                 {
-                    var t3 = srvs.FirstOrDefault(s => s.Reg == 3 && !string.IsNullOrWhiteSpace(s.Hash) && s.Hash != "-");
-                    if (t3 is not null && dedupedDdsByHash.TryGetValue(t3.Hash, out var ddsFile))
+                    foreach (var srv in srvs)
                     {
-                        acc.DiffuseDdsPath = ddsFile;
+                        if (srv.Reg is >= 2 and <= 6 && !string.IsNullOrWhiteSpace(srv.Hash) && srv.Hash != "-")
+                        {
+                            acc.AddDx11TextureHash($"ps-t{srv.Reg}", srv.Hash);
+                        }
+                    }
+
+                    if (acc.DiffuseDdsPath is null)
+                    {
+                        var t3 = srvs.FirstOrDefault(s => s.Reg == 3 && !string.IsNullOrWhiteSpace(s.Hash) && s.Hash != "-");
+                        if (t3 is not null && dedupedDdsByHash.TryGetValue(t3.Hash, out var ddsFile))
+                        {
+                            acc.DiffuseDdsPath = ddsFile;
+                        }
                     }
                 }
             }
@@ -272,6 +305,381 @@ public sealed class FrameProfileExtractorService
         }
 
         // Layer 4: Auto semantic classification (Face -> Body -> Hair/Legs -> Accessories).
+        var extractedParts = ClassifyExtractedParts(byIb);
+
+        var notes = new List<string>
+        {
+            $"共扫描 {draws.Count} 条 DrawIndexed，已自动过滤 {filteredNonSkinned} 条非蒙皮场景/UI/特效绘制，保留 {extractedParts.Count} 个纯净角色部件。"
+        };
+        if (filteredByBaseline > 0)
+        {
+            notes.Add($"双帧差分已额外剔除 {filteredByBaseline} 条与对照帧共享的背景绘制。");
+        }
+
+        return new FrameCaptureExtractionResult(
+            captureRoot,
+            draws.Count,
+            filteredNonSkinned,
+            filteredByBaseline,
+            extractedParts,
+            detectedFilters.Values.ToList(),
+            notes);
+    }
+
+    public FrameCaptureExtractionResult ExtractFromSkinProbeFile(
+        string probeJsonPath,
+        string? baselinePath = null)
+    {
+        var full = Path.GetFullPath(probeJsonPath);
+        if (!File.Exists(full))
+        {
+            throw new InvalidOperationException($"找不到运行时蒙皮探针文件：{probeJsonPath}");
+        }
+
+        var json = File.ReadAllText(full);
+        string? baselineJson = null;
+        string? baselineCaptureDir = null;
+        if (!string.IsNullOrWhiteSpace(baselinePath))
+        {
+            var baseFull = Path.GetFullPath(baselinePath);
+            if (File.Exists(baseFull) && baseFull.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                baselineJson = File.ReadAllText(baseFull);
+            }
+            else
+            {
+                baselineCaptureDir = baseFull;
+            }
+        }
+
+        return ExtractFromSkinProbeJson(json, sourceLabel: full, baselineProbeJson: baselineJson, baselineCaptureDirectory: baselineCaptureDir);
+    }
+
+    public FrameCaptureExtractionResult ExtractFromSkinProbeJson(
+        string probeJson,
+        string sourceLabel = "skin-probe",
+        string? baselineProbeJson = null,
+        string? baselineCaptureDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(probeJson))
+        {
+            throw new InvalidOperationException("运行时蒙皮探针 JSON 为空。");
+        }
+
+        var baselineIbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(baselineProbeJson))
+        {
+            foreach (var ib in CollectSkinProbeIbHashes(baselineProbeJson))
+            {
+                baselineIbs.Add(ib);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(baselineCaptureDirectory))
+        {
+            var baseLog = ResolveLogJsonlPath(baselineCaptureDirectory);
+            foreach (var ib in CollectAllIbHashes(baseLog))
+            {
+                baselineIbs.Add(ib);
+            }
+        }
+
+        using var doc = JsonDocument.Parse(probeJson);
+        var root = doc.RootElement;
+
+        // Parse Phase 2 static DXIL/DXBC shader layouts: psHash -> Texture2D SRV slots.
+        var shaderTex2dSlots = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("shader_layouts", out var layoutsProp) && layoutsProp.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in layoutsProp.EnumerateObject())
+            {
+                var set = new HashSet<int>();
+                if (prop.Value.TryGetProperty("srv_texture2d_slots", out var slotsProp) && slotsProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var s in slotsProp.EnumerateArray())
+                    {
+                        if (s.TryGetInt32(out var slot)) set.Add(slot);
+                    }
+                }
+                shaderTex2dSlots[prop.Name] = set;
+            }
+        }
+
+        // Parse Phase 1 PreSkin entries.
+        var preskinsById = new Dictionary<int, ProbePreSkinRow>();
+        var paletteProducers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("preskins", out var preskinsProp) && preskinsProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var psEl in preskinsProp.EnumerateArray())
+            {
+                var id = GetInt(psEl, "id");
+                var cs = GetStr(psEl, "cs") ?? string.Empty;
+
+                int? posSlot = null, blendSlot = null, palSlot = null;
+                var blendStride = 0;
+                if (psEl.TryGetProperty("inferred", out var inf) && inf.ValueKind == JsonValueKind.Object)
+                {
+                    posSlot = GetNullableInt(inf, "position_slot");
+                    blendSlot = GetNullableInt(inf, "blend_slot");
+                    palSlot = GetNullableInt(inf, "palette_slot");
+                    blendStride = GetInt(inf, "blend_stride");
+                }
+
+                var srvBySlot = new Dictionary<int, (string Hash, int Stride, int Elements)>();
+                if (psEl.TryGetProperty("srvs", out var srvsProp) && srvsProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var srvEl in srvsProp.EnumerateArray())
+                    {
+                        var slot = GetInt(srvEl, "slot");
+                        var hash = GetStr(srvEl, "hash") ?? string.Empty;
+                        var stride = GetInt(srvEl, "stride");
+                        var elements = GetInt(srvEl, "elements");
+                        srvBySlot[slot] = (hash, stride, elements);
+                    }
+                }
+
+                var effPosSlot = posSlot ?? 0;
+                var effBlendSlot = blendSlot ?? 1;
+                var effPalSlot = palSlot ?? 2;
+                srvBySlot.TryGetValue(effPosSlot, out var posEntry);
+                srvBySlot.TryGetValue(effBlendSlot, out var blendEntry);
+                srvBySlot.TryGetValue(effPalSlot, out var palEntry);
+
+                if (blendStride <= 0)
+                {
+                    blendStride = cs.Equals("943a90d03368f560", StringComparison.OrdinalIgnoreCase)
+                        ? 4
+                        : (blendEntry.Stride > 0 ? blendEntry.Stride : 32);
+                }
+
+                string? producerCs = null;
+                if (psEl.TryGetProperty("palette_producer", out var prodEl) && prodEl.ValueKind == JsonValueKind.Object)
+                {
+                    producerCs = GetStr(prodEl, "cs");
+                    if (!string.IsNullOrWhiteSpace(producerCs))
+                    {
+                        paletteProducers.Add(producerCs);
+                    }
+                }
+
+                var dx11VbHashes = new List<string>();
+                if (psEl.TryGetProperty("dx11_hashes", out var dx11El) && dx11El.ValueKind == JsonValueKind.Object)
+                {
+                    AppendHashArray(dx11El, "blend", dx11VbHashes);
+                    AppendHashArray(dx11El, "vlr", dx11VbHashes);
+                    AppendHashArray(dx11El, "position", dx11VbHashes);
+                }
+
+                var origVerts = posEntry.Elements > 0 ? posEntry.Elements : (int?)null;
+                if (origVerts is int ov && ov > 0)
+                {
+                    foreach (var vlrHash in Dx11HashCalculator.ComputeVertexLimitRaiseHashes(ov, 40))
+                    {
+                        if (!dx11VbHashes.Contains(vlrHash, StringComparer.OrdinalIgnoreCase))
+                        {
+                            dx11VbHashes.Add(vlrHash);
+                        }
+                    }
+                }
+
+                preskinsById[id] = new ProbePreSkinRow(
+                    id,
+                    cs,
+                    posEntry.Hash ?? string.Empty,
+                    blendEntry.Hash ?? string.Empty,
+                    effPalSlot,
+                    blendStride,
+                    posSlot.HasValue && blendSlot.HasValue,
+                    producerCs,
+                    palEntry.Elements > 0 ? palEntry.Elements : null,
+                    origVerts,
+                    dx11VbHashes);
+            }
+        }
+
+        var byIb = new Dictionary<string, IbAccumulator>(StringComparer.OrdinalIgnoreCase);
+        var detectedFilters = new Dictionary<string, CharacterShaderFilterProfile>(StringComparer.OrdinalIgnoreCase);
+        var totalDraws = 0;
+        var filteredNonSkinned = 0;
+        var filteredByBaseline = 0;
+
+        if (root.TryGetProperty("draws", out var drawsProp) && drawsProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var drawEl in drawsProp.EnumerateArray())
+            {
+                totalDraws++;
+                if (!drawEl.TryGetProperty("ib", out var ibEl) || ibEl.ValueKind != JsonValueKind.Object) continue;
+                var ibHash = GetStr(ibEl, "hash") ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(ibHash) || ibHash == "-") continue;
+
+                var firstIndex = GetInt(drawEl, "first");
+                var indexCount = GetInt(drawEl, "count");
+                var instCount = Math.Max(1, GetInt(drawEl, "instances"));
+                var psHash = GetStr(drawEl, "ps") ?? string.Empty;
+                var preskinId = GetNullableInt(drawEl, "preskin_id");
+
+                ProbePreSkinRow? linked = null;
+                if (preskinId.HasValue && preskinsById.TryGetValue(preskinId.Value, out var foundPs))
+                {
+                    linked = foundPs;
+                }
+
+                var isSkinned = linked is not null
+                    && (KnownSkinningComputeShaders.Contains(linked.Cs) || linked.HasInferredGeometrySlots);
+                var isFacePs = !string.IsNullOrWhiteSpace(psHash) && KnownFacePixelShaders.Contains(psHash);
+
+                if (!isSkinned && !isFacePs)
+                {
+                    filteredNonSkinned++;
+                    continue;
+                }
+
+                if (baselineIbs.Contains(ibHash))
+                {
+                    filteredByBaseline++;
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(psHash))
+                {
+                    if (KnownFacePixelShaders.Contains(psHash) && !detectedFilters.ContainsKey(psHash))
+                    {
+                        detectedFilters[psHash] = new CharacterShaderFilterProfile(
+                            $"ShaderOverride_PS_Face_{psHash[..Math.Min(6, psHash.Length)]}",
+                            psHash.ToLowerInvariant(),
+                            3,
+                            "静态 DXIL 反射 + 面部主色通道 (ps-t3)");
+                    }
+                    else if (KnownOutlinePixelShaders.Contains(psHash) && !detectedFilters.ContainsKey(psHash))
+                    {
+                        var fi = psHash.Equals("cad3db915e063bfa", StringComparison.OrdinalIgnoreCase) ? 4 : 2;
+                        detectedFilters[psHash] = new CharacterShaderFilterProfile(
+                            fi == 4 ? "ShaderOverride_PS_FaceOutline" : "ShaderOverride_PS_CharOutline",
+                            psHash.ToLowerInvariant(),
+                            fi,
+                            "静态 DXIL 反射 + 轮廓/阴影通道");
+                    }
+                }
+
+                if (!byIb.TryGetValue(ibHash, out var acc))
+                {
+                    acc = new IbAccumulator(ibHash.ToLowerInvariant());
+                    byIb[ibHash] = acc;
+                }
+
+                if (indexCount > 0)
+                {
+                    acc.Ranges[(firstIndex, indexCount)] = instCount;
+                }
+
+                if (!string.IsNullOrWhiteSpace(psHash))
+                {
+                    acc.ObservedPsHashes.Add(psHash.ToLowerInvariant());
+                    if (!KnownOutlinePixelShaders.Contains(psHash))
+                    {
+                        var curSlots = shaderTex2dSlots.TryGetValue(psHash, out var sNew) ? sNew.Count : 0;
+                        var prevSlots = !string.IsNullOrEmpty(acc.MainPs) && shaderTex2dSlots.TryGetValue(acc.MainPs, out var sOld)
+                            ? sOld.Count
+                            : -1;
+                        if (string.IsNullOrEmpty(acc.MainPs)
+                            || KnownFacePixelShaders.Contains(psHash)
+                            || (!KnownFacePixelShaders.Contains(acc.MainPs) && curSlots > prevSlots))
+                        {
+                            acc.MainPs = psHash.ToLowerInvariant();
+                        }
+                    }
+
+                    if (KnownFacePixelShaders.Contains(psHash))
+                    {
+                        acc.IsFace = true;
+                    }
+                }
+
+                if (isSkinned && acc.PreSkin is null && linked is not null && !string.IsNullOrWhiteSpace(linked.T0Hash))
+                {
+                    acc.PreSkin = new PreSkinSignature(
+                        linked.Cs.ToLowerInvariant(),
+                        linked.T0Hash.ToLowerInvariant(),
+                        linked.T1Hash.ToLowerInvariant(),
+                        PaletteSrvSlot: linked.PaletteSlot,
+                        BlendStride: linked.BlendStride,
+                        ThreadsX: 64,
+                        BoneCount: linked.BoneCount,
+                        OriginalVertexCount: linked.OriginalVertexCount);
+                }
+
+                if (linked?.Dx11VbHashes is { Count: > 0 })
+                {
+                    foreach (var h in linked.Dx11VbHashes) acc.AddDx11VbHash(h);
+                }
+
+                AppendHashArray(drawEl, "dx11_ib_hashes", acc.Dx11IbHashes);
+                AppendHashArray(drawEl, "dx11_vb1_hashes", acc.Dx11VbHashes);
+
+                if (string.IsNullOrWhiteSpace(psHash) || !KnownOutlinePixelShaders.Contains(psHash))
+                {
+                    if (drawEl.TryGetProperty("dx11_textures", out var texArr) && texArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var texEl in texArr.EnumerateArray())
+                        {
+                            var slot = GetInt(texEl, "slot");
+                            if (slot is < 2 or > 7) continue;
+                            var tmp = new List<string>();
+                            AppendHashArray(texEl, "hashes", tmp);
+                            foreach (var th in tmp)
+                            {
+                                acc.AddDx11TextureHash($"ps-t{slot}", th);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 2 enhancement: on Face IBs, detect any additional unknown FaceOutline PS via PSV0 slot signature (t2/t3 without t4/t5).
+        foreach (var acc in byIb.Values.Where(a => a.IsFace))
+        {
+            foreach (var psHash in acc.ObservedPsHashes)
+            {
+                if (detectedFilters.ContainsKey(psHash)) continue;
+                if (shaderTex2dSlots.TryGetValue(psHash, out var slots)
+                    && slots.Contains(2) && !slots.Contains(4) && !slots.Contains(5))
+                {
+                    detectedFilters[psHash] = new CharacterShaderFilterProfile(
+                        $"ShaderOverride_PS_FaceOutline_{psHash[..Math.Min(6, psHash.Length)]}",
+                        psHash,
+                        4,
+                        "静态 DXIL 反射推断的面部轮廓通道 (ps-t2)");
+                }
+            }
+        }
+
+        var extractedParts = ClassifyExtractedParts(byIb);
+
+        var notes = new List<string>
+        {
+            $"免重启运行时探针共扫描 {totalDraws} 条去重绘制、{preskinsById.Count} 个蒙皮 PreSkin、{shaderTex2dSlots.Count} 个静态着色器布局，保留 {extractedParts.Count} 个纯净角色部件。"
+        };
+        if (filteredByBaseline > 0)
+        {
+            notes.Add($"对照差分已额外剔除 {filteredByBaseline} 条与对照探针共享的绘制。");
+        }
+        if (paletteProducers.Count > 0)
+        {
+            notes.Add($"检测到前置骨骼/裙摆解算 CS（palette_producer）：{string.Join(", ", paletteProducers)}。");
+        }
+
+        return new FrameCaptureExtractionResult(
+            sourceLabel,
+            totalDraws,
+            filteredNonSkinned,
+            filteredByBaseline,
+            extractedParts,
+            detectedFilters.Values.ToList(),
+            notes);
+    }
+
+    private static List<ExtractedCapturePart> ClassifyExtractedParts(Dictionary<string, IbAccumulator> byIb)
+    {
         var orderedAccs = byIb.Values
             .OrderByDescending(a => a.Ranges.Keys.Sum(r => r.Count))
             .ToList();
@@ -356,26 +764,13 @@ public sealed class FrameProfileExtractorService
                 totalIndices,
                 acc.MainPs,
                 acc.DiffuseDdsPath,
-                acc.IsFace));
+                acc.IsFace,
+                acc.Dx11IbHashes.Count > 0 ? acc.Dx11IbHashes : null,
+                acc.Dx11VbHashes.Count > 0 ? acc.Dx11VbHashes : null,
+                acc.Dx11TextureHashes.Count > 0 ? acc.Dx11TextureHashes : null));
         }
 
-        var notes = new List<string>
-        {
-            $"共扫描 {draws.Count} 条 DrawIndexed，已自动过滤 {filteredNonSkinned} 条非蒙皮场景/UI/特效绘制，保留 {extractedParts.Count} 个纯净角色部件。"
-        };
-        if (filteredByBaseline > 0)
-        {
-            notes.Add($"双帧差分已额外剔除 {filteredByBaseline} 条与对照帧共享的背景绘制。");
-        }
-
-        return new FrameCaptureExtractionResult(
-            captureRoot,
-            draws.Count,
-            filteredNonSkinned,
-            filteredByBaseline,
-            extractedParts,
-            detectedFilters.Values.ToList(),
-            notes);
+        return extractedParts;
     }
 
     /// <summary>
@@ -413,14 +808,17 @@ public sealed class FrameProfileExtractorService
             if (existingIdx >= 0)
             {
                 var old = mergedParts[existingIdx];
-                // Preserve existing DX11 hashes, VB hashes, and custom slot map while refreshing ranges & PreSkin!
+                // Union existing & incoming DX11 IB/VB/texture hashes while refreshing ranges & PreSkin!
                 var mergedRanges = old.Ranges.Count >= incoming.Ranges.Count ? old.Ranges : incoming.Ranges;
                 mergedParts[existingIdx] = old with
                 {
                     PartId = string.IsNullOrWhiteSpace(incoming.PartId) ? old.PartId : incoming.PartId,
                     DisplayName = string.IsNullOrWhiteSpace(incoming.DisplayName) ? old.DisplayName : incoming.DisplayName,
                     Ranges = mergedRanges,
-                    PreSkin = incoming.PreSkin ?? old.PreSkin
+                    PreSkin = incoming.PreSkin ?? old.PreSkin,
+                    KnownDx11Hashes = UnionHashLists(old.KnownDx11Hashes, incoming.KnownDx11Hashes),
+                    KnownDx11VbHashes = UnionHashLists(old.KnownDx11VbHashes, incoming.KnownDx11VbHashes),
+                    KnownDx11TextureHashes = UnionTextureHashMaps(old.KnownDx11TextureHashes, incoming.KnownDx11TextureHashes)
                 };
             }
             else
@@ -433,15 +831,16 @@ public sealed class FrameProfileExtractorService
                     uniqueId = $"{incoming.PartId}{suffix++}";
                 }
 
-                // Even in replace mode, carry forward curated DX11 mappings if this IB already existed in the skin.
+                // Even in replace mode, union newly probed DX11 mappings with previously curated ones if this IB already existed.
                 var partToAdd = incoming with { PartId = uniqueId };
                 if (replaceExistingParts && existingByIb.TryGetValue(incoming.Dx12IbHash, out var prev))
                 {
                     partToAdd = partToAdd with
                     {
-                        KnownDx11Hashes = incoming.KnownDx11Hashes is { Count: > 0 } ? incoming.KnownDx11Hashes : prev.KnownDx11Hashes,
-                        KnownDx11VbHashes = incoming.KnownDx11VbHashes is { Count: > 0 } ? incoming.KnownDx11VbHashes : prev.KnownDx11VbHashes,
-                        TextureSlotMap = incoming.TextureSlotMap ?? prev.TextureSlotMap
+                        KnownDx11Hashes = UnionHashLists(prev.KnownDx11Hashes, incoming.KnownDx11Hashes),
+                        KnownDx11VbHashes = UnionHashLists(prev.KnownDx11VbHashes, incoming.KnownDx11VbHashes),
+                        TextureSlotMap = incoming.TextureSlotMap ?? prev.TextureSlotMap,
+                        KnownDx11TextureHashes = UnionTextureHashMaps(prev.KnownDx11TextureHashes, incoming.KnownDx11TextureHashes)
                     };
                 }
 
@@ -543,14 +942,113 @@ public sealed class FrameProfileExtractorService
         return map;
     }
 
+    private static HashSet<string> CollectSkinProbeIbHashes(string probeJson)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var doc = JsonDocument.Parse(probeJson);
+            if (doc.RootElement.TryGetProperty("draws", out var draws) && draws.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var d in draws.EnumerateArray())
+                {
+                    if (d.TryGetProperty("ib", out var ib) && ib.ValueKind == JsonValueKind.Object)
+                    {
+                        var h = GetStr(ib, "hash");
+                        if (!string.IsNullOrWhiteSpace(h) && h != "-") set.Add(h);
+                    }
+                }
+            }
+        }
+        catch { }
+        return set;
+    }
+
     private static string? GetStr(JsonElement el, string prop) =>
         el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static int GetInt(JsonElement el, string prop) =>
         el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var n) ? n : 0;
 
+    private static int? GetNullableInt(JsonElement el, string prop) =>
+        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
+
+    private static void AppendHashArray(JsonElement parent, string prop, List<string> dest)
+    {
+        if (!parent.TryGetProperty(prop, out var arr) || arr.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) continue;
+            var h = item.GetString()?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(h) || h.Length != 8 || !h.All(Uri.IsHexDigit)) continue;
+            if (!dest.Contains(h, StringComparer.OrdinalIgnoreCase))
+            {
+                dest.Add(h);
+            }
+        }
+    }
+
+    private static IReadOnlyList<string>? UnionHashLists(IReadOnlyList<string>? first, IReadOnlyList<string>? second)
+    {
+        if (first is not { Count: > 0 } && second is not { Count: > 0 }) return null;
+        var list = new List<string>();
+        foreach (var h in (first ?? []).Concat(second ?? []))
+        {
+            var clean = h?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(clean)) continue;
+            if (!list.Contains(clean, StringComparer.OrdinalIgnoreCase)) list.Add(clean);
+        }
+        return list.Count > 0 ? list : null;
+    }
+
+    private static Dictionary<string, List<string>>? UnionTextureHashMaps(
+        Dictionary<string, List<string>>? first,
+        Dictionary<string, List<string>>? second)
+    {
+        if (first is not { Count: > 0 } && second is not { Count: > 0 }) return null;
+        var merged = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        void MergeOne(Dictionary<string, List<string>>? src)
+        {
+            if (src is null) return;
+            foreach (var (slot, hashes) in src)
+            {
+                var normSlot = slot.Trim().ToLowerInvariant();
+                if (!merged.TryGetValue(normSlot, out var list))
+                {
+                    list = [];
+                    merged[normSlot] = list;
+                }
+                foreach (var h in hashes ?? [])
+                {
+                    var clean = h?.Trim().ToLowerInvariant();
+                    if (string.IsNullOrEmpty(clean)) continue;
+                    if (!list.Contains(clean, StringComparer.OrdinalIgnoreCase)) list.Add(clean);
+                }
+            }
+        }
+        MergeOne(first);
+        MergeOne(second);
+        return merged.Count > 0 ? merged : null;
+    }
+
     private sealed record BindIaRow(string Role, int Slot, string Hash, int StartIndex, int IndexCount, string Ps, string ProducerCs, long ProducerCallIndex);
     private sealed record BindResRow(string Kind, int Reg, string Hash, int Stride, string Dim);
+    private sealed record ProbePreSkinRow(
+        int Id,
+        string Cs,
+        string T0Hash,
+        string T1Hash,
+        int PaletteSlot,
+        int BlendStride,
+        bool HasInferredGeometrySlots,
+        string? PaletteProducerCs,
+        int? BoneCount = null,
+        int? OriginalVertexCount = null,
+        IReadOnlyList<string>? Dx11VbHashes = null);
 
     private sealed class IbAccumulator(string ibHash)
     {
@@ -558,7 +1056,31 @@ public sealed class FrameProfileExtractorService
         public Dictionary<(int First, int Count), int> Ranges { get; } = [];
         public PreSkinSignature? PreSkin { get; set; }
         public string MainPs { get; set; } = string.Empty;
+        public HashSet<string> ObservedPsHashes { get; } = new(StringComparer.OrdinalIgnoreCase);
         public string? DiffuseDdsPath { get; set; }
         public bool IsFace { get; set; }
+        public List<string> Dx11IbHashes { get; } = [];
+        public List<string> Dx11VbHashes { get; } = [];
+        public Dictionary<string, List<string>> Dx11TextureHashes { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public void AddDx11VbHash(string? hash)
+        {
+            var clean = hash?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(clean) || clean.Length != 8 || !clean.All(Uri.IsHexDigit)) return;
+            if (!Dx11VbHashes.Contains(clean, StringComparer.OrdinalIgnoreCase)) Dx11VbHashes.Add(clean);
+        }
+
+        public void AddDx11TextureHash(string slot, string? hash)
+        {
+            var clean = hash?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(clean) || clean.Length != 8 || !clean.All(Uri.IsHexDigit)) return;
+            var normSlot = slot.Trim().ToLowerInvariant();
+            if (!Dx11TextureHashes.TryGetValue(normSlot, out var list))
+            {
+                list = [];
+                Dx11TextureHashes[normSlot] = list;
+            }
+            if (!list.Contains(clean, StringComparer.OrdinalIgnoreCase)) list.Add(clean);
+        }
     }
 }

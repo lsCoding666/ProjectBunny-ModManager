@@ -142,6 +142,57 @@ public sealed class ModDiagnosticTests : IDisposable
         Assert.Equal(@"tex\diffuse_b.dds", sec2.BoundTextures[0].FilePath);
     }
 
+    [Fact]
+    public void PortIniValidator_DetectsDanglingRefsRenderPassDispatchOrphanSkipVarsAndComputeSamplers()
+    {
+        var modDir = Path.Combine(_gameDir, "DX12ModManager", "mods", "lint-mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "shaders"));
+        File.WriteAllText(Path.Combine(modDir, "shaders", "bad_cs.hlsl"), """
+            Texture2D<float4> Tex : register(t0);
+            SamplerState Samp : register(s0);
+            RWTexture2D<float4> Out : register(u0);
+            [numthreads(8,8,1)]
+            void main(uint3 id : SV_DispatchThreadID) {
+                Out[id.xy] = Tex.SampleLevel(Samp, float2(0.5, 0.5), 0);
+            """);
+
+        var iniPath = Path.Combine(modDir, "port_v2.ini");
+        File.WriteAllText(iniPath, """
+            [Constants]
+            global $declared_var = 0
+
+            [CustomShader_BadCs]
+            cs = shaders\bad_cs.hlsl
+            dispatch = 8, 8, 1
+
+            [CommandList_IndirectCs]
+            if $undeclared_typo == 1
+                run = CustomShader_BadCs
+                run = CommandList_MissingTarget
+            endif
+
+            [Present]
+            run = CommandList_IndirectCs
+
+            [TextureOverride_BodyDraw]
+            hash = cb5f8553
+            match_indexed_draw = 1
+            handling = skip
+            ps-t3 = Resource_MissingDiffuse
+            run = CommandList_IndirectCs
+            """);
+
+        var findings = PortIniValidator.Validate(iniPath, strictVariables: true);
+        Assert.Contains(findings, f => f.Code == "v3-dangling-resource-ref" && f.Severity == "error");
+        Assert.Contains(findings, f => f.Code == "v3-dangling-run-target" && f.Severity == "error");
+        Assert.Contains(findings, f => f.Code == "v3-undeclared-variable" && f.Severity == "error");
+        Assert.Contains(findings, f => f.Code == "v3-present-compute-dispatch" && f.Severity == "error");
+        Assert.Contains(findings, f => f.Code == "v3-draw-compute-dispatch" && f.Severity == "error");
+        Assert.Contains(findings, f => f.Code == "v3-skip-missing-draw" && f.Severity == "error");
+        Assert.Contains(findings, f => f.Code == "v3-hlsl-unbalanced-braces" && f.Severity == "error");
+        Assert.Contains(findings, f => f.Code == "v3-hlsl-compute-sampler" && f.Severity == "error");
+    }
+
     private static void AddEntry(ZipArchive archive, string name, string content)
     {
         var e = archive.CreateEntry(name);

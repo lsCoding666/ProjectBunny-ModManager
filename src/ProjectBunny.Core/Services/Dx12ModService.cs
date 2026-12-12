@@ -192,11 +192,13 @@ public sealed class Dx12ModService
 
         var isHotReloadReady = false;
         bool? liveFrameCaptureReady = null;
+        bool? liveSkinProbeSupported = null;
         if (hasExe && pids.Count == 1)
         {
             var status = _pipeClient.QueryStatus(pids[0], Path.Combine(full, GameLauncherService.GameExeName));
             isHotReloadReady = status.IsConnected && !status.ReloadBusy;
             liveFrameCaptureReady = status.LiveFrameCaptureReady;
+            liveSkinProbeSupported = status.LiveSkinProbeSupported;
         }
 
         var valid = hasExe && hasDll && hasIni;
@@ -228,7 +230,8 @@ public sealed class Dx12ModService
             InstalledDllKind: dllKind,
             NeedsRuntimeInstall: needsRuntimeInstall,
             SuspendedCaptureModCount: suspendedCount,
-            ActiveModCount: activeModCount);
+            ActiveModCount: activeModCount,
+            LiveSkinProbeSupported: liveSkinProbeSupported);
     }
 
     public IReadOnlyList<Dx12ModItem> ListMods(string gameDirectory, string? pendingModsDirectory = null)
@@ -1101,6 +1104,38 @@ public sealed class Dx12ModService
         catch (Exception ex)
         {
             return new ModOperationResult(false, $"热重载失败：{ex.Message} 可在游戏内按 F10 手动重载。");
+        }
+    }
+
+    public SkinProbeResult CaptureSkinProbe(
+        string gameDirectory,
+        int frames = 2,
+        int timeoutSeconds = 20,
+        string? outputJsonPath = null)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        var pids = _launcher.GetRunningGamePids();
+        if (pids.Count == 0)
+        {
+            return new SkinProbeResult(false, "not_running", 0, null, 0, 0, 0, 0, 0, false, null, null, "未检测到运行中的《绝区零》进程。");
+        }
+        if (pids.Count > 1)
+        {
+            return new SkinProbeResult(false, "ambiguous_pid", 0, null, 0, 0, 0, 0, 0, false, null, null, "检测到多个《绝区零》进程，请只保留一个目标进程后再探测。");
+        }
+
+        try
+        {
+            return _pipeClient.CaptureSkinProbe(
+                pids[0],
+                Path.Combine(game, GameLauncherService.GameExeName),
+                frames,
+                timeoutSeconds,
+                outputJsonPath);
+        }
+        catch (Exception ex)
+        {
+            return new SkinProbeResult(false, "error", 0, pids[0], 0, 0, 0, 0, 0, false, null, null, $"免重启探针失败：{ex.Message}");
         }
     }
 

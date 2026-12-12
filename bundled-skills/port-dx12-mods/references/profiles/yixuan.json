@@ -36,11 +36,14 @@
             "t1BlendHash": "2f02e778",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "Hair",
@@ -68,11 +71,14 @@
             "t1BlendHash": "f92d5fcd",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "Part3",
@@ -93,11 +99,14 @@
             "t1BlendHash": "4a0adf6a",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "Face",
@@ -132,11 +141,14 @@
             "t1BlendHash": "97492fda",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "Part4",
@@ -157,11 +169,14 @@
             "t1BlendHash": "846a7107",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "\u9E1F",
@@ -182,11 +197,14 @@
             "t1BlendHash": "2436c34c",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "\u5934\u53D1\u9634\u5F71",
@@ -207,11 +225,14 @@
             "t1BlendHash": "a1091950",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "\u8EAB\u4F53\u52FE\u7EBF",
@@ -232,11 +253,14 @@
             "t1BlendHash": "cef2f183",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         }
       ],
       "shaderFilters": [
@@ -308,16 +332,36 @@
             "t1BlendHash": "a4859719",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": [
             "95de0d39"
           ],
           "knownDx11VbHashes": [
             "b5c70816",
-            "6c57cdb1"
+            "6c57cdb1",
+            "4e321bef"
           ],
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t4": [
+              "ebac056e"
+            ],
+            "ps-t3": [
+              "fe2cc6f3",
+              "7683c132"
+            ],
+            "ps-t5": [
+              "867e3b95",
+              "a22695c9"
+            ],
+            "ps-t6": [
+              "c72a2356",
+              "7e6747ac"
+            ]
+          }
         },
         {
           "partId": "Hair",
@@ -345,11 +389,14 @@
             "t1BlendHash": "f92d5fcd",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "Face",
@@ -384,11 +431,14 @@
             "t1BlendHash": "97492fda",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "Part3",
@@ -409,11 +459,14 @@
             "t1BlendHash": "846a7107",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "\u9E1F",
@@ -434,11 +487,14 @@
             "t1BlendHash": "2436c34c",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "\u5934\u53D1\u9634\u5F71",
@@ -459,11 +515,14 @@
             "t1BlendHash": "a1091950",
             "paletteSrvSlot": 2,
             "blendStride": 32,
-            "threadsX": 64
+            "threadsX": 64,
+            "boneCount": null,
+            "originalVertexCount": null
           },
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         },
         {
           "partId": "SleevesGlow",
@@ -473,7 +532,8 @@
           "preSkin": null,
           "knownDx11Hashes": [],
           "knownDx11VbHashes": null,
-          "textureSlotMap": null
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
         }
       ],
       "shaderFilters": [

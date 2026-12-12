@@ -113,7 +113,18 @@ public sealed class ProjectBunnyPipeClient
                     // Older d3d12.dll builds may not expose STAGE_GATES; ignore non-fatally.
                 }
 
-                return new PipeStatusInfo(true, exe, busy, reloadResult, null, liveNativePalette, liveCaptureReady);
+                bool? liveSkinProbeSupported = null;
+                try
+                {
+                    using var probeDoc = SendRequest(pipe, "SKIN_PROBE_STATUS", TimeSpan.FromMilliseconds(1500));
+                    liveSkinProbeSupported = probeDoc.RootElement.TryGetProperty("state", out _);
+                }
+                catch
+                {
+                    liveSkinProbeSupported = false;
+                }
+
+                return new PipeStatusInfo(true, exe, busy, reloadResult, null, liveNativePalette, liveCaptureReady, liveSkinProbeSupported);
             }
             finally
             {
@@ -161,6 +172,198 @@ public sealed class ProjectBunnyPipeClient
         finally
         {
             CloseHandle(pipe);
+        }
+    }
+
+    public SkinProbeResult CaptureSkinProbe(
+        int pid,
+        string expectedExecutablePath,
+        int frames = 2,
+        int timeoutSeconds = 20,
+        string? outputJsonPath = null)
+    {
+        var clampedFrames = Math.Clamp(frames, 1, 8);
+        var pipe = OpenValidatedPipe(pid, TimeSpan.FromSeconds(4));
+        try
+        {
+            using (var initStatus = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(4)))
+            {
+                var root = initStatus.RootElement;
+                var exe = root.TryGetProperty("exe", out var exeProp) ? exeProp.GetString() : null;
+                if (string.IsNullOrWhiteSpace(exe) || !PathsEqual(exe, expectedExecutablePath))
+                {
+                    return new SkinProbeResult(false, "error", 0, pid, 0, 0, 0, 0, 0, false, null, null, "正在运行的是另一个游戏目录。");
+                }
+            }
+
+            long probeId;
+            string state;
+            JsonElement lastStatusClone;
+            try
+            {
+                using var armDoc = SendRequest(pipe, $"SKIN_PROBE_ARM\t{clampedFrames}", TimeSpan.FromSeconds(5));
+                var armRoot = armDoc.RootElement;
+                probeId = armRoot.TryGetProperty("probe_id", out var pidProp) && pidProp.TryGetInt64(out var pVal) ? pVal : 0;
+                state = armRoot.TryGetProperty("state", out var stProp) ? (stProp.GetString() ?? "armed") : "armed";
+                lastStatusClone = armRoot.Clone();
+            }
+            catch (IOException ex) when (ex.Message.Contains("Unknown command", StringComparison.OrdinalIgnoreCase))
+            {
+                return new SkinProbeResult(
+                    false,
+                    "unsupported",
+                    0,
+                    pid,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    false,
+                    null,
+                    null,
+                    "当前游戏加载的 d3d12.dll 尚不支持免重启运行时探针（SKIN_PROBE_ARM）。请升级新版 Project Bunny d3d12.dll，或切换至传统安全抓帧模式。");
+            }
+
+            var sw = Stopwatch.StartNew();
+            var deadline = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 3, 120));
+            while (!string.Equals(state, "ready", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sw.Elapsed >= deadline)
+                {
+                    return new SkinProbeResult(
+                        false,
+                        "timeout",
+                        probeId,
+                        pid,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        false,
+                        null,
+                        null,
+                        $"等待运行时蒙皮探针完成超时（{timeoutSeconds}s，当前状态：{state}），请确认游戏画面正在渲染。");
+                }
+
+                Thread.Sleep(40);
+                using var pollDoc = SendRequest(pipe, "SKIN_PROBE_STATUS", TimeSpan.FromSeconds(5));
+                lastStatusClone = pollDoc.RootElement.Clone();
+                state = lastStatusClone.TryGetProperty("state", out var stProp) ? (stProp.GetString() ?? "idle") : "idle";
+                if (string.Equals(state, "idle", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new SkinProbeResult(false, "cancelled", probeId, pid, 0, 0, 0, 0, 0, false, null, null, "运行时蒙皮探针已被重置或中断。");
+                }
+            }
+
+            List<JsonElement> FetchSection(string section)
+            {
+                var items = new List<JsonElement>();
+                var offset = 0;
+                while (true)
+                {
+                    using var pageDoc = SendRequest(pipe, $"SKIN_PROBE_RESULTS\t{probeId}\t{section}\t{offset}", TimeSpan.FromSeconds(10));
+                    var pageRoot = pageDoc.RootElement;
+                    if (pageRoot.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var elem in arr.EnumerateArray())
+                        {
+                            items.Add(elem.Clone());
+                        }
+                    }
+
+                    var total = pageRoot.TryGetProperty("total", out var tProp) && tProp.TryGetInt32(out var tv) ? tv : items.Count;
+                    var nextOffset = pageRoot.TryGetProperty("next_offset", out var nProp) && nProp.TryGetInt32(out var nv) ? nv : items.Count;
+                    if (nextOffset >= total || nextOffset <= offset)
+                    {
+                        break;
+                    }
+                    offset = nextOffset;
+                }
+                return items;
+            }
+
+            var preskins = FetchSection("preskins");
+            var draws = FetchSection("draws");
+            var shaders = FetchSection("shaders");
+
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("schema", "projectbunny.dx12.skin_probe.v1");
+                writer.WriteNumber("probe_id", probeId);
+                writer.WritePropertyName("status");
+                lastStatusClone.WriteTo(writer);
+
+                writer.WritePropertyName("preskins");
+                writer.WriteStartArray();
+                foreach (var item in preskins) item.WriteTo(writer);
+                writer.WriteEndArray();
+
+                writer.WritePropertyName("draws");
+                writer.WriteStartArray();
+                foreach (var item in draws) item.WriteTo(writer);
+                writer.WriteEndArray();
+
+                writer.WritePropertyName("shader_layouts");
+                writer.WriteStartObject();
+                var seenShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in shaders)
+                {
+                    if (item.TryGetProperty("hash", out var hProp) && hProp.ValueKind == JsonValueKind.String)
+                    {
+                        var h = hProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(h) && seenShaders.Add(h))
+                        {
+                            writer.WritePropertyName(h);
+                            item.WriteTo(writer);
+                        }
+                    }
+                }
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+
+            var rawJson = Encoding.UTF8.GetString(ms.ToArray());
+            string? savedPath = null;
+            if (!string.IsNullOrWhiteSpace(outputJsonPath))
+            {
+                savedPath = Path.GetFullPath(outputJsonPath);
+                var parent = Path.GetDirectoryName(savedPath);
+                if (!string.IsNullOrWhiteSpace(parent))
+                {
+                    Directory.CreateDirectory(parent);
+                }
+                File.WriteAllText(savedPath, rawJson + Environment.NewLine, new UTF8Encoding(false));
+            }
+
+            var framesCaptured = lastStatusClone.TryGetProperty("frames_captured", out var fc) && fc.TryGetInt32(out var fcv) ? fcv : clampedFrames;
+            var linkedCount = lastStatusClone.TryGetProperty("linked_draw_count", out var lc) && lc.TryGetInt32(out var lcv) ? lcv : 0;
+            var nativePalette = lastStatusClone.TryGetProperty("native_palette_views", out var np) && np.ValueKind == JsonValueKind.True;
+
+            return new SkinProbeResult(
+                true,
+                "ready",
+                probeId,
+                pid,
+                framesCaptured,
+                preskins.Count,
+                draws.Count,
+                linkedCount,
+                shaders.Count,
+                nativePalette,
+                savedPath,
+                rawJson,
+                $"免重启探针采集完成（{framesCaptured} 帧，耗时 {sw.ElapsedMilliseconds} ms）：发现 {preskins.Count} 个蒙皮 PreSkin、{linkedCount} 条关联绘制、{shaders.Count} 个静态着色器布局。");
+        }
+        finally
+        {
+            if (pipe != IntPtr.Zero)
+            {
+                CloseHandle(pipe);
+            }
         }
     }
 
@@ -485,10 +688,16 @@ public sealed class ProjectBunnyPipeClient
         }
 
         var doc = JsonDocument.Parse(buffer.AsMemory(0, (int)read));
-        if (doc.RootElement.ValueKind != JsonValueKind.Object || doc.RootElement.TryGetProperty("error", out _))
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
         {
             doc.Dispose();
-            throw new IOException("Project Bunny 拒绝了热重载请求。");
+            throw new IOException("Project Bunny 返回了无效的管道响应。");
+        }
+        if (doc.RootElement.TryGetProperty("error", out var errProp))
+        {
+            var errMsg = errProp.ValueKind == JsonValueKind.String ? errProp.GetString() : "Project Bunny 拒绝了管道请求。";
+            doc.Dispose();
+            throw new IOException(string.IsNullOrWhiteSpace(errMsg) ? "Project Bunny 拒绝了管道请求。" : errMsg);
         }
 
         return doc;

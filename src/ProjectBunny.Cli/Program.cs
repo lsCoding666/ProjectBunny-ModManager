@@ -76,6 +76,7 @@ internal static class Program
                 "repair-v3" => await HandleRepairV3Async(rest, settings, jsonMode),
                 "capture-mode" => await HandleCaptureModeAsync(rest, settings, jsonMode),
                 "capture" => HandleCapture(rest, settings, jsonMode),
+                "skin-probe" => HandleSkinProbe(rest, settings, jsonMode),
                 "runtime" => await HandleRuntimeAsync(rest, settings, jsonMode),
                 "install-path" => HandleInstallPath(jsonMode),
                 "reload" => HandleReload(rest, settings, jsonMode),
@@ -137,7 +138,7 @@ internal static class Program
         else
         {
             Console.WriteLine($"游戏目录: {(string.IsNullOrEmpty(health.GameDirectory) ? "(未配置)" : health.GameDirectory)}");
-            Console.WriteLine($"目录有效: {health.IsValid} | v3 门控: {health.HasNativePaletteGate} | 抓帧模式配置: {health.IsCaptureModeConfigured} | 运行中可抓帧: {(health.LiveFrameCaptureReady?.ToString() ?? "未知")} | 热重载就绪: {health.IsHotReloadReady}");
+            Console.WriteLine($"目录有效: {health.IsValid} | v3 门控: {health.HasNativePaletteGate} | 免重启探针: {(health.LiveSkinProbeSupported?.ToString() ?? "未知")} | 抓帧模式配置: {health.IsCaptureModeConfigured} | 运行中可抓帧: {(health.LiveFrameCaptureReady?.ToString() ?? "未知")} | 热重载就绪: {health.IsHotReloadReady}");
             Console.WriteLine($"已安装 Mod: {installedCount}（已启用 {enabledCount}）");
             Console.WriteLine($"待转换目录: {pendingDir}（总计 {pendingAll.Count}，待转换 {pendingCount}）");
             if (health.Issues.Count > 0)
@@ -270,6 +271,7 @@ internal static class Program
                 suspendedCaptureModCount = health.SuspendedCaptureModCount,
                 runningGamePids = health.RunningGamePids,
                 liveFrameCaptureReady = health.LiveFrameCaptureReady,
+                liveSkinProbeSupported = health.LiveSkinProbeSupported,
                 requiresRestart = health.RequiresRestartForGateChange
             };
             if (jsonMode)
@@ -288,7 +290,7 @@ internal static class Program
                         false => "未生效（当前为 v3 性能模式）",
                         null => "未知（管道未返回 STAGE_GATES）"
                     };
-                    Console.WriteLine($"运行中进程 (PID {string.Join(",", health.RunningGamePids)}): {liveText}");
+                    Console.WriteLine($"运行中进程 (PID {string.Join(",", health.RunningGamePids)}): {liveText} | 免重启蒙皮探针: {(health.LiveSkinProbeSupported == true ? "已就绪" : health.LiveSkinProbeSupported == false ? "不支持（旧版 DLL）" : "未知")}");
                     if (health.RequiresRestartForGateChange)
                     {
                         Console.WriteLine("提示: 配置与当前运行进程不一致，需重启游戏使新门控生效。");
@@ -365,6 +367,54 @@ internal static class Program
         else
         {
             Console.WriteLine(res.Message);
+        }
+        return res.Success ? 0 : 1;
+    }
+
+    private static int HandleSkinProbe(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var framesStr = GetOption(args, "--frames");
+        var frames = int.TryParse(framesStr, out var parsedFrames) ? parsedFrames : 2;
+        var timeoutStr = GetOption(args, "--timeout");
+        var timeoutSeconds = int.TryParse(timeoutStr, out var parsedTimeout) ? parsedTimeout : 20;
+        var outPath = GetOption(args, "--out");
+        var includeRaw = HasFlag(args, "--include-raw");
+
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var res = modService.CaptureSkinProbe(gameDir, frames, timeoutSeconds, outPath);
+        if (jsonMode)
+        {
+            if (includeRaw)
+            {
+                WriteJson(res);
+            }
+            else
+            {
+                WriteJson(new
+                {
+                    success = res.Success,
+                    state = res.State,
+                    probeId = res.ProbeId,
+                    pid = res.Pid,
+                    framesCaptured = res.FramesCaptured,
+                    preskinCount = res.PreskinCount,
+                    drawCount = res.DrawCount,
+                    linkedDrawCount = res.LinkedDrawCount,
+                    shaderLayoutCount = res.ShaderLayoutCount,
+                    nativePaletteViews = res.NativePaletteViews,
+                    savedJsonPath = res.SavedJsonPath,
+                    message = res.Message
+                });
+            }
+        }
+        else
+        {
+            Console.WriteLine(res.Message);
+            if (!string.IsNullOrWhiteSpace(res.SavedJsonPath))
+            {
+                Console.WriteLine($"已保存至: {res.SavedJsonPath}");
+            }
         }
         return res.Success ? 0 : 1;
     }
@@ -1213,29 +1263,70 @@ internal static class Program
             return 0;
         }
 
-        if (sub is "from-capture" or "capture")
+        if (sub is "from-capture" or "capture" or "probe" or "from-probe")
         {
-            string captureDir;
-            if (sub == "capture")
+            var baselinePath = GetOption(args, "--baseline");
+            var extractor = new FrameProfileExtractorService(profileSvc);
+            FrameCaptureExtractionResult extraction;
+
+            if (sub == "from-probe")
+            {
+                var probeFile = GetPositional(args, 1)
+                    ?? throw new InvalidOperationException("用法：pbmm profile from-probe <skin_probe.json> [--baseline <base.json|Dir>] --character <id> [--skin <skinId>] [--skin-name \"<name>\"] [--save] [--json]");
+                extraction = extractor.ExtractFromSkinProbeFile(probeFile, baselinePath);
+            }
+            else if (sub == "probe")
+            {
+                var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+                var frames = int.TryParse(GetOption(args, "--frames"), out var f) ? f : 2;
+                var outProbe = GetOption(args, "--out-probe");
+                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc);
+                var probe = modService.CaptureSkinProbe(gameDir, frames: frames, timeoutSeconds: 20, outputJsonPath: outProbe);
+                if (!probe.Success || string.IsNullOrWhiteSpace(probe.RawJson))
+                {
+                    return Fail($"免重启探针失败（{probe.State}）：{probe.Message}", jsonMode);
+                }
+                string? baseJson = null;
+                string? baseCapDir = null;
+                if (!string.IsNullOrWhiteSpace(baselinePath))
+                {
+                    var bf = Path.GetFullPath(baselinePath);
+                    if (File.Exists(bf) && bf.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) baseJson = File.ReadAllText(bf);
+                    else baseCapDir = bf;
+                }
+                extraction = extractor.ExtractFromSkinProbeJson(probe.RawJson, probe.SavedJsonPath ?? $"skin-probe#{probe.ProbeId}", baseJson, baseCapDir);
+            }
+            else if (sub == "capture")
             {
                 var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
                 var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc);
-                var cap = modService.CaptureFrame(gameDir, metadataOnly: false, timeoutSeconds: 40);
-                if (!cap.Success || string.IsNullOrWhiteSpace(cap.Path))
+                var forceLegacy = HasFlag(args, "--legacy") || HasFlag(args, "--with-dds");
+                var health = modService.InspectHealth(gameDir);
+                if (!forceLegacy && health.LiveSkinProbeSupported == true)
                 {
-                    return Fail($"实时抓帧失败（{cap.State}）：{cap.Message}", jsonMode);
+                    var probe = modService.CaptureSkinProbe(gameDir, frames: 2, timeoutSeconds: 20, outputJsonPath: GetOption(args, "--out-probe"));
+                    if (!probe.Success || string.IsNullOrWhiteSpace(probe.RawJson))
+                    {
+                        return Fail($"免重启探针失败（{probe.State}）：{probe.Message}", jsonMode);
+                    }
+                    extraction = extractor.ExtractFromSkinProbeJson(probe.RawJson, probe.SavedJsonPath ?? $"skin-probe#{probe.ProbeId}", baselineCaptureDirectory: baselinePath);
                 }
-                captureDir = cap.Path;
+                else
+                {
+                    var cap = modService.CaptureFrame(gameDir, metadataOnly: false, timeoutSeconds: 40);
+                    if (!cap.Success || string.IsNullOrWhiteSpace(cap.Path))
+                    {
+                        return Fail($"实时抓帧失败（{cap.State}）：{cap.Message}", jsonMode);
+                    }
+                    extraction = extractor.ExtractFromCaptureDirectory(cap.Path, baselinePath);
+                }
             }
             else
             {
-                captureDir = GetPositional(args, 1)
+                var captureDir = GetPositional(args, 1)
                     ?? throw new InvalidOperationException("用法：pbmm profile from-capture <FrameAnalysisDir> [--baseline <Dir2>] --character <id> [--skin <skinId>] [--skin-name \"<name>\"] [--save] [--json]");
+                extraction = extractor.ExtractFromCaptureDirectory(captureDir, baselinePath);
             }
-
-            var baselineDir = GetOption(args, "--baseline");
-            var extractor = new FrameProfileExtractorService(profileSvc);
-            var extraction = extractor.ExtractFromCaptureDirectory(captureDir, baselineDir);
 
             var charId = GetOption(args, "--character");
             var charName = GetOption(args, "--character-name") ?? charId;
@@ -1252,12 +1343,7 @@ internal static class Program
                 {
                     throw new InvalidOperationException("使用 --save 入库时必须指定 --character <id>。");
                 }
-                var partProfiles = extraction.Parts.Select(p => new CharacterPartProfile(
-                    p.SuggestedPartId,
-                    p.DisplayName,
-                    p.Dx12IbHash,
-                    p.Ranges,
-                    p.PreSkin)).ToList();
+                var partProfiles = extraction.Parts.Select(p => p.ToPartProfile()).ToList();
                 mergedProfile = extractor.MergeAndSaveCapturedSkin(
                     charId,
                     charName ?? charId,
@@ -1719,6 +1805,7 @@ Project Bunny DX12 Mod Manager CLI (pbmm)
   pbmm repair-v3 [--game <dir>] [--json]
   pbmm capture-mode <status|on|off> [--keep-mods] [--game <dir>] [--json]
   pbmm capture [--metadata] [--timeout <sec>] [--game <dir>] [--json]
+  pbmm skin-probe [--frames 2] [--out <skin_probe.json>] [--timeout <sec>] [--game <dir>] [--json]
   pbmm runtime <status|install|uninstall> [--bundled|--online|--source <dll/zip/url>] [--game <dir>] [--json]
   pbmm install-path [--json]
   pbmm reload [--game <dir>] [--json]
@@ -1752,7 +1839,9 @@ AI Skill 管理 (~/.agents/skills):
   pbmm profile show <characterId> [--skin <skinId>] [--json]
   pbmm profile extract <modId> --character <id> [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
   pbmm profile from-capture <FrameAnalysisDir> [--baseline <Dir2>] --character <id> [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
-  pbmm profile capture --character <id> [--character-name "<name>"] [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
+  pbmm profile capture [--legacy] --character <id> [--character-name "<name>"] [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
+  pbmm profile probe [--frames 2] [--out-probe <file.json>] [--baseline <base.json>] --character <id> [--character-name "<name>"] [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
+  pbmm profile from-probe <skin_probe.json> [--baseline <base.json>] --character <id> [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
   pbmm profile sync [--url <indexUrl>] [--json]
   pbmm convert check <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--json]
   pbmm convert run <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--out <dx12.zip>] [--install] [--enable] [--json]

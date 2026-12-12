@@ -64,7 +64,8 @@ public sealed record GameHealthReport(
     RuntimeDllKind InstalledDllKind = RuntimeDllKind.Missing,
     bool NeedsRuntimeInstall = false,
     int SuspendedCaptureModCount = 0,
-    int ActiveModCount = 0
+    int ActiveModCount = 0,
+    bool? LiveSkinProbeSupported = null
 );
 
 public sealed record GameLaunchResult(
@@ -81,7 +82,24 @@ public sealed record PipeStatusInfo(
     string? ReloadResult,
     string? Error,
     bool? LiveNativePaletteViewsEffective = null,
-    bool? LiveFrameCaptureReady = null
+    bool? LiveFrameCaptureReady = null,
+    bool? LiveSkinProbeSupported = null
+);
+
+public sealed record SkinProbeResult(
+    bool Success,
+    string State,
+    long ProbeId,
+    int? Pid,
+    int FramesCaptured,
+    int PreskinCount,
+    int DrawCount,
+    int LinkedDrawCount,
+    int ShaderLayoutCount,
+    bool NativePaletteViews,
+    string? SavedJsonPath,
+    string? RawJson,
+    string Message
 );
 
 public sealed record FrameCaptureResult(

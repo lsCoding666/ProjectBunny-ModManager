@@ -118,6 +118,13 @@
                                 Click="LiveCapture_Click"
                                 Margin="0,0,8,6" />
                             <ui:Button
+                                x:Name="LegacyFrameCaptureBtn"
+                                Content="传统 F8 抓帧 (含 DDS)"
+                                Icon="{ui:SymbolIcon Image24}"
+                                Click="LegacyFrameCapture_Click"
+                                Visibility="Collapsed"
+                                Margin="0,0,8,6" />
+                            <ui:Button
                                 x:Name="EnableCaptureModeBtn"
                                 Content="开启安全抓帧模式"
                                 Icon="{ui:SymbolIcon Shield24}"
@@ -125,10 +132,23 @@
                                 Visibility="Collapsed"
                                 Margin="0,0,8,6" />
                             <ui:Button
+                                x:Name="PickProbeFileBtn"
+                                Content="导入探针 JSON…"
+                                Icon="{ui:SymbolIcon DocumentData24}"
+                                Click="PickProbeFile_Click"
+                                Margin="0,0,8,6" />
+                            <ui:Button
                                 x:Name="PickFolderBtn"
-                                Content="导入已有 FrameAnalysis 目录…"
+                                Content="导入 FrameAnalysis 目录…"
                                 Icon="{ui:SymbolIcon FolderOpen24}"
                                 Click="PickFolder_Click"
+                                Margin="0,0,8,6" />
+                            <ui:Button
+                                x:Name="CaptureBaselineProbeBtn"
+                                Content="拍对照探针 (双帧差分)"
+                                Icon="{ui:SymbolIcon Subtract24}"
+                                Click="CaptureBaselineProbe_Click"
+                                Visibility="Collapsed"
                                 Margin="0,0,8,6" />
                             <ui:Button
                                 x:Name="PickBaselineBtn"

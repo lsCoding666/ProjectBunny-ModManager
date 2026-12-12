@@ -136,13 +136,19 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     private void ShowArchivedTab() => IsViewingArchived = true;
 
     [RelayCommand]
-    public async Task RefreshAsync()
+    public Task RefreshAsync() => RefreshCoreAsync(notifySummary: false);
+
+    [RelayCommand]
+    private Task ManualRefreshAsync() => RefreshCoreAsync(notifySummary: true);
+
+    private async Task RefreshCoreAsync(bool notifySummary)
     {
         PendingDirectory = _state.Settings.ResolvedPendingModsDirectory;
         IsLoading = true;
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(HasDownloads));
 
+        List<Task> probeTasks = [];
         try
         {
             var scanned = await Task.Run(() => _state.Staging.ScanPendingMods(PendingDirectory));
@@ -152,7 +158,23 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             OnPropertyChanged(nameof(PendingTabLabel));
             OnPropertyChanged(nameof(ArchivedTabLabel));
             OnPropertyChanged(nameof(CanClearArchive));
-            RebuildVisibleList();
+            probeTasks = RebuildVisibleList();
+            if (probeTasks.Count > 0)
+            {
+                await Task.WhenAll(probeTasks);
+            }
+
+            if (notifySummary && IsViewingPending)
+            {
+                var activeItems = Items.Where(i => i.IsActiveQueueItem).ToList();
+                var readyCount = activeItems.Count(i => i.CanAutoConvert);
+                var manualCount = activeItems.Count - readyCount;
+                _state.Notify(
+                    Loc.Pick("可移植性重新判定完成", "Portability Re-evaluated"),
+                    Loc.Pick(
+                        $"已重新检测 {activeItems.Count} 个待转换 Mod：{readyCount} 个可免 AI 一键转换，{manualCount} 个需介入。",
+                        $"Re-checked {activeItems.Count} pending mod(s): {readyCount} auto-convert ready, {manualCount} need attention."));
+            }
         }
         finally
         {
@@ -162,9 +184,10 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         }
     }
 
-    private void RebuildVisibleList()
+    private List<Task> RebuildVisibleList()
     {
         Items.Clear();
+        var probeTasks = new List<Task>();
         var filtered = IsViewingArchived
             ? _allEntries.Where(e => e.Status == PendingModStatus.Installed)
             : _allEntries.Where(e => e.Status != PendingModStatus.Installed);
@@ -176,11 +199,14 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             Items.Add(vm);
             if (vm.IsActiveQueueItem && !string.IsNullOrWhiteSpace(entry.ArchivePath) && File.Exists(entry.ArchivePath))
             {
-                _ = ProbeAutoConvertAsync(vm);
+                vm.AutoConvertBadge = Loc.Pick("正在重新判定…", "Checking portability…");
+                vm.AutoConvertTooltip = vm.AutoConvertBadge;
+                probeTasks.Add(ProbeAutoConvertAsync(vm));
             }
         }
 
         OnPropertyChanged(nameof(ShowEmptyState));
+        return probeTasks;
     }
 
     private async Task ProbeAutoConvertAsync(PendingModItemVm item)
@@ -208,15 +234,26 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             else if (preflight.BlockingReasons.Count > 0)
             {
                 item.CanAutoConvert = false;
-                item.AutoConvertBadge = preflight.HasCustomHlslShader
-                    ? Loc.Pick("需 AI 移植（含自定义 HLSL）", "Needs AI (Custom HLSL)")
-                    : Loc.Pick("需抓帧 / AI 介入", "Needs Capture / AI");
+                var isRabbitFx = preflight.BlockingReasons.Any(r => r.Contains("RabbitFX", StringComparison.OrdinalIgnoreCase));
+                item.AutoConvertBadge = isRabbitFx
+                    ? Loc.Pick("暂不支持（纯 RabbitFX 发光包）", "Unsupported (Pure RabbitFX)")
+                    : (preflight.HasCustomHlslShader
+                        ? Loc.Pick("需 AI 移植（含自定义 HLSL）", "Needs AI (Custom HLSL)")
+                        : Loc.Pick("需抓帧 / AI 介入", "Needs Capture / AI"));
                 item.AutoConvertTooltip = string.Join("\n", preflight.BlockingReasons);
             }
+            else
+            {
+                item.CanAutoConvert = false;
+                item.AutoConvertBadge = Loc.Pick("需抓帧 / AI 介入", "Needs Capture / AI");
+                item.AutoConvertTooltip = item.AutoConvertBadge;
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            // Non-fatal preflight probe failure.
+            item.CanAutoConvert = false;
+            item.AutoConvertBadge = Loc.Pick("预检读取失败", "Preflight Failed");
+            item.AutoConvertTooltip = ex.Message;
         }
     }
 
@@ -278,9 +315,19 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                         installedModId: installRes.InstalledModId);
                 }
 
-                _state.Notify(
-                    Loc.Pick("免 AI 自动转换并导入成功", "Auto-Converted & Installed"),
-                    $"{conv.Message} {installRes.Message}");
+                if (conv.Warnings.Count > 0)
+                {
+                    var warnBody = string.Join("\n• ", conv.Warnings);
+                    _state.Notify(
+                        Loc.Pick("已转换并导入（含兼容性提示）", "Converted & Installed (With Warnings)"),
+                        $"{conv.Message}\n• {warnBody}");
+                }
+                else
+                {
+                    _state.Notify(
+                        Loc.Pick("免 AI 自动转换并导入成功", "Auto-Converted & Installed"),
+                        $"{conv.Message} {installRes.Message}");
+                }
                 _state.RaiseInstalledModsChanged();
                 _state.RaisePendingModsChanged();
                 await RefreshAsync();

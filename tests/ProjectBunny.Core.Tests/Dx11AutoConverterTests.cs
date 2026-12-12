@@ -1043,6 +1043,1437 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.Equal(0, res2.Diagnostics!.ErrorCount);
     }
 
+    [Fact]
+    public void ConvertToDx12Zip_HandlesGeometricFirstIndexDisambiguationClassicXxmiTexturesNullIbAndCrossPartSo0()
+    {
+        // Simulate a freshly probed DX12-only profile where the 1-subpart Legs mesh was auto-labeled "Body",
+        // and the real 2-subpart Body mesh ({0, 17364}) was auto-labeled "Part3" (no KnownDx11Hashes at all!).
+        var skin = new CharacterSkinProfile(
+            "default",
+            "默认皮肤",
+            ["default"],
+            "3.4.0",
+            [
+                new CharacterPartProfile("Body", "主体 (mis-guessed)", "8ad20694", [new PartDrawRange("BodyA", 0, 26007)], new PreSkinSignature("0e413398e86f7c2d", "ef795d3c", "d78207b5")),
+                new CharacterPartProfile("Hair", "头发 (Hair)", "34a5d864", [new PartDrawRange("HairA", 0, 18075), new PartDrawRange("HairB", 18075, 3891)], new PreSkinSignature("0e413398e86f7c2d", "805a75e8", "4eefb1c3")),
+                new CharacterPartProfile("Part3", "配件 (real Body)", "cb5f8553", [new PartDrawRange("Part3A", 0, 17364), new PartDrawRange("Part3B", 17364, 2946)], new PreSkinSignature("0e413398e86f7c2d", "42b137da", "8cddc4ef")),
+                new CharacterPartProfile("Face", "面部 (Face)", "3728223e", [new PartDrawRange("FaceA", 0, 7206)], new PreSkinSignature("0e413398e86f7c2d", "9e54487d", "cf85dd14"))
+            ],
+            [
+                new CharacterShaderFilterProfile("ShaderOverride_PS_CharOutline", "6ca74992200d35ca", 2),
+                new CharacterShaderFilterProfile("ShaderOverride_PS_Face", "2be89314d8642787", 3),
+                new CharacterShaderFilterProfile("ShaderOverride_PS_FaceOutline", "cad3db915e063bfa", 4)
+            ]);
+        _profileSvc.SaveExtractedSkin("yuzuha-test", "柚叶测试", skin);
+
+        // Now also register a properly named Legs skin to test cross-part `ref so0` merging (Legs borrowing Body's so0).
+        var legsSkin = new CharacterSkinProfile(
+            "legs-named",
+            "腿部已命名",
+            ["legs-named"],
+            "3.4.0",
+            [
+                new CharacterPartProfile("Legs", "腿部 (Legs)", "8ad20694", [new PartDrawRange("LegsA", 0, 26007)], new PreSkinSignature("0e413398e86f7c2d", "ef795d3c", "d78207b5")),
+                new CharacterPartProfile("Hair", "头发 (Hair)", "34a5d864", [new PartDrawRange("HairA", 0, 18075), new PartDrawRange("HairB", 18075, 3891)], new PreSkinSignature("0e413398e86f7c2d", "805a75e8", "4eefb1c3")),
+                new CharacterPartProfile("Part3", "配件 (real Body)", "cb5f8553", [new PartDrawRange("Part3A", 0, 17364), new PartDrawRange("Part3B", 17364, 2946)], new PreSkinSignature("0e413398e86f7c2d", "42b137da", "8cddc4ef")),
+                new CharacterPartProfile("Face", "面部 (Face)", "3728223e", [new PartDrawRange("FaceA", 0, 7206)], new PreSkinSignature("0e413398e86f7c2d", "9e54487d", "cf85dd14"))
+            ],
+            skin.ShaderFilters);
+        _profileSvc.SaveExtractedSkin("yuzuha-test", "柚叶测试", legsSkin);
+
+        var dx11Ini = """
+        [Constants]
+        global $active
+        [Present]
+        post $active = 0
+        [ResourceBodyVB0]
+        type = Buffer
+        stride = 40
+        [TextureOverrideYZHairBlend]
+        hash = 606c88ae
+        handling = skip
+        vb2 = ResourceYZHairBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceYZHairPosition
+            draw = 6, 0
+        endif
+        ps-t4 = ResourceYZNormalMap
+        [TextureOverrideYZHairTexcoord]
+        hash = dc2821dc
+        vb1 = ResourceYZHairTexcoord
+        [TextureOverrideYZHairA]
+        hash = 7a504287
+        match_first_index = 0
+        ib = ResourceYZHairAIB
+        drawindexed = 3, 0, 0
+        [TextureOverrideYZHairADiffuse]
+        hash = 521a3242
+        this = ResourceYZHairADiffuse
+        [TextureOverrideYZHairB]
+        hash = 7a504287
+        match_first_index = 18075
+        ib = ResourceYZHairBIB
+        drawindexed = 3, 0, 0
+        [TextureOverrideYZlegBlend]
+        hash = 6fe5c40e
+        handling = skip
+        vb2 = ResourceYZlegBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceYZlegPosition
+            draw = 4, 0
+        endif
+        [TextureOverrideYZlegTexcoord]
+        hash = 882cf302
+        vb1 = ResourceYZlegTexcoord
+        [TextureOverrideYZlegA]
+        hash = 73757570
+        match_first_index = 0
+        ib = ResourceYZlegAIB
+        drawindexed = 3, 0, 0
+        ib = ResourceYZbodyAIB
+        vb0 = ResourceBodyVB0
+        vb1 = ResourceYZbodyTexcoord
+        drawindexed = 3, 3, 0
+        [TextureOverrideYZbodyBlend]
+        hash = 0db66603
+        handling = skip
+        vb2 = ResourceYZbodyBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceYZbodyPosition
+            draw = 6, 0
+            ResourceBodyVB0 = ref so0
+        endif
+        ps-t4 = ResourceYZNormalMap
+        [TextureOverrideYZbodyTexcoord]
+        hash = 688588f1
+        vb1 = ResourceYZbodyTexcoord
+        [TextureOverrideYZbodyA]
+        hash = 5144c409
+        match_first_index = 0
+        ib = ResourceYZbodyAIB
+        drawindexed = 3, 0, 0
+        [TextureOverrideYZbodyADiffuse]
+        hash = be85f061
+        this = ResourceYZbodyADiffuse
+        [TextureOverrideYZbodyB]
+        hash = 5144c409
+        match_first_index = 17364
+        ib = null
+        [TextureOverrideFaceDiffuse]
+        hash = d394bc13
+        this = ResourceYZFaceADiffuse
+        [ResourceYZHairPosition]
+        type = Buffer
+        stride = 40
+        filename = hp.buf
+        [ResourceYZHairBlend]
+        type = Buffer
+        stride = 32
+        filename = hb.buf
+        [ResourceYZHairTexcoord]
+        type = Buffer
+        stride = 20
+        filename = ht.buf
+        [ResourceYZHairAIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = ha.ib
+        [ResourceYZHairBIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = hbi.ib
+        [ResourceYZlegPosition]
+        type = Buffer
+        stride = 40
+        filename = lp.buf
+        [ResourceYZlegBlend]
+        type = Buffer
+        stride = 32
+        filename = lb.buf
+        [ResourceYZlegTexcoord]
+        type = Buffer
+        stride = 20
+        filename = lt.buf
+        [ResourceYZlegAIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = la.ib
+        [ResourceYZbodyPosition]
+        type = Buffer
+        stride = 40
+        filename = bp.buf
+        [ResourceYZbodyBlend]
+        type = Buffer
+        stride = 32
+        filename = bb.buf
+        [ResourceYZbodyTexcoord]
+        type = Buffer
+        stride = 20
+        filename = bt.buf
+        [ResourceYZbodyAIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = ba.ib
+        [ResourceYZHairADiffuse]
+        filename = hd.dds
+        [ResourceYZbodyADiffuse]
+        filename = bd.dds
+        [ResourceYZNormalMap]
+        filename = n.dds
+        [ResourceYZFaceADiffuse]
+        filename = fd.dds
+        """;
+
+        var zipPath = Path.Combine(_tempRoot, "yuzuha-graffiti-mini.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "YZMod/YZ.ini", dx11Ini);
+            AddBytes(z, "YZMod/hp.buf", new byte[6 * 40]);
+            AddBytes(z, "YZMod/hb.buf", new byte[6 * 32]);
+            AddBytes(z, "YZMod/ht.buf", new byte[6 * 20]);
+            AddBytes(z, "YZMod/ha.ib", MakeUint32Ib([0, 1, 2]));
+            AddBytes(z, "YZMod/hbi.ib", MakeUint32Ib([3, 4, 5]));
+            AddBytes(z, "YZMod/lp.buf", new byte[4 * 40]);
+            AddBytes(z, "YZMod/lb.buf", new byte[4 * 32]);
+            AddBytes(z, "YZMod/lt.buf", new byte[4 * 20]);
+            AddBytes(z, "YZMod/la.ib", MakeUint32Ib([0, 1, 2]));
+            AddBytes(z, "YZMod/bp.buf", new byte[6 * 40]);
+            AddBytes(z, "YZMod/bb.buf", new byte[6 * 32]);
+            AddBytes(z, "YZMod/bt.buf", new byte[6 * 20]);
+            AddBytes(z, "YZMod/ba.ib", MakeUint32Ib([0, 1, 2, 1, 2, 3]));
+            AddText(z, "YZMod/hd.dds", "DDS ");
+            AddText(z, "YZMod/bd.dds", "DDS ");
+            AddText(z, "YZMod/n.dds", "DDS ");
+            AddText(z, "YZMod/fd.dds", "DDS ");
+        }
+
+        // Case 1: Even on the mis-labeled `default` skin, YZbody ({0, 17364}) MUST match `cb5f8553` (Part3), NEVER `8ad20694`!
+        var pre1 = _converter.AnalyzePreflight(zipPath, characterOverride: "yuzuha-test", skinOverride: "default");
+        var bodyAPlan = pre1.MeshPlans.Single(m => m.SourceSection == "TextureOverrideYZbodyA");
+        var bodyBPlan = pre1.MeshPlans.Single(m => m.SourceSection == "TextureOverrideYZbodyB");
+        Assert.Equal("cb5f8553", bodyAPlan.Dx12IbHash);
+        Assert.Equal("cb5f8553", bodyBPlan.Dx12IbHash);
+        Assert.Equal(17364, bodyBPlan.MatchFirstIndex);
+
+        // Case 2: Convert against `legs-named` skin and verify all 4 fixes end-to-end!
+        var outZip = Path.Combine(_tempRoot, "yuzuha-graffiti-mini-v3.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip, new AutoConvertOptions(CharacterOverride: "yuzuha-test", SkinOverride: "legs-named"));
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portEntry = outArchive.Entries.Single(e => e.FullName.EndsWith("port_v2.ini", StringComparison.OrdinalIgnoreCase));
+        using var sr = new StreamReader(portEntry.Open());
+        var portIni = sr.ReadToEnd();
+
+        // 1. Classic XXMI sibling textures + Blend ps-t4 propagated to HairA, HairB, BodyA; Face gets ps == 3 & elif ps == 4!
+        Assert.Contains("ps-t3 = ResourceYZHairADiffuse", portIni);
+        Assert.Contains("ps-t3 = ResourceYZbodyADiffuse", portIni);
+        Assert.Contains("ps-t4 = ResourceYZNormalMap", portIni);
+        Assert.Contains("ps-t3 = ResourceYZFaceADiffuse", portIni);
+        Assert.Contains("elif ps == 4", portIni);
+        Assert.Contains("ps-t2 = ResourceYZFaceADiffuse", portIni);
+        // HairB inherited HairA's diffuse (appears twice: HairA and HairB).
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(portIni, @"ps-t3 = ResourceYZHairADiffuse").Count);
+
+        // 2. `ib = null` on YZbodyB emitted cleanly as pure skip without drawindexed = auto!
+        Assert.Contains("match_first_index = 17364", portIni);
+        Assert.DoesNotContain("drawindexed = auto", portIni);
+
+        // 3. Cross-part `ref so0` merged Legs (4 verts) + Part3/Body (6 verts) = 10 verts via generic_concat_vb40_dx12.cso!
+        Assert.Contains("generic_concat_vb40_dx12.cso", portIni);
+        Assert.Contains("array = 10", portIni);
+        Assert.Contains("vb0 = Resource_Legs_LegsA_", portIni);
+        Assert.Contains("drawindexed = 3, 3, 0", portIni);
+        Assert.Contains(outArchive.Entries, e => e.FullName.Equals("shaders/generic_concat_vb40_dx12.cso", StringComparison.OrdinalIgnoreCase));
+
+        // Verify merged IB actually shifted Body's indices [1, 2, 3] by +4 -> [5, 6, 7]!
+        var mergedIbEntry = outArchive.Entries.Single(e => e.FullName.Contains("_Merged.ib", StringComparison.OrdinalIgnoreCase));
+        using var ibMs = new MemoryStream();
+        using (var s = mergedIbEntry.Open()) s.CopyTo(ibMs);
+        var ibBytes = ibMs.ToArray();
+        Assert.Equal(6 * 2, ibBytes.Length); // 6 r16_uint indices: [0,1,2, 5,6,7]
+        Assert.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(ibBytes.AsSpan(0, 2)));
+        Assert.Equal((ushort)5, BinaryPrimitives.ReadUInt16LittleEndian(ibBytes.AsSpan(6, 2)));
+        Assert.Equal((ushort)6, BinaryPrimitives.ReadUInt16LittleEndian(ibBytes.AsSpan(8, 2)));
+        Assert.Equal((ushort)7, BinaryPrimitives.ReadUInt16LittleEndian(ibBytes.AsSpan(10, 2)));
+    }
+
+    [Fact]
+    public void AnalyzePreflight_WarnsOnOutdatedSkeletonAndLegacySharedAtlasTextures()
+    {
+        var skin = new CharacterSkinProfile(
+            "default",
+            "默认皮肤",
+            ["default"],
+            "3.4.0",
+            [
+                new CharacterPartProfile("Body", "主体 (Body)", "cb5f8553", [new PartDrawRange("BodyA", 0, 17364)], new PreSkinSignature("0e413398e86f7c2d", "42b137da", "8cddc4ef", 2, 32, 64, BoneCount: 106, OriginalVertexCount: 5976), ["5144c409"], ["0db66603", "688588f1"]),
+                new CharacterPartProfile("Legs", "腿部 (Legs)", "8ad20694", [new PartDrawRange("LegsA", 0, 26007)], new PreSkinSignature("0e413398e86f7c2d", "ef795d3c", "d78207b5", 2, 32, 64, BoneCount: 102, OriginalVertexCount: 6399), ["73757570"], ["6fe5c40e", "882cf302"]),
+                new CharacterPartProfile("Accessory", "阿釜 (Accessory)", "9bddfffd", [new PartDrawRange("AccessoryA", 0, 17010)], new PreSkinSignature("0e413398e86f7c2d", "6b627731", "254d97ed", 2, 32, 64, BoneCount: 88, OriginalVertexCount: 4662), ["81bca595"], ["ba80c02b", "f95d8b57"])
+            ]);
+        _profileSvc.SaveExtractedSkin("early-warn-char", "预警测试角色", skin);
+
+        // Build Blend buffers:
+        // - Body: sparse 36 bones spanning 0..103 out of 106 -> MUST NOT warn!
+        // - Legs: sparse bones spanning 0..95 out of 102 -> MUST NOT warn on skeleton, MUST warn on missing legacy XXMI Diffuse!
+        // - Accessory: densely packed 51 bones 0..50 vs live 88 -> MUST emit skeleton mismatch warning!
+        static byte[] MakeBlend(uint[] boneIds)
+        {
+            var buf = new byte[boneIds.Length * 32];
+            for (var i = 0; i < boneIds.Length; i++)
+            {
+                BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(i * 32, 4), 1.0f);
+                BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(i * 32 + 16, 4), boneIds[i]);
+            }
+            return buf;
+        }
+
+        var bodyBones = Enumerable.Range(0, 35).Select(i => (uint)(i * 3)).Append(103u).ToArray();
+        var legsBones = Enumerable.Range(0, 48).Select(i => (uint)(i * 2)).Append(95u).ToArray();
+        var accBones = Enumerable.Range(0, 51).Select(i => (uint)i).ToArray();
+
+        var dx11Ini = """
+        [TextureOverrideBodyBlend]
+        hash = 0db66603
+        vb0 = ResourceBodyPos
+        vb2 = ResourceBodyBlend
+        [TextureOverrideBodyTexcoord]
+        hash = 688588f1
+        vb1 = ResourceBodyTc
+        [TextureOverrideBodyA]
+        hash = 5144c409
+        match_first_index = 0
+        ib = ResourceBodyIB
+        drawindexed = 3, 0, 0
+        [TextureOverrideBodyADiffuse]
+        hash = be85f061
+        this = ResourceBodyDiff
+        [TextureOverrideLegsBlend]
+        hash = 6fe5c40e
+        vb0 = ResourceLegsPos
+        vb2 = ResourceLegsBlend
+        [TextureOverrideLegsTexcoord]
+        hash = 882cf302
+        vb1 = ResourceLegsTc
+        [TextureOverrideLegsA]
+        hash = 73757570
+        match_first_index = 0
+        ib = ResourceLegsIB
+        drawindexed = 3, 0, 0
+        [TextureOverrideAccBlend]
+        hash = ba80c02b
+        vb0 = ResourceAccPos
+        vb2 = ResourceAccBlend
+        [TextureOverrideAccTexcoord]
+        hash = f95d8b57
+        vb1 = ResourceAccTc
+        [TextureOverrideAccA]
+        hash = 81bca595
+        match_first_index = 0
+        ib = ResourceAccIB
+        drawindexed = 3, 0, 0
+        [ResourceBodyPos]
+        type = Buffer
+        stride = 40
+        filename = bp.buf
+        [ResourceBodyBlend]
+        type = Buffer
+        stride = 32
+        filename = body_blend.buf
+        [ResourceBodyTc]
+        type = Buffer
+        stride = 20
+        filename = bt.buf
+        [ResourceBodyIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = bi.ib
+        [ResourceBodyDiff]
+        filename = bd.dds
+        [ResourceLegsPos]
+        type = Buffer
+        stride = 40
+        filename = lp.buf
+        [ResourceLegsBlend]
+        type = Buffer
+        stride = 32
+        filename = legs_blend.buf
+        [ResourceLegsTc]
+        type = Buffer
+        stride = 20
+        filename = lt.buf
+        [ResourceLegsIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = li.ib
+        [ResourceAccPos]
+        type = Buffer
+        stride = 40
+        filename = ap.buf
+        [ResourceAccBlend]
+        type = Buffer
+        stride = 32
+        filename = acc_blend.buf
+        [ResourceAccTc]
+        type = Buffer
+        stride = 20
+        filename = at.buf
+        [ResourceAccIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = ai.ib
+        """;
+
+        var zipPath = Path.Combine(_tempRoot, "early-mod-warn.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/Mod.ini", dx11Ini);
+            AddBytes(z, "Mod/bp.buf", new byte[bodyBones.Length * 40]);
+            AddBytes(z, "Mod/body_blend.buf", MakeBlend(bodyBones));
+            AddBytes(z, "Mod/bt.buf", new byte[bodyBones.Length * 20]);
+            AddBytes(z, "Mod/bi.ib", MakeUint32Ib([0, 1, 2]));
+            AddText(z, "Mod/bd.dds", "DDS ");
+            AddBytes(z, "Mod/lp.buf", new byte[legsBones.Length * 40]);
+            AddBytes(z, "Mod/legs_blend.buf", MakeBlend(legsBones));
+            AddBytes(z, "Mod/lt.buf", new byte[legsBones.Length * 20]);
+            AddBytes(z, "Mod/li.ib", MakeUint32Ib([0, 1, 2]));
+            AddBytes(z, "Mod/ap.buf", new byte[accBones.Length * 40]);
+            AddBytes(z, "Mod/acc_blend.buf", MakeBlend(accBones));
+            AddBytes(z, "Mod/at.buf", new byte[accBones.Length * 20]);
+            AddBytes(z, "Mod/ai.ib", MakeUint32Ib([0, 1, 2]));
+        }
+
+        var preflight = _converter.AnalyzePreflight(zipPath, characterOverride: "early-warn-char");
+        Assert.Equal(AutoConvertReadiness.ReadyWithWarnings, preflight.Readiness);
+        Assert.Contains(preflight.Warnings, w => w.Contains("骨骼预警") && w.Contains("Accessory") && w.Contains("51") && w.Contains("88"));
+        Assert.DoesNotContain(preflight.Warnings, w => w.Contains("骨骼预警") && (w.Contains("Body") || w.Contains("Legs")));
+        Assert.Contains(preflight.Warnings, w => w.Contains("贴图预警") && w.Contains("Legs"));
+    }
+
+    [Fact]
+    public void ConvertToDx12Zip_HandlesCopySo0Vb3AndCompactedGatherMergeForLargeMesh()
+    {
+        var skin = new CharacterSkinProfile(
+            "default",
+            "默认皮肤",
+            ["default"],
+            "3.4.0",
+            [
+                new CharacterPartProfile("Body", "主体 (Body)", "cb5f8553", [new PartDrawRange("BodyA", 0, 17364)], new PreSkinSignature("0e413398e86f7c2d", "42b137da", "8cddc4ef"), ["5144c409"], ["0db66603", "688588f1"]),
+                new CharacterPartProfile("Legs", "腿部 (Legs)", "8ad20694", [new PartDrawRange("LegsA", 0, 26007)], new PreSkinSignature("0e413398e86f7c2d", "ef795d3c", "d78207b5"), ["73757570"], ["6fe5c40e", "882cf302"])
+            ]);
+        _profileSvc.SaveExtractedSkin("copy-so0-char", "跨部位拷贝测试", skin);
+
+        var dx11Ini = """
+        [Constants]
+        global $active = 0
+        global persist $shenti0 = 1
+        [Present]
+        post $active = 0
+        [ResourceBodyVB]
+        type = Buffer
+        stride = 40
+        [TextureOverrideBodyBlend]
+        hash = 0db66603
+        handling = skip
+        vb2 = ResourceBodyBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceBodyPos
+            draw = 2000, 0
+            ResourceBodyVB = copy so0
+        endif
+        [TextureOverrideBodyTexcoord]
+        hash = 688588f1
+        vb1 = ResourceBodyTc
+        [TextureOverrideLegsBlend]
+        hash = 6fe5c40e
+        handling = skip
+        vb2 = ResourceLegsBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceLegsPos
+            draw = 4, 0
+        endif
+        [TextureOverrideLegsTexcoord]
+        hash = 882cf302
+        vb1 = ResourceLegsTc
+        [TextureOverrideBodyA]
+        hash = 5144c409
+        match_first_index = 0
+        ib = ResourceBodyIB
+        drawindexed = 3, 0, 0
+        [TextureOverrideLegsA]
+        hash = 73757570
+        match_first_index = 0
+        ib = ResourceLegsIB
+        drawindexed = 3, 0, 0
+        ib = ResourceBodyIB
+        vb0 = ResourceBodyVB
+        vb1 = ResourceBodyTc
+        vb2 = ResourceBodyBlend
+        vb3 = ResourceBodyVB
+        if $shenti0 == 1
+            drawindexed = 3, 3, 0
+        endif
+        [ResourceBodyPos]
+        type = Buffer
+        stride = 40
+        filename = bp.buf
+        [ResourceBodyBlend]
+        type = Buffer
+        stride = 32
+        filename = bb.buf
+        [ResourceBodyTc]
+        type = Buffer
+        stride = 20
+        filename = bt.buf
+        [ResourceBodyIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = bi.ib
+        [ResourceLegsPos]
+        type = Buffer
+        stride = 40
+        filename = lp.buf
+        [ResourceLegsBlend]
+        type = Buffer
+        stride = 32
+        filename = lb.buf
+        [ResourceLegsTc]
+        type = Buffer
+        stride = 20
+        filename = lt.buf
+        [ResourceLegsIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = li.ib
+        """;
+
+        var zipPath = Path.Combine(_tempRoot, "copy-so0-test.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/Mod.ini", dx11Ini);
+            AddBytes(z, "Mod/bp.buf", new byte[2000 * 40]);
+            AddBytes(z, "Mod/bb.buf", new byte[2000 * 32]);
+            AddBytes(z, "Mod/bt.buf", new byte[2000 * 20]);
+            // Body draw uses [0,1,2]; Legs borrows indices [1500, 1800, 1999] -> 3 unique verts compacted from 2000!
+            AddBytes(z, "Mod/bi.ib", MakeUint32Ib([0, 1, 2, 1500, 1800, 1999]));
+            AddBytes(z, "Mod/lp.buf", new byte[4 * 40]);
+            AddBytes(z, "Mod/lb.buf", new byte[4 * 32]);
+            AddBytes(z, "Mod/lt.buf", new byte[4 * 20]);
+            AddBytes(z, "Mod/li.ib", MakeUint32Ib([0, 1, 2]));
+        }
+
+        var outZip = Path.Combine(_tempRoot, "copy-so0-out.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip, new AutoConvertOptions(CharacterOverride: "copy-so0-char"));
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portEntry = outArchive.Entries.Single(e => e.FullName.EndsWith("port_v2.ini", StringComparison.OrdinalIgnoreCase));
+        using var sr = new StreamReader(portEntry.Open());
+        var portIni = sr.ReadToEnd();
+
+        Assert.Contains("generic_concat_gather_vb40_dx12.cso", portIni);
+        Assert.Contains("array = 7", portIni); // 4 Legs verts + 3 compacted Body verts!
+        Assert.Contains("vb3 = Resource_Legs_LegsA_2_MergedOut", portIni);
+        Assert.DoesNotContain("vb3 = ResourceBodyVB", portIni);
+        Assert.Contains(outArchive.Entries, e => e.FullName.Equals("shaders/generic_concat_gather_vb40_dx12.cso", StringComparison.OrdinalIgnoreCase));
+
+        // Verify gather buffer holds [1500, 1800, 1999] and merged IB remapped them to [4, 5, 6]!
+        var gatherEntry = outArchive.Entries.Single(e => e.FullName.Contains("_Gather_Body.buf", StringComparison.OrdinalIgnoreCase));
+        using var gMs = new MemoryStream();
+        using (var gs = gatherEntry.Open()) gs.CopyTo(gMs);
+        var gBytes = gMs.ToArray();
+        Assert.Equal(3 * 4, gBytes.Length);
+        Assert.Equal(1500u, BinaryPrimitives.ReadUInt32LittleEndian(gBytes.AsSpan(0, 4)));
+        Assert.Equal(1800u, BinaryPrimitives.ReadUInt32LittleEndian(gBytes.AsSpan(4, 4)));
+        Assert.Equal(1999u, BinaryPrimitives.ReadUInt32LittleEndian(gBytes.AsSpan(8, 4)));
+
+        var mergedIbEntry = outArchive.Entries.Single(e => e.FullName.Contains("_Merged.ib", StringComparison.OrdinalIgnoreCase));
+        using var ibMs = new MemoryStream();
+        using (var ibs = mergedIbEntry.Open()) ibs.CopyTo(ibMs);
+        var ibBytes = ibMs.ToArray();
+        Assert.Equal(6 * 2, ibBytes.Length);
+        Assert.Equal((ushort)4, BinaryPrimitives.ReadUInt16LittleEndian(ibBytes.AsSpan(6, 2)));
+        Assert.Equal((ushort)5, BinaryPrimitives.ReadUInt16LittleEndian(ibBytes.AsSpan(8, 2)));
+        Assert.Equal((ushort)6, BinaryPrimitives.ReadUInt16LittleEndian(ibBytes.AsSpan(10, 2)));
+    }
+
+    [Fact]
+    public void Dx11HashBridge_MatchesAnalyticalVlrAndDistributesSharedDx11TextureHashesAcrossParts()
+    {
+        // 1. Verify exact bit-for-bit 3DMigoto CRC32C VertexLimitRaise formula against all 4 live-probed Yuzuha original vertex counts.
+        Assert.Contains("79c257b3", Dx11HashCalculator.ComputeVertexLimitRaiseHashes(4244, 40));
+        Assert.Contains("630debc9", Dx11HashCalculator.ComputeVertexLimitRaiseHashes(6170, 40));
+        Assert.Contains("93b3c078", Dx11HashCalculator.ComputeVertexLimitRaiseHashes(6399, 40));
+        Assert.Contains("2a99e69b", Dx11HashCalculator.ComputeVertexLimitRaiseHashes(5976, 40));
+
+        var vlrX = Dx11HashCalculator.ComputeVertexLimitRaiseHashes(7123, 40)[0];
+        var vlrY = Dx11HashCalculator.ComputeVertexLimitRaiseHashes(8456, 40)[0];
+
+        // 2. Simulate a brand-new SkinProbe profile with ZERO KnownDx11Hashes and mis-guessed Part1/Part2 names,
+        // relying solely on OriginalVertexCount -> analytical VLR hash + live-probed KnownDx11TextureHashes (`aa11bb22`, `cc33dd44`)!
+        var skin = new CharacterSkinProfile(
+            "default",
+            "默认皮肤",
+            ["default"],
+            "3.4.0",
+            [
+                new CharacterPartProfile(
+                    "Part1",
+                    "部件1 (real Legs)",
+                    "8ad20694",
+                    [new PartDrawRange("Part1A", 0, 26007)],
+                    new PreSkinSignature("0e413398e86f7c2d", "ef795d3c", "d78207b5", OriginalVertexCount: 7123),
+                    KnownDx11TextureHashes: new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["ps-t3"] = ["aa11bb22"]
+                    }),
+                new CharacterPartProfile(
+                    "Part2",
+                    "部件2 (real Body)",
+                    "2411fd46",
+                    [new PartDrawRange("Part2A", 0, 17364)],
+                    new PreSkinSignature("0e413398e86f7c2d", "42b137da", "8cddc4ef", OriginalVertexCount: 8456),
+                    KnownDx11TextureHashes: new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["ps-t3"] = ["aa11bb22"]
+                    }),
+                new CharacterPartProfile(
+                    "Face",
+                    "面部 (Face)",
+                    "3728223e",
+                    [new PartDrawRange("FaceA", 0, 7206)],
+                    new PreSkinSignature("0e413398e86f7c2d", "9e54487d", "cf85dd14", OriginalVertexCount: 2601),
+                    KnownDx11TextureHashes: new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["ps-t3"] = ["cc33dd44"]
+                    })
+            ],
+            [
+                new CharacterShaderFilterProfile("ShaderOverride_PS_CharOutline", "6ca74992200d35ca", 2),
+                new CharacterShaderFilterProfile("ShaderOverride_PS_Face", "2be89314d8642787", 3),
+                new CharacterShaderFilterProfile("ShaderOverride_PS_FaceOutline", "cad3db915e063bfa", 4)
+            ]);
+        _profileSvc.SaveExtractedSkin("vlr-bridge-char", "哈希桥测试角色", skin);
+
+        // Unpatched early DX11 INI:
+        // - Obfuscated section names (no Body/Legs/Face keywords at all!)
+        // - Only declares `aa11bb22` once on Body (`ResourceSharedDiffuse`), omitting Legs' Diffuse completely!
+        // - Obfuscated Face texture section `[TextureOverride_Tex_99]` with `hash = cc33dd44`.
+        var dx11Ini = $$"""
+        [TextureOverride_MeshXVertexLimitRaise]
+        hash = {{vlrX}}
+        [TextureOverride_MeshXBlend]
+        hash = 11223344
+        handling = skip
+        vb2 = ResourceXBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceXPos
+            draw = 4, 0
+        endif
+        [TextureOverride_MeshXTexcoord]
+        hash = 22334455
+        vb1 = ResourceXTex
+        [TextureOverride_MeshXA]
+        hash = 33445566
+        match_first_index = 0
+        ib = ResourceXIB
+        drawindexed = 3, 0, 0
+
+        [TextureOverride_MeshYVertexLimitRaise]
+        hash = {{vlrY}}
+        [TextureOverride_MeshYBlend]
+        hash = 44556677
+        handling = skip
+        vb2 = ResourceYBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceYPos
+            draw = 4, 0
+        endif
+        [TextureOverride_MeshYTexcoord]
+        hash = 55667788
+        vb1 = ResourceYTex
+        [TextureOverride_MeshYA]
+        hash = 66778899
+        match_first_index = 0
+        ib = ResourceYIB
+        drawindexed = 3, 0, 0
+        [TextureOverride_MeshYADiffuse]
+        hash = aa11bb22
+        this = ResourceSharedDiffuse
+
+        [TextureOverride_Tex_99]
+        hash = cc33dd44
+        this = ResourceObfFaceDiffuse
+
+        [ResourceXPos]
+        type = Buffer
+        stride = 40
+        filename = xp.buf
+        [ResourceXBlend]
+        type = Buffer
+        stride = 32
+        filename = xb.buf
+        [ResourceXTex]
+        type = Buffer
+        stride = 20
+        filename = xt.buf
+        [ResourceXIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = xi.ib
+        [ResourceYPos]
+        type = Buffer
+        stride = 40
+        filename = yp.buf
+        [ResourceYBlend]
+        type = Buffer
+        stride = 32
+        filename = yb.buf
+        [ResourceYTex]
+        type = Buffer
+        stride = 20
+        filename = yt.buf
+        [ResourceYIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = yi.ib
+        [ResourceSharedDiffuse]
+        filename = shared.dds
+        [ResourceObfFaceDiffuse]
+        filename = face.dds
+        """;
+
+        var zipPath = Path.Combine(_tempRoot, "vlr-bridge-mod.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/mod.ini", dx11Ini);
+            AddBytes(z, "Mod/xp.buf", new byte[4 * 40]);
+            AddBytes(z, "Mod/xb.buf", new byte[4 * 32]);
+            AddBytes(z, "Mod/xt.buf", new byte[4 * 20]);
+            AddBytes(z, "Mod/xi.ib", MakeUint32Ib([0, 1, 2]));
+            AddBytes(z, "Mod/yp.buf", new byte[4 * 40]);
+            AddBytes(z, "Mod/yb.buf", new byte[4 * 32]);
+            AddBytes(z, "Mod/yt.buf", new byte[4 * 20]);
+            AddBytes(z, "Mod/yi.ib", MakeUint32Ib([0, 1, 2]));
+            AddBytes(z, "Mod/shared.dds", [0x44, 0x44, 0x53, 0x20]);
+            AddBytes(z, "Mod/face.dds", [0x44, 0x44, 0x53, 0x20]);
+        }
+
+        var outZip = Path.Combine(_tempRoot, "vlr-bridge-out.zip");
+        // Notice: NO CharacterOverride needed — pure VLR + TextureHash bridge identifies the character & parts!
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal("vlr-bridge-char", res.MatchedSkin?.CharacterId);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+        // No missing-diffuse warning because KnownDx11TextureHashes auto-distributed ResourceSharedDiffuse onto Part1 (Legs)!
+        Assert.DoesNotContain(res.Warnings ?? [], w => w.Contains("早期/旧版 Mod 贴图预警", StringComparison.Ordinal));
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portEntry = outArchive.Entries.Single(e => e.FullName.EndsWith("port_v2.ini", StringComparison.OrdinalIgnoreCase));
+        using var sr = new StreamReader(portEntry.Open());
+        var portIni = sr.ReadToEnd();
+
+        // MeshX (93b3c078) mapped to Part1 (8ad20694) AND auto-received `ps-t3 = ResourceSharedDiffuse`!
+        Assert.Contains("[TextureOverride_Part1_Part1A_1Draw]\r\nhash = 8ad20694", portIni.Replace("\n", "\r\n").Replace("\r\r\n", "\r\n"));
+        var part1Idx = portIni.IndexOf("[TextureOverride_Part1_Part1A_1Draw]", StringComparison.Ordinal);
+        var part2Idx = portIni.IndexOf("[TextureOverride_Part2_Part2A_2Draw]", StringComparison.Ordinal);
+        Assert.True(part1Idx >= 0 && part2Idx > part1Idx);
+        var part1Section = portIni[part1Idx..part2Idx];
+        Assert.Contains("ps-t3 = ResourceSharedDiffuse", part1Section);
+
+        // Obfuscated Face texture `[TextureOverride_Tex_99]` (`cc33dd44`) mapped to Face (`3728223e`) with `if ps == 3` / `elif ps == 4`!
+        Assert.Contains("hash = 3728223e", portIni);
+        Assert.Contains("ps-t3 = ResourceObfFaceDiffuse", portIni);
+        Assert.Contains("ps-t2 = ResourceObfFaceDiffuse", portIni);
+    }
+
+    [Fact]
+    public void LiveMorphRetarget_ConvertsTwoStageBlendshapeTransferToNativeCsT0PreSkin()
+    {
+        var skin = new CharacterSkinProfile(
+            "default",
+            "默认皮肤",
+            ["default"],
+            "3.4.0",
+            [
+                new CharacterPartProfile(
+                    "Face",
+                    "面部 (Face)",
+                    "f1c077d0",
+                    [new PartDrawRange("FaceA", 0, 7116)],
+                    new PreSkinSignature("0e413398e86f7c2d", "88b60255", "76fbb175"),
+                    KnownDx11Hashes: ["7fbbcf0d"])
+            ]);
+        _profileSvc.SaveExtractedSkin("morph-test-char", "表情重映射角色", skin);
+
+        var dx11Ini = """
+        [TextureOverrideFaceBlend]
+        hash = 3ba8ce1b
+        handling = skip
+        if DRAW_TYPE == 2 || DRAW_TYPE == 4
+            vb1 = ResourceFaceTexcoord
+            vb2 = ResourceFaceBlend
+            checktextureoverride = ib
+        elif DRAW_TYPE == 1
+            if vb0 !== null
+                ResourceLRTargetCurrent = copy vb0
+                run = CustomShaderLRRecover
+                run = CustomShaderLRApply
+                vb0 = ResourceLRMorphed
+            else
+                vb0 = ResourceFacePosition
+            endif
+            vb2 = ResourceFaceBlend
+            Draw = 10, 0
+        endif
+
+        [TextureOverrideFaceA]
+        hash = 7fbbcf0d
+        match_first_index = 0
+        match_index_count = 7116
+        handling = skip
+        ib = ResourceFaceAIB
+        Resource\ZZMI\Diffuse = ref ResourceFaceADiffuse
+        Resource\ZZMI\LightMap = ref ResourceFaceAMaterialMap
+        run = CommandList\ZZMI\SetTextures
+        drawindexed = 6, 0, 0
+
+        [ResourceFacePosition]
+        type = Buffer
+        stride = 40
+        filename = FacePosition.buf
+
+        [ResourceFaceBlend]
+        type = Buffer
+        stride = 32
+        filename = FaceBlend.buf
+
+        [ResourceFaceTexcoord]
+        type = Buffer
+        stride = 48
+        filename = FaceTexcoord.buf
+
+        [ResourceFaceAIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = FaceA.ib
+
+        [ResourceFaceADiffuse]
+        filename = FaceADiffuse.dds
+
+        [ResourceFaceAMaterialMap]
+        filename = FaceAMaterialMap.dds
+
+        [ResourceLRTargetCurrent]
+
+        [ResourceLRTargetNeutral]
+        type = StructuredBuffer
+        stride = 40
+        filename = Morphs/TargetNeutral.buf
+
+        [ResourceLRProbes]
+        type = StructuredBuffer
+        stride = 12
+        filename = Morphs/EyeProbes.buf
+
+        [ResourceLRWeights]
+        type = StructuredBuffer
+        stride = 4
+        filename = Morphs/WeightsZero.buf
+
+        [ResourceLRBasis]
+        type = StructuredBuffer
+        stride = 40
+        filename = FacePosition.buf
+
+        [ResourceLRFaceMorph]
+        type = StructuredBuffer
+        stride = 40
+        filename = Morphs/FaceMorph.buf
+
+        [ResourceLRMorphed]
+        type = ByteAddressBuffer
+        stride = 40
+        filename = FacePosition.buf
+
+        [CustomShaderLRRecover]
+        ResourceSaveT50 = ref cs-t50
+        cs = Shaders/EyeWeights.hlsl
+        cs-t50 = ref ResourceLRTargetCurrent
+        cs-t51 = ref ResourceLRTargetNeutral
+        cs-t54 = ref ResourceLRProbes
+        cs-u6 = ref ResourceLRWeights
+        dispatch = 4, 1, 1
+        cs-t50 = null
+        cs-t50 = ref ResourceSaveT50
+
+        [CustomShaderLRApply]
+        cs = Shaders/ApplyMorphs.hlsl
+        cs-t52 = ref ResourceLRBasis
+        cs-t54 = ref ResourceLRFaceMorph
+        cs-t55 = ref ResourceLRWeights
+        cs-u0 = ref ResourceLRMorphed
+        dispatch = 1, 1, 1
+        """;
+
+        var eyeWeightsHlsl = """
+        struct Vertex { float3 p; float3 n; float4 t; };
+        StructuredBuffer<Vertex> CurrentTarget : register(t50);
+        StructuredBuffer<Vertex> RestTarget : register(t51);
+        StructuredBuffer<float3> Probes : register(t54);
+        RWStructuredBuffer<float> Weights : register(u6);
+        [numthreads(64,1,1)]
+        void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
+            uint count, stride; RestTarget.GetDimensions(count, stride);
+            uint channels, weightStride; Weights.GetDimensions(channels, weightStride);
+            if (group.x >= channels) return;
+            if (thread.x == 0) Weights[group.x] = CurrentTarget[0].p.x - RestTarget[0].p.x + Probes[0].x;
+        }
+        """;
+
+        var applyMorphsHlsl = """
+        struct Vertex { float3 p; float3 n; float4 t; };
+        StructuredBuffer<Vertex> Basis : register(t52);
+        StructuredBuffer<Vertex> Corrections : register(t54);
+        StructuredBuffer<float> Coefficients : register(t55);
+        RWByteAddressBuffer Result : register(u0);
+        [numthreads(64,1,1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            uint count, stride; Basis.GetDimensions(count, stride);
+            if (id.x >= count) return;
+            Vertex v = Basis[id.x];
+            Result.Store3(id.x * 40, asuint(v.p));
+            Result.Store3(id.x * 40 + 12, asuint(v.n));
+            Result.Store4(id.x * 40 + 24, asuint(v.t));
+        }
+        """;
+
+        var srcZip = Path.Combine(_tempRoot, "live-morph-dx11.zip");
+        using (var z = ZipFile.Open(srcZip, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/Remielle.ini", dx11Ini);
+            AddText(z, "Mod/Shaders/EyeWeights.hlsl", eyeWeightsHlsl);
+            AddText(z, "Mod/Shaders/ApplyMorphs.hlsl", applyMorphsHlsl);
+            AddBytes(z, "Mod/FacePosition.buf", new byte[10 * 40]);        // 10 basis vertices
+            AddBytes(z, "Mod/FaceBlend.buf", new byte[10 * 32]);
+            AddBytes(z, "Mod/FaceTexcoord.buf", new byte[10 * 48]);
+            AddBytes(z, "Mod/FaceA.ib", MakeUint32Ib([0, 1, 2, 2, 1, 3]));
+            AddBytes(z, "Mod/FaceADiffuse.dds", new byte[128]);
+            AddBytes(z, "Mod/FaceALightMap.dds", new byte[128]);           // Tests MaterialMap -> LightMap typo resolution!
+            AddBytes(z, "Mod/Morphs/TargetNeutral.buf", new byte[8 * 40]); // 8 original rest vertices
+            AddBytes(z, "Mod/Morphs/EyeProbes.buf", new byte[4 * 8 * 12]);
+            AddBytes(z, "Mod/Morphs/WeightsZero.buf", new byte[4 * 4]);    // 4 morph channels
+            AddBytes(z, "Mod/Morphs/FaceMorph.buf", new byte[4 * 10 * 40]);
+        }
+
+        var outZip = Path.Combine(_tempRoot, "live-morph-dx12.zip");
+        var converter = new Dx11AutoConverterService(_profileSvc);
+        var preflight = converter.AnalyzePreflight(srcZip, characterOverride: "morph-test-char");
+        Assert.Equal(AutoConvertReadiness.ReadyWithWarnings, preflight.Readiness);
+        Assert.False(preflight.HasCustomHlslShader);
+        Assert.Empty(preflight.BlockingReasons);
+
+        var res = converter.ConvertToDx12Zip(srcZip, outZip, new AutoConvertOptions(CharacterOverride: "morph-test-char"));
+
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+        Assert.Contains("compute_native_inputs = cs-t0", portIni);
+        Assert.Contains("run = CustomShader_Face_MorphRecover", portIni);
+        Assert.Contains("run = CustomShader_Face_MorphApply", portIni);
+        Assert.Contains("cs-t0 = Resource_Face_LiveMorphed", portIni);
+        Assert.DoesNotContain("vb0 !== null", portIni);
+        Assert.Contains("FaceALightMap.dds", portIni);
+
+        var recHlsl = new StreamReader(outArchive.GetEntry("shaders/pb_face_morph_recover_dx12.hlsl")!.Open()).ReadToEnd();
+        Assert.Contains("CurrentTarget : register(t0)", recHlsl);
+        Assert.DoesNotContain("GetDimensions", recHlsl);
+        Assert.Contains("count = 8u; stride = 40u;", recHlsl);
+        Assert.Contains("channels = 4u; weightStride = 4u;", recHlsl);
+    }
+
+    [Fact]
+    public void PureRabbitFxGlowMod_ReportsExplicitRabbitFxBlocker()
+    {
+        var srcZip = Path.Combine(_tempRoot, "pure-rabbitfx.zip");
+        using (var z = ZipFile.Open(srcZip, ZipArchiveMode.Create))
+        {
+            AddText(z, "GlowEyes.ini", """
+            [TextureOverride_EyesIB]
+            hash = 2414f4b9
+            $\RabbitFX\brightness = 90
+            Resource\RabbitFX\Glowmap = ref Resource_Glow
+            run = CommandList\RabbitFX\Run
+            [Resource_Glow]
+            filename = Glow.dds
+            """);
+            AddBytes(z, "Glow.dds", new byte[128]);
+        }
+
+        var converter = new Dx11AutoConverterService(_profileSvc);
+        var report = converter.AnalyzePreflight(srcZip);
+        Assert.Equal(AutoConvertReadiness.NeedsManualOrAi, report.Readiness);
+        Assert.Contains(report.BlockingReasons, b => b.Contains("RabbitFX", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ConvertToDx12Zip_SupportsMultiIniNamespacesPersistentRwTexture2DPresentRelocationPackedShapeKeysAndGsTextFallback()
+    {
+        var srcZip = Path.Combine(_tempRoot, "multi-ns-rwtex-mod.zip");
+        using (var z = ZipFile.Open(srcZip, ZipArchiveMode.Create))
+        {
+            AddText(z, "Yuzuha/UI_Main.ini", """
+            namespace = YuzuhaMain
+            [Constants]
+            global persist $TanSkin = 1
+            global persist $ahegao = 0
+            global persist $sk_Big_Breast = 0.5
+            global persist $sk_Leg_Fat = 0.25
+            global $update_skin = 1
+            global $update_shapekey = 1
+            global $open = 0
+            global $charActive = 0
+            [Present]
+            if $open == 1 && $charActive == 1
+                run = CommandList\YuzuhaUIToggle\DrawPanel
+            endif
+            if $update_skin == 1
+                run = CommandList\Yuzuha\ApplySkinBlend
+                $update_skin = 0
+            endif
+            if $update_shapekey == 1
+                run = CommandList\YuzuhaShapekey\ApplyShapeKey
+                $update_shapekey = 0
+            endif
+            post $charActive = 0
+            """);
+
+            AddText(z, "Yuzuha/UI_Shader.ini", """
+            namespace = YuzuhaUIShader
+            [ResourceNumberAtlas]
+            filename = UI\NumberAtlas.png
+            [ResourceText]
+            type = Buffer
+            format = R8_UINT
+            [ResourceInfoText]
+            type = Buffer
+            format = R8_UINT
+            filename = Text\Info.md
+            [CustomShaderDrawNumber]
+            vs = Shader\NumberDraw.hlsl
+            ps = Shader\NumberDraw.hlsl
+            ps-t100 = Resource\YuzuhaUIShader\NumberAtlas
+            x88 = 1
+            blend = ADD SRC_ALPHA INV_SRC_ALPHA
+            cull = none
+            topology = triangle_strip
+            run = BuiltInCommandListUnbindAllRenderTargets
+            o0 = set_viewport bb
+            Draw = 4,0
+            [CustomShaderFormatText]
+            cs = Shader\Text.hlsl
+            dispatch = 1, 1, 1
+            [CommandListDrawText]
+            run = CustomShaderFormatText
+            run = CustomShaderDrawText
+            [CustomShaderDrawText]
+            vs = Shader\Text.hlsl
+            gs = Shader\Text.hlsl
+            ps = Shader\Text.hlsl
+            draw = 64, 0
+            """);
+
+            AddText(z, "Yuzuha/UI_Toggle.ini", """
+            namespace = YuzuhaUIToggle
+            [CommandListDrawPanel]
+            local $tmpScale = 1.0
+            $tmpScale = $tmpScale * 2.0
+            Resource\YuzuhaUIShader\Text = copy Resource\YuzuhaUIShader\InfoText
+            run = CommandList\YuzuhaUIShader\DrawText
+            run = CustomShader\YuzuhaUIShader\DrawNumber
+            """);
+
+            AddText(z, "Yuzuha/Shapekey.ini", """
+            namespace = YuzuhaShapekey
+            [ResourceYuzuhaUpperBodyPosition]
+            type = Buffer
+            stride = 40
+            filename = BodyPos.buf
+            [ResourceSK1]
+            type = Buffer
+            stride = 40
+            filename = SK1.buf
+            [ResourceSK2]
+            type = Buffer
+            stride = 40
+            filename = SK2.buf
+            [ResourceUpperBody]
+            type = Buffer
+            stride = 40
+            [CommandListApplyShapeKey]
+            x100 = $\YuzuhaMain\sk_Big_Breast
+            y100 = $\YuzuhaMain\sk_Leg_Fat
+            run = CustomShaderUpper
+            [CustomShaderUpper]
+            cs = Shader\ShapeKey.hlsl
+            cs-u5 = copy ResourceYuzuhaUpperBodyPosition
+            cs-t50 = copy ResourceYuzuhaUpperBodyPosition
+            cs-t51 = copy ResourceSK1
+            cs-t52 = copy ResourceSK2
+            ResourceUpperBody = ref cs-u5
+            dispatch = 1, 1, 1
+            """);
+
+            AddText(z, "Yuzuha/Main.ini", """
+            namespace = Yuzuha
+            [ResourceBody]
+            filename = Body.dds
+            [ResourceBodyBlended]
+            type = Texture2D
+            width = 2048
+            height = 2048
+            format = R8G8B8A8_UNORM
+            mode = uav
+            [CustomShaderSkinBlend]
+            cs = Shader\SkinBlend.hlsl
+            dispatch = 256, 256, 1
+            [CommandListApplySkinBlend]
+            ResourceBodyBlended = copy ResourceBody
+            cs-t0 = ResourceBody
+            cs-u0 = ResourceBodyBlended
+            run = CustomShaderSkinBlend
+            post cs-t0 = null
+            post cs-u0 = null
+            [CommandListDrawUpper]
+            if $\YuzuhaMain\TanSkin == 0
+                Resource\ZZMI\Diffuse = copy ResourceBody
+            else
+                Resource\ZZMI\Diffuse = ref ResourceBodyBlended
+            endif
+            drawindexed = 6, 0, 0
+            [CommandListFace]
+            Resource\ZZMI\Diffuse = ref ResourceBody
+            """);
+
+            AddText(z, "Yuzuha/Yuzuha.ini", """
+            [TextureOverrideYuzuhaUpperBodyBlend]
+            hash = 0db66603
+            handling = skip
+            vb2 = ResourceBodyBlend
+            if DRAW_TYPE == 1
+                vb0 = Resource\YuzuhaShapekey\UpperBody
+                draw = 8, 0
+            endif
+            [TextureOverrideYuzuhaUpperBodyTexcoord]
+            hash = 688588f1
+            vb1 = ResourceBodyTex
+            [TextureOverrideYuzuhaUpperBodyIB]
+            hash = 5144c409
+            handling = skip
+            [TextureOverrideYuzuhaUpperBodyA]
+            hash = 5144c409
+            match_first_index = 0
+            ib = ResourceBodyAIB
+            run = CommandList\Yuzuha\DrawUpper
+            [ResourceBodyBlend]
+            type = Buffer
+            stride = 32
+            filename = BodyBlend.buf
+            [ResourceBodyTex]
+            type = Buffer
+            stride = 20
+            filename = BodyTex.buf
+            [ResourceBodyAIB]
+            type = Buffer
+            format = DXGI_FORMAT_R32_UINT
+            filename = BodyA.ib
+            """);
+
+            AddText(z, "Yuzuha/Face/YuzhaFace.ini", """
+            namespace = YuzhaFace
+            [TextureOverrideYuzhaFaceFaceBlend]
+            hash = 52400cce
+            $\YuzuhaMain\charActive = 1
+            if $\YuzuhaMain\ahegao == 1 && $\YuzuhaMain\charActive == 1
+                handling = skip
+                vb2 = ResourceFaceBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceFacePos
+                    draw = 8, 0
+                endif
+            endif
+            [TextureOverrideYuzhaFaceFaceTexcoord]
+            hash = 9d0f7ef5
+            if $\YuzuhaMain\ahegao == 1 && $\YuzuhaMain\charActive == 1
+                vb1 = ResourceFaceTex
+            endif
+            [TextureOverrideYuzhaFaceFaceIB]
+            hash = 507384ea
+            if $\YuzuhaMain\ahegao == 1 && $\YuzuhaMain\charActive == 1
+                handling = skip
+            endif
+            [TextureOverrideYuzhaFaceFaceA]
+            hash = 507384ea
+            match_first_index = 0
+            if $\YuzuhaMain\charActive == 1
+                run = CommandList\Yuzuha\Face
+                if $\YuzuhaMain\ahegao == 1
+                    ib = ResourceFaceAIB
+                    drawindexed = 6, 0, 0
+                endif
+            endif
+            [ResourceFacePos]
+            type = Buffer
+            stride = 40
+            filename = FacePos.buf
+            [ResourceFaceBlend]
+            type = Buffer
+            stride = 32
+            filename = FaceBlend.buf
+            [ResourceFaceTex]
+            type = Buffer
+            stride = 36
+            filename = FaceTex.buf
+            [ResourceFaceAIB]
+            type = Buffer
+            format = DXGI_FORMAT_R32_UINT
+            filename = FaceA.ib
+            """);
+
+            AddText(z, "Yuzuha/Hair/Hair.ini", """
+            [TextureOverrideHairHairA]
+            hash = 7a504287
+            match_first_index = 0
+            Resource\ZZMI\Diffuse = ref Resource\Yuzuha\BodyBlended
+            """);
+
+            AddText(z, "Yuzuha/Bag/Bag.ini", """
+            [TextureOverrideBagBagIB]
+            hash = cf3172e4
+            handling = skip
+            [TextureOverrideBagBagA]
+            hash = cf3172e4
+            match_first_index = 0
+            ib = ResourceBagAIB
+            ; drawindexed = 6, 0, 0
+            [ResourceBagAIB]
+            type = Buffer
+            format = DXGI_FORMAT_R32_UINT
+            filename = BagA.ib
+            """);
+
+            AddText(z, "Yuzuha/Shader/SkinBlend.hlsl", """
+            Texture2D<float4> BaseTex : register(t0);
+            RWTexture2D<float4> OutputTex : register(u0);
+            SamplerState samLinear { Filter = MIN_MAG_MIP_LINEAR; AddressU = Clamp; AddressV = Clamp; };
+            [numthreads(8, 8, 1)]
+            void main(uint3 id : SV_DispatchThreadID) {
+                OutputTex[id.xy] = BaseTex.SampleLevel(samLinear, float2(0.5, 0.5), 0);
+            }
+            """);
+
+            AddText(z, "Yuzuha/Shader/ShapeKey.hlsl", """
+            RWStructuredBuffer<float4> rw_buffer : register(u5);
+            Texture1D<float4> IniParams : register(t120);
+            [numthreads(64, 1, 1)]
+            void main(uint3 id : SV_DispatchThreadID) { }
+            """);
+
+            AddText(z, "Yuzuha/Shader/NumberDraw.hlsl", """
+            Texture1D<float4> IniParams : register(t120);
+            #define VAL IniParams[88].x
+            #ifdef VERTEX_SHADER
+            void main(out float4 p : SV_Position0, uint v : SV_VertexID) { p = 0; }
+            #endif
+            #ifdef PIXEL_SHADER
+            Texture2D<float4> FontAtlas : register(t100);
+            SamplerState LinearSampler { Filter = MIN_MAG_MIP_LINEAR; };
+            void main(float4 p : SV_Position0, out float4 r : SV_Target0) { r = FontAtlas.Sample(LinearSampler, 0); }
+            #endif
+            """);
+
+            AddText(z, "Yuzuha/Shader/Text.hlsl", "// GS text shader");
+            AddBytes(z, "Yuzuha/UI/NumberAtlas.png", new byte[64]);
+            AddBytes(z, "Yuzuha/Text/Info.md", new byte[16]);
+            AddBytes(z, "Yuzuha/Body.dds", new byte[128]);
+            AddBytes(z, "Yuzuha/BodyPos.buf", new byte[8 * 40]);
+            AddBytes(z, "Yuzuha/SK1.buf", new byte[8 * 40]);
+            AddBytes(z, "Yuzuha/SK2.buf", new byte[8 * 40]);
+            AddBytes(z, "Yuzuha/BodyBlend.buf", new byte[8 * 32]);
+            AddBytes(z, "Yuzuha/BodyTex.buf", new byte[8 * 20]);
+            AddBytes(z, "Yuzuha/BodyA.ib", MakeUint32Ib([0, 1, 2, 2, 1, 3]));
+            AddBytes(z, "Yuzuha/Face/FacePos.buf", new byte[8 * 40]);
+            AddBytes(z, "Yuzuha/Face/FaceBlend.buf", new byte[8 * 32]);
+            AddBytes(z, "Yuzuha/Face/FaceTex.buf", new byte[8 * 36]);
+            AddBytes(z, "Yuzuha/Face/FaceA.ib", MakeUint32Ib([0, 1, 2, 2, 1, 3]));
+            AddBytes(z, "Yuzuha/Bag/BagA.ib", MakeUint32Ib([0, 1, 2, 2, 1, 3]));
+        }
+
+        var outZip = Path.Combine(_tempRoot, "multi-ns-rwtex-out.zip");
+        var report = _converter.AnalyzePreflight(srcZip);
+        Assert.Equal(AutoConvertReadiness.ReadyWithWarnings, report.Readiness);
+        Assert.Empty(report.BlockingReasons);
+
+        var res = _converter.ConvertToDx12Zip(srcZip, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+
+        // 1. Namespace flattened & local $tmpScale preserved
+        Assert.DoesNotContain("namespace =", portIni);
+        Assert.Contains("local $tmpScale = 1.0", portIni);
+        Assert.Contains("[Resource_ns_Yuzuha_BodyBlended]", portIni);
+        Assert.Contains("type = RWTexture2D", portIni);
+        Assert.Contains("mode = uav", portIni);
+        Assert.DoesNotContain("= copy Resource", portIni);
+
+        // 2. [Present] keeps 2D UI DrawPanel, while dirty-flagged ApplySkinBlend moved to [CommandList_PreSkin_Body]
+        var presentIdx = portIni.IndexOf("[Present]", StringComparison.Ordinal);
+        var preSkinBodyIdx = portIni.IndexOf("[CommandList_PreSkin_Body]", StringComparison.Ordinal);
+        var applySkinCallIdx = portIni.IndexOf("run = CommandList_ns_Yuzuha_ApplySkinBlend", StringComparison.Ordinal);
+        Assert.True(presentIdx >= 0 && preSkinBodyIdx > presentIdx && applySkinCallIdx > preSkinBodyIdx);
+        Assert.Contains("run = CommandList_ns_YuzuhaUIToggle_DrawPanel", portIni);
+        Assert.DoesNotContain("CustomShader_ns_YuzuhaUIShader_DrawText", portIni);
+
+        // 3. Packed 2-channel ShapeKey translated to native Shape_1 / Shape_2 without drawindexed = auto pollution on UpperBodyA
+        Assert.Contains("[CustomShader_Body_Shape_1]", portIni);
+        Assert.Contains("[CustomShader_Body_Shape_2]", portIni);
+        Assert.DoesNotContain("drawindexed = auto", portIni);
+
+        // 4. Compute CS uses zero-sampler PB_SampleLinearClamp, 2D UI PS uses `: register(s0);`, and 36-byte Face Texcoord upgraded to 48-byte
+        var skinHlslEntry = outArchive.Entries.Single(e => e.FullName.Contains("SkinBlend.hlsl", StringComparison.OrdinalIgnoreCase));
+        var skinHlsl = new StreamReader(skinHlslEntry.Open()).ReadToEnd();
+        Assert.Contains("PB_SampleLinearClamp", skinHlsl);
+        Assert.DoesNotContain("SamplerState", skinHlsl);
+
+        var uiHlslEntry = outArchive.Entries.Single(e => e.FullName.Contains("NumberDraw.hlsl", StringComparison.OrdinalIgnoreCase));
+        var uiHlsl = new StreamReader(uiHlslEntry.Open()).ReadToEnd();
+        Assert.Contains("SamplerState LinearSampler : register(s0);", uiHlsl);
+
+        Assert.Contains("[Resource_Face_Texcoord]\r\ntype = Buffer\r\nstride = 48", portIni.Replace("\n", "\r\n").Replace("\r\r\n", "\r\n"));
+    }
+
+    [Fact]
+    public void PureTextureRecolorMod_AutoConvertsWithoutAnyMeshBuffersAndLearnsTextureHashes()
+    {
+        // Step 1: Convert a classic XXMI mod with sibling texture hashes so the profile auto-learns ps-t3 / ps-t5 DX11 texture hashes.
+        var teacherZip = Path.Combine(_tempRoot, "yuzuha-teacher.zip");
+        using (var z = ZipFile.Open(teacherZip, ZipArchiveMode.Create))
+        {
+            AddText(z, "Yuzuha.ini", """
+                [TextureOverrideYuzuhaHairBlend]
+                hash = 606c88ae
+                vb0 = ResourceHairPos
+                vb2 = ResourceHairBlend
+                handling = skip
+                draw = 4, 0
+
+                [TextureOverrideYuzuhaHairTexcoord]
+                hash = dc2821dc
+                vb1 = ResourceHairTex
+
+                [TextureOverrideYuzuhaHairA]
+                hash = 7a504287
+                match_first_index = 0
+                ib = ResourceHairAIB
+                drawindexed = 6, 0, 0
+
+                [TextureOverrideYuzuhaHairADiffuse]
+                hash = a1b2c3d4
+                this = ResourceHairDiff
+
+                [TextureOverrideYuzuhaHairALightMap]
+                hash = e5f60718
+                this = ResourceHairLight
+
+                [ResourceHairPos]
+                type = Buffer
+                stride = 40
+                filename = HairPos.buf
+                [ResourceHairBlend]
+                type = Buffer
+                stride = 32
+                filename = HairBlend.buf
+                [ResourceHairTex]
+                type = Buffer
+                stride = 20
+                filename = HairTex.buf
+                [ResourceHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = HairA.ib
+                [ResourceHairDiff]
+                filename = HairDiff.dds
+                [ResourceHairLight]
+                filename = HairLight.dds
+                """);
+            AddBytes(z, "HairPos.buf", new byte[4 * 40]);
+            AddBytes(z, "HairBlend.buf", new byte[4 * 32]);
+            AddBytes(z, "HairTex.buf", new byte[4 * 20]);
+            AddBytes(z, "HairA.ib", MakeUint32Ib([0, 1, 2, 2, 1, 3]));
+            AddBytes(z, "HairDiff.dds", new byte[64]);
+            AddBytes(z, "HairLight.dds", new byte[64]);
+        }
+
+        var teacherOut = Path.Combine(_tempRoot, "yuzuha-teacher-out.zip");
+        var teacherRes = _converter.ConvertToDx12Zip(teacherZip, teacherOut);
+        Assert.True(teacherRes.Success, teacherRes.Message);
+
+        // Step 2: Now convert a 100% pure-texture recolor mod with ZERO .buf/.ib files and obfuscated section names!
+        var pureTexZip = Path.Combine(_tempRoot, "pure-hair-recolor.zip");
+        using (var z = ZipFile.Open(pureTexZip, ZipArchiveMode.Create))
+        {
+            AddText(z, "recolor.ini", """
+                [Constants]
+                global persist $tint = 0
+
+                [TextureOverride_ObfTex1]
+                hash = a1b2c3d4
+                if $tint == 0
+                    this = ResourceWhiteHair
+                endif
+
+                [TextureOverride_ObfTex2]
+                hash = e5f60718
+                this = ResourceHairLightRecolor
+
+                [ResourceWhiteHair]
+                filename = WhiteHair.dds
+                [ResourceHairLightRecolor]
+                filename = LightRecolor.dds
+                """);
+            AddBytes(z, "WhiteHair.dds", new byte[64]);
+            AddBytes(z, "LightRecolor.dds", new byte[64]);
+        }
+
+        var preflight = _converter.AnalyzePreflight(pureTexZip);
+        Assert.Equal(AutoConvertReadiness.Ready, preflight.Readiness);
+        Assert.Equal("yuzuha-ukinami", preflight.MatchedSkin!.CharacterId);
+        Assert.Equal(2, preflight.PureTextureOverrideCount);
+
+        var pureOut = Path.Combine(_tempRoot, "pure-hair-recolor-out.zip");
+        var pureRes = _converter.ConvertToDx12Zip(pureTexZip, pureOut);
+        Assert.True(pureRes.Success, pureRes.Message);
+        Assert.Equal(0, pureRes.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(pureOut);
+        var portIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+        Assert.Contains("hash = 34a5d864", portIni);
+        Assert.Contains("if ps != 2", portIni);
+        Assert.DoesNotContain("if ps == 3", portIni);
+        Assert.Contains("ps-t3 = ResourceWhiteHair", portIni);
+        Assert.Contains("ps-t5 = ResourceHairLightRecolor", portIni);
+        Assert.Contains("drawindexed = 18075, 0, 0", portIni);
+        Assert.Contains("drawindexed = 3891, 18075, 0", portIni);
+    }
+
     private string CreateStubGameDir()
     {
         var g = Path.Combine(_tempRoot, "Game-" + Guid.NewGuid().ToString("N")[..6]);

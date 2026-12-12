@@ -204,6 +204,131 @@ public sealed class FrameProfileExtractorTests : IDisposable
         Assert.DoesNotContain(@"probe-skip.ini", File.ReadAllText(Path.Combine(gameDir, "d3dx.ini")));
     }
 
+    [Fact]
+    public void ExtractFromSkinProbeJson_ExtractsSkinnedPartsFaceFiltersBaselineDiffAndPaletteProducer()
+    {
+        var probeJson = """
+        {
+          "schema": "projectbunny.dx12.skin_probe.v1",
+          "probe_id": 7,
+          "status": { "state": "ready", "native_palette_views": true },
+          "preskins": [
+            {
+              "id": 0,
+              "cs": "0e413398e86f7c2d",
+              "uav": { "slot": 0, "hash": "uav00001", "bytes": 255960, "stride": 40, "elements": 6399 },
+              "srvs": [
+                { "slot": 0, "hash": "ef795d3c", "bytes": 255960, "stride": 40, "elements": 6399, "dynamic": false },
+                { "slot": 1, "hash": "d78207b5", "bytes": 204768, "stride": 32, "elements": 6399, "dynamic": false },
+                { "slot": 2, "hash": "a6fb1745", "bytes": 6528, "stride": 64, "elements": 102, "dynamic": true }
+              ],
+              "inferred": { "position_slot": 0, "blend_slot": 1, "blend_stride": 32, "palette_slot": 2, "recommended_shader": "generic_lbs_skin_dx12.cso" },
+              "palette_producer": { "cs": "cafe1234567890ab", "groups": [2, 1, 1], "uav_slot": 0 },
+              "dx11_hashes": { "vlr": ["93b3c078"], "blend": ["6fe5c40e"] }
+            },
+            {
+              "id": 1,
+              "cs": "0e413398e86f7c2d",
+              "uav": { "slot": 0, "hash": "uav00002", "bytes": 104040, "stride": 40, "elements": 2601 },
+              "srvs": [
+                { "slot": 0, "hash": "9e54487d", "bytes": 104040, "stride": 40, "elements": 2601, "dynamic": false },
+                { "slot": 1, "hash": "cf85dd14", "bytes": 83232, "stride": 32, "elements": 2601, "dynamic": false },
+                { "slot": 2, "hash": "3d4029dd", "bytes": 1024, "stride": 64, "elements": 16, "dynamic": false }
+              ],
+              "inferred": { "position_slot": 0, "blend_slot": 1, "blend_stride": 32, "palette_slot": 2 }
+            },
+            {
+              "id": 2,
+              "cs": "943a90d03368f560",
+              "uav": { "slot": 0, "hash": "uav00003", "bytes": 28040, "stride": 40, "elements": 701 },
+              "srvs": [
+                { "slot": 0, "hash": "c6b1da0b", "bytes": 28040, "stride": 40, "elements": 701, "dynamic": false },
+                { "slot": 1, "hash": "412c4f1f", "bytes": 2804, "stride": 4, "elements": 701, "dynamic": false },
+                { "slot": 2, "hash": "89b7b2b0", "bytes": 4352, "stride": 64, "elements": 68, "dynamic": false }
+              ],
+              "inferred": { "position_slot": 0, "blend_slot": 1, "blend_stride": 4, "palette_slot": 2, "recommended_shader": "generic_1bone_skin_dx12.cso" }
+            },
+            {
+              "id": 3,
+              "cs": "0e413398e86f7c2d",
+              "uav": { "slot": 0, "hash": "uav00004", "bytes": 40000, "stride": 40, "elements": 1000 },
+              "srvs": [
+                { "slot": 0, "hash": "npct0000", "bytes": 40000, "stride": 40, "elements": 1000 },
+                { "slot": 1, "hash": "npct1111", "bytes": 32000, "stride": 32, "elements": 1000 }
+              ],
+              "inferred": { "position_slot": 0, "blend_slot": 1, "blend_stride": 32, "palette_slot": 2 }
+            }
+          ],
+          "draws": [
+            { "ib": { "hash": "dcc95f63" }, "first": 0, "count": 1512, "instances": 1, "ps": "9f1b977b924fa1f7", "preskin_id": null },
+            { "ib": { "hash": "npcib000" }, "first": 0, "count": 9000, "instances": 1, "ps": "36b2c3c37e57ca47", "preskin_id": 3 },
+            { "ib": { "hash": "8ad20694" }, "first": 0, "count": 26007, "instances": 1, "ps": "bf3b7f0e7c4b31bf", "preskin_id": 0 },
+            { "ib": { "hash": "8ad20694" }, "first": 0, "count": 26007, "instances": 1, "ps": "36b2c3c37e57ca47", "preskin_id": 0, "dx11_ib_hashes": ["73757570"], "dx11_vb1_hashes": ["882cf302"], "dx11_textures": [ { "slot": 3, "hashes": ["be85f061"] } ] },
+            { "ib": { "hash": "3728223e" }, "first": 0, "count": 7206, "instances": 1, "ps": "2be89314d8642787", "preskin_id": 1, "dx11_textures": [ { "slot": 3, "hashes": ["d394bc13"] } ] },
+            { "ib": { "hash": "3728223e" }, "first": 0, "count": 7206, "instances": 1, "ps": "cad3db915e063bfa", "preskin_id": 1 },
+            { "ib": { "hash": "3728223e" }, "first": 7206, "count": 2394, "instances": 1, "ps": "2be89314d8642787", "preskin_id": 1 },
+            { "ib": { "hash": "8cbed758" }, "first": 0, "count": 4104, "instances": 1, "ps": "f1daca099b1e665c", "preskin_id": 2 }
+          ],
+          "shader_layouts": {
+            "bf3b7f0e7c4b31bf": { "source": "psv0", "srv_texture2d_slots": [] },
+            "36b2c3c37e57ca47": { "source": "psv0", "srv_texture2d_slots": [0, 2, 3, 4, 5, 6, 8] },
+            "2be89314d8642787": { "source": "psv0", "srv_texture2d_slots": [0, 2, 3, 4, 5] },
+            "cad3db915e063bfa": { "source": "psv0", "srv_texture2d_slots": [0, 2, 3] },
+            "f1daca099b1e665c": { "source": "psv0", "srv_texture2d_slots": [] }
+          }
+        }
+        """;
+
+        var baselineJson = """
+        {
+          "draws": [
+            { "ib": { "hash": "npcib000" }, "first": 0, "count": 9000 }
+          ]
+        }
+        """;
+
+        var extractor = new FrameProfileExtractorService(new CharacterProfileService(userProfilesDirectory: Path.Combine(_tempRoot, "profiles-probe")));
+        var result = extractor.ExtractFromSkinProbeJson(probeJson, "yuzuha-probe.json", baselineJson);
+
+        Assert.Equal(8, result.TotalDrawCalls);
+        Assert.Equal(1, result.FilteredOutNonSkinned);
+        Assert.Equal(1, result.FilteredOutByBaselineDiff);
+        Assert.Equal(3, result.Parts.Count);
+
+        var body = result.Parts.Single(p => p.Dx12IbHash == "8ad20694");
+        Assert.Equal("Body", body.SuggestedPartId);
+        Assert.Equal("36b2c3c37e57ca47", body.MainPixelShader); // Phase 2 PSV0 picks rich PBR pass over empty depth pass!
+        Assert.Equal("ef795d3c", body.PreSkin?.T0PositionHash);
+        Assert.Equal("d78207b5", body.PreSkin?.T1BlendHash);
+        Assert.Equal(32, body.PreSkin?.BlendStride);
+        Assert.Contains("73757570", body.KnownDx11Hashes!);
+        Assert.Contains("6fe5c40e", body.KnownDx11VbHashes!);
+        Assert.Contains("93b3c078", body.KnownDx11VbHashes!);
+        Assert.Contains("882cf302", body.KnownDx11VbHashes!);
+        Assert.Contains("be85f061", body.KnownDx11TextureHashes!["ps-t3"]);
+
+        var bodyProfile = body.ToPartProfile("Legs");
+        Assert.Equal("Legs", bodyProfile.PartId);
+        Assert.Contains("73757570", bodyProfile.KnownDx11Hashes!);
+        Assert.Contains("be85f061", bodyProfile.KnownDx11TextureHashes!["ps-t3"]);
+
+        var face = result.Parts.Single(p => p.Dx12IbHash == "3728223e");
+        Assert.Equal("Face", face.SuggestedPartId);
+        Assert.True(face.IsAutoClassifiedFace);
+        Assert.Equal(2, face.Ranges.Count);
+        Assert.Contains("d394bc13", face.KnownDx11TextureHashes!["ps-t3"]);
+        // Analytical VLR fallback from OriginalVertexCount (2601 verts -> computed even without dx11_hashes.vlr in JSON!)
+        Assert.NotEmpty(face.KnownDx11VbHashes!);
+        Assert.Contains(result.DetectedShaderFilters, f => f.ShaderHash == "2be89314d8642787" && f.FilterIndex == 3);
+        Assert.Contains(result.DetectedShaderFilters, f => f.ShaderHash == "cad3db915e063bfa" && f.FilterIndex == 4);
+
+        var shadow = result.Parts.Single(p => p.Dx12IbHash == "8cbed758");
+        Assert.Equal("FaceShadow", shadow.SuggestedPartId);
+        Assert.Equal(4, shadow.PreSkin?.BlendStride);
+
+        Assert.Contains(result.Notes, n => n.Contains("cafe1234567890ab", StringComparison.OrdinalIgnoreCase));
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_tempRoot, recursive: true); } catch { }

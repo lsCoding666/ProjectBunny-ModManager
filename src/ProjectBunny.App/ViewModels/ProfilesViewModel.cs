@@ -56,11 +56,32 @@ public sealed class ProfilePartRowVm
         RangesSummary = part.Ranges.Count == 0
             ? Loc.Pick("纯贴图/无范围", "Texture only")
             : string.Join(", ", part.Ranges.Select(r => $"{r.SubpartName}({r.FirstIndex}/{r.IndexCount})"));
+        var boneTag = part.PreSkin?.BlendStride switch
+        {
+            4 => "1-bone",
+            16 => "2-bone",
+            _ => "4-bone"
+        };
         PreSkinSummary = part.PreSkin is null
             ? Loc.Pick("无 (非蒙皮)", "None")
-            : $"t0={part.PreSkin.T0PositionHash}  t1={part.PreSkin.T1BlendHash}  ({(part.PreSkin.BlendStride == 4 ? "1-bone" : "4-bone")})";
-        Dx11HashesSummary = part.KnownDx11Hashes is { Count: > 0 }
-            ? string.Join(", ", part.KnownDx11Hashes)
+            : $"t0={part.PreSkin.T0PositionHash}  t1={part.PreSkin.T1BlendHash}  ({boneTag})";
+        var dx11Tokens = new List<string>();
+        if (part.KnownDx11Hashes is { Count: > 0 })
+        {
+            dx11Tokens.AddRange(part.KnownDx11Hashes);
+        }
+        if (part.KnownDx11VbHashes is { Count: > 0 })
+        {
+            foreach (var vbHash in part.KnownDx11VbHashes.Take(2))
+            {
+                if (!dx11Tokens.Contains(vbHash, StringComparer.OrdinalIgnoreCase))
+                {
+                    dx11Tokens.Add($"VB:{vbHash}");
+                }
+            }
+        }
+        Dx11HashesSummary = dx11Tokens.Count > 0
+            ? string.Join(", ", dx11Tokens)
             : "-";
     }
 

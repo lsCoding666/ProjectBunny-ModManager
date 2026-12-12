@@ -42,7 +42,14 @@ public sealed partial class CapturedPartRowVm : ObservableObject
 
     public string SkinTypeTag => Source.IsAutoClassifiedFace
         ? "Face (自动识别)"
-        : (Source.PreSkin is null ? "Static" : (Source.PreSkin.BlendStride == 4 ? "1-bone" : "4-bone"));
+        : (Source.PreSkin is null
+            ? "Static"
+            : Source.PreSkin.BlendStride switch
+            {
+                4 => "1-bone",
+                16 => "2-bone",
+                _ => "4-bone"
+            });
 
     public string DetailLine
     {
@@ -51,8 +58,13 @@ public sealed partial class CapturedPartRowVm : ObservableObject
             var ps = Source.PreSkin is null
                 ? "无PreSkin"
                 : $"t0={Source.PreSkin.T0PositionHash} t1={Source.PreSkin.T1BlendHash}";
+            var firstDx11 = Source.KnownDx11Hashes?.FirstOrDefault()
+                ?? Source.KnownDx11VbHashes?.FirstOrDefault();
+            var dx11 = !string.IsNullOrWhiteSpace(firstDx11)
+                ? $"  |  DX11={firstDx11}"
+                : string.Empty;
             var ranges = string.Join(", ", Source.Ranges.Select(r => $"{r.FirstIndex}/{r.IndexCount}"));
-            return $"{ps}  |  分段: {ranges}";
+            return $"{ps}{dx11}  |  分段: {ranges}";
         }
     }
 
@@ -86,7 +98,11 @@ public partial class CaptureProfileDialog : FluentWindow
     private readonly FrameProfileExtractorService _extractor = new();
     private readonly ObservableCollection<CapturedPartRowVm> _rows = [];
     private FrameCaptureExtractionResult? _lastResult;
+    private string? _lastProbeJson;
+    private string? _lastProbeLabel;
     private string? _baselineCaptureDir;
+    private string? _baselineProbeJson;
+    private bool _liveSkinProbeSupported;
     private string? _preferredSkinId;
     private bool _suppressCharacterSelection;
     private bool _isCapturing;
@@ -169,35 +185,58 @@ public partial class CaptureProfileDialog : FluentWindow
     private void RefreshCaptureReadiness(bool preserveStatusMessage = false)
     {
         var gameDir = _state.Settings.GameDirectory;
+        _liveSkinProbeSupported = false;
+        LegacyFrameCaptureBtn.Visibility = Visibility.Collapsed;
+        CaptureBaselineProbeBtn.Visibility = Visibility.Collapsed;
+
         if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
         {
             if (!preserveStatusMessage)
             {
-                StatusText.Text = Loc.Pick("未配置游戏目录，仅支持导入已有 FrameAnalysis 目录。", "Game folder not configured; you can still import an existing FrameAnalysis folder.");
+                StatusText.Text = Loc.Pick("未配置游戏目录，仅支持导入已有探针 JSON 或 FrameAnalysis 目录。", "Game folder not configured; you can still import a skin probe JSON or FrameAnalysis folder.");
             }
             LiveCaptureBtn.IsEnabled = false;
             return;
         }
 
+        LiveCaptureBtn.IsEnabled = true;
         var health = _state.ModService.InspectHealth(gameDir);
+        _liveSkinProbeSupported = health.LiveSkinProbeSupported == true;
+
         if (health.RunningGamePids.Count == 0)
         {
+            LiveCaptureBtn.Content = Loc.Pick("立即抓帧建档 (Ctrl+Alt+F9)", "Live Capture (Ctrl+Alt+F9)");
             if (!preserveStatusMessage)
             {
-                StatusText.Text = Loc.Pick("未检测到运行中的《绝区零》。可先开启安全抓帧模式再启动游戏，或直接导入已有 FrameAnalysis 目录。", "Game not running. Enable Capture Mode before launching, or import an existing FrameAnalysis folder.");
+                StatusText.Text = Loc.Pick("未检测到运行中的《绝区零》。正常启动游戏即可直接免重启极速探测建档（无需切抓帧模式），也可导入已有探针 JSON 或 FrameAnalysis 目录。", "Game not running. Launch the game in normal v3 mode for instant zero-restart Skin Probe, or import an existing probe JSON / FrameAnalysis folder.");
             }
             EnableCaptureModeBtn.Visibility = health.IsCaptureModeConfigured ? Visibility.Collapsed : Visibility.Visible;
         }
-        else if (health.LiveFrameCaptureReady == false)
+        else if (_liveSkinProbeSupported)
         {
+            LiveCaptureBtn.Content = Loc.Pick("免重启极速探测建档 (Ctrl+Alt+F9)", "Instant Skin Probe (Ctrl+Alt+F9)");
+            EnableCaptureModeBtn.Visibility = Visibility.Collapsed;
+            CaptureBaselineProbeBtn.Visibility = Visibility.Visible;
+            LegacyFrameCaptureBtn.Visibility = health.LiveFrameCaptureReady == true ? Visibility.Visible : Visibility.Collapsed;
             if (!preserveStatusMessage)
             {
-                StatusText.Text = Loc.Pick("游戏正在运行，但尚未开启抓帧门控（NativePaletteViews=0）。点击「开启安全抓帧模式」并重启游戏即可一键抓帧。", "Game is running without capture gate. Enable Safe Capture Mode and restart the game.");
+                StatusText.Text = Loc.Pick(
+                    "免重启运行时探针已就绪（保持全速 NativePaletteViews=1，无需重启）！切到游戏内目标角色的「衣装预览」界面，按 Ctrl + Alt + F9 或点击上方按钮，0.1 秒即可提取全部部位。",
+                    "Zero-restart Skin Probe ready (full-speed NativePaletteViews=1)! Open character preview in game and press Ctrl + Alt + F9.");
+            }
+        }
+        else if (health.LiveFrameCaptureReady == false)
+        {
+            LiveCaptureBtn.Content = Loc.Pick("立即抓帧建档 (Ctrl+Alt+F9)", "Live Capture (Ctrl+Alt+F9)");
+            if (!preserveStatusMessage)
+            {
+                StatusText.Text = Loc.Pick("游戏正在运行，当前 DLL 尚未支持免重启探针且未开启抓帧门控（NativePaletteViews=0）。请升级新版 d3d12.dll，或点击「开启安全抓帧模式」并重启游戏。", "Game is running without Skin Probe support or capture gate. Upgrade d3d12.dll or enable Safe Capture Mode and restart.");
             }
             EnableCaptureModeBtn.Visibility = Visibility.Visible;
         }
         else if (health.LiveFrameCaptureReady is null)
         {
+            LiveCaptureBtn.Content = Loc.Pick("立即抓帧建档 (Ctrl+Alt+F9)", "Live Capture (Ctrl+Alt+F9)");
             if (health.IsCaptureModeConfigured)
             {
                 if (!preserveStatusMessage)
@@ -210,13 +249,14 @@ public partial class CaptureProfileDialog : FluentWindow
             {
                 if (!preserveStatusMessage)
                 {
-                    StatusText.Text = Loc.Pick("游戏正在运行，d3dx.ini 尚未配置安全抓帧模式。点击「开启安全抓帧模式」并重启游戏即可一键抓帧。", "d3dx.ini is not configured for capture mode. Enable Safe Capture Mode and restart the game.");
+                    StatusText.Text = Loc.Pick("游戏正在运行，d3dx.ini 尚未配置安全抓帧模式（且当前管道未响应免重启探针）。请确认已部署新版 d3d12.dll，或点击「开启安全抓帧模式」并重启游戏。", "d3dx.ini is not configured for capture mode and Skin Probe was not detected. Deploy updated d3d12.dll or enable Safe Capture Mode and restart.");
                 }
                 EnableCaptureModeBtn.Visibility = Visibility.Visible;
             }
         }
         else
         {
+            LiveCaptureBtn.Content = Loc.Pick("立即抓帧建档 (Ctrl+Alt+F9)", "Live Capture (Ctrl+Alt+F9)");
             if (!preserveStatusMessage)
             {
                 StatusText.Text = Loc.Pick("已就绪！切到游戏内目标角色的「衣装预览」界面，按 Ctrl + Alt + F9 即可自动抓帧并过滤出角色部位。", "Ready! Open character preview in game and press Ctrl + Alt + F9.");
@@ -225,9 +265,11 @@ public partial class CaptureProfileDialog : FluentWindow
         }
     }
 
-    private async void LiveCapture_Click(object sender, RoutedEventArgs e) => await TriggerLiveCaptureAsync();
+    private async void LiveCapture_Click(object sender, RoutedEventArgs e) => await TriggerLiveCaptureAsync(forceLegacyFrameAnalysis: false);
 
-    private async Task TriggerLiveCaptureAsync()
+    private async void LegacyFrameCapture_Click(object sender, RoutedEventArgs e) => await TriggerLiveCaptureAsync(forceLegacyFrameAnalysis: true);
+
+    private async Task TriggerLiveCaptureAsync(bool forceLegacyFrameAnalysis = false)
     {
         if (_isCapturing) return;
         var gameDir = _state.Settings.GameDirectory;
@@ -235,12 +277,35 @@ public partial class CaptureProfileDialog : FluentWindow
 
         _isCapturing = true;
         LiveCaptureBtn.IsEnabled = false;
+        LegacyFrameCaptureBtn.IsEnabled = false;
+        CaptureBaselineProbeBtn.IsEnabled = false;
         try
         {
             // Clear any active skip probe BEFORE capturing so the captured frame contains all parts!
             if (_hasActiveProbeSkip)
             {
                 await ApplyProbeSkipListAsync([]);
+            }
+
+            // Re-check capability right before triggering in case the user launched the game after opening the dialog.
+            var health = await Task.Run(() => _state.ModService.InspectHealth(gameDir));
+            _liveSkinProbeSupported = health.LiveSkinProbeSupported == true;
+
+            if (!forceLegacyFrameAnalysis && _liveSkinProbeSupported)
+            {
+                StatusText.Text = Loc.Pick("正在执行免重启运行时蒙皮探针（2 帧采样，通常 < 0.2 秒）…", "Running zero-restart runtime Skin Probe (2 frames, ~0.2s)…");
+                var probe = await Task.Run(() => _state.ModService.CaptureSkinProbe(gameDir, frames: 2, timeoutSeconds: 20));
+                if (!probe.Success || string.IsNullOrWhiteSpace(probe.RawJson))
+                {
+                    SystemSounds.Hand.Play();
+                    StatusText.Text = $"免重启探针失败（{probe.State}）：{probe.Message}";
+                    RefreshCaptureReadiness(preserveStatusMessage: true);
+                    return;
+                }
+
+                SystemSounds.Asterisk.Play();
+                await LoadAndFilterSkinProbeJsonAsync(probe.RawJson, $"skin-probe#{probe.ProbeId}");
+                return;
             }
 
             StatusText.Text = Loc.Pick("正在触发 Project Bunny 原生抓帧（复杂角色/高分辨率可能需要 10~30 秒），请保持画面静止耐心等待…", "Capturing DX12 frame via Project Bunny pipe (may take 10–30s on heavy scenes)…");
@@ -259,12 +324,67 @@ public partial class CaptureProfileDialog : FluentWindow
         catch (Exception ex)
         {
             SystemSounds.Hand.Play();
-            StatusText.Text = $"抓帧异常：{ex.Message}";
+            StatusText.Text = $"采集异常：{ex.Message}";
         }
         finally
         {
             _isCapturing = false;
             LiveCaptureBtn.IsEnabled = true;
+            LegacyFrameCaptureBtn.IsEnabled = true;
+            CaptureBaselineProbeBtn.IsEnabled = true;
+        }
+    }
+
+    private async void CaptureBaselineProbe_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isCapturing) return;
+        var gameDir = _state.Settings.GameDirectory;
+        if (string.IsNullOrWhiteSpace(gameDir)) return;
+
+        _isCapturing = true;
+        CaptureBaselineProbeBtn.IsEnabled = false;
+        try
+        {
+            StatusText.Text = Loc.Pick("正在采集对照探针（用于去除背景/共有模型）…", "Capturing baseline Skin Probe for A/B diff…");
+            var probe = await Task.Run(() => _state.ModService.CaptureSkinProbe(gameDir, frames: 2, timeoutSeconds: 20));
+            if (!probe.Success || string.IsNullOrWhiteSpace(probe.RawJson))
+            {
+                StatusText.Text = $"对照探针采集失败：{probe.Message}";
+                return;
+            }
+            _baselineProbeJson = probe.RawJson;
+            _baselineCaptureDir = null;
+            CaptureBaselineProbeBtn.Content = Loc.Pick($"已拍对照探针 (#{probe.ProbeId})", $"Baseline Probe (#{probe.ProbeId})");
+            StatusText.Text = Loc.Pick("对照探针已记录！请切到目标角色再按 Ctrl + Alt + F9，自动剔除共同背景。", "Baseline probe saved! Switch to the target character and press Ctrl + Alt + F9.");
+            if (!string.IsNullOrWhiteSpace(_lastProbeJson))
+            {
+                await LoadAndFilterSkinProbeJsonAsync(_lastProbeJson, _lastProbeLabel ?? "skin-probe");
+            }
+        }
+        finally
+        {
+            _isCapturing = false;
+            CaptureBaselineProbeBtn.IsEnabled = true;
+        }
+    }
+
+    private async void PickProbeFile_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = Loc.Pick("选择 skin_probe.json 运行时探针文件", "Select skin_probe.json File"),
+            Filter = "Skin Probe JSON (*.json)|*.json|All Files (*.*)|*.*",
+            InitialDirectory = Directory.Exists(_state.Settings.GameDirectory) ? _state.Settings.GameDirectory : string.Empty
+        };
+        if (dialog.ShowDialog() != true) return;
+        try
+        {
+            var json = await File.ReadAllTextAsync(dialog.FileName);
+            await LoadAndFilterSkinProbeJsonAsync(json, dialog.FileName);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"读取探针文件失败：{ex.Message}";
         }
     }
 
@@ -303,10 +423,43 @@ public partial class CaptureProfileDialog : FluentWindow
         };
         if (dialog.ShowDialog() != true) return;
         _baselineCaptureDir = dialog.FolderName;
+        _baselineProbeJson = null;
         PickBaselineBtn.Content = Loc.Pick($"对照帧: {Path.GetFileName(_baselineCaptureDir)}", $"Baseline: {Path.GetFileName(_baselineCaptureDir)}");
-        if (_lastResult is not null)
+        if (!string.IsNullOrWhiteSpace(_lastProbeJson))
+        {
+            await LoadAndFilterSkinProbeJsonAsync(_lastProbeJson, _lastProbeLabel ?? "skin-probe");
+        }
+        else if (_lastResult is not null)
         {
             await LoadAndFilterCaptureAsync(_lastResult.CaptureDirectory);
+        }
+    }
+
+    private async Task LoadAndFilterSkinProbeJsonAsync(string probeJson, string label)
+    {
+        StatusText.Text = Loc.Pick($"正在分析运行时探针血缘与静态 DXIL 着色器布局：{Path.GetFileName(label)}…", $"Analyzing Skin Probe lineage & static DXIL layouts: {Path.GetFileName(label)}…");
+        try
+        {
+            var result = await Task.Run(() => _extractor.ExtractFromSkinProbeJson(probeJson, label, _baselineProbeJson, _baselineCaptureDir));
+            _lastProbeJson = probeJson;
+            _lastProbeLabel = label;
+            _lastResult = result;
+            _rows.Clear();
+            foreach (var part in result.Parts)
+            {
+                _rows.Add(new CapturedPartRowVm(part));
+            }
+
+            StatusText.Text = string.Join(" ", result.Notes);
+            PartsSummaryText.Text = Loc.Pick(
+                $"已免重启提取出 {result.Parts.Count} 个纯净角色部位（可勾选、改名或点右侧「隐藏看部位」实时辨认）",
+                $"Extracted {result.Parts.Count} character part(s) via zero-restart Skin Probe");
+            EmptyPartsHint.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            SaveMergeBtn.IsEnabled = _rows.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"解析运行时探针失败：{ex.Message}";
         }
     }
 
@@ -316,6 +469,8 @@ public partial class CaptureProfileDialog : FluentWindow
         try
         {
             var result = await Task.Run(() => _extractor.ExtractFromCaptureDirectory(captureDir, _baselineCaptureDir));
+            _lastProbeJson = null;
+            _lastProbeLabel = null;
             _lastResult = result;
             _rows.Clear();
             foreach (var part in result.Parts)
@@ -608,15 +763,7 @@ public partial class CaptureProfileDialog : FluentWindow
         var parts = selected.Select(r =>
         {
             var pid = string.IsNullOrWhiteSpace(r.PartId) ? r.Source.SuggestedPartId : r.PartId.Trim();
-            var ranges = r.Source.Ranges
-                .Select((rng, idx) => rng with { SubpartName = $"{pid}{(char)('A' + idx)}" })
-                .ToList();
-            return new CharacterPartProfile(
-                pid,
-                pid == r.Source.SuggestedPartId ? r.Source.DisplayName : pid,
-                r.Source.Dx12IbHash,
-                ranges,
-                r.Source.PreSkin);
+            return r.Source.ToPartProfile(pid);
         }).ToList();
 
         var gameVer = VersionCombo.SelectedItem as string ?? "3.4.0";

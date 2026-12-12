@@ -554,14 +554,17 @@ public sealed class CharacterProfileService
         if (skinIdx < 0) return 0;
 
         var skin = existing.Skins[skinIdx];
-        var byDx12Ib = new Dictionary<string, (HashSet<string> Ib, HashSet<string> Vb)>(StringComparer.OrdinalIgnoreCase);
+        var byDx12Ib = new Dictionary<string, (HashSet<string> Ib, HashSet<string> Vb, Dictionary<string, HashSet<string>> Tex)>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in mappings)
         {
             if (string.IsNullOrWhiteSpace(m.Dx12IbHash)) continue;
             var key = m.Dx12IbHash.Trim().ToLowerInvariant();
             if (!byDx12Ib.TryGetValue(key, out var bucket))
             {
-                bucket = (new HashSet<string>(StringComparer.OrdinalIgnoreCase), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                bucket = (
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                    new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase));
                 byDx12Ib[key] = bucket;
             }
             foreach (var h in m.Dx11IbHashes ?? [])
@@ -573,6 +576,23 @@ public sealed class CharacterProfileService
             {
                 var clean = h?.Trim().ToLowerInvariant();
                 if (!string.IsNullOrEmpty(clean) && EightHexRegex.IsMatch(clean)) bucket.Vb.Add(clean);
+            }
+            if (m.Dx11TextureHashes is not null)
+            {
+                foreach (var (slot, hashes) in m.Dx11TextureHashes)
+                {
+                    var normSlot = slot.Trim().ToLowerInvariant();
+                    if (!bucket.Tex.TryGetValue(normSlot, out var set))
+                    {
+                        set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        bucket.Tex[normSlot] = set;
+                    }
+                    foreach (var h in hashes ?? [])
+                    {
+                        var clean = h?.Trim().ToLowerInvariant();
+                        if (!string.IsNullOrEmpty(clean) && EightHexRegex.IsMatch(clean)) set.Add(clean);
+                    }
+                }
             }
         }
 
@@ -612,10 +632,40 @@ public sealed class CharacterProfileService
                     }
                 }
 
+                Dictionary<string, List<string>>? curTex = null;
+                if (part.KnownDx11TextureHashes is { Count: > 0 } || learned.Tex.Count > 0)
+                {
+                    curTex = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    if (part.KnownDx11TextureHashes is not null)
+                    {
+                        foreach (var (s, list) in part.KnownDx11TextureHashes)
+                        {
+                            curTex[s.ToLowerInvariant()] = list.ToList();
+                        }
+                    }
+                    foreach (var (s, set) in learned.Tex)
+                    {
+                        if (!curTex.TryGetValue(s, out var list))
+                        {
+                            list = [];
+                            curTex[s] = list;
+                        }
+                        foreach (var h in set)
+                        {
+                            if (!list.Contains(h, StringComparer.OrdinalIgnoreCase))
+                            {
+                                list.Add(h);
+                                newlyAdded++;
+                            }
+                        }
+                    }
+                }
+
                 updatedParts.Add(part with
                 {
                     KnownDx11Hashes = curIb.Count > 0 ? curIb : part.KnownDx11Hashes,
-                    KnownDx11VbHashes = curVb.Count > 0 ? curVb : part.KnownDx11VbHashes
+                    KnownDx11VbHashes = curVb.Count > 0 ? curVb : part.KnownDx11VbHashes,
+                    KnownDx11TextureHashes = curTex is { Count: > 0 } ? curTex : part.KnownDx11TextureHashes
                 });
             }
 

@@ -190,10 +190,13 @@ public partial class MainWindow : FluentWindow
 
             if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
             {
+                var preflightWarnBlock = preflight.Warnings.Count > 0
+                    ? $"\n\n⚠ {string.Join("\n⚠ ", preflight.Warnings)}"
+                    : string.Empty;
                 var ask = System.Windows.MessageBox.Show(
                     Loc.Pick(
-                        $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个\n\n是否免 AI 一键自动转换为 DX12 v3 并安装？",
-                        $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}\n\nAuto-convert to DX12 v3 and install now?"),
+                        $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 DX12 v3 并安装？",
+                        $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}{preflightWarnBlock}\n\nAuto-convert to DX12 v3 and install now?"),
                     Loc.Pick("免 AI 自动转换 DX12 v3", "Auto-Convert to DX12 v3"),
                     System.Windows.MessageBoxButton.YesNo,
                     System.Windows.MessageBoxImage.Question);
@@ -207,6 +210,12 @@ public partial class MainWindow : FluentWindow
                 if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                 {
                     await _installedVm.InstallZipFileAsync(conv.OutputDx12ZipPath);
+                    if (conv.Warnings.Count > 0)
+                    {
+                        _state.Notify(
+                            Loc.Pick("兼容性预警", "Compatibility Warning"),
+                            "• " + string.Join("\n• ", conv.Warnings));
+                    }
                 }
                 else
                 {

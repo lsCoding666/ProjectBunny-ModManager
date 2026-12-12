@@ -1,0 +1,395 @@
+{
+  "id": "astra-yao",
+  "displayName": "耀嘉音",
+  "aliases": [
+    "耀嘉音",
+    "Astra Yao",
+    "嘉音",
+    "Astra",
+    "astra-yao"
+  ],
+  "skins": [
+    {
+      "skinId": "default",
+      "displayName": "默认皮肤",
+      "aliases": [
+        "default",
+        "默认皮肤"
+      ],
+      "gameVersion": "3.4.0",
+      "parts": [
+        {
+          "partId": "Body",
+          "displayName": "主体/上装 (Body)",
+          "dx12IbHash": "270f5050",
+          "ranges": [
+            {
+              "subpartName": "BodyA",
+              "firstIndex": 0,
+              "indexCount": 38127,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "1afd02bc",
+            "t1BlendHash": "a3a7dc23",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 140,
+            "originalVertexCount": 10141
+          },
+          "knownDx11Hashes": [
+            "7a110804",
+            "f3f42723",
+            "6deece15"
+          ],
+          "knownDx11VbHashes": [
+            "9d35c352",
+            "14d0ec75",
+            "2bf93e32",
+            "13a07361",
+            "b4b71e26",
+            "a3c35ac2",
+            "2a2675e5",
+            "e34bc444",
+            "29ca0aa0",
+            "240d8c83",
+            "ade8a3a4",
+            "5ac4b7b3"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        },
+        {
+          "partId": "Legs",
+          "displayName": "腿部/下装 (Legs)",
+          "dx12IbHash": "a89447af",
+          "ranges": [
+            {
+              "subpartName": "LegsA",
+              "firstIndex": 0,
+              "indexCount": 27756,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "eccaa241",
+            "t1BlendHash": "9c37d39e",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 99,
+            "originalVertexCount": 6505
+          },
+          "knownDx11Hashes": [
+            "92f33156",
+            "1b161e71",
+            "d9b75562"
+          ],
+          "knownDx11VbHashes": [
+            "bc4d6455",
+            "35a84b72",
+            "0a819935",
+            "8a8dbdc5",
+            "2d9ad082",
+            "af1a9e97",
+            "26ffb1b0",
+            "ef920011",
+            "b0e7c404",
+            "1433ee78",
+            "9dd6c15f",
+            "6afad548"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        },
+        {
+          "partId": "Hair",
+          "displayName": "头发 (Hair)",
+          "dx12IbHash": "db75a5fb",
+          "ranges": [
+            {
+              "subpartName": "HairA",
+              "firstIndex": 0,
+              "indexCount": 4368,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "HairB",
+              "firstIndex": 4368,
+              "indexCount": 15783,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "1a7be705",
+            "t1BlendHash": "9e3702f8",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 56,
+            "originalVertexCount": 6694
+          },
+          "knownDx11Hashes": [
+            "53cdac6c",
+            "da28834b",
+            "e11d5525"
+          ],
+          "knownDx11VbHashes": [
+            "c3c08f85",
+            "4a25a0a2",
+            "750c72e5",
+            "d3c951b9",
+            "74de3cfe",
+            "d6e85a85",
+            "5f0d75a2",
+            "9660c403",
+            "e9a32878",
+            "8ba0b335",
+            "02459c12",
+            "f5698805"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        },
+        {
+          "partId": "Weapon",
+          "displayName": "麦克风手杖 (Weapon)",
+          "dx12IbHash": "07b50b79",
+          "ranges": [
+            {
+              "subpartName": "WeaponA",
+              "firstIndex": 0,
+              "indexCount": 13263,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "WeaponB",
+              "firstIndex": 13263,
+              "indexCount": 690,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0ddfde86216bfbee",
+            "t0PositionHash": "c6e13f57",
+            "t1BlendHash": "8570f15d",
+            "paletteSrvSlot": 2,
+            "blendStride": 16,
+            "threadsX": 64,
+            "boneCount": 5,
+            "originalVertexCount": 3993
+          },
+          "knownDx11Hashes": [
+            "702b018e",
+            "f9ce2ea9",
+            "d31b05bc"
+          ],
+          "knownDx11VbHashes": [
+            "4a4fb44e",
+            "c3aa9b69",
+            "c2c2ec98",
+            "ca16b939",
+            "6d01d47e",
+            "a0ad902c",
+            "2948bf0b",
+            "e0250eaa",
+            "f07cc0f8",
+            "b3e27d5f",
+            "3a075278",
+            "404d147a"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        },
+        {
+          "partId": "Face",
+          "displayName": "面部/妆容 (Face)",
+          "dx12IbHash": "4b2c2dae",
+          "ranges": [
+            {
+              "subpartName": "FaceA",
+              "firstIndex": 0,
+              "indexCount": 7830,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceB",
+              "firstIndex": 7830,
+              "indexCount": 2208,
+              "instances": 1,
+              "notes": null
+            },
+            {
+              "subpartName": "FaceC",
+              "firstIndex": 10038,
+              "indexCount": 1056,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "cdea0fcb",
+            "t1BlendHash": "5fc25247",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 16,
+            "originalVertexCount": 2775
+          },
+          "knownDx11Hashes": [
+            "51831437",
+            "d8663b10",
+            "7d9679aa"
+          ],
+          "knownDx11VbHashes": [
+            "7e05c11a",
+            "f7e0ee3d",
+            "c8c93c7a",
+            "5c578f85",
+            "fb40e2c2",
+            "b4c895a6",
+            "3d2dba81",
+            "f4400b20",
+            "663df644",
+            "01b43c04",
+            "88511323",
+            "5e1c7059"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        },
+        {
+          "partId": "FaceShadow",
+          "displayName": "刘海阴影 (FaceShadow)",
+          "dx12IbHash": "9e862f3d",
+          "ranges": [
+            {
+              "subpartName": "FaceShadowA",
+              "firstIndex": 0,
+              "indexCount": 4284,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "2f7af3a1",
+            "t1BlendHash": "ffc68c3d",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 56,
+            "originalVertexCount": 746
+          },
+          "knownDx11Hashes": [
+            "93d55a49",
+            "1a30756e",
+            "db907478"
+          ],
+          "knownDx11VbHashes": [
+            "81ef699b",
+            "080a46bc",
+            "372394fb",
+            "5e1e12aa",
+            "f9097fed",
+            "9bac5855",
+            "12497772",
+            "db24c6d3",
+            "64746b6b",
+            "c4456161",
+            "4da04e46",
+            "ba8c5a51"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        },
+        {
+          "partId": "Accessory",
+          "displayName": "1-bone 配件 (Accessory)",
+          "dx12IbHash": "cac2acb6",
+          "ranges": [
+            {
+              "subpartName": "AccessoryA",
+              "firstIndex": 0,
+              "indexCount": 720,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "ab6e1a1a",
+            "t1BlendHash": "c5761032",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64,
+            "boneCount": 1,
+            "originalVertexCount": 248
+          },
+          "knownDx11Hashes": [
+            "f4f5348d",
+            "7d101baa",
+            "0cc00a7d"
+          ],
+          "knownDx11VbHashes": [
+            "cb9405e1",
+            "42712ac6",
+            "d15fddf9",
+            "7ed93255",
+            "d9ce5f12",
+            "807dd0f1",
+            "0998ffd6",
+            "c0f54e77",
+            "44b34b94",
+            "d6d5743e",
+            "5f305b19",
+            "d33e7efd"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null
+        }
+      ],
+      "shaderFilters": [
+        {
+          "name": "ShaderOverride_PS_CharOutline",
+          "shaderHash": "6ca74992200d35ca",
+          "filterIndex": 2,
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_2be893",
+          "shaderHash": "2be89314d8642787",
+          "filterIndex": 3,
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+        },
+        {
+          "name": "ShaderOverride_PS_FaceOutline",
+          "shaderHash": "cad3db915e063bfa",
+          "filterIndex": 4,
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+        },
+        {
+          "name": "ShaderOverride_PS_Face_6edb45",
+          "shaderHash": "6edb4566066ba8fb",
+          "filterIndex": 3,
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+        }
+      ]
+    }
+  ],
+  "sharedShaderFilters": null,
+  "displayNameEn": "Astra Yao"
+}

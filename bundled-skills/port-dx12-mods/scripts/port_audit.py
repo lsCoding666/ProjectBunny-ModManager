@@ -88,6 +88,7 @@ def single_ini_inventory(ini, namelist, read_bytes):
     compute = {}
     vertex_limits = {}
     blend_resources = []
+    vertex_resources = []
 
     for name, body in sections:
         fields = assignments(body)
@@ -98,6 +99,29 @@ def single_ini_inventory(ini, namelist, read_bytes):
             compute[name] = fields
         if "vertexlimitraise" in lower:
             vertex_limits[name] = fields
+        if lower.startswith("resource") and "filename" in fields and "stride" in fields:
+            stride_val = int(fields["stride"]) if fields["stride"].isdigit() else None
+            rel_file = fields["filename"].replace("\\", "/").removeprefix("./")
+            entry = files.get(f"{base}/{rel_file}".lstrip("/").casefold()) or files.get(rel_file.casefold())
+            byte_size = len(read_bytes(entry)) if entry else None
+            vcount = (byte_size // stride_val) if (byte_size and stride_val and byte_size % stride_val == 0) else None
+            role = None
+            if "position" in lower or "position" in rel_file.lower():
+                role = "Position"
+            elif "blend" in lower or "blend" in rel_file.lower():
+                role = "Blend"
+            elif "texcoord" in lower or "texcoord" in rel_file.lower():
+                role = "Texcoord"
+            if role:
+                vertex_resources.append(dict(
+                    ini=ini,
+                    section=name,
+                    role=role,
+                    filename=rel_file,
+                    stride=stride_val,
+                    bytes=byte_size,
+                    vertex_count=vcount,
+                ))
         if lower.startswith("resource") and "blend" in lower and "filename" in fields:
             stride = fields.get("stride", "")
             blend_resources.append(dict(
@@ -161,6 +185,7 @@ def single_ini_inventory(ini, namelist, read_bytes):
         meshes=meshes,
         texture_overrides=texture_overrides,
         blend_resources=blend_resources,
+        vertex_resources=vertex_resources,
         keys=keys,
         custom_compute=compute,
         vertex_limits=vertex_limits,
@@ -194,6 +219,7 @@ def mod_inventory(source, ini_name=None):
             meshes=single["meshes"],
             texture_overrides=single["texture_overrides"],
             blend_resources=single["blend_resources"],
+            vertex_resources=single["vertex_resources"],
             keys=single["keys"],
             custom_compute=single["custom_compute"],
             vertex_limits=single["vertex_limits"],
@@ -205,6 +231,7 @@ def mod_inventory(source, ini_name=None):
     meshes = []
     texture_overrides = []
     blend_resources = []
+    vertex_resources = []
     keys = {}
     compute = {}
     vertex_limits = {}
@@ -216,6 +243,7 @@ def mod_inventory(source, ini_name=None):
         meshes.extend(item["meshes"])
         texture_overrides.extend(item["texture_overrides"])
         blend_resources.extend(item["blend_resources"])
+        vertex_resources.extend(item["vertex_resources"])
         for k, v in item["keys"].items():
             keys[f"{tag}::{k}" if k in keys else k] = v
         for k, v in item["custom_compute"].items():
@@ -233,6 +261,7 @@ def mod_inventory(source, ini_name=None):
         meshes=meshes,
         texture_overrides=texture_overrides,
         blend_resources=blend_resources,
+        vertex_resources=vertex_resources,
         keys=keys,
         custom_compute=compute,
         vertex_limits=vertex_limits,
@@ -344,8 +373,388 @@ def select_skin_shader(blend_stride, shader_dir):
     return filename, f"{prefix}/{filename}" if prefix else filename
 
 
-def generate_geometry(profile, paths, resource_dir, *, mode="v3", shader_dir="shaders", copy_shaders=False):
-    evidence = inspect_captures(paths) if paths else None
+def inspect_skin_probes(probe_paths):
+    """将 DX12 运行时蒙皮探针 JSON（skin_probe.json）转为与 inspect_captures 兼容的证据结构。"""
+    indexed = []
+    draws = {}
+    vertices = defaultdict(list)
+    inputs = defaultdict(list)
+    dispatches = {}
+    pixel = defaultdict(list)
+    preskin_meta = {}
+    shader_layouts = {}
+    raw_draws = []
+
+    for path in probe_paths:
+        if not path.exists():
+            raise ValueError(f"运行时探针文件不存在：{path}")
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        capture_tag = f"skin-probe:{path.stem}"
+        for sh_hash, layout in (data.get("shader_layouts") or {}).items():
+            shader_layouts[sh_hash] = layout
+
+        preskin_by_id = {}
+        for ps in (data.get("preskins") or []):
+            pid = ps.get("id")
+            if pid is None:
+                continue
+            preskin_by_id[pid] = ps
+            cs_hash = ps.get("cs") or ""
+            parent = (capture_tag, pid, cs_hash)
+            groups = ps.get("groups") or [0, 0, 0]
+            dispatches[parent] = {
+                "groups_x": groups[0] if len(groups) > 0 else 0,
+                "groups_y": groups[1] if len(groups) > 1 else 0,
+                "groups_z": groups[2] if len(groups) > 2 else 0,
+            }
+            uav = ps.get("uav") or {}
+            bindings = []
+            if uav:
+                bindings.append({
+                    "kind": "UAV",
+                    "reg": uav.get("slot", 0),
+                    "resource": uav.get("gpu_va"),
+                    "hash": uav.get("hash"),
+                    "bytes": uav.get("bytes"),
+                    "structure_byte_stride": uav.get("stride"),
+                    "num_elements": uav.get("elements"),
+                })
+            for srv in (ps.get("srvs") or []):
+                bindings.append({
+                    "kind": "SRV",
+                    "reg": srv.get("slot", 0),
+                    "resource": srv.get("gpu_va"),
+                    "hash": srv.get("hash"),
+                    "bytes": srv.get("bytes"),
+                    "structure_byte_stride": srv.get("stride"),
+                    "num_elements": srv.get("elements"),
+                    "dynamic": srv.get("dynamic", False),
+                })
+            inputs[parent] = bindings
+            preskin_meta[parent] = ps
+
+        for idx, draw in enumerate(data.get("draws") or []):
+            ib = draw.get("ib") or {}
+            ib_hash = ib.get("hash") or ""
+            if not ib_hash:
+                continue
+            key = (capture_tag, idx, draw.get("pso"))
+            ps_hash = draw.get("ps") or ""
+            indexed.append((key, {
+                "start_index": draw.get("first", 0),
+                "index_count": draw.get("count", 0),
+                "hunt_hash": ib_hash,
+                "hash": ib_hash,
+                "ps": ps_hash,
+                "fmt": ib.get("fmt"),
+                "view_bytes": ib.get("view_bytes"),
+            }))
+            draws[key] = {
+                "instance_count": draw.get("instances", 1),
+                "base_vertex": draw.get("base_vertex", 0),
+            }
+            pid = draw.get("preskin_id")
+            linked_ps = preskin_by_id.get(pid) if pid is not None else None
+            for vb in (draw.get("vbs") or []):
+                vb_row = {
+                    "slot": vb.get("slot", 0),
+                    "hash": vb.get("hash"),
+                    "bytes": vb.get("bytes"),
+                    "stride": vb.get("stride"),
+                    "resource": vb.get("gpu_va"),
+                }
+                if vb_row["slot"] == 0 and linked_ps is not None:
+                    uav = linked_ps.get("uav") or {}
+                    vb_row["producer_call_index"] = pid
+                    vb_row["producer_cs"] = linked_ps.get("cs")
+                    vb_row["producer_reg"] = uav.get("slot", 0)
+                    vb_row["resource"] = uav.get("gpu_va")
+                vertices[key].append(vb_row)
+
+            layout = shader_layouts.get(ps_hash)
+            if layout:
+                for b in (layout.get("bindings") or []):
+                    if b.get("class") == "SRV" and str(b.get("kind", "")).startswith("Texture2D"):
+                        pixel[key].append({
+                            "reg": b.get("reg"),
+                            "fmt": b.get("kind"),
+                            "hash": "static-dxil",
+                        })
+            raw_draws.append((capture_tag, draw, linked_ps))
+
+    return (indexed, draws, vertices, inputs, dispatches, pixel), preskin_meta, shader_layouts, raw_draws
+
+
+def merge_evidence(a, b):
+    indexed = list(a[0]) + list(b[0])
+    draws = dict(a[1])
+    draws.update(b[1])
+    vertices = defaultdict(list)
+    for src in (a[2], b[2]):
+        for k, v in src.items():
+            vertices[k].extend(v)
+    inputs = defaultdict(list)
+    for src in (a[3], b[3]):
+        for k, v in src.items():
+            inputs[k].extend(v)
+    dispatches = dict(a[4])
+    dispatches.update(b[4])
+    pixel = defaultdict(list)
+    for src in (a[5], b[5]):
+        for k, v in src.items():
+            pixel[k].extend(v)
+    return indexed, draws, vertices, inputs, dispatches, pixel
+
+
+def _infer_mesh_stream_group(mesh, inventory):
+    """按段名前缀与顶点数上界，为 DX11 网格匹配对应的 Position / Blend / Texcoord 源流。"""
+    v_res = [r for r in inventory.get("vertex_resources", []) if r.get("ini") == mesh.get("ini")]
+    if not v_res:
+        v_res = list(inventory.get("vertex_resources", []))
+    by_role = defaultdict(list)
+    for r in v_res:
+        by_role[r["role"]].append(r)
+
+    max_v = mesh.get("max_draw_vertex", mesh.get("max_index", -1))
+    sec_norm = re.sub(r"^textureoverride_?", "", mesh.get("section", ""), flags=re.I)
+    sec_stem = re.sub(r"[A-Za-z0-9]$", "", sec_norm) if len(sec_norm) > 2 else sec_norm
+    tokens = [t.lower() for t in re.split(r"[^a-zA-Z0-9]+", sec_norm) if len(t) >= 3]
+    if sec_stem and len(sec_stem) >= 3 and sec_stem.lower() not in tokens:
+        tokens.append(sec_stem.lower())
+
+    chosen = {}
+    for role in ("Position", "Blend", "Texcoord"):
+        pool = by_role.get(role, [])
+        if not pool:
+            continue
+        if len(pool) == 1:
+            chosen[role] = pool[0]
+            continue
+        scored = []
+        for item in pool:
+            score = 0
+            label = (item.get("section", "") + " " + item.get("filename", "")).lower()
+            if any(tok in label for tok in tokens):
+                score += 6
+            vc = item.get("vertex_count")
+            if vc is not None and max_v >= 0:
+                if vc > max_v:
+                    score += 4
+                else:
+                    score -= 10
+            scored.append((score, -(vc or 0), item))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        chosen[role] = scored[0][2]
+
+    # 若 Position 已选定且顶点数明确，尽量让 Blend / Texcoord 与其顶点数一致
+    pos = chosen.get("Position")
+    if pos and pos.get("vertex_count"):
+        target_vc = pos["vertex_count"]
+        for role in ("Blend", "Texcoord"):
+            cur = chosen.get(role)
+            if cur and cur.get("vertex_count") == target_vc:
+                continue
+            same_vc = [r for r in by_role.get(role, []) if r.get("vertex_count") == target_vc]
+            if len(same_vc) == 1:
+                chosen[role] = same_vc[0]
+    return chosen
+
+
+def auto_map_mod(mod_path, probe_paths, *, ini_name=None, shader_model="ps_6_0"):
+    """根据 DX11 原 Mod 与运行时 skin_probe.json 自动生成 v3 映射 profile JSON。"""
+    inventory = mod_inventory(mod_path, ini_name)
+    _, _, shader_layouts, raw_draws = inspect_skin_probes(probe_paths)
+
+    # 按 (first, count) 索引带 PreSkin 关联的绘制（合并多 Pass，保留主渲染 Pass 信息）
+    draws_by_range = defaultdict(list)
+    draws_by_ib = defaultdict(list)
+    for capture_tag, draw, ps in raw_draws:
+        ib_hash = (draw.get("ib") or {}).get("hash") or ""
+        if ib_hash:
+            draws_by_ib[ib_hash].append((draw, ps))
+        if ps is not None:
+            draws_by_range[(draw.get("first", 0), draw.get("count", 0))].append((capture_tag, draw, ps))
+
+    profile_meshes = []
+    report_items = []
+    matched_ibs = set()
+    palette_producers = {}
+
+    for mesh in inventory.get("meshes", []):
+        sec = mesh["section"]
+        clean_name = re.sub(r"^TextureOverride_?", "", sec, flags=re.I)
+        clean_name = re.sub(r"[^A-Za-z0-9_]", "_", clean_name).strip("_") or "Mesh"
+        streams = _infer_mesh_stream_group(mesh, inventory)
+        pos_res = streams.get("Position")
+        blend_res = streams.get("Blend")
+        tc_res = streams.get("Texcoord")
+        dx11_vcount = pos_res.get("vertex_count") if pos_res else None
+        dx11_blend_stride = blend_res.get("stride") if blend_res else None
+
+        raw_cands = draws_by_range.get((mesh["first"], mesh["count"]), [])
+        # 按 (ib_hash, preskin_id) 去重多 Pass（主色 / 轮廓 / 阴影）
+        grouped = {}
+        for _, draw, ps in raw_cands:
+            ib_hash = (draw.get("ib") or {}).get("hash") or ""
+            pid = ps.get("id")
+            gk = (ib_hash, pid)
+            if gk not in grouped:
+                grouped[gk] = {"ib": ib_hash, "draw": draw, "ps": ps, "ps_hashes": set(), "instances": set()}
+            if draw.get("ps"):
+                grouped[gk]["ps_hashes"].add(draw["ps"])
+            grouped[gk]["instances"].add(draw.get("instances", 1))
+            # 优先保留含 Texture2D SRV 的主渲染 Pass 作为代表
+            cur_layout = shader_layouts.get(draw.get("ps") or "", {})
+            prev_layout = shader_layouts.get(grouped[gk]["draw"].get("ps") or "", {})
+            if len(cur_layout.get("srv_texture2d_slots") or []) > len(prev_layout.get("srv_texture2d_slots") or []):
+                grouped[gk]["draw"] = draw
+
+        scored_groups = []
+        for entry in grouped.values():
+            ps = entry["ps"]
+            uav = ps.get("uav") or {}
+            inferred = ps.get("inferred") or {}
+            score = 0
+            reasons = []
+            if dx11_vcount is not None and uav.get("elements") == dx11_vcount:
+                score += 10
+                reasons.append(f"vertex_count=={dx11_vcount}")
+            if dx11_blend_stride is not None and inferred.get("blend_stride") == dx11_blend_stride:
+                score += 6
+                reasons.append(f"blend_stride=={dx11_blend_stride}")
+            if 1 in entry["instances"]:
+                score += 2
+                reasons.append("instances==1")
+            if inferred.get("position_slot") is not None and inferred.get("blend_slot") is not None:
+                score += 2
+            scored_groups.append((score, reasons, entry))
+
+        scored_groups.sort(key=lambda x: x[0], reverse=True)
+        if not scored_groups:
+            report_items.append({
+                "dx11_section": sec,
+                "first": mesh["first"],
+                "count": mesh["count"],
+                "confidence": "unmatched",
+                "reason": "skin_probe 中未发现相同 (first, count) 且带 PreSkin 血缘的绘制",
+            })
+            continue
+
+        top_score, top_reasons, best = scored_groups[0]
+        tied_top = [g for g in scored_groups if g[0] == top_score]
+        if len(scored_groups) == 1:
+            confidence = "exact"
+        elif len(tied_top) == 1:
+            confidence = "disambiguated"
+        else:
+            confidence = "ambiguous"
+
+        ps = best["ps"]
+        inferred = ps.get("inferred") or {}
+        srvs_by_slot = {int(s["slot"]): s for s in (ps.get("srvs") or [])}
+        pos_slot = inferred.get("position_slot")
+        blend_slot = inferred.get("blend_slot")
+        pos_hash = srvs_by_slot.get(pos_slot if pos_slot is not None else 0, {}).get("hash", "")
+        blend_hash = srvs_by_slot.get(blend_slot if blend_slot is not None else 1, {}).get("hash", "")
+        pal_slot = inferred.get("palette_slot")
+        if pal_slot is None:
+            pal_slot = 2
+
+        matched_ibs.add(best["ib"])
+        if ps.get("palette_producer"):
+            palette_producers[clean_name] = ps["palette_producer"]
+
+        stream_group_tag = clean_name
+        if pos_res and pos_res.get("filename"):
+            stream_group_tag = re.sub(r"Position\.buf$", "", Path(pos_res["filename"]).name, flags=re.I) or clean_name
+            stream_group_tag = re.sub(r"[^A-Za-z0-9_]", "_", stream_group_tag).strip("_") or clean_name
+
+        idx_fmt = mesh.get("recommended_dx12_index_format") or "r16_uint"
+        mesh_entry = {
+            "name": clean_name,
+            "dx11_section": sec,
+            "ib": best["ib"],
+            "first": mesh["first"],
+            "count": mesh["count"],
+            "instances": 1 if 1 in best["instances"] else sorted(best["instances"])[0],
+            "palette_slot": pal_slot,
+            "preskin": [ps.get("cs", ""), pos_hash, blend_hash],
+            "streams": {
+                "Position": [f"meshes/{stream_group_tag}_Position.buf", (pos_res or {}).get("stride") or 40],
+                "Blend": [f"meshes/{stream_group_tag}_Blend.buf", (blend_res or {}).get("stride") or inferred.get("blend_stride") or 32],
+                "Texcoord": [f"meshes/{stream_group_tag}_Texcoord.buf", (tc_res or {}).get("stride") or 20],
+                "Index": [f"meshes/{clean_name}_Index.ib", idx_fmt],
+            },
+            "source_streams": {
+                "Position": (pos_res or {}).get("filename", ""),
+                "Blend": (blend_res or {}).get("filename", ""),
+                "Texcoord": (tc_res or {}).get("filename", ""),
+            },
+        }
+        profile_meshes.append(mesh_entry)
+        report_items.append({
+            "name": clean_name,
+            "dx11_section": sec,
+            "ib": best["ib"],
+            "preskin_id": ps.get("id"),
+            "cs": ps.get("cs"),
+            "t0_hash": pos_hash,
+            "t1_hash": blend_hash,
+            "palette_slot": pal_slot,
+            "blend_stride": inferred.get("blend_stride"),
+            "recommended_shader": inferred.get("recommended_shader"),
+            "confidence": confidence,
+            "reasons": top_reasons,
+            "candidate_count": len(scored_groups),
+        })
+
+    # Phase 2 静态 DXIL SRV 布局提示：为每个已匹配 IB 汇总其各 PS 的 Texture2D 槽位分布
+    ps_hints = {}
+    for ib_hash in sorted(matched_ibs):
+        passes = []
+        seen_ps = set()
+        for draw, _ in draws_by_ib.get(ib_hash, []):
+            psh = draw.get("ps") or ""
+            if not psh or psh in seen_ps:
+                continue
+            seen_ps.add(psh)
+            layout = shader_layouts.get(psh) or {}
+            passes.append({
+                "ps": psh,
+                "ps_model": draw.get("ps_model", ""),
+                "source": layout.get("source", ""),
+                "srv_texture2d_slots": layout.get("srv_texture2d_slots", []),
+                "srv_texture_slots": layout.get("srv_texture_slots", []),
+                "srv_buffer_slots": layout.get("srv_buffer_slots", []),
+            })
+        if passes:
+            passes.sort(key=lambda p: len(p["srv_texture2d_slots"]), reverse=True)
+            ps_hints[ib_hash] = passes
+
+    return {
+        "ini": ini_name if ini_name else (inventory["ini"] if len(inventory.get("inis", [])) == 1 else None),
+        "shader_model": shader_model,
+        "meshes": profile_meshes,
+        "_auto_map_report": {
+            "matched": sum(1 for r in report_items if r["confidence"] in ("exact", "disambiguated")),
+            "ambiguous": sum(1 for r in report_items if r["confidence"] == "ambiguous"),
+            "unmatched": sum(1 for r in report_items if r["confidence"] == "unmatched"),
+            "items": report_items,
+            "palette_producers": palette_producers,
+            "ps_srv_hints_by_ib": ps_hints,
+            "texture_overrides": inventory.get("texture_overrides", []),
+            "custom_compute": list((inventory.get("custom_compute") or {}).keys()),
+        },
+    }
+
+
+def generate_geometry(profile, paths, resource_dir, *, mode="v3", shader_dir="shaders", copy_shaders=False, skin_probes=None):
+    evidence = None
+    if paths:
+        evidence = inspect_captures(paths)
+    if skin_probes:
+        probe_ev, _, _, _ = inspect_skin_probes(skin_probes)
+        evidence = merge_evidence(evidence, probe_ev) if evidence is not None else probe_ev
     header = (
         "; 生成的 v3 单次 PreSkin 几何配置（适配 [DX12Gates] descriptor_native_palette_views = 1，兼容 DXR 光追）。"
         if mode == "v3" else
@@ -625,8 +1034,15 @@ def main():
     stage.add_argument("mod", type=Path)
     stage.add_argument("--out", type=Path, required=True)
     stage.add_argument("--offsets-out", type=Path, help="可选：输出原/新 drawindexed 偏移映射 JSON")
+    automap = sub.add_parser("auto-map", help="基于运行时 skin_probe.json 自动匹配 DX11 原 Mod 并输出 v3 映射 profile JSON")
+    automap.add_argument("mod", type=Path)
+    automap.add_argument("--ini", help="可选：仅扫描指定名称的 INI")
+    automap.add_argument("--skin-probe", type=Path, nargs="+", required=True, help="capture_dx12.py skin-probe 导出的 JSON 文件")
+    automap.add_argument("--shader-model", default="ps_6_0", help="ShaderRegex 触发着色器模型（默认 ps_6_0）")
+    automap.add_argument("--out", type=Path, required=True)
     for command in (report, generate):
         command.add_argument("--capture", type=Path, nargs="+", default=[])
+        command.add_argument("--skin-probe", type=Path, nargs="+", default=[], help="可选：capture_dx12.py skin-probe 导出的 JSON 文件")
         command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "stage":
@@ -635,10 +1051,20 @@ def main():
             args.offsets_out.parent.mkdir(parents=True, exist_ok=True)
             args.offsets_out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return
+    if args.action == "auto-map":
+        mapped = auto_map_mod(args.mod, args.skin_probe, ini_name=args.ini, shader_model=args.shader_model)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(mapped, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return
     paths = captures(args.capture)
     if args.action == "report":
         result = mod_inventory(args.mod, args.ini)
         evidence = inspect_captures(paths)
+        preskin_meta = {}
+        shader_layouts = {}
+        if args.skin_probe:
+            probe_ev, preskin_meta, shader_layouts, _ = inspect_skin_probes(args.skin_probe)
+            evidence = merge_evidence(evidence, probe_ev)
         profile_matches = {}
         matched_skin = None
         if args.character_profile:
@@ -654,6 +1080,25 @@ def main():
                 }
         for mesh in result["meshes"]:
             capture_cands = candidates(mesh, *evidence)
+            if preskin_meta or shader_layouts:
+                for rows in capture_cands.values():
+                    for row in rows:
+                        ps_hash = row.get("ps") or ""
+                        if ps_hash and ps_hash in shader_layouts:
+                            lay = shader_layouts[ps_hash]
+                            row["ps_srv_layout"] = {
+                                "source": lay.get("source"),
+                                "srv_texture2d_slots": lay.get("srv_texture2d_slots"),
+                                "srv_texture_slots": lay.get("srv_texture_slots"),
+                                "srv_buffer_slots": lay.get("srv_buffer_slots"),
+                            }
+                        prod = row.get("preskin")
+                        if prod:
+                            meta = preskin_meta.get((row.get("capture"), prod.get("call"), prod.get("cs")))
+                            if meta:
+                                row["inferred_preskin"] = meta.get("inferred")
+                                if meta.get("palette_producer"):
+                                    row["palette_producer"] = meta.get("palette_producer")
             prof_cands = profile_matches.get(mesh["section"], [])
             merged = dict(capture_cands)
             for pc in prof_cands:
@@ -668,12 +1113,13 @@ def main():
             else:
                 mesh["state"] = "缺少抓帧证据"
         result["capture_count"] = len(paths)
+        result["skin_probe_count"] = len(args.skin_probe)
         result["unresolved"] = [
             "DX12 蒙皮与绘制的关联、1-bone/4-bone Blend 步长确认、材质槽位和光追实机验收"
         ]
         if result["texture_overrides"]:
             result["unresolved"].append(
-                f"含 {len(result['texture_overrides'])} 个纯材质/贴图覆盖段（无几何替换），需通过抓帧 DDS 比对定位 DX12 IB 并用 ShaderOverride filter_index 区分通道槽位"
+                f"含 {len(result['texture_overrides'])} 个纯材质/贴图覆盖段（无几何替换），可结合 skin_probe 静态 DXIL ps_srv_layout 区分主色槽与阴影/轮廓槽"
             )
         if result["custom_compute"]:
             result["unresolved"].append("自定义计算的骨骼输入、帧内执行顺序、compute_full_write=1 与耗时预算（<0.5ms）")
@@ -693,6 +1139,7 @@ def main():
         output = generate_geometry(
             profile, paths, args.resources,
             mode=args.mode, shader_dir=args.shader_dir, copy_shaders=args.copy_shaders,
+            skin_probes=args.skin_probe or None,
         )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(output, encoding="utf-8")
