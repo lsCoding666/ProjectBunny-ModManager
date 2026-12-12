@@ -151,6 +151,59 @@ public sealed class ProjectBunnyRuntimeServiceTests : IDisposable
         Assert.Single(Directory.GetFiles(Path.Combine(_gameDir, "DX12ModManager", "backups"), "d3d12.dll.*.uninstalled.bak"));
     }
 
+    [Fact]
+    public void RestoreVanillaAndPrepareMod_StashesAndRestoresDllWithoutLosingMods()
+    {
+        var dllSrc = Path.Combine(_bundledDir, "d3d12.dll");
+        File.WriteAllBytes(dllSrc, CreateFakePeDll(0x66));
+        var svc = new ProjectBunnyRuntimeService(customBundledRuntimeDirectory: _bundledDir, isGameRunning: () => false);
+        svc.InstallFromLocalSource(_gameDir, dllSrc);
+
+        // Restore vanilla: moves Project Bunny d3d12.dll to runtime-stash, keeps d3dx.ini.
+        var restoreRes = svc.RestoreVanillaRuntime(_gameDir);
+        Assert.True(restoreRes.Success);
+        Assert.False(File.Exists(Path.Combine(_gameDir, "d3d12.dll")));
+        Assert.True(File.Exists(Path.Combine(_gameDir, "d3dx.ini")));
+        Assert.True(ProjectBunnyRuntimeService.HasStashedRuntime(_gameDir));
+
+        // Calling RestoreVanillaRuntime again is a clean no-op.
+        var restoreAgain = svc.RestoreVanillaRuntime(_gameDir);
+        Assert.True(restoreAgain.Success);
+
+        // InspectStatus & Dx12ModService recognize stashed vanilla state without blocking mod management.
+        var status = svc.InspectStatus(_gameDir);
+        Assert.False(status.IsInstalled);
+        Assert.True(status.HasStashedRuntime);
+        Assert.False(status.NeedsInstallOrReplace);
+
+        var modSvc = new Dx12ModService();
+        var health = modSvc.InspectHealth(_gameDir);
+        Assert.True(health.IsValid);
+        Assert.True(health.HasStashedRuntime);
+        Assert.False(health.NeedsRuntimeInstall);
+        Assert.Equal(_gameDir, modSvc.ValidateGameDirectory(_gameDir));
+
+        // PrepareModLaunchRuntime restores from stash (even if bundled dir is removed).
+        File.Delete(dllSrc);
+        var prepRes = svc.PrepareModLaunchRuntime(_gameDir);
+        Assert.True(prepRes.Success);
+        Assert.True(File.Exists(Path.Combine(_gameDir, "d3d12.dll")));
+        Assert.Equal(ProjectBunny.Core.Models.RuntimeDllKind.ProjectBunnyV3,
+            ProjectBunnyRuntimeService.IdentifyDllFile(Path.Combine(_gameDir, "d3d12.dll")));
+    }
+
+    [Fact]
+    public void RestoreVanillaRuntime_WhileGameRunning_Throws()
+    {
+        var dllSrc = Path.Combine(_bundledDir, "d3d12.dll");
+        File.WriteAllBytes(dllSrc, CreateFakePeDll(0x77));
+        var setupSvc = new ProjectBunnyRuntimeService(customBundledRuntimeDirectory: _bundledDir, isGameRunning: () => false);
+        setupSvc.InstallFromLocalSource(_gameDir, dllSrc);
+
+        var runningSvc = new ProjectBunnyRuntimeService(customBundledRuntimeDirectory: _bundledDir, isGameRunning: () => true);
+        Assert.Throws<InvalidOperationException>(() => runningSvc.RestoreVanillaRuntime(_gameDir));
+    }
+
     public void Dispose()
     {
         try

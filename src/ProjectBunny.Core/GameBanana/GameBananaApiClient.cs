@@ -22,7 +22,7 @@ public sealed class GameBananaApiClient : IDisposable
     private readonly bool _ownsHttp;
     private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, IReadOnlyList<GbCategory> Data)> _categoryCache = new();
 
-    public GameBananaApiClient(string? proxyUrl = null, HttpMessageHandler? customHandler = null)
+    public GameBananaApiClient(string? proxyUrl = null, HttpMessageHandler? customHandler = null, string? proxyMode = null)
     {
         if (customHandler is not null)
         {
@@ -31,17 +31,11 @@ public sealed class GameBananaApiClient : IDisposable
         }
         else
         {
-            var handler = new HttpClientHandler
-            {
-                AutomaticDecompression = DecompressionMethods.All,
-                AllowAutoRedirect = true,
-                MaxAutomaticRedirections = 10
-            };
-            if (!string.IsNullOrWhiteSpace(proxyUrl))
-            {
-                handler.Proxy = new WebProxy(proxyUrl.Trim());
-                handler.UseProxy = true;
-            }
+            var handler = NetworkProxyHelper.CreateHttpHandler(
+                proxyMode: proxyMode,
+                customProxyUrl: proxyUrl,
+                allowAutoRedirect: true,
+                maxAutomaticRedirections: 10);
             _http = new HttpClient(handler, disposeHandler: true);
             _ownsHttp = true;
         }

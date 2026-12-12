@@ -69,6 +69,8 @@ public sealed class ElevationService
                 "capture-mode-off" => service.SetCaptureMode(request.GameDirectory, enable: false),
                 "runtime-install" => new ProjectBunnyRuntimeService().InstallFromLocalSource(request.GameDirectory, request.Target ?? string.Empty),
                 "runtime-uninstall" => new ProjectBunnyRuntimeService().UninstallRuntime(request.GameDirectory),
+                "runtime-prepare-mod" => new ProjectBunnyRuntimeService().PrepareModLaunchRuntime(request.GameDirectory),
+                "runtime-restore-vanilla" => new ProjectBunnyRuntimeService().RestoreVanillaRuntime(request.GameDirectory),
                 "update-meta" => service.UpdateModMetadata(request.GameDirectory, request.Target ?? string.Empty, request.ModName, request.Character, request.SourceUrl, request.Notes, request.PreviewImagePath),
                 "apply-wardrobe" => new ModWardrobeService(service).ApplyVariables(
                     request.GameDirectory,

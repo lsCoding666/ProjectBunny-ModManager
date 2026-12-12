@@ -21,11 +21,17 @@ public sealed class AppSettings
     public string GameLaunchArguments { get; set; } = string.Empty;
     public bool ForceD3d12Launch { get; set; } = true;
     public bool LaunchGameAsAdmin { get; set; } = false;
+    public bool AutoRestoreVanillaOnExit { get; set; } = false;
     public bool DeletePendingAfterImport { get; set; } = false;
+    public string ProxyMode { get; set; } = string.Empty; // System (default) | Custom | Direct
     public string HttpProxy { get; set; } = string.Empty;
     public string CharacterCatalogPath { get; set; } = DefaultCharacterCatalogPath;
     public int ItemsPerPage { get; set; } = 18;
     public bool AutoCheckV3Gate { get; set; } = true;
+
+    [JsonIgnore]
+    public string ResolvedProxyMode =>
+        Services.NetworkProxyHelper.NormalizeProxyMode(ProxyMode, HttpProxy);
 
     [JsonIgnore]
     public string ResolvedPendingModsDirectory =>

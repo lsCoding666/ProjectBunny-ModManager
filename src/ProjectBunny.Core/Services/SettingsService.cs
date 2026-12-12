@@ -125,6 +125,7 @@ public sealed class SettingsService
                         loaded.NsfwFilterMode = "Blur";
                     }
                     loaded.Language = LocalizationHelper.NormalizeSetting(loaded.Language);
+                    loaded.ProxyMode = NetworkProxyHelper.NormalizeProxyMode(loaded.ProxyMode, loaded.HttpProxy);
                     if (string.IsNullOrWhiteSpace(loaded.DefaultSort))
                     {
                         loaded.DefaultSort = "Generic_Newest";

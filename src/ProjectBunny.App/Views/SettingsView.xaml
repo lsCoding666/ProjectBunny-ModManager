@@ -60,10 +60,11 @@
                         <Run Text="{DynamicResource Loc_EffectiveLaunchPrefix}" /><Run Text="{Binding EffectiveLaunchCommandPreview, Mode=OneWay}" />
                     </TextBlock>
 
-                    <StackPanel Orientation="Horizontal">
-                        <ui:ToggleSwitch IsChecked="{Binding LaunchGameAsAdmin}" OnContent="{DynamicResource Loc_LaunchAdminOn}" OffContent="{DynamicResource Loc_LaunchAdminOff}" Margin="0,0,28,0" />
-                        <ui:ToggleSwitch IsChecked="{Binding DeletePendingAfterImport}" OnContent="{DynamicResource Loc_AutoDeletePendingOn}" OffContent="{DynamicResource Loc_AutoDeletePendingOff}" />
-                    </StackPanel>
+                    <WrapPanel>
+                        <ui:ToggleSwitch IsChecked="{Binding LaunchGameAsAdmin}" OnContent="{DynamicResource Loc_LaunchAdminOn}" OffContent="{DynamicResource Loc_LaunchAdminOff}" Margin="0,0,28,8" />
+                        <ui:ToggleSwitch IsChecked="{Binding AutoRestoreVanillaOnExit}" OnContent="{DynamicResource Loc_AutoRestoreVanillaOn}" OffContent="{DynamicResource Loc_AutoRestoreVanillaOff}" Margin="0,0,28,8" />
+                        <ui:ToggleSwitch IsChecked="{Binding DeletePendingAfterImport}" OnContent="{DynamicResource Loc_AutoDeletePendingOn}" OffContent="{DynamicResource Loc_AutoDeletePendingOff}" Margin="0,0,0,8" />
+                    </WrapPanel>
                 </StackPanel>
             </Border>
 
@@ -164,22 +165,37 @@
                         </StackPanel>
                     </Grid>
 
-                    <Grid Margin="0,0,0,12">
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="260" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="{DynamicResource Loc_ProxyModeLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding ProxyModeOptions}" SelectedItem="{Binding SelectedProxyModeOption}" DisplayMemberPath="Label" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                            <TextBlock Text="{DynamicResource Loc_CustomProxyLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ui:TextBox Text="{Binding HttpProxy, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding IsCustomProxyEnabled}" PlaceholderText="http://127.0.0.1:7890" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
+                            <ui:Button Content="{DynamicResource Loc_DetectProxyBtn}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding DetectSystemProxyCommand}" Margin="0,0,8,0" />
+                            <ui:Button Content="{DynamicResource Loc_TestProxyBtn}" Icon="{ui:SymbolIcon Globe24}" Command="{Binding TestProxyConnectivityCommand}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,4">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Margin="0,0,16,0">
-                            <TextBlock Text="{DynamicResource Loc_HttpProxyLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
-                            <ui:TextBox Text="{Binding HttpProxy, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="http://127.0.0.1:7890" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
-                                    <Run Text="{DynamicResource Loc_ImageCachePrefix}" /><Run Text="{Binding ImageCacheSizeText, Mode=OneWay}" FontWeight="SemiBold" />
-                                </TextBlock>
-                                <ui:Button Content="{DynamicResource Loc_ClearCacheBtn}" Command="{Binding ClearImageCacheCommand}" />
-                            </StackPanel>
+                        <TextBlock Grid.Column="0" Text="{Binding DetectedProxyStatusText}" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,0,12,0" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock VerticalAlignment="Center" Margin="0,0,10,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                                <Run Text="{DynamicResource Loc_ImageCachePrefix}" /><Run Text="{Binding ImageCacheSizeText, Mode=OneWay}" FontWeight="SemiBold" />
+                            </TextBlock>
+                            <ui:Button Content="{DynamicResource Loc_ClearCacheBtn}" Command="{Binding ClearImageCacheCommand}" />
                         </StackPanel>
                     </Grid>
                 </StackPanel>

@@ -275,7 +275,7 @@ public sealed partial class ProfilesViewModel : ObservableObject
         {
             var url = _state.Settings.ResolvedProfileIndexUrl;
             var proxy = _state.Settings.HttpProxy;
-            var res = await _profileService.SyncFromRemoteIndexAsync(url, proxy);
+            var res = await _profileService.SyncFromRemoteIndexAsync(url, proxy, proxyMode: _state.Settings.ResolvedProxyMode);
             _state.Notify(
                 res.Success ? Loc.Pick("在线指纹库已同步", "Profiles Synced") : Loc.Pick("同步失败", "Sync Failed"),
                 res.Message,

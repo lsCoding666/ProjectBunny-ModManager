@@ -65,7 +65,8 @@ public sealed record GameHealthReport(
     bool NeedsRuntimeInstall = false,
     int SuspendedCaptureModCount = 0,
     int ActiveModCount = 0,
-    bool? LiveSkinProbeSupported = null
+    bool? LiveSkinProbeSupported = null,
+    bool HasStashedRuntime = false
 );
 
 public sealed record GameLaunchResult(
@@ -128,5 +129,6 @@ public sealed record RuntimeStatusInfo(
     bool MatchesBundled,
     string DownloadUrl,
     RuntimeDllKind InstalledDllKind = RuntimeDllKind.Missing,
-    bool NeedsInstallOrReplace = false
+    bool NeedsInstallOrReplace = false,
+    bool HasStashedRuntime = false
 );

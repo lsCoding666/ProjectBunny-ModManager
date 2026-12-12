@@ -13,6 +13,9 @@
     <sys:String x:Key="Loc_NavSkills">AI Skill 管理</sys:String>
     <sys:String x:Key="Loc_NavSettings">设置与诊断</sys:String>
     <sys:String x:Key="Loc_GameControl">游戏控制</sys:String>
+    <sys:String x:Key="Loc_LaunchModBtn">Mod 版本启动</sys:String>
+    <sys:String x:Key="Loc_LaunchVanillaBtn">原版启动</sys:String>
+    <sys:String x:Key="Loc_LaunchVanillaTooltip">暂存代理 d3d12.dll 还原游戏原版纯净状态后再启动（沿用 DX12 参数）</sys:String>
     <sys:String x:Key="Loc_HotReloadBtn">热重载 (F10)</sys:String>
 
     <!-- InstalledModsView -->
@@ -110,6 +113,8 @@
     <sys:String x:Key="Loc_EffectiveLaunchPrefix">实际启动命令：</sys:String>
     <sys:String x:Key="Loc_LaunchAdminOn">以管理员权限启动游戏</sys:String>
     <sys:String x:Key="Loc_LaunchAdminOff">普通权限启动游戏</sys:String>
+    <sys:String x:Key="Loc_AutoRestoreVanillaOn">退游自动还原原版 DLL（官方启动器即原版）</sys:String>
+    <sys:String x:Key="Loc_AutoRestoreVanillaOff">保持当前 DLL 状态（退游不自动还原）</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">导入游戏后自动删除 PendingMods 原包</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">导入后移入「已导入归档」保留原包</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 运行时（d3d12.dll）安装与更新</sys:String>
@@ -130,6 +135,10 @@
     <sys:String x:Key="Loc_NsfwLabel">NSFW 敏感内容策略</sys:String>
     <sys:String x:Key="Loc_DefaultSortLabel">默认排序方式</sys:String>
     <sys:String x:Key="Loc_HttpProxyLabel">HTTP 代理地址（留空跟随系统，示例：http://127.0.0.1:7890）</sys:String>
+    <sys:String x:Key="Loc_ProxyModeLabel">网络代理模式（默认自动检测系统代理）</sys:String>
+    <sys:String x:Key="Loc_CustomProxyLabel">手动代理地址（支持 http://、socks5:// 或 ip:port）</sys:String>
+    <sys:String x:Key="Loc_DetectProxyBtn">重新检测</sys:String>
+    <sys:String x:Key="Loc_TestProxyBtn">测试连接</sys:String>
     <sys:String x:Key="Loc_ImageCachePrefix">图片缓存：</sys:String>
     <sys:String x:Key="Loc_ClearCacheBtn">清空缓存</sys:String>
     <sys:String x:Key="Loc_CliHeader">CLI 外部接口（供 AI Skill 搭配使用）</sys:String>

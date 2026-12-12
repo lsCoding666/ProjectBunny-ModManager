@@ -10,6 +10,7 @@ namespace ProjectBunny.Core.Services;
 public sealed class ProjectBunnyRuntimeService
 {
     public const string RuntimeFolderName = "runtime";
+    public const string RuntimeStashFolderName = "runtime-stash";
     public const string DllFileName = "d3d12.dll";
     public const string RuntimeMetaFileName = "runtime-meta.json";
 
@@ -192,7 +193,8 @@ public sealed class ProjectBunnyRuntimeService
             && !string.IsNullOrEmpty(dllSha)
             && string.Equals(dllSha, bundledSha, StringComparison.OrdinalIgnoreCase);
 
-        var needsInstallOrReplace = hasExe && (!hasDll || !hasIni || dllKind != RuntimeDllKind.ProjectBunnyV3);
+        var hasStashed = HasStashedRuntime(full);
+        var needsInstallOrReplace = hasExe && (!hasIni || (!hasDll && !hasStashed) || (hasDll && dllKind != RuntimeDllKind.ProjectBunnyV3));
 
         return new RuntimeStatusInfo(
             full,
@@ -210,13 +212,15 @@ public sealed class ProjectBunnyRuntimeService
             matchesBundled,
             effectiveUrl,
             InstalledDllKind: dllKind,
-            NeedsInstallOrReplace: needsInstallOrReplace);
+            NeedsInstallOrReplace: needsInstallOrReplace,
+            HasStashedRuntime: hasStashed);
     }
 
     public async Task<(string LocalFilePath, string Label)> DownloadRuntimeToTempAsync(
         string sourceUrl,
         string? httpProxy = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? proxyMode = null)
     {
         if (string.IsNullOrWhiteSpace(sourceUrl)
             || !Uri.TryCreate(sourceUrl.Trim(), UriKind.Absolute, out var uri)
@@ -225,17 +229,7 @@ public sealed class ProjectBunnyRuntimeService
             throw new InvalidOperationException("请提供有效的 http:// 或 https:// 运行时下载地址。");
         }
 
-        using var handler = new HttpClientHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-            AllowAutoRedirect = true
-        };
-        if (!string.IsNullOrWhiteSpace(httpProxy))
-        {
-            handler.Proxy = new WebProxy(httpProxy.Trim());
-            handler.UseProxy = true;
-        }
-
+        using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, allowAutoRedirect: true);
         using var client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromMinutes(3)
@@ -442,6 +436,107 @@ public sealed class ProjectBunnyRuntimeService
         }
 
         return new ModOperationResult(true, string.Join(" ", parts));
+    }
+
+    public static string GetStashedDllPath(string gameDirectory)
+    {
+        var full = Path.GetFullPath(gameDirectory.Trim());
+        return Path.Combine(full, Dx12ModService.StoreFolder, RuntimeStashFolderName, DllFileName);
+    }
+
+    public static bool HasStashedRuntime(string gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var stashPath = GetStashedDllPath(gameDirectory);
+            if (!File.Exists(stashPath))
+            {
+                return false;
+            }
+
+            var kind = IdentifyDllFile(stashPath);
+            return kind is RuntimeDllKind.ProjectBunnyV3 or RuntimeDllKind.ProjectBunnyLegacy;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public ModOperationResult PrepareModLaunchRuntime(string gameDirectory)
+    {
+        var game = ValidateGameExecutableDirectory(gameDirectory);
+        var targetDllPath = Path.Combine(game, DllFileName);
+        var iniPath = Path.Combine(game, "d3dx.ini");
+
+        if (File.Exists(targetDllPath)
+            && IdentifyDllFile(targetDllPath) == RuntimeDllKind.ProjectBunnyV3
+            && File.Exists(iniPath))
+        {
+            return new ModOperationResult(true, "Project Bunny d3d12.dll 已就绪，可直接启动 Mod 版本。");
+        }
+
+        if (_isGameRunning())
+        {
+            throw new InvalidOperationException("请先完全退出《绝区零》，再切换至 Mod 版本运行时。");
+        }
+
+        var stashPath = GetStashedDllPath(game);
+        string? source = null;
+        if (File.Exists(stashPath) && IdentifyDllFile(stashPath) is RuntimeDllKind.ProjectBunnyV3 or RuntimeDllKind.ProjectBunnyLegacy)
+        {
+            source = stashPath;
+        }
+        else
+        {
+            source = FindBundledRuntimeSource();
+        }
+
+        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+        {
+            throw new InvalidOperationException("未找到可用的 Project Bunny d3d12.dll（暂存区与内置目录均为空），请先在「设置」中安装运行时。");
+        }
+
+        return InstallFromLocalSource(game, source);
+    }
+
+    public ModOperationResult RestoreVanillaRuntime(string gameDirectory)
+    {
+        var game = ValidateGameExecutableDirectory(gameDirectory);
+        var targetDllPath = Path.Combine(game, DllFileName);
+        if (!File.Exists(targetDllPath))
+        {
+            return new ModOperationResult(true, "游戏目录已是原版纯净状态（未检测到本地 d3d12.dll，将直接加载系统原生 DirectX 12）。");
+        }
+
+        if (_isGameRunning())
+        {
+            throw new InvalidOperationException("请先完全退出《绝区零》，再还原原版 d3d12.dll。");
+        }
+
+        var dllKind = IdentifyDllFile(targetDllPath);
+        if (dllKind is RuntimeDllKind.ProjectBunnyV3 or RuntimeDllKind.ProjectBunnyLegacy)
+        {
+            var stashPath = GetStashedDllPath(game);
+            Directory.CreateDirectory(Path.GetDirectoryName(stashPath)!);
+            File.Move(targetDllPath, stashPath, overwrite: true);
+            return new ModOperationResult(
+                true,
+                "已将 Project Bunny d3d12.dll 暂存并还原为游戏原版纯净状态（已安装 Mod 与 d3dx.ini 均已保留）。");
+        }
+
+        var backupDir = Path.Combine(game, Dx12ModService.StoreFolder, "backups");
+        Directory.CreateDirectory(backupDir);
+        var bakName = $"d3d12.dll.{DateTime.Now:yyyyMMdd-HHmmss}.vanilla-restore.bak";
+        File.Move(targetDllPath, Path.Combine(backupDir, bakName), overwrite: true);
+        return new ModOperationResult(
+            true,
+            $"已移出游戏目录中的第三方 d3d12.dll（已备份至 {Dx12ModService.StoreFolder}\\backups\\{bakName}），还原为原版纯净状态。");
     }
 
     public ModOperationResult UninstallRuntime(string gameDirectory)

@@ -168,20 +168,15 @@ public sealed class CharacterProfileService
     public async Task<ProfileSyncResult> SyncFromRemoteIndexAsync(
         string indexUrl,
         string? httpProxy = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? proxyMode = null)
     {
         if (string.IsNullOrWhiteSpace(indexUrl))
         {
             throw new InvalidOperationException("未配置在线指纹库索引 URL。");
         }
 
-        var handler = new HttpClientHandler();
-        if (!string.IsNullOrWhiteSpace(httpProxy))
-        {
-            handler.Proxy = new WebProxy(httpProxy.Trim());
-            handler.UseProxy = true;
-        }
-
+        using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy);
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");
 

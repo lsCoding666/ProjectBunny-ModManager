@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -5,6 +6,7 @@ using CommunityToolkit.Mvvm.Input;
 using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.Core.Models;
+using ProjectBunny.Core.Services;
 
 namespace ProjectBunny.App.ViewModels;
 
@@ -12,6 +14,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly AppState _state;
     private readonly DispatcherTimer _pollTimer;
+    private string? _autoRestoreGameDir;
+    private bool _autoRestoreSawRunning;
+    private DateTimeOffset _autoRestoreArmedAt;
+    private bool _isAutoRestoring;
 
     public MainWindowViewModel(AppState state)
     {
@@ -31,10 +37,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isHotReloadReady;
     [ObservableProperty] private bool _isGameDirValid;
     [ObservableProperty] private bool _hasV3GateWarning;
+    [ObservableProperty] private bool _isLaunchBusy;
     [ObservableProperty] private string _gameStatusText = Loc.Pick("未配置游戏目录", "Game folder not configured");
-    [ObservableProperty] private string _launchButtonText = Loc.Pick("启动游戏", "Launch Game");
+    [ObservableProperty] private string _launchButtonText = Loc.Pick("Mod 版本启动", "Launch Modded");
     [ObservableProperty] private string _v3StatusBadge = string.Empty;
     [ObservableProperty] private string _activeDownloadSummary = string.Empty;
+
+    public bool CanLaunchModGame => !IsLaunchBusy;
+    public bool CanLaunchVanillaGame => !IsLaunchBusy && !IsGameRunning;
+
+    partial void OnIsGameRunningChanged(bool value) => OnPropertyChanged(nameof(CanLaunchVanillaGame));
+    partial void OnIsLaunchBusyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanLaunchModGame));
+        OnPropertyChanged(nameof(CanLaunchVanillaGame));
+    }
 
     [RelayCommand]
     public async Task RefreshStatusAsync()
@@ -52,7 +69,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             GameStatusText = string.IsNullOrWhiteSpace(gameDir)
                 ? Loc.Pick("请先在「设置」或首页配置游戏目录", "Configure the game folder in Settings or Installed Mods")
                 : Loc.Pick("游戏目录未找到 ZenlessZoneZero.exe", "ZenlessZoneZero.exe not found in game folder");
-            LaunchButtonText = Loc.Pick("启动游戏", "Launch Game");
+            LaunchButtonText = Loc.Pick("Mod 版本启动", "Launch Modded");
             V3StatusBadge = string.Empty;
         }
         else if (report.NeedsRuntimeInstall)
@@ -60,7 +77,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             GameStatusText = IsGameRunning
                 ? Loc.Pick($"绝区零运行中 (PID {string.Join(",", report.RunningGamePids)})", $"ZZZ Running (PID {string.Join(",", report.RunningGamePids)})")
                 : Loc.Pick("未就绪 · 需要安装或替换 Project Bunny d3d12.dll", "Not Ready · Install or replace Project Bunny d3d12.dll");
-            LaunchButtonText = IsGameRunning ? Loc.Pick("切换至游戏", "Focus Game") : Loc.Pick("启动游戏", "Launch Game");
+            LaunchButtonText = IsGameRunning ? Loc.Pick("切换至游戏", "Focus Game") : Loc.Pick("Mod 版本启动", "Launch Modded");
             V3StatusBadge = report.InstalledDllKind switch
             {
                 RuntimeDllKind.ThirdPartyOrUnknown => Loc.Pick("非 Project Bunny DLL", "Non-ProjectBunny DLL"),
@@ -72,20 +89,83 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         else if (IsGameRunning)
         {
             var pidLabel = string.Join(",", report.RunningGamePids);
-            GameStatusText = IsHotReloadReady
-                ? Loc.Pick($"绝区零运行中 (PID {pidLabel}) · 热重载就绪", $"ZZZ Running (PID {pidLabel}) · Hot Reload Ready")
-                : Loc.Pick($"绝区零运行中 (PID {pidLabel})", $"ZZZ Running (PID {pidLabel})");
+            var modeTag = report.HasD3d12Dll
+                ? (IsHotReloadReady ? Loc.Pick(" · 热重载就绪", " · Hot Reload Ready") : string.Empty)
+                : Loc.Pick(" · 原版模式", " · Vanilla Mode");
+            GameStatusText = Loc.Pick($"绝区零运行中 (PID {pidLabel}){modeTag}", $"ZZZ Running (PID {pidLabel}){modeTag}");
             LaunchButtonText = Loc.Pick("切换至游戏", "Focus Game");
-            V3StatusBadge = FormatV3StatusBadge(report);
+            V3StatusBadge = report.HasD3d12Dll
+                ? FormatV3StatusBadge(report)
+                : Loc.Pick("原版模式运行中", "Vanilla Running");
+        }
+        else if (report.HasStashedRuntime)
+        {
+            GameStatusText = Loc.Pick("绝区零未运行 · 原版纯净态", "ZZZ Idle · Vanilla State");
+            LaunchButtonText = Loc.Pick("Mod 版本启动", "Launch Modded");
+            V3StatusBadge = Loc.Pick("原版态 (DLL 已暂存)", "Vanilla (DLL Stashed)");
         }
         else
         {
-            GameStatusText = Loc.Pick("绝区零未运行 · 就绪", "ZZZ Idle · Ready");
-            LaunchButtonText = Loc.Pick("启动游戏", "Launch Game");
+            GameStatusText = Loc.Pick("绝区零未运行 · Mod 就绪", "ZZZ Idle · Mod Ready");
+            LaunchButtonText = Loc.Pick("Mod 版本启动", "Launch Modded");
             V3StatusBadge = FormatV3StatusBadge(report);
         }
 
         UpdateDownloadSummary();
+        await CheckAutoRestoreOnExitAsync(IsGameRunning);
+    }
+
+    private async Task CheckAutoRestoreOnExitAsync(bool isRunning)
+    {
+        if (string.IsNullOrWhiteSpace(_autoRestoreGameDir) || _isAutoRestoring)
+        {
+            return;
+        }
+
+        if (isRunning)
+        {
+            _autoRestoreSawRunning = true;
+            return;
+        }
+
+        // Wait up to 30s after launch for the game process to appear before disarming.
+        if (!_autoRestoreSawRunning)
+        {
+            if (DateTimeOffset.UtcNow - _autoRestoreArmedAt > TimeSpan.FromSeconds(30))
+            {
+                _autoRestoreGameDir = null;
+            }
+            return;
+        }
+
+        var targetDir = _autoRestoreGameDir;
+        _autoRestoreGameDir = null;
+        _autoRestoreSawRunning = false;
+        _isAutoRestoring = true;
+        try
+        {
+            await Task.Delay(1500);
+            if (_state.Launcher.GetRunningGamePids().Count > 0)
+            {
+                return;
+            }
+
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "runtime-restore-vanilla",
+                GameDirectory = targetDir,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(
+                res.Success ? Loc.Pick("已自动还原原版 DLL", "Auto-restored Vanilla DLL") : Loc.Pick("自动还原原版 DLL 失败", "Auto-restore Vanilla Failed"),
+                res.Message,
+                isError: !res.Success);
+            await RefreshStatusAsync();
+        }
+        finally
+        {
+            _isAutoRestoring = false;
+        }
     }
 
     private static string FormatV3StatusBadge(GameHealthReport report)
@@ -116,18 +196,136 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task LaunchGameAsync()
     {
+        if (IsLaunchBusy) return;
         var dir = _state.Settings.GameDirectory;
         var args = _state.Settings.GameLaunchArguments;
         var admin = _state.Settings.LaunchGameAsAdmin;
         var forceD3d12 = _state.Settings.ForceD3d12Launch;
 
-        var result = await Task.Run(() => _state.Launcher.LaunchGame(dir, args, admin, forceD3d12));
-        _state.Notify(
-            result.Success ? Loc.Pick("启动游戏", "Launch Game") : Loc.Pick("无法启动游戏", "Launch Failed"),
-            result.Message,
-            isError: !result.Success);
-        await Task.Delay(500);
-        await RefreshStatusAsync();
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            _state.Notify(
+                Loc.Pick("无法启动游戏", "Launch Failed"),
+                Loc.Pick("请先在设置或主界面配置游戏目录。", "Configure the game folder in Settings or Installed Mods first."),
+                isError: true);
+            return;
+        }
+
+        IsLaunchBusy = true;
+        try
+        {
+            // If game is already running, just focus the window without touching DLLs.
+            var alreadyRunning = await Task.Run(() => _state.Launcher.GetRunningGamePids().Count > 0);
+            if (!alreadyRunning)
+            {
+                var dllPath = Path.Combine(dir, ProjectBunnyRuntimeService.DllFileName);
+                var iniPath = Path.Combine(dir, "d3dx.ini");
+                var needsPrepare = !File.Exists(dllPath)
+                    || !File.Exists(iniPath)
+                    || ProjectBunnyRuntimeService.IdentifyDllFile(dllPath) != RuntimeDllKind.ProjectBunnyV3;
+
+                if (needsPrepare)
+                {
+                    var prep = await _state.Elevation.ExecuteAsync(new WorkerRequest
+                    {
+                        Action = "runtime-prepare-mod",
+                        GameDirectory = dir,
+                        CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+                    });
+                    if (!prep.Success)
+                    {
+                        _state.Notify(Loc.Pick("准备 Mod 运行时失败", "Prepare Mod Runtime Failed"), prep.Message, isError: true);
+                        return;
+                    }
+                }
+            }
+
+            var result = await Task.Run(() => _state.Launcher.LaunchGame(dir, args, admin, forceD3d12));
+            if (result.Success && !result.AlreadyRunning && _state.Settings.AutoRestoreVanillaOnExit)
+            {
+                _autoRestoreGameDir = dir;
+                _autoRestoreSawRunning = false;
+                _autoRestoreArmedAt = DateTimeOffset.UtcNow;
+            }
+
+            _state.Notify(
+                result.Success ? Loc.Pick("Mod 版本启动", "Launch Modded") : Loc.Pick("无法启动游戏", "Launch Failed"),
+                result.Message,
+                isError: !result.Success);
+            await Task.Delay(500);
+            await RefreshStatusAsync();
+        }
+        finally
+        {
+            IsLaunchBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task LaunchVanillaGameAsync()
+    {
+        if (IsLaunchBusy) return;
+        var dir = _state.Settings.GameDirectory;
+        var args = _state.Settings.GameLaunchArguments;
+        var admin = _state.Settings.LaunchGameAsAdmin;
+        var forceD3d12 = _state.Settings.ForceD3d12Launch;
+
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            _state.Notify(
+                Loc.Pick("无法启动原版游戏", "Vanilla Launch Failed"),
+                Loc.Pick("请先在设置或主界面配置游戏目录。", "Configure the game folder in Settings or Installed Mods first."),
+                isError: true);
+            return;
+        }
+
+        IsLaunchBusy = true;
+        try
+        {
+            var alreadyRunning = await Task.Run(() => _state.Launcher.GetRunningGamePids().Count > 0);
+            if (alreadyRunning)
+            {
+                _state.Notify(
+                    Loc.Pick("游戏正在运行", "Game Already Running"),
+                    Loc.Pick("请先完全退出《绝区零》，再切换为原版启动。", "Exit Zenless Zone Zero completely before launching Vanilla mode."),
+                    isError: true);
+                return;
+            }
+
+            var dllPath = Path.Combine(dir, ProjectBunnyRuntimeService.DllFileName);
+            if (File.Exists(dllPath))
+            {
+                var restore = await _state.Elevation.ExecuteAsync(new WorkerRequest
+                {
+                    Action = "runtime-restore-vanilla",
+                    GameDirectory = dir,
+                    CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+                });
+                if (!restore.Success)
+                {
+                    _state.Notify(Loc.Pick("还原原版 DLL 失败", "Restore Vanilla DLL Failed"), restore.Message, isError: true);
+                    return;
+                }
+            }
+
+            // Disarm any previous Mod auto-restore since we are already in vanilla state.
+            _autoRestoreGameDir = null;
+            _autoRestoreSawRunning = false;
+
+            var result = await Task.Run(() => _state.Launcher.LaunchGame(dir, args, admin, forceD3d12));
+            _state.Notify(
+                result.Success ? Loc.Pick("原版启动", "Launch Vanilla") : Loc.Pick("无法启动原版游戏", "Vanilla Launch Failed"),
+                result.Success
+                    ? Loc.Pick($"已还原原版纯净态并启动：{result.Message}", $"Vanilla state restored: {result.Message}")
+                    : result.Message,
+                isError: !result.Success);
+            await Task.Delay(500);
+            await RefreshStatusAsync();
+        }
+        finally
+        {
+            IsLaunchBusy = false;
+        }
     }
 
     [RelayCommand]

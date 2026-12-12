@@ -31,7 +31,7 @@ public sealed class AppState : IDisposable
         Runtime = new ProjectBunnyRuntimeService(Launcher);
         ImageCache = new ImageCacheService();
         Downloads = new DownloadManagerService();
-        _apiClient = new GameBananaApiClient(Settings.HttpProxy);
+        _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
     }
 
     public SettingsService SettingsService { get; }
@@ -68,7 +68,7 @@ public sealed class AppState : IDisposable
         if (rebuildNetworkClient)
         {
             var old = _apiClient;
-            _apiClient = new GameBananaApiClient(Settings.HttpProxy);
+            _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
             old.Dispose();
         }
 

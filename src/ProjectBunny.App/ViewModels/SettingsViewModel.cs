@@ -14,6 +14,7 @@ using Wpf.Ui.Controls;
 namespace ProjectBunny.App.ViewModels;
 
 public sealed record LanguageOption(string Key, string Label);
+public sealed record ProxyModeOption(string Key, string Label);
 
 public sealed partial class SettingsViewModel : ObservableObject
 {
@@ -34,6 +35,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     public IReadOnlyList<string> NsfwOptions { get; } = ["Blur", "Hide", "Show"];
     [ObservableProperty] private IReadOnlyList<LanguageOption> _languageOptions = [];
     [ObservableProperty] private LanguageOption? _selectedLanguageOption;
+    [ObservableProperty] private IReadOnlyList<ProxyModeOption> _proxyModeOptions = [];
+    [ObservableProperty] private ProxyModeOption? _selectedProxyModeOption;
     [ObservableProperty] private IReadOnlyList<GbSortOption> _sortOptions = GameBananaConstants.SortOptions;
 
     [ObservableProperty] private string _gameDirectory = string.Empty;
@@ -41,11 +44,15 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _gameLaunchArguments = string.Empty;
     [ObservableProperty] private bool _forceD3d12Launch = true;
     [ObservableProperty] private bool _launchGameAsAdmin;
+    [ObservableProperty] private bool _autoRestoreVanillaOnExit;
     [ObservableProperty] private bool _deletePendingAfterImport;
     [ObservableProperty] private string _selectedTheme = "Dark";
     [ObservableProperty] private string _selectedNsfwMode = "Blur";
     [ObservableProperty] private GbSortOption _selectedDefaultSort = GameBananaConstants.SortOptions[0];
     [ObservableProperty] private string _httpProxy = string.Empty;
+    [ObservableProperty] private string _detectedProxyStatusText = string.Empty;
+    [ObservableProperty] private bool _isCustomProxyEnabled;
+    [ObservableProperty] private bool _isTestingProxy;
     [ObservableProperty] private string _runtimeDownloadUrl = AppSettings.DefaultRuntimeDownloadUrl;
     [ObservableProperty] private string _profileIndexUrl = AppSettings.DefaultProfileIndexUrl;
     [ObservableProperty] private string _imageCacheSizeText = "...";
@@ -82,6 +89,11 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     partial void OnGameLaunchArgumentsChanged(string value) => OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
     partial void OnForceD3d12LaunchChanged(bool value) => OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
+    partial void OnSelectedProxyModeOptionChanged(ProxyModeOption? value)
+    {
+        IsCustomProxyEnabled = string.Equals(value?.Key, NetworkProxyHelper.ModeCustom, StringComparison.OrdinalIgnoreCase);
+        RefreshDetectedProxyStatus();
+    }
 
     partial void OnSelectedLanguageOptionChanged(LanguageOption? value)
     {
@@ -99,6 +111,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         var currentLangKey = SelectedLanguageOption?.Key ?? _state.Settings.Language;
         var currentSortKey = SelectedDefaultSort?.Key ?? _state.Settings.DefaultSort;
+        var currentProxyModeKey = SelectedProxyModeOption?.Key ?? _state.Settings.ResolvedProxyMode;
 
         _suppressLanguageApply = true;
         try
@@ -112,6 +125,15 @@ public sealed partial class SettingsViewModel : ObservableObject
             var normalizedLang = LocalizationHelper.NormalizeSetting(currentLangKey);
             SelectedLanguageOption = LanguageOptions.FirstOrDefault(x => x.Key == normalizedLang) ?? LanguageOptions[0];
 
+            ProxyModeOptions =
+            [
+                new(NetworkProxyHelper.ModeSystem, Loc.Pick("自动检测系统代理（推荐）", "Auto-detect System Proxy (Recommended)")),
+                new(NetworkProxyHelper.ModeCustom, Loc.Pick("手动指定代理", "Custom Proxy")),
+                new(NetworkProxyHelper.ModeDirect, Loc.Pick("直连（不使用代理）", "Direct (No Proxy)"))
+            ];
+            var normalizedProxyMode = NetworkProxyHelper.NormalizeProxyMode(currentProxyModeKey, _state.Settings.HttpProxy);
+            SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == normalizedProxyMode) ?? ProxyModeOptions[0];
+
             SortOptions = Loc.GetSortOptions();
             SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == currentSortKey) ?? SortOptions[0];
         }
@@ -119,6 +141,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             _suppressLanguageApply = false;
         }
+        RefreshDetectedProxyStatus();
     }
 
     private void OnLanguageChanged()
@@ -136,6 +159,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         GameLaunchArguments = s.GameLaunchArguments;
         ForceD3d12Launch = s.ForceD3d12Launch;
         LaunchGameAsAdmin = s.LaunchGameAsAdmin;
+        AutoRestoreVanillaOnExit = s.AutoRestoreVanillaOnExit;
         DeletePendingAfterImport = s.DeletePendingAfterImport;
         SelectedTheme = s.Theme;
         SelectedNsfwMode = s.NsfwFilterMode;
@@ -151,6 +175,10 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == s.DefaultSort) ?? SortOptions[0];
         HttpProxy = s.HttpProxy;
+        var resolvedMode = s.ResolvedProxyMode;
+        SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == resolvedMode) ?? ProxyModeOptions[0];
+        IsCustomProxyEnabled = string.Equals(resolvedMode, NetworkProxyHelper.ModeCustom, StringComparison.OrdinalIgnoreCase);
+        RefreshDetectedProxyStatus();
         RuntimeDownloadUrl = s.ResolvedRuntimeDownloadUrl;
         ProfileIndexUrl = s.ResolvedProfileIndexUrl;
         OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
@@ -190,7 +218,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void Save()
     {
-        var proxyChanged = !string.Equals(_state.Settings.HttpProxy?.Trim(), HttpProxy?.Trim(), StringComparison.OrdinalIgnoreCase);
+        var selectedProxyMode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
+        var proxyChanged = !string.Equals(_state.Settings.ResolvedProxyMode, selectedProxyMode, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_state.Settings.HttpProxy?.Trim(), HttpProxy?.Trim(), StringComparison.OrdinalIgnoreCase);
         var selectedLang = LocalizationHelper.NormalizeSetting(SelectedLanguageOption?.Key);
 
         var updated = new AppSettings
@@ -202,11 +232,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             GameLaunchArguments = (GameLaunchArguments ?? string.Empty).Trim(),
             ForceD3d12Launch = ForceD3d12Launch,
             LaunchGameAsAdmin = LaunchGameAsAdmin,
+            AutoRestoreVanillaOnExit = AutoRestoreVanillaOnExit,
             DeletePendingAfterImport = DeletePendingAfterImport,
             Theme = SelectedTheme,
             Language = selectedLang,
             NsfwFilterMode = SelectedNsfwMode,
             DefaultSort = SelectedDefaultSort.Key,
+            ProxyMode = selectedProxyMode,
             HttpProxy = (HttpProxy ?? string.Empty).Trim(),
             RuntimeDownloadUrl = string.IsNullOrWhiteSpace(RuntimeDownloadUrl)
                 ? AppSettings.DefaultRuntimeDownloadUrl
@@ -270,6 +302,13 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         if (!rt.IsInstalled)
         {
+            if (rt.HasStashedRuntime)
+            {
+                return Loc.Pick(
+                    "当前为原版纯净状态（Project Bunny d3d12.dll 已暂存于 DX12ModManager\\runtime-stash，点击「Mod 版本启动」会自动恢复；使用官方启动器将直接以原版运行）。",
+                    "Vanilla state active (Project Bunny d3d12.dll is stashed in DX12ModManager\\runtime-stash; clicking Launch Modded restores it automatically).");
+            }
+
             return Loc.Pick(
                 "游戏目录尚未安装 Project Bunny d3d12.dll（点击下方按钮可一键安装并生成标准 v3 d3dx.ini）。",
                 "Project Bunny d3d12.dll is not installed yet (use the buttons below to install and generate a v3 d3dx.ini).");
@@ -345,7 +384,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             _state.Notify(
                 Loc.Pick("正在下载运行时", "Downloading Runtime"),
                 Loc.Pick($"正在从 {url} 拉取 Project Bunny d3d12.dll…", $"Fetching Project Bunny d3d12.dll from {url}…"));
-            var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(url, HttpProxy);
+            var activeProxyMode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
+            var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(url, HttpProxy, proxyMode: activeProxyMode);
             tempFile = downloaded;
 
             var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
@@ -536,6 +576,63 @@ public sealed partial class SettingsViewModel : ObservableObject
         });
         _state.Notify(res.Success ? Loc.Pick("修复完成", "Repair Complete") : Loc.Pick("修复失败", "Repair Failed"), res.Message, isError: !res.Success);
         await RunDiagnosticsAsync();
+    }
+
+    [RelayCommand]
+    private void DetectSystemProxy()
+    {
+        RefreshDetectedProxyStatus();
+        var snap = NetworkProxyHelper.DetectSystemProxy();
+        _state.Notify(
+            Loc.Pick("系统代理检测完成", "System Proxy Detected"),
+            snap.HasProxy
+                ? Loc.Pick($"检测到系统代理：{snap.DisplaySummary}（来源：{snap.Source}）", $"Detected system proxy: {snap.DisplaySummary} ({snap.Source})")
+                : Loc.Pick("未检测到系统代理，当前将使用直连。", "No system proxy detected; direct connection will be used."));
+    }
+
+    [RelayCommand]
+    private async Task TestProxyConnectivityAsync()
+    {
+        if (IsTestingProxy) return;
+        IsTestingProxy = true;
+        try
+        {
+            var mode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
+            var (success, _, effectiveProxy, message) = await NetworkProxyHelper.TestConnectivityAsync(mode, HttpProxy);
+            _state.Notify(
+                success ? Loc.Pick("网络连通性正常", "Connection OK") : Loc.Pick("网络连接测试失败", "Connection Test Failed"),
+                Loc.Pick($"当前通道：{effectiveProxy} · {message}", $"Route: {effectiveProxy} · {message}"),
+                isError: !success);
+        }
+        finally
+        {
+            IsTestingProxy = false;
+            RefreshDetectedProxyStatus();
+        }
+    }
+
+    private void RefreshDetectedProxyStatus()
+    {
+        var mode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
+        if (mode == NetworkProxyHelper.ModeDirect)
+        {
+            DetectedProxyStatusText = Loc.Pick("当前模式：直连（忽略系统代理）", "Active mode: Direct (ignoring system proxy)");
+            return;
+        }
+
+        if (mode == NetworkProxyHelper.ModeCustom)
+        {
+            var normalized = NetworkProxyHelper.NormalizeProxyAddress(HttpProxy);
+            DetectedProxyStatusText = normalized is not null
+                ? Loc.Pick($"当前模式：手动代理 → {normalized.ToString().TrimEnd('/')}", $"Active mode: Custom proxy → {normalized.ToString().TrimEnd('/')}")
+                : Loc.Pick("手动代理地址为空或格式无效，将自动回退至系统代理检测。", "Custom proxy is empty or invalid; will fall back to system proxy.");
+            return;
+        }
+
+        var snap = NetworkProxyHelper.DetectSystemProxy();
+        DetectedProxyStatusText = snap.HasProxy
+            ? Loc.Pick($"✓ 已自动检测到系统代理：{snap.DisplaySummary}（{snap.Source}，支持运行中实时切换）", $"✓ System proxy detected: {snap.DisplaySummary} ({snap.Source}, hot-switches live)")
+            : Loc.Pick("未检测到系统代理（当前直连；开启代理软件系统代理后自动生效）", "No system proxy detected (direct; auto-activates when system proxy turns on)");
     }
 
     [RelayCommand]

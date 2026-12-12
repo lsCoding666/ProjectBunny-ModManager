@@ -71,7 +71,9 @@ public sealed class Dx12ModService
             throw new InvalidOperationException($"所选目录里找不到 {GameLauncherService.GameExeName}。");
         }
 
-        if (!File.Exists(Path.Combine(full, "d3dx.ini")) || !File.Exists(Path.Combine(full, "d3d12.dll")))
+        var hasDllOrStash = File.Exists(Path.Combine(full, "d3d12.dll"))
+            || ProjectBunnyRuntimeService.HasStashedRuntime(full);
+        if (!File.Exists(Path.Combine(full, "d3dx.ini")) || !hasDllOrStash)
         {
             throw new InvalidOperationException("游戏目录需要先安装 Project Bunny DX12（缺少 d3dx.ini 或 d3d12.dll）。");
         }
@@ -125,20 +127,21 @@ public sealed class Dx12ModService
         var hasExe = File.Exists(Path.Combine(full, GameLauncherService.GameExeName));
         var dllPath = Path.Combine(full, "d3d12.dll");
         var hasDll = File.Exists(dllPath);
+        var hasStashed = !hasDll && ProjectBunnyRuntimeService.HasStashedRuntime(full);
         var dllKind = hasDll ? ProjectBunnyRuntimeService.IdentifyDllFile(dllPath) : RuntimeDllKind.Missing;
         var iniPath = Path.Combine(full, "d3dx.ini");
         var hasIni = File.Exists(iniPath);
 
         if (!hasExe) issues.Add($"缺少 {GameLauncherService.GameExeName}");
-        if (!hasDll)
+        if (!hasDll && !hasStashed)
         {
             issues.Add("缺少 Project Bunny d3d12.dll，请一键安装 DX12 运行时");
         }
-        else if (dllKind == RuntimeDllKind.ThirdPartyOrUnknown)
+        else if (hasDll && dllKind == RuntimeDllKind.ThirdPartyOrUnknown)
         {
             issues.Add("游戏目录中的 d3d12.dll 不是 Project Bunny DX12 加载器（可能是原生或第三方代理 DLL），请安装/替换");
         }
-        else if (dllKind == RuntimeDllKind.ProjectBunnyLegacy)
+        else if (hasDll && dllKind == RuntimeDllKind.ProjectBunnyLegacy)
         {
             issues.Add("游戏目录中的 Project Bunny d3d12.dll 为旧版（缺少 v3 PreSkin / NativePaletteViews 支持），建议升级");
         }
@@ -201,14 +204,14 @@ public sealed class Dx12ModService
             liveSkinProbeSupported = status.LiveSkinProbeSupported;
         }
 
-        var valid = hasExe && hasDll && hasIni;
+        var valid = hasExe && (hasDll || hasStashed) && hasIni;
         var needsElevation = valid && NeedsElevation(full);
         var isCaptureModeConfigured = hasIni && !hasNativePalette;
         var requiresRestartForGateChange = valid
             && pids.Count > 0
             && liveFrameCaptureReady.HasValue
             && liveFrameCaptureReady.Value != isCaptureModeConfigured;
-        var needsRuntimeInstall = hasExe && (!hasDll || !hasIni || dllKind != RuntimeDllKind.ProjectBunnyV3);
+        var needsRuntimeInstall = hasExe && (!hasIni || (!hasDll && !hasStashed) || (hasDll && dllKind != RuntimeDllKind.ProjectBunnyV3));
 
         return new GameHealthReport(
             full,
@@ -231,7 +234,8 @@ public sealed class Dx12ModService
             NeedsRuntimeInstall: needsRuntimeInstall,
             SuspendedCaptureModCount: suspendedCount,
             ActiveModCount: activeModCount,
-            LiveSkinProbeSupported: liveSkinProbeSupported);
+            LiveSkinProbeSupported: liveSkinProbeSupported,
+            HasStashedRuntime: hasStashed);
     }
 
     public IReadOnlyList<Dx12ModItem> ListMods(string gameDirectory, string? pendingModsDirectory = null)

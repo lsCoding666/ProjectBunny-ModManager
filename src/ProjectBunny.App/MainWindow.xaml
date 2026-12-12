@@ -119,7 +119,17 @@
                                     Icon="{ui:SymbolIcon Play24}"
                                     HorizontalAlignment="Stretch"
                                     Command="{Binding LaunchGameCommand}"
-                                    Margin="0,0,0,8" />
+                                    IsEnabled="{Binding CanLaunchModGame}"
+                                    Margin="0,0,0,6" />
+
+                                <ui:Button
+                                    Content="{DynamicResource Loc_LaunchVanillaBtn}"
+                                    ToolTip="{DynamicResource Loc_LaunchVanillaTooltip}"
+                                    Icon="{ui:SymbolIcon ShieldCheckmark24}"
+                                    HorizontalAlignment="Stretch"
+                                    Command="{Binding LaunchVanillaGameCommand}"
+                                    IsEnabled="{Binding CanLaunchVanillaGame}"
+                                    Margin="0,0,0,6" />
 
                                 <ui:Button
                                     Content="{DynamicResource Loc_HotReloadBtn}"

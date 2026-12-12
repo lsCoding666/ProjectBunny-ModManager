@@ -13,6 +13,9 @@
     <sys:String x:Key="Loc_NavSkills">AI Skills</sys:String>
     <sys:String x:Key="Loc_NavSettings">Settings &amp; DX12</sys:String>
     <sys:String x:Key="Loc_GameControl">Game Control</sys:String>
+    <sys:String x:Key="Loc_LaunchModBtn">Launch Modded</sys:String>
+    <sys:String x:Key="Loc_LaunchVanillaBtn">Launch Vanilla</sys:String>
+    <sys:String x:Key="Loc_LaunchVanillaTooltip">Stash proxy d3d12.dll to restore vanilla DX12 before launching</sys:String>
     <sys:String x:Key="Loc_HotReloadBtn">Hot Reload (F10)</sys:String>
 
     <!-- InstalledModsView -->
@@ -110,6 +113,8 @@
     <sys:String x:Key="Loc_EffectiveLaunchPrefix">Effective command: </sys:String>
     <sys:String x:Key="Loc_LaunchAdminOn">Launch game as Admin</sys:String>
     <sys:String x:Key="Loc_LaunchAdminOff">Launch game normally</sys:String>
+    <sys:String x:Key="Loc_AutoRestoreVanillaOn">Auto-restore vanilla DLL on game exit</sys:String>
+    <sys:String x:Key="Loc_AutoRestoreVanillaOff">Keep current DLL state on game exit</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">Auto-delete PendingMods package after import</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">Move to "Imported Archive" after import</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 Runtime (d3d12.dll)</sys:String>
@@ -130,6 +135,10 @@
     <sys:String x:Key="Loc_NsfwLabel">NSFW Filter Policy</sys:String>
     <sys:String x:Key="Loc_DefaultSortLabel">Default Sort</sys:String>
     <sys:String x:Key="Loc_HttpProxyLabel">HTTP Proxy (leave blank for system proxy, e.g. http://127.0.0.1:7890)</sys:String>
+    <sys:String x:Key="Loc_ProxyModeLabel">Network Proxy Mode (Auto-detect by default)</sys:String>
+    <sys:String x:Key="Loc_CustomProxyLabel">Custom Proxy (http://, socks5://, or host:port)</sys:String>
+    <sys:String x:Key="Loc_DetectProxyBtn">Re-detect</sys:String>
+    <sys:String x:Key="Loc_TestProxyBtn">Test</sys:String>
     <sys:String x:Key="Loc_ImageCachePrefix">Image cache: </sys:String>
     <sys:String x:Key="Loc_ClearCacheBtn">Clear Cache</sys:String>
     <sys:String x:Key="Loc_CliHeader">CLI Interface (for AI Skills &amp; Automation)</sys:String>

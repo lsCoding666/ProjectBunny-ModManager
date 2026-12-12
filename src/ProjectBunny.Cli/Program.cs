@@ -491,7 +491,7 @@ internal static class Program
                     if (source.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                         || source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                     {
-                        var (downloaded, _) = await runtimeService.DownloadRuntimeToTempAsync(source, settings.HttpProxy);
+                        var (downloaded, _) = await runtimeService.DownloadRuntimeToTempAsync(source, settings.HttpProxy, proxyMode: settings.ResolvedProxyMode);
                         localFile = downloaded;
                         tempFileToDelete = downloaded;
                     }
@@ -502,7 +502,7 @@ internal static class Program
                 }
                 else if (useOnline)
                 {
-                    var (downloaded, _) = await runtimeService.DownloadRuntimeToTempAsync(settings.ResolvedRuntimeDownloadUrl, settings.HttpProxy);
+                    var (downloaded, _) = await runtimeService.DownloadRuntimeToTempAsync(settings.ResolvedRuntimeDownloadUrl, settings.HttpProxy, proxyMode: settings.ResolvedProxyMode);
                     localFile = downloaded;
                     tempFileToDelete = downloaded;
                 }
@@ -515,7 +515,7 @@ internal static class Program
                     }
                     else if (!useBundled)
                     {
-                        var (downloaded, _) = await runtimeService.DownloadRuntimeToTempAsync(settings.ResolvedRuntimeDownloadUrl, settings.HttpProxy);
+                        var (downloaded, _) = await runtimeService.DownloadRuntimeToTempAsync(settings.ResolvedRuntimeDownloadUrl, settings.HttpProxy, proxyMode: settings.ResolvedProxyMode);
                         localFile = downloaded;
                         tempFileToDelete = downloaded;
                     }
@@ -674,7 +674,7 @@ internal static class Program
 
         var sub = args[0].ToLowerInvariant();
         var rest = args[1..];
-        using var client = new GameBananaApiClient(settings.HttpProxy);
+        using var client = new GameBananaApiClient(settings.HttpProxy, proxyMode: settings.ResolvedProxyMode);
 
         switch (sub)
         {
@@ -914,7 +914,10 @@ internal static class Program
                 Console.WriteLine($"LaunchGameAsAdmin: {settings.LaunchGameAsAdmin}");
                 Console.WriteLine($"Language: {settings.Language} (resolved: {LocalizationHelper.ResolveLanguage(settings.Language)})");
                 Console.WriteLine($"NsfwFilterMode: {settings.NsfwFilterMode}");
+                Console.WriteLine($"ProxyMode: {settings.ResolvedProxyMode}");
                 Console.WriteLine($"HttpProxy: {settings.HttpProxy}");
+                Console.WriteLine($"EffectiveProxy: {NetworkProxyHelper.DescribeEffectiveProxy(settings.ResolvedProxyMode, settings.HttpProxy)}");
+                Console.WriteLine($"AutoRestoreVanillaOnExit: {settings.AutoRestoreVanillaOnExit}");
             }
             return 0;
         }
@@ -934,8 +937,21 @@ internal static class Program
             if (nsfw is not null) settings.NsfwFilterMode = nsfw;
             var lang = GetOption(rest, "--lang") ?? GetOption(rest, "--language");
             if (lang is not null) settings.Language = LocalizationHelper.NormalizeSetting(lang);
+            var proxyMode = GetOption(rest, "--proxy-mode");
+            if (proxyMode is not null) settings.ProxyMode = NetworkProxyHelper.NormalizeProxyMode(proxyMode);
             var proxy = GetOption(rest, "--proxy");
-            if (proxy is not null) settings.HttpProxy = proxy;
+            if (proxy is not null)
+            {
+                settings.HttpProxy = proxy;
+                if (proxyMode is null)
+                {
+                    settings.ProxyMode = string.IsNullOrWhiteSpace(proxy)
+                        ? NetworkProxyHelper.ModeSystem
+                        : NetworkProxyHelper.ModeCustom;
+                }
+            }
+            var autoRestore = GetOption(rest, "--auto-restore-vanilla");
+            if (bool.TryParse(autoRestore, out var bRestore)) settings.AutoRestoreVanillaOnExit = bRestore;
 
             settingsService.Save(settings);
             if (jsonMode)
@@ -1151,7 +1167,7 @@ internal static class Program
         if (sub == "sync")
         {
             var url = GetOption(args, "--url") ?? settings.ResolvedProfileIndexUrl;
-            var res = await profileSvc.SyncFromRemoteIndexAsync(url, settings.HttpProxy);
+            var res = await profileSvc.SyncFromRemoteIndexAsync(url, settings.HttpProxy, proxyMode: settings.ResolvedProxyMode);
             if (jsonMode)
             {
                 WriteJson(res);

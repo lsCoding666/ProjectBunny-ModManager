@@ -576,7 +576,10 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 _state.Notify(
                     Loc.Pick("正在下载运行时", "Downloading Runtime"),
                     Loc.Pick("正在尝试从在线源获取 Project Bunny d3d12.dll…", "Fetching Project Bunny d3d12.dll from online source…"));
-                var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(url, _state.Settings.HttpProxy);
+                var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(
+                    url,
+                    _state.Settings.HttpProxy,
+                    proxyMode: _state.Settings.ResolvedProxyMode);
                 localSource = downloaded;
                 tempFile = downloaded;
                 sourceTag = Loc.Pick($"在线下载 ({label})", $"Online ({label})");
