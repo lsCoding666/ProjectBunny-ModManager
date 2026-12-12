@@ -152,3 +152,12 @@ dotnet publish src/ProjectBunny.App/ProjectBunny.App.csproj -c Release -o publis
 - [annesixed-commits/XXMI-Libs-Package-Forked](https://github.com/annesixed-commits/XXMI-Libs-Package-Forked) — *Zenless Zone Zero* DX12 performance tuning reference and frame-rate benchmark baseline
 - [SpectrumQT/XXMI-Libs-Package](https://github.com/SpectrumQT/XXMI-Libs-Package) & [bo3b/3Dmigoto](https://github.com/bo3b/3Dmigoto) — Upstream 3DMigoto / XXMI / ZZMI ecosystem and INI format conventions
 - [WPF-UI](https://github.com/lepoco/wpfui) & [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) — .NET desktop Fluent UI & MVVM libraries
+
+---
+
+## License
+
+- **Project Bunny DX12 Mod Manager (this repository)**: Licensed under the [MIT License](LICENSE).
+- **Bundled Runtime Components (Aggregate Distribution)**:
+  - `runtime/d3d12.dll` is a modified build of [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny), licensed under **GPL-3.0**. Full modified source code is available at [lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny) (`LICENSE.txt` included in release archives).
+  - `runtime/dxcompiler.dll` and `runtime/dxil.dll` are redistributed from Microsoft DirectX Shader Compiler under the **University of Illinois/NCSA Open Source License** (`dxc-LICENSE.TXT` included in release archives).

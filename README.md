@@ -151,3 +151,12 @@ dotnet publish src/ProjectBunny.App/ProjectBunny.App.csproj -c Release -o publis
 - [annesixed-commits/XXMI-Libs-Package-Forked](https://github.com/annesixed-commits/XXMI-Libs-Package-Forked) — 针对《绝区零》DX12 的专项性能调优参考与帧率对比基线
 - [SpectrumQT/XXMI-Libs-Package](https://github.com/SpectrumQT/XXMI-Libs-Package) & [bo3b/3Dmigoto](https://github.com/bo3b/3Dmigoto) — 3DMigoto / XXMI / ZZMI 生态规范与配置格式标准
 - [WPF-UI](https://github.com/lepoco/wpfui) & [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) — .NET 桌面端 Fluent UI 与 MVVM 框架
+
+---
+
+## 开源协议
+
+- **Project Bunny DX12 Mod Manager（本仓库源码）**：采用 [MIT License](LICENSE) 开源。
+- **随发布包聚合分发的运行时组件**：
+  - `runtime/d3d12.dll` 基于 [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) 修改编译，遵循 **GPL-3.0** 协议，完整修改版源码公开于 [lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)（随包附带 `LICENSE.txt`）。
+  - `runtime/dxcompiler.dll` 与 `runtime/dxil.dll` 来自 Microsoft DirectX Shader Compiler，遵循 **University of Illinois/NCSA Open Source License**（随包附带 `dxc-LICENSE.TXT`）。
