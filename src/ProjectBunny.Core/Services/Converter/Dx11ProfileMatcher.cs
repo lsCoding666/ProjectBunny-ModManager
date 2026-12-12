@@ -189,7 +189,7 @@ internal static class Dx11ProfileMatcher
             }
         }
 
-        if (bestProfile is null || bestSkin is null || (bestMatches.Count == 0 && bestPureTex.Count == 0))
+        if (bestProfile is null || bestSkin is null || (ibDraws.Count > 0 ? bestMatches.Count == 0 : bestPureTex.Count == 0))
         {
             var isPureRabbitFx = ibDraws.Count == 0
                 && pureTexOverrides.Count == 0
