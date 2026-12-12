@@ -2,13 +2,13 @@
 
 [简体中文](USER_GUIDE.md) | **English** · [← Back to README](../README.en.md)
 
-This guide is written for **Zenless Zone Zero** DX12 players and mod porters. It walks through the complete workflow from **first-run `d3d12.dll` installation, deploying the AI Skill, downloading an original DX11 mod from GameBanana, safe frame capture + AI porting, to in-game verification and hotkey lookup**.
+This guide is written for **Zenless Zone Zero** DX12 players and mod porters. It walks through the complete workflow from **first-run `d3d12.dll` installation, automatic system proxy detection, downloading DX11 mods from GameBanana, one-click auto-porting vs. AI-assisted porting, to in-game verification, Launch Vanilla, and hotkey lookup**.
 
 ## Table of Contents
 
 - [1. Prerequisites & First-Time Setup](#1-prerequisites--first-time-setup)
-- [2. End-to-End Walkthrough: Download & AI-Port Your First DX12 Mod (Ellen Joe)](#2-end-to-end-walkthrough-download--ai-port-your-first-dx12-mod-ellen-joe)
-- [3. Managing Installed DX12 Mods & Hotkey Cheat Sheet](#3-managing-installed-dx12-mods--hotkey-cheat-sheet)
+- [2. Two Ways to Port Character Mods: One-Click Auto-Port vs. AI-Assisted Port](#2-two-ways-to-port-character-mods-one-click-auto-port-vs-ai-assisted-port)
+- [3. Managing Installed DX12 Mods, Launch Vanilla & Hotkey Cheat Sheet](#3-managing-installed-dx12-mods-launch-vanilla--hotkey-cheat-sheet)
 - [4. Using the Downloads & Conversion Library (`PendingMods`)](#4-using-the-downloads--conversion-library-pendingmods)
 - [5. `pbmm.exe` CLI & `--profile` Isolation Mode](#5-pbmmexe-cli--profile-isolation-mode)
 - [6. Troubleshooting & FAQ](#6-troubleshooting--faq)
@@ -21,7 +21,7 @@ This guide is written for **Zenless Zone Zero** DX12 players and mod porters. It
 - **OS**: Windows 10 / Windows 11 (64-bit)
 - **Runtime**: [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)
 - **Game**: Installed PC client of *Zenless Zone Zero* (containing `ZenlessZoneZero.exe`)
-- **AI Coding Assistant (for automated DX11 → DX12 porting)**: Any agent supporting the `~/.agents/skills` specification (e.g. Antigravity, Codex, Claude Code)
+- **AI Coding Assistant (optional, only for complex mods)**: Most standard character mods now convert in one click without AI; an agent supporting `~/.agents/skills` (e.g. Antigravity, Codex, Claude Code) is only needed for complex custom-HLSL mods (such as physics skirts).
 
 ### 1.2 Download, Extract & First Launch
 1. Download the latest `ProjectBunny-ModManager-v*-win-x64.zip` from [GitHub Releases](https://github.com/lsCoding666/ProjectBunny-ModManager/releases/latest) and extract it to an **ASCII-only folder** (e.g. `D:\Tools\ProjectBunnyModManager\`).
@@ -35,9 +35,9 @@ This guide is written for **Zenless Zone Zero** DX12 players and mod porters. It
    ![First-run automatic d3d12.dll installation prompt](screenshots/08-first-run-runtime.jpg)
 
    - Click **Yes** to download/deploy v3 `d3d12.dll` and generate a standard v3 `d3dx.ini` (a green success notification confirms completion).
-   - > **Network Tip**: Online download fetches `d3d12.dll` from GitHub Releases. If your network needs a proxy, configure **Settings & DX12 → HTTP Proxy**, or install the offline `runtime\d3d12.dll` bundled inside the release ZIP.
+   - > **Automatic System Proxy Detection**: Online `d3d12.dll` download, profile updates, and GameBanana browsing default to **Auto-detect System Proxy (Recommended)**, reading your Windows system proxy and hot-switching live without restarting the manager. You can also configure a manual HTTP/SOCKS5 proxy or direct connection under **Settings & DX12 → Proxy Mode**, or use the offline `runtime\d3d12.dll` bundled inside the release ZIP.
 
-### 1.3 Deploy the Built-in AI Skill (Required for AI Porting)
+### 1.3 Deploy the Built-in AI Skill (Only Needed for Method 2: AI-Assisted Porting)
 1. Open **AI Skills** from the left navigation rail.
 2. Locate **`port-dx12-mods`** under Bundled Skills and click **Install to ~/.agents** to deploy the porting skill and DX12 PreSkin shaders to `%USERPROFILE%\.agents\skills\port-dx12-mods`.
 
@@ -47,74 +47,91 @@ This guide is written for **Zenless Zone Zero** DX12 players and mod porters. It
 
 ---
 
-## 2. End-to-End Walkthrough: Download & AI-Port Your First DX12 Mod (Ellen Joe)
+## 2. Two Ways to Port Character Mods: One-Click Auto-Port vs. AI-Assisted Port
 
-Below is a full real-world walkthrough porting an original GameBanana DX11 skin (`Ellen_Operation_Yum "With toggles!"`) into a DX12 v3 mod.
+After downloading an original DX11 mod in **GameBanana**, the manager automatically runs preflight triage to show which method fits:
 
-### Step 1: Browse & Download an Original Mod on GameBanana
-1. Open **GameBanana** in the left rail. Use the character dropdown to filter by character (e.g. `Ellen Joe`), sort by Newest / Recently Updated / Most Liked / Most Downloaded / Most Viewed, or search by keyword.
+| Porting Method | Best For | Frame Capture / AI Needed? |
+|---|---|---|
+| **Method 1: One-Click Auto-Port (Recommended)** | Most standard character meshes, outfits, textures, toggle menus & 2D HSL recolor mods (**66 characters / 86 official skins built-in**) | **No capture, no AI** — one click converts, imports, and hot-reloads |
+| **Method 2: AI-Assisted Port** | Complex custom HLSL (e.g. physics skirt solvers), legacy hash mods, or deep troubleshooting | Uses an AI assistant with the bundled `port-dx12-mods` skill |
+
+> **Current Boundary**: Pure `RabbitFX` / `KatMatcapFX` shader-injection effect packs (which rely on DX11 `ShaderRegex` patching DXBC) are currently unsupported and automatically flagged in the queue.
+
+### Shared Step 1: Browse & Download an Original Mod on GameBanana
+1. Open **GameBanana** in the left rail. Use the character dropdown to filter by character (e.g. `Astra Yao`, `Ellen Joe`), sort by Newest / Recently Updated / Most Liked / Most Downloaded / Most Viewed, or search by keyword.
 2. Click any mod card to open the detail drawer, preview screenshots and notes, then click **Download to Queue** on the file you want (MD5 checksum and cover image are handled automatically):
 
 ![GameBanana detail drawer and download](screenshots/09-gb-detail-download.jpg)
 
 > **NSFW Filter**: Cards tagged with content ratings are blurred by default. Click the cover inside the drawer to unblur temporarily, or toggle between `Blur / Hide / Show` using the top-right button or Settings.
 
-### Step 2: Copy the AI Port Prompt & Send It to Your AI Assistant
-1. Once the download completes, open **Downloads & Queue → Pending Queue**.
-2. Click **Copy AI Port Prompt** and paste it directly into your AI assistant chat (the prompt includes the downloaded archive path, character name, GameBanana URL, and queue ID):
+---
+
+### Method 1: One-Click Auto-Port (Recommended, Zero Capture & Zero AI)
+
+The manager ships with a complete **Character Profiles** library (66 characters, 86 official skins, and native `DX12 ↔ DX11` hash mappings), with one-click **Online Update** for future game patches:
+
+![Character Profiles library](screenshots/15-character-profiles.jpg)
+
+1. Once downloaded, open **Downloads & Queue → Pending Queue**. Eligible mods automatically display a **Zero-AI Auto-Convert** badge and the yellow **One-Click Auto-Convert & Import** button (while complex or unsupported mods are clearly triaged):
+
+![Pending queue showing one-click auto-convert and triage](screenshots/16-one-click-convert.jpg)
+
+2. Click **One-Click Auto-Convert & Import**. Within seconds, the manager upgrades the DX11 assets to DX12 v3, runs diagnostics, imports & enables the mod, and triggers live F10 hot reload if the game is running:
+
+![Astra Yao one-click auto-converted in-game](screenshots/17-ingame-astra-converted.jpg)
+
+3. **Profiling a brand-new character or official skin? (Restart-Free Live Skin Probe)**
+   - No need to restart the game or disable v3 gates! Open the target character's Outfit Preview in-game, go to **Character Profiles → Capture / Complete Profile**, and click **Restart-Free Live Probe (`Ctrl+Alt+F9`)** to extract all clean character parts and DX11 bridge hashes in seconds, then click **Overwrite & Save**:
+
+![Restart-Free Live Skin Probe dialog](screenshots/18-live-skin-probe.jpg)
+
+---
+
+### Method 2: AI-Assisted Port (For Complex Custom-HLSL Mods)
+
+When a mod is flagged as **AI Port Needed (Custom HLSL)** or needs deeper manual tuning:
+
+#### Step 1: Copy the AI Port Prompt & Send It to Your AI Assistant
+1. In **Downloads & Queue → Pending Queue**, click **Copy AI Port Prompt** and paste it into your AI assistant chat (the prompt includes the archive path, character name, GameBanana URL, and queue ID):
 
 ![Pending queue and Copy AI Port Prompt](screenshots/03-pending-queue.jpg)
 
-3. Your AI assistant activates the `port-dx12-mods` skill and inspects the source archive (meshes, sub-parts, textures, toggle hotkeys, and 1-bone/4-bone skinning layout).
+2. Your AI assistant activates `port-dx12-mods` and inspects the archive (meshes, sub-parts, textures, toggle hotkeys, skinning layout, and custom HLSL shaders).
 
-### Step 3: First Time Porting This Character → Enable Safe Capture Mode & Show the Character In-Game
-If this is your **first time porting a skin for this character** (no local DX12 frame capture exists yet for the current game version), the AI will ask you to enter Capture Mode:
+#### Step 2: Reuse Built-in Profiles (No Game Restart Needed in Most Cases)
+- **Built-in profiles first**: Because 66 characters / 86 official skins are already bundled, AI porting reuses existing DX12/DX11 mappings directly — **no game restart or Capture Mode switch required**.
+- **New character / skin**: Use **Restart-Free Live Probe (`Ctrl+Alt+F9`)** in **Character Profiles** to capture live without restarting the game.
+- **Optional fallback only**: Only if the AI explicitly asks for a full `FrameAnalysis` dump (e.g. debugging complex multi-pass texture slots) do you need to toggle the legacy cold-start **Capture Mode** under **Settings & DX12** (auto-suspends active mods → relaunch game → `pbmm capture` → exit game & turn off Capture Mode):
 
-1. Open **Settings & DX12** and turn on the **Capture Mode** toggle (`v1.1.0+` automatically suspends all currently enabled mods and writes `descriptor_native_palette_views = 0`, `reserve_direct_draw_slots = 0`, and `hunting = 2` so v3 mods cannot crash the game or contaminate the capture).
-2. Click **Launch Game** in the bottom-left panel (launches Zenless Zone Zero with `-use-d3d12` automatically):
+![Settings & Diagnostics: Live Skin Probe notice, auto proxy detection, and Launch Vanilla](screenshots/06-settings-diagnostics.jpg)
 
-![Enable Safe Capture Mode and launch game](screenshots/12-capture-mode-on.jpg)
-
-3. Inside the game, open the **Agent Roster / Outfit Preview** screen and switch to your target character (e.g. Ellen Joe) so their **3D model is clearly visible on screen** (no need to press F8 manually):
-
-![Character displayed in-game ready for capture](screenshots/13-ingame-capture-ellen.jpg)
-
-4. Switch back to your AI assistant and tell it the character is on screen. The AI runs `pbmm capture` over the Named Pipe, matches geometry/buffers, ports skinning/materials/hotkeys, and builds the final DX12 v3 `.zip` package.
-
-> **Tip**: You only need to capture each character **once per game version**. Future skins for the same character reuse the existing mapping profile with no recapture needed.
-
-### Step 4: Import & Enable the Generated DX12 ZIP
+#### Step 3: Import & Enable the Generated DX12 ZIP
 - If your AI terminal has write access to the game folder, the AI runs `pbmm install <DX12.zip> --enable` automatically.
-- **If your AI runs in a non-elevated terminal (cannot write to `Program Files`)**: No need to re-run porting — the AI has already built the final DX12 `.zip` and printed its path. Simply:
-  1. Locate the generated DX12 `.zip`;
-  2. Go to **Installed Mods** and click **Install DX12 ZIP** (or drag & drop the `.zip` onto the manager window), or click **Import DX12 ZIP** on the item in **Downloads & Queue**;
-  3. Flip the mod's switch on the right to **Enabled**:
+- **If your AI runs in a non-elevated terminal**: Simply locate the generated DX12 `.zip` printed by the AI, click **Install DX12 ZIP** in **Installed Mods** (or drag & drop onto the window), and flip the switch to **Enabled** — F10 hot reload applies it live:
 
 ![Imported Ellen DX12 mod enabled](screenshots/14-imported-ellen-mod.jpg)
-
-### Step 5: Exit Game → Turn Off Capture Mode → Relaunch & Verify
-> **Recommended order**: Because `descriptor_native_palette_views` is a cold-start gate, **exit the game first**, turn off Capture Mode, then relaunch.
-
-1. Close *Zenless Zone Zero*.
-2. In **Settings & DX12** (or the top banner on **Installed Mods**), click **Exit Capture & Restore**:
-   - Restores `descriptor_native_palette_views = 1`, `reserve_direct_draw_slots = 1`, and removes `[Hunting]`.
-   - Smart-restores previously suspended mods for other characters (if a newly installed mod conflicts with an older mod for the same character, the new mod takes priority).
-3. Click **Launch Game** in the bottom-left panel, switch to Ellen Joe, and enjoy the DX12 v3 skin plus live keyboard toggle hotkeys:
 
 ![Ellen DX12 v3 in-game result](screenshots/10-ingame-dx12-ellen.jpg)
 
 ---
 
-## 3. Managing Installed DX12 Mods & Hotkey Cheat Sheet
+## 3. Managing Installed DX12 Mods, Launch Vanilla & Hotkey Cheat Sheet
 
 ![Installed DX12 Mods](screenshots/01-installed-mods.jpg)
 
-### 3.1 Conflict Protection & Path Hygiene
+### 3.1 Launch Vanilla (One-Click Clean Game)
+When the game is not running, the bottom-left control panel offers both **Launch Game** and **Launch Vanilla**:
+- **Launch Game**: Ensures the v3 `d3d12.dll` loader is active and launches Zenless Zone Zero with `-use-d3d12` and your enabled mods.
+- **Launch Vanilla**: Safely **stashes** the proxy `d3d12.dll` so the game launches completely clean and unmodded (great for major game updates or troubleshooting). Clicking **Launch Game** next time automatically restores `d3d12.dll` without reinstalling mods.
+
+### 3.2 Conflict Protection & Path Hygiene
 - **Auto Mutual Exclusion**: Enabling a mod automatically detects and disables any other active mod for the same character, directory, or shared `TextureOverride` hash, preventing broken double-mounted models.
 - **Backslash Normalization**: Forces Windows backslashes `\` inside `d3dx.ini` `[Include]` entries and auto-fixes legacy forward slashes `/` to prevent `failed to read resource`.
 - **F10 Hot Reload**: In normal v3 mode, toggling mods while the game is running triggers an automatic hot reload over the Project Bunny Named Pipe; you can also click **Hot Reload (F10)** anytime.
 
-### 3.2 Mod Details, Original Links & Hotkey Cheat Sheet
+### 3.3 Mod Details, Original Links & Hotkey Cheat Sheet
 Click a mod card's **cover thumbnail** or the **Hotkeys / Info** button to open the details dialog:
 
 ![Mod details and hotkey cheat sheet dialog](screenshots/11-mod-hotkeys-dialog.jpg)
@@ -176,8 +193,8 @@ All commands support `--json` output and standard exit codes:
 
 ## 6. Troubleshooting & FAQ
 
-### 6.1 Downloading `d3d12.dll` or browsing GameBanana fails or is slow
-- `d3d12.dll` downloads from GitHub Releases and the mod browser queries GameBanana API v11. Set your local proxy in **Settings & DX12 → HTTP Proxy** (e.g. `http://127.0.0.1:7890`) and click **Save Settings**. For offline setups, use the bundled `runtime\d3d12.dll` inside the release package.
+### 6.1 Downloading `d3d12.dll`, updating profiles, or browsing GameBanana fails or is slow
+- **Auto-detect System Proxy (Recommended)** is enabled by default under **Settings & DX12 → Proxy Mode** and hot-switches live when you toggle your system proxy/VPN. If you need a specific proxy port, switch to manual proxy (e.g. `http://127.0.0.1:7890`) and click **Save Settings**. For offline setups, use the bundled `runtime\d3d12.dll` inside the release package.
 
 ### 6.2 AI porting finishes, but auto-install fails with Access Denied
 - This happens when your game is inside `Program Files` and the AI terminal runs without Administrator privileges. Grab the final DX12 `.zip` path from the AI's reply, then install and enable it directly inside the elevated Mod Manager (**Install DX12 ZIP** or drag & drop).
@@ -188,9 +205,9 @@ All commands support `--json` output and standard exit codes:
 ### 6.4 Game still launches in DX11 or mods don't take effect
 - Verify **Force DX12 (`-use-d3d12`)** is enabled in **Settings & DX12** and that the preview shows `ZenlessZoneZero.exe -use-d3d12` (single hyphen `-use-d3d12`, **not** `--use-d3d12`).
 
-### 6.5 Toggling mods or Capture Mode doesn't apply in-game
+### 6.5 Toggling mods doesn't apply / when is a game restart needed?
 - For normal mod toggles, check that the bottom-left status bar shows **Hot Reload Ready**, or press **`F10`** in-game.
-- **Capture Mode (`descriptor_native_palette_views`) is a cold-start gate and cannot be switched via F10** — you must restart *Zenless Zone Zero* after turning it on or off.
+- Profiling with **Restart-Free Live Probe (`Ctrl+Alt+F9`)** requires **no game restart**. Only the legacy cold-start **Capture Mode (`descriptor_native_palette_views = 0`)** requires restarting *Zenless Zone Zero* after toggling on or off.
 
 ### 6.6 Infinite "New version detected, please return to login screen" loop
 - This is a *Zenless Zone Zero* client hotfix/CDN mismatch unrelated to the Mod Manager. Temporarily disable your system proxy/VPN or run the official HoYoPlay / miHoYo Launcher once to verify game updates.
