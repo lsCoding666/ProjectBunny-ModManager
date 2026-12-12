@@ -147,4 +147,7 @@ dotnet publish src/ProjectBunny.App/ProjectBunny.App.csproj -c Release -o publis
 ## Credits
 
 - [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) — Underlying DX11 / DX12 modding loader framework
-- [WPF-UI](https://github.com/lepoco/wpfui) & [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet)
+- [myparsleycat/XXMI-Libs-Package-Forked](https://github.com/myparsleycat/XXMI-Libs-Package-Forked) — DX12 runtime shim for *Wuthering Waves* and *Zenless Zone Zero*, inspiring our live skinning probe, DX11↔DX12 hash bridging, and static DXIL SRV reflection
+- [annesixed-commits/XXMI-Libs-Package-Forked](https://github.com/annesixed-commits/XXMI-Libs-Package-Forked) — *Zenless Zone Zero* DX12 performance tuning reference and frame-rate benchmark baseline
+- [SpectrumQT/XXMI-Libs-Package](https://github.com/SpectrumQT/XXMI-Libs-Package) & [bo3b/3Dmigoto](https://github.com/bo3b/3Dmigoto) — Upstream 3DMigoto / XXMI / ZZMI ecosystem and INI format conventions
+- [WPF-UI](https://github.com/lepoco/wpfui) & [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) — .NET desktop Fluent UI & MVVM libraries

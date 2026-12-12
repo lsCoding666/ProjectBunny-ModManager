@@ -146,4 +146,7 @@ dotnet publish src/ProjectBunny.App/ProjectBunny.App.csproj -c Release -o publis
 ## 致谢
 
 - [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) — DX11 / DX12 Modding 底层加载框架
-- [WPF-UI](https://github.com/lepoco/wpfui) & [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet)
+- [myparsleycat/XXMI-Libs-Package-Forked](https://github.com/myparsleycat/XXMI-Libs-Package-Forked) — 面向《鸣潮》与《绝区零》的 DX12 垫片与运行时方案，为本项目提供了运行时蒙皮自动探测、DX11↔DX12 哈希桥接与静态 DXIL 反射的核心设计灵感
+- [annesixed-commits/XXMI-Libs-Package-Forked](https://github.com/annesixed-commits/XXMI-Libs-Package-Forked) — 针对《绝区零》DX12 的专项性能调优参考与帧率对比基线
+- [SpectrumQT/XXMI-Libs-Package](https://github.com/SpectrumQT/XXMI-Libs-Package) & [bo3b/3Dmigoto](https://github.com/bo3b/3Dmigoto) — 3DMigoto / XXMI / ZZMI 生态规范与配置格式标准
+- [WPF-UI](https://github.com/lepoco/wpfui) & [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) — .NET 桌面端 Fluent UI 与 MVVM 框架
