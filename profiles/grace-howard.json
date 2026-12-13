@@ -1,26 +1,26 @@
 {
   "id": "grace-howard",
-  "displayName": "\u683C\u8389\u4E1D",
+  "displayName": "格莉丝",
   "aliases": [
-    "\u683C\u8389\u4E1D",
+    "格莉丝",
     "Grace Howard",
-    "\u683C\u8389\u4E1D\u00B7\u970D\u534E\u5FB7",
+    "格莉丝·霍华德",
     "Grace",
     "grace-howard"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "dbc36581",
           "ranges": [
             {
@@ -51,7 +51,8 @@
           "knownDx11Hashes": [
             "8b240678",
             "02c1295f",
-            "96633bef"
+            "96633bef",
+            "0f82a13e"
           ],
           "knownDx11VbHashes": [
             "3b80154c",
@@ -65,7 +66,10 @@
             "cba1d1c7",
             "4bb45448",
             "c2517b6f",
-            "357d6f78"
+            "357d6f78",
+            "50837a5c",
+            "e5e04f6f",
+            "e536af35"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -101,11 +105,20 @@
               "3eaa5e5f",
               "dd78b5f2"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "dbc36581"
+          ],
+          "knownDx12T0Hashes": [
+            "14579e48"
+          ],
+          "knownDx12T1Hashes": [
+            "7d71211c"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "54bbe267",
           "ranges": [
             {
@@ -150,7 +163,8 @@
             "a4fcdc8e",
             "89d903ba",
             "003c2c9d",
-            "7a766a9f"
+            "7a766a9f",
+            "d21f32ad"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -176,11 +190,20 @@
               "2f035fae",
               "ccd1b403"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "54bbe267"
+          ],
+          "knownDx12T0Hashes": [
+            "5377e3df"
+          ],
+          "knownDx12T1Hashes": [
+            "565aa709"
+          ]
         },
         {
           "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "displayName": "面部/妆容 (Face)",
           "dx12IbHash": "70917290",
           "ranges": [
             {
@@ -241,11 +264,20 @@
               "2cb1b60e",
               "3dd2151a"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "70917290"
+          ],
+          "knownDx12T0Hashes": [
+            "338bac7b"
+          ],
+          "knownDx12T1Hashes": [
+            "6811843f"
+          ]
         },
         {
           "partId": "Part3",
-          "displayName": "1-bone \u914D\u4EF6 (Part3)",
+          "displayName": "1-bone 配件 (Part3)",
           "dx12IbHash": "95a5e37a",
           "ranges": [
             {
@@ -316,11 +348,20 @@
               "e8eb6096",
               "0b398b3b"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "95a5e37a"
+          ],
+          "knownDx12T0Hashes": [
+            "ddf4298d"
+          ],
+          "knownDx12T1Hashes": [
+            "18f946af"
+          ]
         },
         {
           "partId": "FaceShadow",
-          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "displayName": "刘海阴影 (FaceShadow)",
           "dx12IbHash": "c64f36a7",
           "ranges": [
             {
@@ -361,11 +402,20 @@
             "c7198aea"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "c64f36a7"
+          ],
+          "knownDx12T0Hashes": [
+            "0d597ad9"
+          ],
+          "knownDx12T1Hashes": [
+            "be90289f"
+          ]
         },
         {
           "partId": "Part4",
-          "displayName": "1-bone \u914D\u4EF6 (Part4)",
+          "displayName": "1-bone 配件 (Part4)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -406,7 +456,16 @@
             "0197989c"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "a354e7dd"
+          ],
+          "knownDx12T0Hashes": [
+            "ddf4298d"
+          ],
+          "knownDx12T1Hashes": [
+            "18f946af"
+          ]
         }
       ],
       "shaderFilters": [
@@ -414,25 +473,25 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
         }
       ]
     }

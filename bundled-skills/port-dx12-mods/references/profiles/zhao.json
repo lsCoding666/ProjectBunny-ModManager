@@ -1,24 +1,24 @@
 {
   "id": "zhao",
-  "displayName": "\u7167",
+  "displayName": "照",
   "aliases": [
-    "\u7167",
+    "照",
     "Zhao",
-    "\u8D75"
+    "赵"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "3c066419",
           "ranges": [
             {
@@ -82,11 +82,20 @@
               "bd303b7f",
               "1f25b04b"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "3c066419"
+          ],
+          "knownDx12T0Hashes": [
+            "c7f94e21"
+          ],
+          "knownDx12T1Hashes": [
+            "35e71cc1"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "811a7702",
           "ranges": [
             {
@@ -157,11 +166,20 @@
               "e978238c",
               "4b6da8b8"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "811a7702"
+          ],
+          "knownDx12T0Hashes": [
+            "05b07b84"
+          ],
+          "knownDx12T1Hashes": [
+            "4e1199c3"
+          ]
         },
         {
           "partId": "Part3",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
+          "displayName": "配件/部件 (Part3)",
           "dx12IbHash": "d2fffb6b",
           "ranges": [
             {
@@ -225,11 +243,20 @@
               "620be750",
               "c01e6c64"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "d2fffb6b"
+          ],
+          "knownDx12T0Hashes": [
+            "ab3fcb12"
+          ],
+          "knownDx12T1Hashes": [
+            "52017dfd"
+          ]
         },
         {
           "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "displayName": "面部/妆容 (Face)",
           "dx12IbHash": "5d6e1288",
           "ranges": [
             {
@@ -297,11 +324,20 @@
               "896d5176",
               "2b9b57fc"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "5d6e1288"
+          ],
+          "knownDx12T0Hashes": [
+            "9fab1ea2"
+          ],
+          "knownDx12T1Hashes": [
+            "0d0b086c"
+          ]
         },
         {
           "partId": "FaceShadow",
-          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "displayName": "刘海阴影 (FaceShadow)",
           "dx12IbHash": "7e0d8a72",
           "ranges": [
             {
@@ -342,7 +378,16 @@
             "8a6693a6"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "7e0d8a72"
+          ],
+          "knownDx12T0Hashes": [
+            "de4cebca"
+          ],
+          "knownDx12T1Hashes": [
+            "e4025b1d"
+          ]
         }
       ],
       "shaderFilters": [
@@ -350,25 +395,25 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
         }
       ]
     }

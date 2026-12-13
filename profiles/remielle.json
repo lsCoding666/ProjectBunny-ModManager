@@ -1,8 +1,8 @@
 {
   "id": "remielle",
-  "displayName": "\u857E\u7C73\u57C3\u5C14",
+  "displayName": "蕾米埃尔",
   "aliases": [
-    "\u857E\u7C73\u57C3\u5C14",
+    "蕾米埃尔",
     "Remielle Dan",
     "Remielle",
     "Ramiel"
@@ -10,18 +10,18 @@
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u7A7A\u7FBD\u5462\u5583\uFF08\u9ED8\u8BA4\u76AE\u80A4\uFF09",
+      "displayName": "空羽呢喃（默认皮肤）",
       "aliases": [
         "default",
         "OG",
-        "\u7A7A\u7FBD\u5462\u5583",
-        "\u7A7A\u7FBD\u5462\u5583\uFF08\u9ED8\u8BA4\u76AE\u80A4\uFF09"
+        "空羽呢喃",
+        "空羽呢喃（默认皮肤）"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "8d2e74dd",
           "ranges": [
             {
@@ -58,11 +58,20 @@
             "97664f2f"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "8d2e74dd"
+          ],
+          "knownDx12T0Hashes": [
+            "58dc44f8"
+          ],
+          "knownDx12T1Hashes": [
+            "28cc3003"
+          ]
         },
         {
           "partId": "Legs",
-          "displayName": "\u817F\u90E8/\u4E0B\u88C5 (Legs)",
+          "displayName": "腿部/下装 (Legs)",
           "dx12IbHash": "232c24fa",
           "ranges": [
             {
@@ -93,11 +102,20 @@
             "ed8feacb"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "232c24fa"
+          ],
+          "knownDx12T0Hashes": [
+            "794a0d0b"
+          ],
+          "knownDx12T1Hashes": [
+            "eb8f55a3"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "06cbb285",
           "ranges": [
             {
@@ -135,11 +153,20 @@
             "fa8ab367"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "06cbb285"
+          ],
+          "knownDx12T0Hashes": [
+            "4313e19a"
+          ],
+          "knownDx12T1Hashes": [
+            "ed260e07"
+          ]
         },
         {
           "partId": "Wings",
-          "displayName": "\u7FC5\u8180 (Wings)",
+          "displayName": "翅膀 (Wings)",
           "dx12IbHash": "b37e3b59",
           "ranges": [
             {
@@ -169,11 +196,20 @@
             "7bc98032"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "b37e3b59"
+          ],
+          "knownDx12T0Hashes": [
+            "0bd2ca5c"
+          ],
+          "knownDx12T1Hashes": [
+            "c04437c1"
+          ]
         },
         {
           "partId": "FaceShadow",
-          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "displayName": "刘海阴影 (FaceShadow)",
           "dx12IbHash": "de72617a",
           "ranges": [
             {
@@ -199,11 +235,20 @@
           ],
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "de72617a"
+          ],
+          "knownDx12T0Hashes": [
+            "9575dfe9"
+          ],
+          "knownDx12T1Hashes": [
+            "37a93dc5"
+          ]
         },
         {
           "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "displayName": "面部/妆容 (Face)",
           "dx12IbHash": "f1c077d0",
           "ranges": [
             {
@@ -247,11 +292,20 @@
             "0faf109a"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "f1c077d0"
+          ],
+          "knownDx12T0Hashes": [
+            "88b60255"
+          ],
+          "knownDx12T1Hashes": [
+            "76fbb175"
+          ]
         },
         {
           "partId": "EyeBrows",
-          "displayName": "\u7709\u6BDB/\u773C\u90E8\u7EC6\u8282 (EyeBrows)",
+          "displayName": "眉毛/眼部细节 (EyeBrows)",
           "dx12IbHash": "56afff9a",
           "ranges": [
             {
@@ -277,11 +331,20 @@
           ],
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "56afff9a"
+          ],
+          "knownDx12T0Hashes": [
+            "d89f4661"
+          ],
+          "knownDx12T1Hashes": [
+            "e1fa14dc"
+          ]
         },
         {
           "partId": "Part6",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part6)",
+          "displayName": "配件/部件 (Part6)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -305,7 +368,16 @@
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "a354e7dd"
+          ],
+          "knownDx12T0Hashes": [
+            "58dc44f8"
+          ],
+          "knownDx12T1Hashes": [
+            "28cc3003"
+          ]
         }
       ],
       "shaderFilters": [
@@ -313,31 +385,31 @@
           "name": "ShaderOverride_PS_Face_075576",
           "shaderHash": "075576ea576f3608",
           "filterIndex": 3,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "自动检测到的轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "自动检测到的轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
         }
       ]
     }

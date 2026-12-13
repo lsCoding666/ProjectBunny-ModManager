@@ -1,25 +1,25 @@
 {
   "id": "robin",
-  "displayName": "\u77E5\u66F4\u9E1F",
+  "displayName": "知更鸟",
   "aliases": [
-    "\u77E5\u66F4\u9E1F",
+    "知更鸟",
     "Robin",
-    "\u7F57\u5BBE"
+    "罗宾"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
         "OG",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "66dbb8d8",
           "ranges": [
             {
@@ -50,11 +50,20 @@
             "d3aba5da"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "66dbb8d8"
+          ],
+          "knownDx12T0Hashes": [
+            "ae898e7b"
+          ],
+          "knownDx12T1Hashes": [
+            "df93f66c"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "78dd65d8",
           "ranges": [
             {
@@ -92,11 +101,20 @@
             "5004b89b"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "78dd65d8"
+          ],
+          "knownDx12T0Hashes": [
+            "57c6d46b"
+          ],
+          "knownDx12T1Hashes": [
+            "dd61773c"
+          ]
         },
         {
           "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "displayName": "面部/妆容 (Face)",
           "dx12IbHash": "cd32e5d3",
           "ranges": [
             {
@@ -134,15 +152,24 @@
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "cd32e5d3"
+          ],
+          "knownDx12T0Hashes": [
+            "bb88afd4"
+          ],
+          "knownDx12T1Hashes": [
+            "7443e855"
+          ]
         },
         {
-          "partId": "\u624B\u6756",
-          "displayName": "\u624B\u6756",
+          "partId": "手杖",
+          "displayName": "手杖",
           "dx12IbHash": "5a206ef9",
           "ranges": [
             {
-              "subpartName": "\u624B\u6756A",
+              "subpartName": "手杖A",
               "firstIndex": 0,
               "indexCount": 10758,
               "instances": 1,
@@ -162,15 +189,24 @@
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "5a206ef9"
+          ],
+          "knownDx12T0Hashes": [
+            "dfc15c43"
+          ],
+          "knownDx12T1Hashes": [
+            "d1d76018"
+          ]
         },
         {
-          "partId": "\u9970\u54C1",
-          "displayName": "\u9970\u54C1",
+          "partId": "饰品",
+          "displayName": "饰品",
           "dx12IbHash": "a60f1397",
           "ranges": [
             {
-              "subpartName": "\u9970\u54C1A",
+              "subpartName": "饰品A",
               "firstIndex": 0,
               "indexCount": 6057,
               "instances": 1,
@@ -196,15 +232,24 @@
             "7540fbd7"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "a60f1397"
+          ],
+          "knownDx12T0Hashes": [
+            "bebaa680"
+          ],
+          "knownDx12T1Hashes": [
+            "76ca520b"
+          ]
         },
         {
-          "partId": "\u5218\u6D77\u9634\u5F71",
-          "displayName": "\u5218\u6D77\u9634\u5F71",
+          "partId": "刘海阴影",
+          "displayName": "刘海阴影",
           "dx12IbHash": "a82d06c7",
           "ranges": [
             {
-              "subpartName": "\u5218\u6D77\u9634\u5F71A",
+              "subpartName": "刘海阴影A",
               "firstIndex": 0,
               "indexCount": 4362,
               "instances": 1,
@@ -224,15 +269,24 @@
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "a82d06c7"
+          ],
+          "knownDx12T0Hashes": [
+            "3c626192"
+          ],
+          "knownDx12T1Hashes": [
+            "472f28bc"
+          ]
         },
         {
-          "partId": "\u8033\u7FBD",
-          "displayName": "\u8033\u7FBD",
+          "partId": "耳羽",
+          "displayName": "耳羽",
           "dx12IbHash": "e2616812",
           "ranges": [
             {
-              "subpartName": "\u8033\u7FBDA",
+              "subpartName": "耳羽A",
               "firstIndex": 0,
               "indexCount": 3930,
               "instances": 1,
@@ -258,15 +312,24 @@
             "6e32f60e"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "e2616812"
+          ],
+          "knownDx12T0Hashes": [
+            "abfb6a05"
+          ],
+          "knownDx12T1Hashes": [
+            "8e6fd9e2"
+          ]
         },
         {
-          "partId": "\u7709\u6BDB",
-          "displayName": "\u7709\u6BDB",
+          "partId": "眉毛",
+          "displayName": "眉毛",
           "dx12IbHash": "9019b547",
           "ranges": [
             {
-              "subpartName": "\u7709\u6BDBA",
+              "subpartName": "眉毛A",
               "firstIndex": 0,
               "indexCount": 180,
               "instances": 1,
@@ -286,7 +349,16 @@
           "knownDx11Hashes": null,
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "9019b547"
+          ],
+          "knownDx12T0Hashes": [
+            "f5b09376"
+          ],
+          "knownDx12T1Hashes": [
+            "13f08896"
+          ]
         }
       ],
       "shaderFilters": [
@@ -294,25 +366,25 @@
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "自动检测到的轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "自动检测到的轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "自动检测到的面部主色通道 (ps-t3)"
         }
       ]
     }

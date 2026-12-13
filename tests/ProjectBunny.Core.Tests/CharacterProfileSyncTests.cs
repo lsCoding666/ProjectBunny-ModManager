@@ -90,4 +90,49 @@ public class CharacterProfileSyncTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void MergeSkinPreservingHistory_ArchivesPreviousDx12AndDx11Hashes()
+    {
+        var oldPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            PartId: "Face",
+            DisplayName: "面部",
+            Dx12IbHash: "e6a542e3",
+            Ranges: [new("FaceA", 0, 7398)],
+            PreSkin: new("0e413398e86f7c2d", "8d887083", "b1bf4a02"),
+            KnownDx11Hashes: ["2414f4b9", "6cfb2498"]);
+
+        var newPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            PartId: "Face",
+            DisplayName: "面部",
+            Dx12IbHash: "deadbeef",
+            Ranges: [new("FaceA", 0, 7400)],
+            PreSkin: new("0e413398e86f7c2d", "11112222", "33334444"),
+            KnownDx11Hashes: ["99998888"]);
+
+        var oldSkin = new ProjectBunny.Core.Models.CharacterSkinProfile("default", "默认皮肤", [], "3.4.0", [oldPart]);
+        var newSkin = new ProjectBunny.Core.Models.CharacterSkinProfile("default", "默认皮肤", [], "3.5.0", [newPart]);
+
+        var merged = CharacterProfileService.MergeSkinPreservingHistory(oldSkin, newSkin);
+        var mp = Assert.Single(merged.Parts);
+        Assert.Equal("deadbeef", mp.Dx12IbHash);
+        Assert.Contains("e6a542e3", mp.KnownDx12IbHashes!);
+        Assert.Contains("deadbeef", mp.KnownDx12IbHashes!);
+        Assert.Contains("8d887083", mp.KnownDx12T0Hashes!);
+        Assert.Contains("11112222", mp.KnownDx12T0Hashes!);
+        Assert.Contains("b1bf4a02", mp.KnownDx12T1Hashes!);
+        Assert.Contains("33334444", mp.KnownDx12T1Hashes!);
+        Assert.Contains("6cfb2498", mp.KnownDx11Hashes!);
+        Assert.Contains("2414f4b9", mp.KnownDx11Hashes!);
+        Assert.Contains("99998888", mp.KnownDx11Hashes!);
+    }
+
+    [Fact]
+    public void ExtractSemanticPartFromSection_StripsDottedIbAndSubpartSuffixes()
+    {
+        var a = ProjectBunny.Core.Services.Converter.Dx11ProfileMatcher.ExtractSemanticPartFromSection("TextureOverrideVelinaHead.IB");
+        var b = ProjectBunny.Core.Services.Converter.Dx11ProfileMatcher.ExtractSemanticPartFromSection("TextureOverrideVelinaHead.IB.B");
+        Assert.Equal(("Face", 0), a);
+        Assert.Equal(("Face", 1), b);
+    }
 }

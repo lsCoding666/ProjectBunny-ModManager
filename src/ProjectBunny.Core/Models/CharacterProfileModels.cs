@@ -29,7 +29,10 @@ public sealed record CharacterPartProfile(
     IReadOnlyList<string>? KnownDx11Hashes = null,
     IReadOnlyList<string>? KnownDx11VbHashes = null,
     Dictionary<string, string>? TextureSlotMap = null,
-    Dictionary<string, List<string>>? KnownDx11TextureHashes = null);
+    Dictionary<string, List<string>>? KnownDx11TextureHashes = null,
+    IReadOnlyList<string>? KnownDx12IbHashes = null,
+    IReadOnlyList<string>? KnownDx12T0Hashes = null,
+    IReadOnlyList<string>? KnownDx12T1Hashes = null);
 
 public static class Dx11HashCalculator
 {

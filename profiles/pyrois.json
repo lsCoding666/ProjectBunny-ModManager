@@ -1,23 +1,23 @@
 {
   "id": "pyrois",
-  "displayName": "\u4F69\u6D1B\u4F0A\u65AF",
+  "displayName": "佩洛伊斯",
   "aliases": [
-    "\u4F69\u6D1B\u4F0A\u65AF",
+    "佩洛伊斯",
     "Pyrois"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "674e6453",
           "ranges": [
             {
@@ -85,11 +85,20 @@
               "8ca0a252",
               "2eb52966"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "674e6453"
+          ],
+          "knownDx12T0Hashes": [
+            "a58e8193"
+          ],
+          "knownDx12T1Hashes": [
+            "b10f9260"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "98e82d25",
           "ranges": [
             {
@@ -157,11 +166,20 @@
               "e9e04c65",
               "4bf5c751"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "98e82d25"
+          ],
+          "knownDx12T0Hashes": [
+            "f8c3ad2c"
+          ],
+          "knownDx12T1Hashes": [
+            "d8f1210b"
+          ]
         },
         {
           "partId": "Part3",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
+          "displayName": "配件/部件 (Part3)",
           "dx12IbHash": "421de182",
           "ranges": [
             {
@@ -229,11 +247,20 @@
               "8ca0a252",
               "2eb52966"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "421de182"
+          ],
+          "knownDx12T0Hashes": [
+            "01239278"
+          ],
+          "knownDx12T1Hashes": [
+            "903d64ee"
+          ]
         },
         {
           "partId": "Part4",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
+          "displayName": "配件/部件 (Part4)",
           "dx12IbHash": "311d98bd",
           "ranges": [
             {
@@ -301,11 +328,20 @@
               "f3a05fab",
               "51b5d49f"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "311d98bd"
+          ],
+          "knownDx12T0Hashes": [
+            "d593ba19"
+          ],
+          "knownDx12T1Hashes": [
+            "28d4c06f"
+          ]
         },
         {
           "partId": "Part5",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
+          "displayName": "配件/部件 (Part5)",
           "dx12IbHash": "75cf05f8",
           "ranges": [
             {
@@ -391,11 +427,20 @@
               "59c179b2",
               "1806192b"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "75cf05f8"
+          ],
+          "knownDx12T0Hashes": [
+            "6a81855c"
+          ],
+          "knownDx12T1Hashes": [
+            "3866bb2f"
+          ]
         },
         {
           "partId": "Part6",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part6)",
+          "displayName": "配件/部件 (Part6)",
           "dx12IbHash": "ed3bd928",
           "ranges": [
             {
@@ -481,11 +526,20 @@
               "59c179b2",
               "1806192b"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "ed3bd928"
+          ],
+          "knownDx12T0Hashes": [
+            "e11248ff"
+          ],
+          "knownDx12T1Hashes": [
+            "954fc2a7"
+          ]
         },
         {
           "partId": "Part7",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part7)",
+          "displayName": "配件/部件 (Part7)",
           "dx12IbHash": "de2f1cd1",
           "ranges": [
             {
@@ -571,11 +625,20 @@
               "59c179b2",
               "1806192b"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "de2f1cd1"
+          ],
+          "knownDx12T0Hashes": [
+            "be31ad3d"
+          ],
+          "knownDx12T1Hashes": [
+            "808f1fae"
+          ]
         },
         {
           "partId": "Part8",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part8)",
+          "displayName": "配件/部件 (Part8)",
           "dx12IbHash": "46dbc001",
           "ranges": [
             {
@@ -661,11 +724,20 @@
               "59c179b2",
               "1806192b"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "46dbc001"
+          ],
+          "knownDx12T0Hashes": [
+            "d952318d"
+          ],
+          "knownDx12T1Hashes": [
+            "92db6de4"
+          ]
         },
         {
           "partId": "Part9",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part9)",
+          "displayName": "配件/部件 (Part9)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -706,7 +778,16 @@
             "59ac6e64"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "a354e7dd"
+          ],
+          "knownDx12T0Hashes": [
+            "be31ad3d"
+          ],
+          "knownDx12T1Hashes": [
+            "808f1fae"
+          ]
         }
       ],
       "shaderFilters": null

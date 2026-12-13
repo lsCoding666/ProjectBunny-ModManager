@@ -1,26 +1,26 @@
 {
   "id": "billy-kid",
-  "displayName": "\u6BD4\u5229",
+  "displayName": "比利",
   "aliases": [
-    "\u6BD4\u5229",
+    "比利",
     "Billy Kid",
-    "\u6BD4\u5229\u00B7\u5947\u5FB7",
+    "比利·奇德",
     "Billy",
     "billy-kid"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "a4f7c7c7",
           "ranges": [
             {
@@ -91,11 +91,20 @@
               "c8094a48",
               "2bdba1e5"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "a4f7c7c7"
+          ],
+          "knownDx12T0Hashes": [
+            "2c09ce82"
+          ],
+          "knownDx12T1Hashes": [
+            "544ad627"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "d12a0394",
           "ranges": [
             {
@@ -159,11 +168,20 @@
               "058d85b5",
               "e65f6e18"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "d12a0394"
+          ],
+          "knownDx12T0Hashes": [
+            "449fa576"
+          ],
+          "knownDx12T1Hashes": [
+            "fe0f14f7"
+          ]
         },
         {
           "partId": "Part3",
-          "displayName": "1-bone \u914D\u4EF6 (Part3)",
+          "displayName": "1-bone 配件 (Part3)",
           "dx12IbHash": "ebef2066",
           "ranges": [
             {
@@ -235,11 +253,20 @@
               "6ec6cd40",
               "8d1426ed"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "ebef2066"
+          ],
+          "knownDx12T0Hashes": [
+            "900f9c4f"
+          ],
+          "knownDx12T1Hashes": [
+            "c659d860"
+          ]
         },
         {
           "partId": "Part4",
-          "displayName": "1-bone \u914D\u4EF6 (Part4)",
+          "displayName": "1-bone 配件 (Part4)",
           "dx12IbHash": "5d8f89e3",
           "ranges": [
             {
@@ -303,11 +330,20 @@
               "de736191",
               "3da18a3c"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "5d8f89e3"
+          ],
+          "knownDx12T0Hashes": [
+            "fde4b0bf"
+          ],
+          "knownDx12T1Hashes": [
+            "8c2a710c"
+          ]
         },
         {
           "partId": "Part5",
-          "displayName": "1-bone \u914D\u4EF6 (Part5)",
+          "displayName": "1-bone 配件 (Part5)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -348,7 +384,16 @@
             "b4756e8c"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "a354e7dd"
+          ],
+          "knownDx12T0Hashes": [
+            "900f9c4f"
+          ],
+          "knownDx12T1Hashes": [
+            "c659d860"
+          ]
         }
       ],
       "shaderFilters": [
@@ -356,7 +401,7 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         }
       ]
     }

@@ -1,26 +1,26 @@
 {
   "id": "ben-bigger",
-  "displayName": "\u672C",
+  "displayName": "本",
   "aliases": [
-    "\u672C",
+    "本",
     "Ben Bigger",
-    "\u672C\u00B7\u6BD4\u683C",
+    "本·比格",
     "Ben",
     "ben-bigger"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "d17ee2bb",
           "ranges": [
             {
@@ -58,7 +58,8 @@
             "e5b34724",
             "c7b58675",
             "4e50a952",
-            "341aef50"
+            "341aef50",
+            "a2f79d33"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -84,11 +85,20 @@
               "7a662a83",
               "99b4c12e"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "d17ee2bb"
+          ],
+          "knownDx12T0Hashes": [
+            "4896e432"
+          ],
+          "knownDx12T1Hashes": [
+            "b68fb579"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "38cb0aca",
           "ranges": [
             {
@@ -152,11 +162,20 @@
               "465e57ef",
               "a58cbc42"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "38cb0aca"
+          ],
+          "knownDx12T0Hashes": [
+            "a3e3dffd"
+          ],
+          "knownDx12T1Hashes": [
+            "733ff345"
+          ]
         },
         {
           "partId": "Part3",
-          "displayName": "1-bone \u914D\u4EF6 (Part3)",
+          "displayName": "1-bone 配件 (Part3)",
           "dx12IbHash": "156e6305",
           "ranges": [
             {
@@ -220,7 +239,16 @@
               "ea55b46b",
               "09875fc6"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "156e6305"
+          ],
+          "knownDx12T0Hashes": [
+            "95de2d01"
+          ],
+          "knownDx12T1Hashes": [
+            "4c93d7ce"
+          ]
         }
       ],
       "shaderFilters": [
@@ -228,7 +256,7 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         }
       ]
     }

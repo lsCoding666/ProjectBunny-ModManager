@@ -58,10 +58,20 @@
             "29ca0aa0",
             "240d8c83",
             "ade8a3a4",
-            "5ac4b7b3"
+            "5ac4b7b3",
+            "3cd13d03"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "270f5050"
+          ],
+          "knownDx12T0Hashes": [
+            "1afd02bc"
+          ],
+          "knownDx12T1Hashes": [
+            "a3a7dc23"
+          ]
         },
         {
           "partId": "Legs",
@@ -103,10 +113,20 @@
             "b0e7c404",
             "1433ee78",
             "9dd6c15f",
-            "6afad548"
+            "6afad548",
+            "da86a32e"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "a89447af"
+          ],
+          "knownDx12T0Hashes": [
+            "eccaa241"
+          ],
+          "knownDx12T1Hashes": [
+            "9c37d39e"
+          ]
         },
         {
           "partId": "Hair",
@@ -155,10 +175,20 @@
             "e9a32878",
             "8ba0b335",
             "02459c12",
-            "f5698805"
+            "f5698805",
+            "f8b92870"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "db75a5fb"
+          ],
+          "knownDx12T0Hashes": [
+            "1a7be705"
+          ],
+          "knownDx12T1Hashes": [
+            "9e3702f8"
+          ]
         },
         {
           "partId": "Weapon",
@@ -210,7 +240,16 @@
             "404d147a"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "07b50b79"
+          ],
+          "knownDx12T0Hashes": [
+            "c6e13f57"
+          ],
+          "knownDx12T1Hashes": [
+            "8570f15d"
+          ]
         },
         {
           "partId": "Face",
@@ -269,7 +308,16 @@
             "5e1c7059"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "4b2c2dae"
+          ],
+          "knownDx12T0Hashes": [
+            "cdea0fcb"
+          ],
+          "knownDx12T1Hashes": [
+            "5fc25247"
+          ]
         },
         {
           "partId": "FaceShadow",
@@ -314,7 +362,16 @@
             "ba8c5a51"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "9e862f3d"
+          ],
+          "knownDx12T0Hashes": [
+            "2f7af3a1"
+          ],
+          "knownDx12T1Hashes": [
+            "ffc68c3d"
+          ]
         },
         {
           "partId": "Accessory",
@@ -359,7 +416,16 @@
             "d33e7efd"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "cac2acb6"
+          ],
+          "knownDx12T0Hashes": [
+            "ab6e1a1a"
+          ],
+          "knownDx12T1Hashes": [
+            "c5761032"
+          ]
         }
       ],
       "shaderFilters": [

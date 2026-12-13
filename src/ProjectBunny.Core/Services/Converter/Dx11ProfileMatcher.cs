@@ -552,7 +552,7 @@ internal static class Dx11ProfileMatcher
     public static (string CanonicalPart, int SubpartIndex)? ExtractSemanticPartFromSection(string sectionName)
     {
         var cleaned = Regex.Replace(sectionName, @"^TextureOverride", string.Empty, RegexOptions.IgnoreCase);
-        cleaned = Regex.Replace(cleaned, @"(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap)$", string.Empty, RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"(?:\.(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap)(?:\.([A-D]))?|(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap))$", "$1", RegexOptions.IgnoreCase);
 
         var subpartIdx = 0;
         var subM = Regex.Match(cleaned, @"([A-D])$");

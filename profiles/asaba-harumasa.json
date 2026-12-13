@@ -1,26 +1,26 @@
 {
   "id": "asaba-harumasa",
-  "displayName": "\u6D45\u7FBD\u60A0\u771F",
+  "displayName": "浅羽悠真",
   "aliases": [
-    "\u6D45\u7FBD\u60A0\u771F",
+    "浅羽悠真",
     "Asaba Harumasa",
-    "\u60A0\u771F",
+    "悠真",
     "Harumasa",
     "asaba-harumasa"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "cf72c1a7",
           "ranges": [
             {
@@ -44,7 +44,8 @@
           "knownDx11Hashes": [
             "79679a10",
             "f082b537",
-            "dc3d120d"
+            "dc3d120d",
+            "78bea30d"
           ],
           "knownDx11VbHashes": [
             "347a0e9d",
@@ -58,7 +59,10 @@
             "25d35787",
             "e14fbc30",
             "68aa9317",
-            "12e0d515"
+            "12e0d515",
+            "c0b32d17",
+            "cafffd37",
+            "95ee1030"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -84,11 +88,20 @@
               "39ab1a9f",
               "da79f132"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "cf72c1a7"
+          ],
+          "knownDx12T0Hashes": [
+            "bbab6d72"
+          ],
+          "knownDx12T1Hashes": [
+            "94cc821d"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "c4004b67",
           "ranges": [
             {
@@ -112,7 +125,8 @@
           "knownDx11Hashes": [
             "6324de38",
             "eac1f11f",
-            "69c70bda"
+            "69c70bda",
+            "f51a89c1"
           ],
           "knownDx11VbHashes": [
             "2644c499",
@@ -126,7 +140,10 @@
             "a51fb99d",
             "4f45a9c5",
             "c6a086e2",
-            "bceac0e0"
+            "bceac0e0",
+            "52787e7d",
+            "fa851c10",
+            "9879fba3"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -138,11 +155,20 @@
               "ec492d0f",
               "ad8e4d96"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "c4004b67"
+          ],
+          "knownDx12T0Hashes": [
+            "652ddca3"
+          ],
+          "knownDx12T1Hashes": [
+            "3d1c4d42"
+          ]
         },
         {
           "partId": "Part3",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
+          "displayName": "配件/部件 (Part3)",
           "dx12IbHash": "b9c0defb",
           "ranges": [
             {
@@ -206,11 +232,20 @@
               "26331cb1",
               "c5e1f71c"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "b9c0defb"
+          ],
+          "knownDx12T0Hashes": [
+            "e6b7dd74"
+          ],
+          "knownDx12T1Hashes": [
+            "0fef156f"
+          ]
         },
         {
           "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "displayName": "面部/妆容 (Face)",
           "dx12IbHash": "fabfafd6",
           "ranges": [
             {
@@ -267,11 +302,20 @@
               "ab745400",
               "009072b7"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "fabfafd6"
+          ],
+          "knownDx12T0Hashes": [
+            "5f647ff1"
+          ],
+          "knownDx12T1Hashes": [
+            "c3831252"
+          ]
         },
         {
           "partId": "FaceShadow",
-          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "displayName": "刘海阴影 (FaceShadow)",
           "dx12IbHash": "633104b8",
           "ranges": [
             {
@@ -312,11 +356,20 @@
             "afd85339"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "633104b8"
+          ],
+          "knownDx12T0Hashes": [
+            "ef2ac0ce"
+          ],
+          "knownDx12T1Hashes": [
+            "eb7741b8"
+          ]
         },
         {
           "partId": "Part4",
-          "displayName": "1-bone \u914D\u4EF6 (Part4)",
+          "displayName": "1-bone 配件 (Part4)",
           "dx12IbHash": "f2a80005",
           "ranges": [
             {
@@ -380,11 +433,20 @@
               "6c0b049e",
               "8fd9ef33"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "f2a80005"
+          ],
+          "knownDx12T0Hashes": [
+            "438e9951"
+          ],
+          "knownDx12T1Hashes": [
+            "2828b870"
+          ]
         },
         {
           "partId": "Part5",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
+          "displayName": "配件/部件 (Part5)",
           "dx12IbHash": "13b8499f",
           "ranges": [
             {
@@ -448,11 +510,20 @@
               "6c0b049e",
               "8fd9ef33"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "13b8499f"
+          ],
+          "knownDx12T0Hashes": [
+            "97cf6a1c"
+          ],
+          "knownDx12T1Hashes": [
+            "7aa7060b"
+          ]
         },
         {
           "partId": "Part6",
-          "displayName": "1-bone \u914D\u4EF6 (Part6)",
+          "displayName": "1-bone 配件 (Part6)",
           "dx12IbHash": "55c5833d",
           "ranges": [
             {
@@ -533,11 +604,20 @@
               "016bd62f",
               "e2b93d82"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "55c5833d"
+          ],
+          "knownDx12T0Hashes": [
+            "b7c944f6"
+          ],
+          "knownDx12T1Hashes": [
+            "9843ee46"
+          ]
         },
         {
           "partId": "Part7",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part7)",
+          "displayName": "配件/部件 (Part7)",
           "dx12IbHash": "d0b137e7",
           "ranges": [
             {
@@ -601,11 +681,20 @@
               "6c0b049e",
               "8fd9ef33"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "d0b137e7"
+          ],
+          "knownDx12T0Hashes": [
+            "41d691a3"
+          ],
+          "knownDx12T1Hashes": [
+            "02782ed2"
+          ]
         },
         {
           "partId": "Part8",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part8)",
+          "displayName": "配件/部件 (Part8)",
           "dx12IbHash": "c1014ad6",
           "ranges": [
             {
@@ -669,11 +758,20 @@
               "6c0b049e",
               "8fd9ef33"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "c1014ad6"
+          ],
+          "knownDx12T0Hashes": [
+            "13dd8059"
+          ],
+          "knownDx12T1Hashes": [
+            "b8f72c37"
+          ]
         },
         {
           "partId": "Part9",
-          "displayName": "1-bone \u914D\u4EF6 (Part9)",
+          "displayName": "1-bone 配件 (Part9)",
           "dx12IbHash": "b0f1ca71",
           "ranges": [
             {
@@ -737,7 +835,16 @@
               "6c0b049e",
               "8fd9ef33"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "b0f1ca71"
+          ],
+          "knownDx12T0Hashes": [
+            "33f045ff"
+          ],
+          "knownDx12T1Hashes": [
+            "19c44733"
+          ]
         }
       ],
       "shaderFilters": [
@@ -745,25 +852,25 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
         }
       ]
     }

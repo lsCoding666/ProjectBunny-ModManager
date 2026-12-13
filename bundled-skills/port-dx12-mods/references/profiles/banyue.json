@@ -1,23 +1,23 @@
 {
   "id": "banyue",
-  "displayName": "\u822C\u5CB3",
+  "displayName": "般岳",
   "aliases": [
-    "\u822C\u5CB3",
+    "般岳",
     "Banyue"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "默认皮肤",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "默认皮肤"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "主体 (Body)",
           "dx12IbHash": "447d0b62",
           "ranges": [
             {
@@ -102,11 +102,20 @@
               "2422973d",
               "c7f07c90"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "447d0b62"
+          ],
+          "knownDx12T0Hashes": [
+            "b971e228"
+          ],
+          "knownDx12T1Hashes": [
+            "2102c543"
+          ]
         },
         {
           "partId": "Legs",
-          "displayName": "\u817F\u90E8/\u4E0B\u88C5 (Legs)",
+          "displayName": "腿部/下装 (Legs)",
           "dx12IbHash": "14182f97",
           "ranges": [
             {
@@ -162,11 +171,20 @@
               "33d50c54",
               "538926cb"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "14182f97"
+          ],
+          "knownDx12T0Hashes": [
+            "2b6f29d7"
+          ],
+          "knownDx12T1Hashes": [
+            "0a639b26"
+          ]
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "头发 (Hair)",
           "dx12IbHash": "f8143673",
           "ranges": [
             {
@@ -237,11 +255,20 @@
               "bb30e4cb",
               "58e20f66"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "f8143673"
+          ],
+          "knownDx12T0Hashes": [
+            "b0cb568c"
+          ],
+          "knownDx12T1Hashes": [
+            "e57b1bb5"
+          ]
         },
         {
           "partId": "Part4",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
+          "displayName": "配件/部件 (Part4)",
           "dx12IbHash": "90a2ff5d",
           "ranges": [
             {
@@ -312,11 +339,20 @@
               "459e891e",
               "a64c62b3"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "90a2ff5d"
+          ],
+          "knownDx12T0Hashes": [
+            "df411123"
+          ],
+          "knownDx12T1Hashes": [
+            "81f44b0f"
+          ]
         },
         {
           "partId": "Part5",
-          "displayName": "1-bone \u914D\u4EF6 (Part5)",
+          "displayName": "1-bone 配件 (Part5)",
           "dx12IbHash": "360e9967",
           "ranges": [
             {
@@ -366,11 +402,20 @@
               "f452290f",
               "b5954996"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "360e9967"
+          ],
+          "knownDx12T0Hashes": [
+            "4db19a2e"
+          ],
+          "knownDx12T1Hashes": [
+            "ee465fd2"
+          ]
         },
         {
           "partId": "Part6",
-          "displayName": "1-bone \u914D\u4EF6 (Part6)",
+          "displayName": "1-bone 配件 (Part6)",
           "dx12IbHash": "5ac09c78",
           "ranges": [
             {
@@ -420,7 +465,16 @@
               "f452290f",
               "b5954996"
             ]
-          }
+          },
+          "knownDx12IbHashes": [
+            "5ac09c78"
+          ],
+          "knownDx12T0Hashes": [
+            "097230c5"
+          ],
+          "knownDx12T1Hashes": [
+            "159b7d49"
+          ]
         }
       ],
       "shaderFilters": [
@@ -428,7 +482,7 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
         }
       ]
     }

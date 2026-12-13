@@ -940,35 +940,35 @@ public sealed class Dx11AutoConverterTests : IDisposable
             [
                 new CharacterPartProfile("Body", "主体 (Body)", "11223344", [new PartDrawRange("BodyA", 0, 25000)], new PreSkinSignature("0e413398e86f7c2d", "aaaabbbb", "ccccdddd"))
             ]);
-        _profileSvc.SaveExtractedSkin("wise", "哲", skin);
+        _profileSvc.SaveExtractedSkin("test-autolearn", "TestAutoLearn", skin);
 
         // Step 2: Convert a standard named DX11 mod (matches via Tier 3 semantic name, no match_index_count).
         var namedIni = """
-        [TextureOverrideWiseBodyBlend]
+        [TextureOverrideTestAutoLearnBodyBlend]
         hash = 12345678
-        vb0 = ResourceWiseBodyPos
-        vb2 = ResourceWiseBodyBlend
-        [TextureOverrideWiseBodyTexcoord]
+        vb0 = ResourceTestAutoLearnBodyPos
+        vb2 = ResourceTestAutoLearnBodyBlend
+        [TextureOverrideTestAutoLearnBodyTexcoord]
         hash = 23456789
-        vb1 = ResourceWiseBodyTc
-        [TextureOverrideWiseBodyA]
+        vb1 = ResourceTestAutoLearnBodyTc
+        [TextureOverrideTestAutoLearnBodyA]
         hash = 9abcdef0
         match_first_index = 0
-        ib = ResourceWiseBodyIB
+        ib = ResourceTestAutoLearnBodyIB
         drawindexed = 6, 0, 0
-        [ResourceWiseBodyPos]
+        [ResourceTestAutoLearnBodyPos]
         type = Buffer
         stride = 40
         filename = p.buf
-        [ResourceWiseBodyBlend]
+        [ResourceTestAutoLearnBodyBlend]
         type = Buffer
         stride = 32
         filename = b.buf
-        [ResourceWiseBodyTc]
+        [ResourceTestAutoLearnBodyTc]
         type = Buffer
         stride = 20
         filename = t.buf
-        [ResourceWiseBodyIB]
+        [ResourceTestAutoLearnBodyIB]
         type = Buffer
         format = DXGI_FORMAT_R32_UINT
         filename = i.ib
@@ -977,7 +977,7 @@ public sealed class Dx11AutoConverterTests : IDisposable
         var namedZip = Path.Combine(_tempRoot, "wise-named.zip");
         using (var z = ZipFile.Open(namedZip, ZipArchiveMode.Create))
         {
-            AddText(z, "WiseMod/Wise.ini", namedIni);
+            AddText(z, "TestAutoLearnMod/TestAutoLearn.ini", namedIni);
             AddBytes(z, "WiseMod/p.buf", new byte[12 * 40]);
             AddBytes(z, "WiseMod/b.buf", new byte[12 * 32]);
             AddBytes(z, "WiseMod/t.buf", new byte[12 * 20]);
@@ -988,7 +988,7 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.True(res1.Success, res1.Message);
 
         // Verify DX11 IB + VB hashes were auto-learned into Wise's profile!
-        var updatedSkin = _profileSvc.GetSkin("wise", "default");
+        var updatedSkin = _profileSvc.GetSkin("test-autolearn", "default");
         Assert.NotNull(updatedSkin);
         var bodyPart = Assert.Single(updatedSkin!.Parts);
         Assert.Contains("9abcdef0", bodyPart.KnownDx11Hashes ?? []);
@@ -1039,7 +1039,7 @@ public sealed class Dx11AutoConverterTests : IDisposable
 
         var res2 = _converter.ConvertToDx12Zip(obfZip, Path.Combine(_tempRoot, "obf-out.zip"));
         Assert.True(res2.Success, res2.Message);
-        Assert.Equal("wise", res2.MatchedSkin?.CharacterId);
+        Assert.Equal("test-autolearn", res2.MatchedSkin?.CharacterId);
         Assert.Equal(0, res2.Diagnostics!.ErrorCount);
     }
 

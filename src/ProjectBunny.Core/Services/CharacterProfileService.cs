@@ -609,11 +609,11 @@ public sealed class CharacterProfileService
         var existingSkinIdx = skins.FindIndex(s => s.SkinId.Equals(skin.SkinId, StringComparison.OrdinalIgnoreCase));
         if (existingSkinIdx >= 0)
         {
-            skins[existingSkinIdx] = skin;
+            skins[existingSkinIdx] = MergeSkinPreservingHistory(skins[existingSkinIdx], skin);
         }
         else
         {
-            skins.Add(skin);
+            skins.Add(EnsureSkinDx12History(skin));
         }
 
         var mergedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -847,11 +847,11 @@ public sealed class CharacterProfileService
             var idx = skins.FindIndex(s => s.SkinId.Equals(skin.SkinId, StringComparison.OrdinalIgnoreCase));
             if (idx >= 0)
             {
-                skins[idx] = skin;
+                skins[idx] = MergeSkinPreservingHistory(skins[idx], skin);
             }
             else
             {
-                skins.Add(skin);
+                skins.Add(EnsureSkinDx12History(skin));
             }
         }
 
@@ -868,6 +868,134 @@ public sealed class CharacterProfileService
             Skins = skins,
             SharedShaderFilters = overlay.SharedShaderFilters ?? baseProfile.SharedShaderFilters
         });
+    }
+
+    public static CharacterSkinProfile EnsureSkinDx12History(CharacterSkinProfile skin)
+    {
+        var updatedParts = skin.Parts.Select(EnsurePartDx12History).ToList();
+        return skin with { Parts = updatedParts };
+    }
+
+    public static CharacterPartProfile EnsurePartDx12History(CharacterPartProfile part)
+    {
+        var dx12Ibs = MergeHashList(part.KnownDx12IbHashes, part.Dx12IbHash);
+        var dx12T0s = MergeHashList(part.KnownDx12T0Hashes, part.PreSkin?.T0PositionHash);
+        var dx12T1s = MergeHashList(part.KnownDx12T1Hashes, part.PreSkin?.T1BlendHash);
+        return part with
+        {
+            KnownDx12IbHashes = dx12Ibs.Count > 0 ? dx12Ibs : null,
+            KnownDx12T0Hashes = dx12T0s.Count > 0 ? dx12T0s : null,
+            KnownDx12T1Hashes = dx12T1s.Count > 0 ? dx12T1s : null
+        };
+    }
+
+    public static CharacterSkinProfile MergeSkinPreservingHistory(CharacterSkinProfile existing, CharacterSkinProfile updated)
+    {
+        var existingByPartId = existing.Parts.ToDictionary(p => p.PartId, StringComparer.OrdinalIgnoreCase);
+        var mergedParts = new List<CharacterPartProfile>(updated.Parts.Count);
+        foreach (var part in updated.Parts)
+        {
+            if (existingByPartId.TryGetValue(part.PartId, out var prev))
+            {
+                mergedParts.Add(MergePartPreservingHistory(prev, part));
+            }
+            else
+            {
+                mergedParts.Add(EnsurePartDx12History(part));
+            }
+        }
+
+        var mergedAliases = existing.Aliases
+            .Concat(updated.Aliases)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return updated with
+        {
+            Aliases = mergedAliases,
+            Parts = mergedParts,
+            ShaderFilters = updated.ShaderFilters ?? existing.ShaderFilters
+        };
+    }
+
+    public static CharacterPartProfile MergePartPreservingHistory(CharacterPartProfile existing, CharacterPartProfile updated)
+    {
+        var dx12Ibs = MergeHashLists(existing.KnownDx12IbHashes, updated.KnownDx12IbHashes, existing.Dx12IbHash, updated.Dx12IbHash);
+        var dx12T0s = MergeHashLists(existing.KnownDx12T0Hashes, updated.KnownDx12T0Hashes, existing.PreSkin?.T0PositionHash, updated.PreSkin?.T0PositionHash);
+        var dx12T1s = MergeHashLists(existing.KnownDx12T1Hashes, updated.KnownDx12T1Hashes, existing.PreSkin?.T1BlendHash, updated.PreSkin?.T1BlendHash);
+        var dx11Ibs = MergeHashLists(existing.KnownDx11Hashes, updated.KnownDx11Hashes);
+        var dx11Vbs = MergeHashLists(existing.KnownDx11VbHashes, updated.KnownDx11VbHashes);
+
+        Dictionary<string, List<string>>? mergedTex = null;
+        if (existing.KnownDx11TextureHashes is not null || updated.KnownDx11TextureHashes is not null)
+        {
+            mergedTex = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            if (existing.KnownDx11TextureHashes is not null)
+            {
+                foreach (var (k, v) in existing.KnownDx11TextureHashes)
+                {
+                    mergedTex[k] = MergeHashList(v, null);
+                }
+            }
+            if (updated.KnownDx11TextureHashes is not null)
+            {
+                foreach (var (k, v) in updated.KnownDx11TextureHashes)
+                {
+                    mergedTex[k] = mergedTex.TryGetValue(k, out var cur)
+                        ? MergeHashLists(cur, v)
+                        : MergeHashList(v, null);
+                }
+            }
+        }
+
+        return updated with
+        {
+            KnownDx11Hashes = dx11Ibs.Count > 0 ? dx11Ibs : null,
+            KnownDx11VbHashes = dx11Vbs.Count > 0 ? dx11Vbs : null,
+            KnownDx11TextureHashes = mergedTex,
+            KnownDx12IbHashes = dx12Ibs.Count > 0 ? dx12Ibs : null,
+            KnownDx12T0Hashes = dx12T0s.Count > 0 ? dx12T0s : null,
+            KnownDx12T1Hashes = dx12T1s.Count > 0 ? dx12T1s : null
+        };
+    }
+
+    private static List<string> MergeHashList(IReadOnlyList<string>? list, string? single)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (list is not null)
+        {
+            foreach (var item in list)
+            {
+                var trimmed = item?.Trim().ToLowerInvariant();
+                if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed)) result.Add(trimmed);
+            }
+        }
+        var s = single?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(s) && seen.Add(s)) result.Add(s);
+        return result;
+    }
+
+    private static List<string> MergeHashLists(IReadOnlyList<string>? a, IReadOnlyList<string>? b, string? extra1 = null, string? extra2 = null)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var src in new[] { a, b })
+        {
+            if (src is null) continue;
+            foreach (var item in src)
+            {
+                var trimmed = item?.Trim().ToLowerInvariant();
+                if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed)) result.Add(trimmed);
+            }
+        }
+        foreach (var ex in new[] { extra1, extra2 })
+        {
+            var s = ex?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(s) && seen.Add(s)) result.Add(s);
+        }
+        return result;
     }
 
     public static CharacterProfile CanonicalizeProfile(CharacterProfile profile)
