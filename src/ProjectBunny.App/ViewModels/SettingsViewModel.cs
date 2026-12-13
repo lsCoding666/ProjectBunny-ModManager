@@ -729,7 +729,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         if (IsAutoUpdatingApp || _latestAppUpdateResult is null || string.IsNullOrWhiteSpace(_latestAppUpdateResult.DownloadUrl))
         {
-            OpenAppReleasePage();
+            _ = OpenAppReleasePageAsync();
             return;
         }
 
@@ -785,8 +785,21 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void OpenAppReleasePage()
+    private async Task OpenAppReleasePageAsync()
     {
+        if (_latestAppUpdateResult is not null)
+        {
+            var dlg = new Views.UpdateNotesDialog(_latestAppUpdateResult)
+            {
+                Owner = Application.Current.MainWindow
+            };
+            if (dlg.ShowDialog() == true && dlg.RequestAutoUpdate)
+            {
+                await DownloadAndApplyAppUpdateAsync();
+            }
+            return;
+        }
+
         AppState.OpenUrl(string.IsNullOrWhiteSpace(LatestAppReleaseUrl)
             ? AppUpdateService.DefaultReleasesPageUrl
             : LatestAppReleaseUrl);

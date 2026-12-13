@@ -20,7 +20,8 @@ public sealed record AppUpdateCheckResult(
     DateTimeOffset? PublishedAt,
     string? ReleaseNotesPreview,
     string? ErrorMessage,
-    string? Sha256SumsUrl = null);
+    string? Sha256SumsUrl = null,
+    string? ReleaseNotesFull = null);
 
 public sealed record StagedUpdatePayload(
     string StagingRoot,
@@ -217,6 +218,7 @@ public sealed class AppUpdateService
 
             var hasUpdate = IsNewerVersion(currentVersion, latestClean);
             var preview = BuildNotesPreview(body);
+            var fullNotes = string.IsNullOrWhiteSpace(body) ? null : (body.Length > 12000 ? body[..12000] + "\n..." : body);
 
             return new AppUpdateCheckResult(
                 Success: true,
@@ -229,7 +231,8 @@ public sealed class AppUpdateService
                 PublishedAt: publishedAt,
                 ReleaseNotesPreview: preview,
                 ErrorMessage: null,
-                Sha256SumsUrl: sha256SumsUrl);
+                Sha256SumsUrl: sha256SumsUrl,
+                ReleaseNotesFull: fullNotes);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

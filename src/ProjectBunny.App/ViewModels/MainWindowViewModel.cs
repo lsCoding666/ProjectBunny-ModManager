@@ -32,6 +32,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         _ = RefreshStatusAsync();
         _ = CheckAppUpdateSilentlyAsync();
+        _ = SyncProfilesSilentlyAsync();
     }
 
     [ObservableProperty] private bool _isGameRunning;
@@ -385,7 +386,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (IsAutoUpdating || _latestUpdateResult is null || string.IsNullOrWhiteSpace(_latestUpdateResult.DownloadUrl))
         {
-            OpenUpdateRelease();
+            _ = OpenUpdateReleaseAsync();
             return;
         }
 
@@ -440,9 +441,47 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    [RelayCommand]
-    private void OpenUpdateRelease()
+    private async Task SyncProfilesSilentlyAsync()
     {
+        try
+        {
+            await Task.Delay(2600);
+            var settings = _state.Settings;
+            var url = settings.ResolvedProfileIndexUrl;
+            if (string.IsNullOrWhiteSpace(url)) return;
+
+            var svc = new CharacterProfileService();
+            var res = await svc.SyncFromRemoteIfUpdatedAsync(url, settings.HttpProxy, proxyMode: settings.ResolvedProxyMode);
+            if (res.Success && res.DownloadedCount > 0)
+            {
+                _state.RaiseProfilesChanged();
+                _state.Notify(
+                    Loc.Pick("角色指纹库已自动更新", "Character Profiles Synced"),
+                    Loc.Pick($"已从线上同步 {res.DownloadedCount} 份最新角色指纹。", $"Synced {res.DownloadedCount} character profile(s) in background."));
+            }
+        }
+        catch
+        {
+            // Silent background sync: never disrupt offline startup.
+        }
+    }
+
+    [RelayCommand]
+    private async Task OpenUpdateReleaseAsync()
+    {
+        if (_latestUpdateResult is not null)
+        {
+            var dlg = new Views.UpdateNotesDialog(_latestUpdateResult)
+            {
+                Owner = Application.Current.MainWindow
+            };
+            if (dlg.ShowDialog() == true && dlg.RequestAutoUpdate)
+            {
+                await DownloadAndApplyUpdateAsync();
+            }
+            return;
+        }
+
         AppState.OpenUrl(string.IsNullOrWhiteSpace(_updateReleaseUrl)
             ? AppUpdateService.DefaultReleasesPageUrl
             : _updateReleaseUrl);
@@ -466,6 +505,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _ = RefreshStatusAsync();
         _ = CheckAppUpdateSilentlyAsync();
+        _ = SyncProfilesSilentlyAsync();
     }
 
     public void Dispose()

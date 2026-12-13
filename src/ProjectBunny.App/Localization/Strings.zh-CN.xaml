@@ -173,6 +173,6 @@
     <sys:String x:Key="Loc_CheckUpdateBtn">检查更新</sys:String>
     <sys:String x:Key="Loc_AutoUpdateNowBtn">一键自动更新</sys:String>
     <sys:String x:Key="Loc_OpenReleaseBtn">打开发布页</sys:String>
-    <sys:String x:Key="Loc_ViewUpdateBtn">查看发布页</sys:String>
+    <sys:String x:Key="Loc_ViewUpdateBtn">查看更新内容</sys:String>
 
 </ResourceDictionary>

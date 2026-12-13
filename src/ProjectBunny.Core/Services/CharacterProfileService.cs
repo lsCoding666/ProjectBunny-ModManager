@@ -165,6 +165,60 @@ public sealed class CharacterProfileService
         return full;
     }
 
+    private const string RemoteSyncStateFileName = ".remote-sync-state.json";
+
+    private sealed record RemoteSyncState(string? UpdatedAt, DateTimeOffset SyncedAtUtc, int DownloadedCount);
+
+    public async Task<ProfileSyncResult> SyncFromRemoteIfUpdatedAsync(
+        string indexUrl,
+        string? httpProxy = null,
+        CancellationToken ct = default,
+        string? proxyMode = null)
+    {
+        if (string.IsNullOrWhiteSpace(indexUrl))
+        {
+            return new ProfileSyncResult(false, "未配置在线指纹库索引 URL。", 0, 0, []);
+        }
+
+        using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, connectTimeout: TimeSpan.FromSeconds(10));
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");
+
+        var indexUri = new Uri(indexUrl.Trim());
+        var indexJson = await client.GetStringAsync(indexUri, ct).ConfigureAwait(false);
+        var (remoteUpdatedAt, entries) = ParseRemoteProfileIndex(indexJson);
+        if (entries.Count == 0)
+        {
+            return new ProfileSyncResult(false, "远端索引不包含任何角色指纹条目。", 0, 0, []);
+        }
+
+        var statePath = Path.Combine(_userProfilesDirectory, RemoteSyncStateFileName);
+        if (!string.IsNullOrWhiteSpace(remoteUpdatedAt)
+            && Directory.Exists(_userProfilesDirectory)
+            && File.Exists(statePath))
+        {
+            try
+            {
+                var prev = JsonSerializer.Deserialize<RemoteSyncState>(File.ReadAllText(statePath, Encoding.UTF8), JsonOptions);
+                var hasCachedProfiles = Directory.EnumerateFiles(_userProfilesDirectory, "*.json", SearchOption.TopDirectoryOnly)
+                    .Any(f => !Path.GetFileName(f).StartsWith(".", StringComparison.Ordinal)
+                              && !Path.GetFileName(f).Equals("index.json", StringComparison.OrdinalIgnoreCase));
+                if (hasCachedProfiles
+                    && prev is not null
+                    && string.Equals(prev.UpdatedAt, remoteUpdatedAt, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ProfileSyncResult(true, "本地角色指纹库已是最新。", 0, 0, []);
+                }
+            }
+            catch
+            {
+                // Ignore corrupted state file and proceed with sync.
+            }
+        }
+
+        return await DownloadRemoteProfileEntriesAsync(client, indexUri, remoteUpdatedAt, entries, ct).ConfigureAwait(false);
+    }
+
     public async Task<ProfileSyncResult> SyncFromRemoteIndexAsync(
         string indexUrl,
         string? httpProxy = null,
@@ -181,50 +235,131 @@ public sealed class CharacterProfileService
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");
 
         var indexUri = new Uri(indexUrl.Trim());
-        var indexJson = await client.GetStringAsync(indexUri, ct);
-        var index = JsonSerializer.Deserialize<ProfileRemoteIndex>(indexJson, JsonOptions);
-        if (index?.Profiles is null || index.Profiles.Count == 0)
+        var indexJson = await client.GetStringAsync(indexUri, ct).ConfigureAwait(false);
+        var (remoteUpdatedAt, entries) = ParseRemoteProfileIndex(indexJson);
+        if (entries.Count == 0)
         {
             return new ProfileSyncResult(false, "远端索引不包含任何角色指纹条目。", 0, 0, []);
         }
 
+        return await DownloadRemoteProfileEntriesAsync(client, indexUri, remoteUpdatedAt, entries, ct).ConfigureAwait(false);
+    }
+
+    internal static (string? UpdatedAt, IReadOnlyList<ProfileRemoteIndexEntry> Entries) ParseRemoteProfileIndex(string indexJson)
+    {
+        using var doc = JsonDocument.Parse(indexJson);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return (null, []);
+        }
+
+        string? updatedAt = null;
+        if (root.TryGetProperty("updatedAt", out var upEl) && upEl.ValueKind == JsonValueKind.String)
+        {
+            updatedAt = upEl.GetString()?.Trim();
+        }
+
+        if (!root.TryGetProperty("profiles", out var profEl) || profEl.ValueKind != JsonValueKind.Array)
+        {
+            return (updatedAt, []);
+        }
+
+        var entries = new List<ProfileRemoteIndexEntry>();
+        foreach (var item in profEl.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                var file = item.GetString()?.Trim();
+                if (string.IsNullOrWhiteSpace(file)) continue;
+                var id = Path.GetFileNameWithoutExtension(file);
+                entries.Add(new ProfileRemoteIndexEntry(id, file));
+            }
+            else if (item.ValueKind == JsonValueKind.Object)
+            {
+                var file = item.TryGetProperty("file", out var fEl) ? fEl.GetString()?.Trim() : null;
+                var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString()?.Trim() : null;
+                if (string.IsNullOrWhiteSpace(file)) continue;
+                if (string.IsNullOrWhiteSpace(id)) id = Path.GetFileNameWithoutExtension(file);
+                var displayName = item.TryGetProperty("displayName", out var dnEl) ? dnEl.GetString() : null;
+                var gameVersion = item.TryGetProperty("gameVersion", out var gvEl) ? gvEl.GetString() : null;
+                entries.Add(new ProfileRemoteIndexEntry(id!, file, displayName, gameVersion));
+            }
+        }
+
+        return (updatedAt, entries);
+    }
+
+    private async Task<ProfileSyncResult> DownloadRemoteProfileEntriesAsync(
+        HttpClient client,
+        Uri indexUri,
+        string? remoteUpdatedAt,
+        IReadOnlyList<ProfileRemoteIndexEntry> entries,
+        CancellationToken ct)
+    {
         Directory.CreateDirectory(_userProfilesDirectory);
         var updatedIds = new List<string>();
         var skipped = 0;
+        var gate = new SemaphoreSlim(4, 4);
+        var lockObj = new object();
 
-        foreach (var entry in index.Profiles)
+        var tasks = entries.Select(async entry =>
         {
             if (string.IsNullOrWhiteSpace(entry.File))
             {
-                skipped++;
-                continue;
+                Interlocked.Increment(ref skipped);
+                return;
             }
 
+            await gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
                 var fileUri = Uri.TryCreate(entry.File, UriKind.Absolute, out var abs)
                     ? abs
                     : new Uri(indexUri, entry.File);
-                var profileJson = await client.GetStringAsync(fileUri, ct);
+                var profileJson = await client.GetStringAsync(fileUri, ct).ConfigureAwait(false);
                 var parsed = TryParseCharacterProfile(profileJson);
                 if (parsed is null)
                 {
-                    skipped++;
-                    continue;
+                    Interlocked.Increment(ref skipped);
+                    return;
                 }
 
                 var id = NormalizeId(parsed.Id);
                 var dest = Path.Combine(_userProfilesDirectory, $"{id}.json");
                 File.WriteAllText(dest, JsonSerializer.Serialize(parsed with { Id = id }, JsonOptions), new UTF8Encoding(false));
-                updatedIds.Add(id);
+                lock (lockObj)
+                {
+                    updatedIds.Add(id);
+                }
             }
             catch
             {
-                skipped++;
+                Interlocked.Increment(ref skipped);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }).ToArray();
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+
+        var ok = updatedIds.Count > 0;
+        if (ok)
+        {
+            try
+            {
+                var statePath = Path.Combine(_userProfilesDirectory, RemoteSyncStateFileName);
+                var state = new RemoteSyncState(remoteUpdatedAt, DateTimeOffset.UtcNow, updatedIds.Count);
+                File.WriteAllText(statePath, JsonSerializer.Serialize(state, JsonOptions), new UTF8Encoding(false));
+            }
+            catch
+            {
+                // Non-fatal state write error.
             }
         }
 
-        var ok = updatedIds.Count > 0;
         var msg = ok
             ? $"已从远端同步 {updatedIds.Count} 份角色皮肤指纹（跳过 {skipped} 份）。"
             : $"同步失败：未能下载到有效的角色指纹（跳过 {skipped} 份）。";
