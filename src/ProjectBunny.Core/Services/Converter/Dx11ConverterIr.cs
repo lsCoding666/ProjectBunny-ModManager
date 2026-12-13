@@ -182,7 +182,7 @@ internal static class Dx11IniSyntax
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex ActiveSetRegex = new(
-        @"^[ \t]*(\$active[A-Za-z0-9_]*)[ \t]*=[ \t]*1\b",
+        @"^[ \t]*(\$[A-Za-z0-9_]*active[A-Za-z0-9_]*)[ \t]*=[ \t]*[1-9]\d*\b",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex TopLevelFlagSetRegex = new(

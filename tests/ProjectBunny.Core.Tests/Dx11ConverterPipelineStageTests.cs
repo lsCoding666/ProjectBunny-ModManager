@@ -430,4 +430,16 @@ public sealed class Dx11ConverterPipelineStageTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void ActiveSetRegex_MatchesPrefixedCharacterActiveFlags()
+    {
+        const string body = """
+            $active = 1
+            $velina_active = 1
+            $other_var = 1
+            """;
+        var matches = Dx11IniSyntax.ActiveSetRegex.Matches(body).Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(["$active", "$velina_active"], matches);
+    }
 }
