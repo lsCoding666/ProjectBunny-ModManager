@@ -442,4 +442,49 @@ public sealed class Dx11ConverterPipelineStageTests
         var matches = Dx11IniSyntax.ActiveSetRegex.Matches(body).Select(m => m.Groups[1].Value).ToList();
         Assert.Equal(["$active", "$velina_active"], matches);
     }
+
+    [Fact]
+    public void V3ScheduleEmitter_EmitsOverworldFaceColorFiltersForFacePureTexture()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-owface-" + Guid.NewGuid().ToString("N"));
+        var outDir = Path.Combine(tmpDir, "out");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "face.dds"), [0x44, 0x44, 0x53, 0x20]);
+            const string ini = """
+                [TextureOverrideFace]
+                hash = 2414f4b9
+                ps-t3 = ResourceFaceDiff
+                [ResourceFaceDiff]
+                filename = face.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new System.Text.UTF8Encoding(false));
+
+            var facePart = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Face", "面部", "e6a542e3", [new("FaceA", 0, 7398)], KnownDx11Hashes: ["2414f4b9"]);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile(
+                "default", "默认皮肤", [], "3.4.0", [facePart],
+                ShaderFilters:
+                [
+                    new("ShaderOverride_PS_Face_2be893", "2be89314d8642787", 3),
+                    new("ShaderOverride_PS_FaceOutline", "cad3db915e063bfa", 4)
+                ]);
+            var profile = new ProjectBunny.Core.Models.CharacterProfile("velina-airgid", "维琳娜·艾嘉德", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var fe = Dx11ModFrontend.Parse(vfs);
+            var matched = Dx11ProfileMatcher.Match(vfs, fe, tmpDir, [profile], "velina-airgid", "default");
+            var emitted = V3ScheduleEmitter.EmitPackage(vfs, matched, outDir, outDir, new ProjectBunny.Core.Models.AutoConvertOptions { ModName = "TestMod" });
+            var portIni = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"));
+
+            Assert.Contains("hash = b3485ad316a37da4", portIni);
+            Assert.Contains("hash = 3725225f05757e50", portIni);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

@@ -222,6 +222,24 @@ internal static class V3ScheduleEmitter
                 sb.AppendLine($"filter_index = {sf.FilterIndex}");
                 sb.AppendLine();
             }
+
+            // Overworld lighting uses separate Face color PS hashes (FaceA/B: b3485ad316a37da4, FaceC: 3725225f05757e50)
+            // that are absent from character-menu captures; emit them whenever main-color Face filters (index 3) are used.
+            if (skin.ShaderFilters.Any(sf => sf.FilterIndex == 3))
+            {
+                foreach (var (owName, owHash) in new[]
+                         {
+                             ("ShaderOverride_PS_Face_b3485a", "b3485ad316a37da4"),
+                             ("ShaderOverride_PS_Face_372522", "3725225f05757e50")
+                         })
+                {
+                    if (!emittedFilterHashes.Add(owHash)) continue;
+                    sb.AppendLine($"[{owName}]");
+                    sb.AppendLine($"hash = {owHash}");
+                    sb.AppendLine("filter_index = 3");
+                    sb.AppendLine();
+                }
+            }
         }
 
         // Detect cross-part `ResourceX = ref so0` borrows (e.g. Legs draw borrowing Body's skinned VB0 to draw bare-skin torso with Legs' material).
