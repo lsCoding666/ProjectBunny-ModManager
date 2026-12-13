@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.RegularExpressions;
 using SharpCompress.Archives;
+using SharpCompress.Readers;
 
 namespace ProjectBunny.Core.Services.Converter;
 
@@ -11,7 +12,9 @@ internal sealed class ModSourceVfs : IDisposable
     private readonly Dictionary<string, long> _entrySizes = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _allKeys = [];
 
-    public static ModSourceVfs Open(string sourcePath, bool iniOnly)
+    private static readonly string[] PreviewImageExtensions = [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
+
+    public static ModSourceVfs Open(string sourcePath, bool iniOnly, bool includePreviewImages = false)
     {
         var vfs = new ModSourceVfs();
         var full = Path.GetFullPath(sourcePath);
@@ -45,12 +48,15 @@ internal sealed class ModSourceVfs : IDisposable
                 vfs._allKeys.Add(key);
                 vfs._entrySizes[key] = entry.Length;
                 var isIni = key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase);
+                var isManifest = Path.GetFileName(key).Equals(Dx12ModService.PackageManifestName, StringComparison.OrdinalIgnoreCase)
+                    && entry.Length <= 256L * 1024;
                 var isSmallHlsl = key.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase)
                     && entry.Length <= 512L * 1024;
                 var isSmallBlendBuf = key.EndsWith(".buf", StringComparison.OrdinalIgnoreCase)
                     && Path.GetFileName(key).Contains("blend", StringComparison.OrdinalIgnoreCase)
                     && entry.Length <= 4L * 1024 * 1024;
-                if (iniOnly && !isIni && !isSmallHlsl && !isSmallBlendBuf) continue;
+                var isPreviewImg = includePreviewImages && IsCandidatePreviewImage(key, entry.Length);
+                if (iniOnly && !isIni && !isManifest && !isSmallHlsl && !isSmallBlendBuf && !isPreviewImg) continue;
                 using var s = entry.Open();
                 using var ms = new MemoryStream();
                 s.CopyTo(ms);
@@ -62,6 +68,9 @@ internal sealed class ModSourceVfs : IDisposable
         if (ext is ".7z" or ".rar")
         {
             using var archive = ArchiveFactory.OpenArchive(full);
+            var neededKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Pass 1: Read archive header metadata only (zero decompression) to index keys and select needed entries.
             foreach (var entry in archive.Entries)
             {
                 if (entry.IsDirectory || string.IsNullOrWhiteSpace(entry.Key)) continue;
@@ -69,17 +78,38 @@ internal sealed class ModSourceVfs : IDisposable
                 vfs._allKeys.Add(key);
                 vfs._entrySizes[key] = entry.Size;
                 var isIni = key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase);
+                var isManifest = Path.GetFileName(key).Equals(Dx12ModService.PackageManifestName, StringComparison.OrdinalIgnoreCase)
+                    && entry.Size <= 256L * 1024;
                 var isSmallHlsl = key.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase)
                     && entry.Size <= 512L * 1024;
                 var isSmallBlendBuf = key.EndsWith(".buf", StringComparison.OrdinalIgnoreCase)
                     && Path.GetFileName(key).Contains("blend", StringComparison.OrdinalIgnoreCase)
                     && entry.Size <= 4L * 1024 * 1024;
-                if (iniOnly && !isIni && !isSmallHlsl && !isSmallBlendBuf) continue;
-                using var s = entry.OpenEntryStream();
-                using var ms = new MemoryStream();
-                s.CopyTo(ms);
-                vfs._memoryEntries[key] = ms.ToArray();
+                var isPreviewImg = includePreviewImages && IsCandidatePreviewImage(key, entry.Size);
+                if (!iniOnly || isIni || isManifest || isSmallHlsl || isSmallBlendBuf || isPreviewImg)
+                {
+                    neededKeys.Add(key);
+                }
             }
+
+            // Pass 2: Single sequential streaming pass via IReader (O(N) instead of O(N^2) on solid .7z/.rar blocks).
+            if (neededKeys.Count > 0)
+            {
+                var remaining = neededKeys.Count;
+                using var reader = archive.ExtractAllEntries();
+                while (remaining > 0 && reader.MoveToNextEntry())
+                {
+                    var entry = reader.Entry;
+                    if (entry.IsDirectory || string.IsNullOrWhiteSpace(entry.Key)) continue;
+                    var key = entry.Key.Replace('\\', '/').TrimStart('/');
+                    if (!neededKeys.Contains(key)) continue;
+                    using var ms = new MemoryStream();
+                    reader.WriteEntryTo(ms);
+                    vfs._memoryEntries[key] = ms.ToArray();
+                    remaining--;
+                }
+            }
+
             return vfs;
         }
 
@@ -156,6 +186,8 @@ internal sealed class ModSourceVfs : IDisposable
         return null;
     }
 
+    public IReadOnlyList<string> AllKeys => _allKeys;
+
     public string? FindPreviewImageEntry()
     {
         return _allKeys.FirstOrDefault(k =>
@@ -163,6 +195,71 @@ internal sealed class ModSourceVfs : IDisposable
             var fn = Path.GetFileName(k).ToLowerInvariant();
             return fn is "preview.jpg" or "preview.png" or "preview.jpeg" or "cover.jpg" or "cover.png";
         });
+    }
+
+    public (string Key, byte[] Bytes, string Extension)? TryExtractBestPreviewImage(IEnumerable<string>? excludedResourceKeys = null)
+    {
+        var excluded = excludedResourceKeys is not null
+            ? new HashSet<string>(excludedResourceKeys, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var candidates = _allKeys
+            .Where(k => HasBytes(k) && !excluded.Contains(k) && IsCandidatePreviewImage(k, GetEntryLength(k)))
+            .Select(k =>
+            {
+                var fn = Path.GetFileNameWithoutExtension(k).ToLowerInvariant();
+                var ext = Path.GetExtension(k).ToLowerInvariant();
+                var rank = fn is "preview" or "cover" or "thumb" or "thumbnail"
+                    ? 0
+                    : (fn.Contains("preview", StringComparison.Ordinal)
+                       || fn.Contains("cover", StringComparison.Ordinal)
+                       || fn.Contains("showcase", StringComparison.Ordinal)
+                       || fn.Contains("screen", StringComparison.Ordinal)
+                       || fn.Contains("render", StringComparison.Ordinal))
+                        ? 1
+                        : 2;
+                var depth = k.Count(c => c == '/');
+                var size = GetEntryLength(k);
+                return (Key: k, Ext: ext, Rank: rank, Depth: depth, Size: size);
+            })
+            .OrderBy(x => x.Rank)
+            .ThenBy(x => x.Depth)
+            .ThenByDescending(x => x.Size)
+            .ToList();
+
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        var best = candidates[0];
+        return (best.Key, ReadBytes(best.Key), best.Ext);
+    }
+
+    private static bool IsCandidatePreviewImage(string key, long size)
+    {
+        if (size is <= 0 or > 12L * 1024 * 1024) return false;
+        if (key.Contains("__MACOSX/", StringComparison.OrdinalIgnoreCase)) return false;
+        var ext = Path.GetExtension(key);
+        if (!PreviewImageExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase)) return false;
+
+        var segments = key.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Any(s => s.StartsWith("disabled", StringComparison.OrdinalIgnoreCase))) return false;
+
+        var stem = Path.GetFileNameWithoutExtension(key).ToLowerInvariant();
+        if (stem.EndsWith("diffuse", StringComparison.Ordinal)
+            || stem.EndsWith("lightmap", StringComparison.Ordinal)
+            || stem.EndsWith("normalmap", StringComparison.Ordinal)
+            || stem.EndsWith("materialmap", StringComparison.Ordinal)
+            || stem.EndsWith("metalmap", StringComparison.Ordinal)
+            || stem.EndsWith("shadowramp", StringComparison.Ordinal)
+            || stem.Contains("texcoord", StringComparison.Ordinal)
+            || stem is "icons" or "panel" or "font" or "atlas")
+        {
+            return false;
+        }
+
+        return true;
     }
 
     public void Dispose()

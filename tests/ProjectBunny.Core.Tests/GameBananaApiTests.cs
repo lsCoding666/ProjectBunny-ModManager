@@ -73,6 +73,29 @@ public sealed class GameBananaApiTests
     }
 
     [Fact]
+    public void ParseModDetail_OrdersNewestNonArchivedFilesFirst()
+    {
+        var detailJson = """
+        {
+          "_idRow": 750612,
+          "_sName": "Robin Mod Toggle GUI",
+          "_sProfileUrl": "https://gamebanana.com/mods/750612",
+          "_aFiles": [
+            { "_idRow": 1918149, "_sFile": "base_no_toggles.zip", "_nFilesize": 100, "_sDownloadUrl": "https://gamebanana.com/dl/1918149", "_tsDateAdded": 1700000100, "_bIsArchived": false },
+            { "_idRow": 1919999, "_sFile": "archived_test.zip", "_nFilesize": 120, "_sDownloadUrl": "https://gamebanana.com/dl/1919999", "_tsDateAdded": 1700000900, "_bIsArchived": true },
+            { "_idRow": 1919962, "_sFile": "full_toggle_ui.zip", "_nFilesize": 200, "_sDownloadUrl": "https://gamebanana.com/dl/1919962", "_tsDateAdded": 1700000500, "_bIsArchived": false }
+          ]
+        }
+        """;
+
+        var detail = GameBananaApiClient.ParseModDetail(detailJson);
+        Assert.Equal(3, detail.Files.Count);
+        Assert.Equal(1919962, detail.Files[0].Id);
+        Assert.Equal(1918149, detail.Files[1].Id);
+        Assert.Equal(1919999, detail.Files[2].Id);
+    }
+
+    [Fact]
     public void HtmlToPlainText_CleansTagsAndEntities()
     {
         var html = "<p>Hello &amp; Welcome!<br/><ul><li>Toggle 1</li><li>Toggle 2</li></ul></p>";

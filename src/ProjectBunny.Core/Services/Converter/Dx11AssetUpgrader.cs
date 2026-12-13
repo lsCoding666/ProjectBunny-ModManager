@@ -473,4 +473,172 @@ internal static class Dx11AssetUpgrader
 
         return new CrossPartSo0MergePlan(mergeShaders, finalOutRes, mergedTcRes, mergedBlRes, mergedIbRes, lineDrawRemap);
     }
+
+    public sealed record SequentialMultiIbMergePlan(
+        string MergedIndexResName,
+        string MergedFormat,
+        int TotalIndexCount,
+        Dictionary<int, (int Count, int Start, int Base)> LineDrawRemap);
+
+    /// <summary>
+    /// Merges multiple index buffers switched sequentially (or across non-diverging conditional branches)
+    /// inside a single TextureOverride draw section into one concatenated index buffer, and rewrites every
+    /// drawindexed line to its offset in the merged buffer.
+    /// Necessary because Project Bunny DX12 stores a single indexBuffer per TextureOverride replacement:
+    /// switching `ib = ...` multiple times in one section overwrites the IB for all earlier draws.
+    /// </summary>
+    public static SequentialMultiIbMergePlan? TryBuildSequentialMultiIbMerge(
+        ModSourceVfs vfs,
+        string drawBody,
+        string partId,
+        string subpartName,
+        int drawIdx,
+        IReadOnlyList<string> distinctIbResources,
+        Dictionary<string, (string IniPath, string BaseDir, string OrigName, Dictionary<string, string> Kv)> allResources,
+        Dictionary<string, string> callableBodies,
+        string meshesDir,
+        StringBuilder sb)
+    {
+        if (distinctIbResources.Count < 2 || string.IsNullOrWhiteSpace(drawBody))
+            return null;
+
+        // Bail if any called CommandList inside this draw section transitively binds `ib =` or emits `drawindexed`,
+        // since we only remap drawindexed lines inside drawBody itself.
+        var lines = drawBody.Split(['\r', '\n']);
+        foreach (var rawLine in lines)
+        {
+            var runMatch = Regex.Match(rawLine.Trim(), @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+            if (!runMatch.Success) continue;
+            var target = runMatch.Groups[1].Value.Trim();
+            if (!callableBodies.TryGetValue(target, out var calledBody)) continue;
+            if (Regex.IsMatch(calledBody, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                || Dx11IniSyntax.HasTransitiveDrawCall(calledBody, callableBodies))
+            {
+                return null;
+            }
+        }
+
+        // Load all sub-IBs and concatenate into a single uint[] buffer.
+        var merged = new List<uint>();
+        var subIbOffsets = new Dictionary<string, (int Offset, int Count)>(StringComparer.OrdinalIgnoreCase);
+        uint maxIndex = 0;
+
+        foreach (var srcIbRes in distinctIbResources)
+        {
+            if (!allResources.TryGetValue(srcIbRes, out var ibResInfo)
+                || !ibResInfo.Kv.TryGetValue("filename", out var ibRawFile))
+            {
+                continue;
+            }
+            var ibVfs = vfs.ResolvePath(ibResInfo.BaseDir, ibRawFile);
+            if (ibVfs is null) continue;
+
+            var srcFmt = (ibResInfo.Kv.TryGetValue("format", out var fmt) ? fmt : "dxgi_format_r32_uint")
+                .ToLowerInvariant()
+                .Replace("dxgi_format_", string.Empty);
+            var indices = ReadIndices(vfs.ReadBytes(ibVfs), srcFmt);
+            var offset = merged.Count;
+            merged.AddRange(indices);
+            for (var k = 0; k < indices.Length; k++)
+            {
+                if (indices[k] > maxIndex) maxIndex = indices[k];
+            }
+            subIbOffsets[srcIbRes] = (offset, indices.Length);
+        }
+
+        if (subIbOffsets.Count < 2 || merged.Count == 0)
+            return null;
+
+        // Walk drawBody with a branch stack so we can statically map every drawindexed line to its active sub-IB.
+        // If a drawindexed appears after an if/else that diverged on `ib =`, bail and keep the legacy conditional multi-IB path.
+        var lineDrawRemap = new Dictionary<int, (int Count, int Start, int Base)>();
+        var usedSubIbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var branchStack = new Stack<(string? OuterIb, bool Modified)>();
+        string? currentIb = null;
+
+        for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
+        {
+            var trimmed = lines[lineIdx].Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+
+            if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase))
+            {
+                branchStack.Push((currentIb, false));
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+            {
+                if (branchStack.Count > 0)
+                {
+                    currentIb = branchStack.Peek().OuterIb;
+                }
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase))
+            {
+                if (branchStack.Count > 0)
+                {
+                    var frame = branchStack.Pop();
+                    currentIb = frame.Modified ? null : frame.OuterIb;
+                    if (frame.Modified && branchStack.Count > 0)
+                    {
+                        var parent = branchStack.Pop();
+                        branchStack.Push((parent.OuterIb, true));
+                    }
+                }
+                continue;
+            }
+
+            var ibMatch = Regex.Match(trimmed, @"^ib[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            if (ibMatch.Success)
+            {
+                var res = ibMatch.Groups[1].Value.Trim();
+                currentIb = res.Equals("null", StringComparison.OrdinalIgnoreCase) ? null : res;
+                if (branchStack.Count > 0)
+                {
+                    var top = branchStack.Pop();
+                    branchStack.Push((top.OuterIb, true));
+                }
+                continue;
+            }
+
+            var dm = Dx11IniSyntax.DrawIndexedRegex.Match(trimmed);
+            if (dm.Success)
+            {
+                if (currentIb is null || !subIbOffsets.TryGetValue(currentIb, out var sub))
+                    return null;
+                var count = int.Parse(dm.Groups[1].Value);
+                var start = int.Parse(dm.Groups[2].Value);
+                var baseV = int.Parse(dm.Groups[3].Value);
+                lineDrawRemap[lineIdx] = (count, start + sub.Offset, baseV);
+                usedSubIbs.Add(currentIb);
+                continue;
+            }
+
+            if (Regex.IsMatch(trimmed, @"^drawindexed[ \t]*=[ \t]*auto\b", RegexOptions.IgnoreCase))
+            {
+                if (currentIb is null || !subIbOffsets.TryGetValue(currentIb, out var sub))
+                    return null;
+                lineDrawRemap[lineIdx] = (sub.Count, sub.Offset, 0);
+                usedSubIbs.Add(currentIb);
+            }
+        }
+
+        if (lineDrawRemap.Count < 2 || usedSubIbs.Count < 2)
+            return null;
+
+        var outFmt = maxIndex > 65535 ? "r32_uint" : "r16_uint";
+        var outBytes = WriteIndices(merged.ToArray(), outFmt);
+        var ibFileName = $"{partId}_{subpartName}_{drawIdx}.ib";
+        File.WriteAllBytes(Path.Combine(meshesDir, ibFileName), outBytes);
+        var ibOutResName = $"Resource_{partId}_{subpartName}_{drawIdx}_Index";
+
+        sb.AppendLine($"[{ibOutResName}]");
+        sb.AppendLine("type = Buffer");
+        sb.AppendLine($"format = DXGI_FORMAT_{outFmt.ToUpperInvariant()}");
+        sb.AppendLine($"filename = PortMeshes\\{ibFileName}");
+        sb.AppendLine();
+
+        return new SequentialMultiIbMergePlan(ibOutResName, outFmt, merged.Count, lineDrawRemap);
+    }
 }

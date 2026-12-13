@@ -1,6 +1,6 @@
 {
     "version":  1,
-    "updatedAt":  "2026-12-12T14:45:32Z",
+    "updatedAt":  "2026-12-13T13:40:29Z",
     "profiles":  [
                      "alexandrina-sebastiane.json",
                      "alice-thymefield.json",
@@ -20,6 +20,7 @@
                      "corin-wickes.json",
                      "dialyn.json",
                      "eldreda.json",
+                     "eldreda-body.json",
                      "ellen-joe.json",
                      "evelyn-chevalier.json",
                      "grace-howard.json",

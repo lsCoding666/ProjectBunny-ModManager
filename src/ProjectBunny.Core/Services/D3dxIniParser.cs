@@ -52,7 +52,7 @@ public static partial class D3dxIniParser
         RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex KeyLineRegex = new(
-        @"^[ \t]*key[ \t]*=[ \t]*([^;\r\n]+)",
+        @"^[ \t]*key[ \t]*=[ \t]*((?:(?:no_)?(?:ctrl|control|alt|shift|lwin|rwin|modifiers)[ \t]+)*;|[^;\r\n]+)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex TypeLineRegex = new(
@@ -98,6 +98,11 @@ public static partial class D3dxIniParser
         ["leotard"] = "紧身衣",
         ["makeup"] = "妆容",
         ["eyes"] = "眼部",
+        ["clickedslot"] = "面板点击切换",
+        ["hold"] = "面板拖动",
+        ["holdshape"] = "滑块拖动",
+        ["mouse_clicked"] = "鼠标点击",
+        ["click"] = "点击",
         ["tiara"] = "头冠",
         ["earrings"] = "耳环",
         ["choker"] = "项圈",
@@ -326,13 +331,6 @@ public static partial class D3dxIniParser
             if (!keyMatch.Success) continue;
 
             var rawKey = keyMatch.Groups[1].Value.Trim();
-            if (rawKey.Contains("VK_LBUTTON", StringComparison.OrdinalIgnoreCase)
-                || rawKey.Contains("VK_RBUTTON", StringComparison.OrdinalIgnoreCase)
-                || rawKey.Contains("VK_MBUTTON", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
             var formattedKey = FormatKeyBinding(rawKey);
             if (string.IsNullOrWhiteSpace(formattedKey)) continue;
 
@@ -416,6 +414,11 @@ public static partial class D3dxIniParser
             "DOWN" or "VK_DOWN" => "↓",
             "LEFT" or "VK_LEFT" => "←",
             "RIGHT" or "VK_RIGHT" => "→",
+            "LBUTTON" or "VK_LBUTTON" => "鼠标左键",
+            "RBUTTON" or "VK_RBUTTON" => "鼠标右键",
+            "MBUTTON" or "VK_MBUTTON" => "鼠标中键",
+            "XBUTTON1" or "VK_XBUTTON1" => "鼠标侧键1",
+            "XBUTTON2" or "VK_XBUTTON2" => "鼠标侧键2",
             "SPACE" or "VK_SPACE" => "Space",
             "RETURN" or "ENTER" or "VK_RETURN" => "Enter",
             "TAB" or "VK_TAB" => "Tab",

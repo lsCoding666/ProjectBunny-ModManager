@@ -54,6 +54,84 @@ public sealed class StagingQueueTests : IDisposable
         Assert.Equal(zipPath, updated.OutputDx12ZipPath);
     }
 
+    [Fact]
+    public async Task InspectAndImportLocalDx11Zip_AutoMatchesCharacterExtractsCoverAndAvoidsShaderTextures()
+    {
+        var srcDir = Path.Combine(_pendingDir, "incoming");
+        Directory.CreateDirectory(srcDir);
+        var srcZip = Path.Combine(srcDir, "Robin_Summer_Outfit_09f4e.zip");
+        byte[] fakeCoverPng = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03];
+        byte[] fakeShaderAtlasPng = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF];
+
+        using (var arc = ZipFile.Open(srcZip, ZipArchiveMode.Create))
+        {
+            var iniEntry = arc.CreateEntry("RobinSummer/Robin.ini");
+            using (var sw = new StreamWriter(iniEntry.Open()))
+            {
+                sw.WriteLine("[TextureOverrideRobinBodyA]");
+                sw.WriteLine("hash = deadbeef");
+                sw.WriteLine("ps-t0 = ResourceUiAtlas");
+                sw.WriteLine("[ResourceUiAtlas]");
+                sw.WriteLine("filename = res/ui_atlas.png");
+            }
+
+            var texEntry = arc.CreateEntry("RobinSummer/res/ui_atlas.png");
+            using (var ts = texEntry.Open()) ts.Write(fakeShaderAtlasPng);
+
+            var coverEntry = arc.CreateEntry("RobinSummer/preview.png");
+            using (var cs = coverEntry.Open()) cs.Write(fakeCoverPng);
+        }
+
+        var converter = new Dx11AutoConverterService();
+        var inspection = converter.InspectPackageForStaging(srcZip);
+
+        Assert.Equal("Robin Summer Outfit", inspection.SuggestedName);
+        Assert.Equal("robin", inspection.SuggestedCharacterId);
+        Assert.Equal("知更鸟", inspection.SuggestedCharacterNameZh);
+        Assert.Equal("Robin", inspection.SuggestedCharacterNameEn);
+        Assert.NotNull(inspection.EmbeddedPreviewBytes);
+        Assert.Equal(fakeCoverPng, inspection.EmbeddedPreviewBytes);
+        Assert.Equal(".png", inspection.EmbeddedPreviewExtension);
+
+        var imported1 = await _staging.ImportLocalPackageAsync(
+            _pendingDir,
+            new LocalPendingImportRequest(
+                SourceArchivePath: srcZip,
+                Name: "知更鸟夏日皮肤",
+                Character: inspection.SuggestedCharacterId,
+                Submitter: "monsoon04",
+                ProfileUrl: "https://gamebanana.com/mods/750612",
+                Notes: "按 / 打开切换面板",
+                PreviewImageBytes: inspection.EmbeddedPreviewBytes,
+                PreviewImageExtension: inspection.EmbeddedPreviewExtension));
+
+        Assert.Equal("知更鸟夏日皮肤", imported1.Name);
+        Assert.Equal("Robin", imported1.Character);
+        Assert.Equal("monsoon04", imported1.Submitter);
+        Assert.Equal("https://gamebanana.com/mods/750612", imported1.ProfileUrl);
+        Assert.Equal("按 / 打开切换面板", imported1.Notes);
+        Assert.True(File.Exists(imported1.ArchivePath));
+        Assert.True(File.Exists(imported1.PreviewImagePath));
+
+        // Importing a second time with the same name must create a non-colliding `-2` folder instead of overwriting.
+        var imported2 = await _staging.ImportLocalPackageAsync(
+            _pendingDir,
+            new LocalPendingImportRequest(
+                SourceArchivePath: srcZip,
+                Name: "知更鸟夏日皮肤",
+                Character: "知更鸟"));
+
+        Assert.NotEqual(imported1.FolderPath, imported2.FolderPath);
+        Assert.EndsWith("-2", imported2.FolderPath, StringComparison.OrdinalIgnoreCase);
+
+        var scanned = _staging.ScanPendingMods(_pendingDir);
+        Assert.Contains(scanned, x => x.FolderPath == imported1.FolderPath && x.Notes == "按 / 打开切换面板");
+        Assert.Contains(scanned, x => x.FolderPath == imported2.FolderPath);
+
+        var prompt = StagingQueueService.BuildAiPortingPrompt(imported1);
+        Assert.Contains("按 / 打开切换面板", prompt);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_pendingDir)) Directory.Delete(_pendingDir, recursive: true);

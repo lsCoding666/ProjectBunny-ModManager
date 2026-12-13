@@ -39,6 +39,40 @@ public sealed class RuntimeRegistryTests : IDisposable
         Assert.Equal("角色目录.json", Path.GetFileName(catalog));
     }
 
+    [Fact]
+    public void DiscoverOtherInstallations_FindsRuntimeJsonAndUserPath_AndMigratesPathCleanly()
+    {
+        var oldDir = Path.Combine(_tempRoot, "OldManager");
+        var newDir = Path.Combine(_tempRoot, "NewManager");
+        var otherToolDir = Path.Combine(_tempRoot, "OtherTool");
+        Directory.CreateDirectory(oldDir);
+        Directory.CreateDirectory(newDir);
+        Directory.CreateDirectory(otherToolDir);
+
+        File.WriteAllText(Path.Combine(oldDir, "ProjectBunnyModManager.exe"), "old");
+        File.WriteAllText(Path.Combine(oldDir, "pbmm.exe"), "old");
+        File.WriteAllText(Path.Combine(newDir, "ProjectBunnyModManager.exe"), "new");
+        File.WriteAllText(Path.Combine(newDir, "pbmm.exe"), "new");
+
+        var runtimePath = Path.Combine(_tempRoot, "runtime.json");
+        RuntimeRegistryService.RegisterCurrentInstallation(runtimePath, oldDir);
+
+        var fakeUserPath = $"{otherToolDir};{oldDir}";
+        var discovered = RuntimeRegistryService.DiscoverOtherInstallations(newDir, runtimePath, fakeUserPath);
+
+        Assert.Single(discovered);
+        Assert.Equal(Path.GetFullPath(oldDir), discovered[0].InstallDirectory);
+        Assert.True(discovered[0].IsOnUserPath);
+        Assert.Contains("runtime.json", discovered[0].Source);
+        Assert.Contains("PATH", discovered[0].Source);
+
+        var migrated = RuntimeRegistryService.BuildMigratedPathString(fakeUserPath, newDir, [oldDir]);
+        var segments = migrated.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Contains(otherToolDir, segments);
+        Assert.Contains(Path.GetFullPath(newDir), segments);
+        Assert.DoesNotContain(Path.GetFullPath(oldDir), segments);
+    }
+
     public void Dispose()
     {
         try

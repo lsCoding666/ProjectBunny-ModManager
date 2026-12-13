@@ -22,6 +22,12 @@
                 <TextBlock Text="{Binding PendingDirectory}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <ui:Button
+                    Content="{DynamicResource Loc_ImportDx11ZipBtn}"
+                    Appearance="Primary"
+                    Icon="{ui:SymbolIcon Add24}"
+                    Command="{Binding ImportLocalDx11PackageCommand}"
+                    Margin="0,0,8,0" />
                 <ui:Button Content="{DynamicResource Loc_OpenPendingDirBtn}" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding OpenPendingDirectoryCommand}" Margin="0,0,8,0" />
                 <ui:Button ToolTip="{DynamicResource Loc_RefreshShort}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding ManualRefreshCommand}" />
             </StackPanel>
@@ -205,7 +211,16 @@
                                             <Run Text="{Binding FormattedSize, Mode=OneWay}" />
                                             <Run Text=" · " />
                                             <Run Text="{Binding DownloadedAtText, Mode=OneWay}" />
+                                            <Run Text="{Binding SubmitterInlineText, Mode=OneWay}" />
                                         </TextBlock>
+
+                                        <TextBlock
+                                            Text="{Binding NotesText}"
+                                            Visibility="{Binding HasNotes, Converter={StaticResource BoolToVis}}"
+                                            FontSize="11.5"
+                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                            Margin="0,3,0,0"
+                                            TextTrimming="CharacterEllipsis" />
 
                                         <TextBlock Text="{Binding Entry.FolderPath}" FontSize="11" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>

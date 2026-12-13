@@ -359,9 +359,19 @@
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
-                                                    <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                                        <Border
+                                                            Style="{StaticResource PillBadgeStyle}"
+                                                            Margin="8,0,0,0"
+                                                            VerticalAlignment="Center"
+                                                            Visibility="{Binding IsArchived, Converter={StaticResource BoolToVis}}">
+                                                            <TextBlock Text="{DynamicResource Loc_ArchivedFileBadge}" FontSize="10.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                        </Border>
+                                                    </StackPanel>
                                                     <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0">
                                                         <Run Text="{Binding FormattedSize, Mode=OneWay}" />
+                                                        <Run Text="{Binding FormattedDateAdded, Mode=OneWay}" />
                                                         <Run Text="{DynamicResource Loc_DownloadsPrefix}" /><Run Text="{Binding DownloadCount, Mode=OneWay}" /><Run Text="{DynamicResource Loc_DownloadsSuffix}" />
                                                         <Run Text=" · AV: " /><Run Text="{Binding AvResult, TargetNullValue='-'}" />
                                                     </TextBlock>

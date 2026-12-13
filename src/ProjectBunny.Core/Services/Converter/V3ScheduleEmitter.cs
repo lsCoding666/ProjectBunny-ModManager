@@ -115,6 +115,27 @@ internal static class V3ScheduleEmitter
             allResources.Values.Where(r => !r.Kv.ContainsKey("filename")).Select(r => r.OrigName),
             StringComparer.OrdinalIgnoreCase);
 
+        // Identify DX11 2D UI high-slot save/restore resources (`ResourceSaved = ref ps-t127` / `ps-t127 = ref ResourceSaved`).
+        // Normalizing high-slot (>= 50) UI restores to `ps-tN = null` avoids emitting unused empty capture sections and keeps
+        // `[Present]` compatible even with older `d3d12.dll` builds.
+        var uiSavedSlotResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var body in rawPresentBodies.Concat(allCommandLists.Select(c => c.Body)))
+        {
+            foreach (Match sm in Regex.Matches(
+                         body,
+                         @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?(Resource[^\s=]+)[ \t]*=[ \t]*ref[ \t]+(?:ps|vs)-t(\d+)\b",
+                         RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                var resName = sm.Groups[1].Value.Trim();
+                if (int.TryParse(sm.Groups[2].Value, out var slotNum)
+                    && slotNum >= 50
+                    && nonFileCopyBlockedResources.Contains(resName))
+                {
+                    uiSavedSlotResources.Add(resName);
+                }
+            }
+        }
+
         // Identify CommandLists that dispatch custom 2D texture-baking CS (`cs-u*` / `TextureComputeShaders`) so dirty-flagged `[Present]` blocks
         // move onto the Direct command list inside the primary `[CommandList_PreSkin_*]` (keeping `[Present]` 100% pure 2D UI!).
         var computeCommandLists = CollectComputeCommandLists(allCommandLists, analysis.TextureComputeShaders);
@@ -122,7 +143,8 @@ internal static class V3ScheduleEmitter
             rawPresentBodies,
             analysis.StrippedSectionNames,
             analysis.ShapeKeyPipelines,
-            computeCommandLists);
+            computeCommandLists,
+            uiSavedSlotResources);
 
         // Copy helper for VFS asset -> PortMeshes or PortTextures with deduplicated destination filename.
         var copiedAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -889,8 +911,33 @@ internal static class V3ScheduleEmitter
                 distinctIbResources.Add(draw.IndexResource);
             }
 
+            var isPureTextureRangeDrawPreview = so0MergePlan is null
+                && distinctIbResources.Count == 0
+                && !Dx11IniSyntax.HasTransitiveDrawCall(draw.Body, callableBodiesForDraws);
+            var isConditionalGeometryDrawPreview = !isPureTextureRangeDrawPreview
+                && so0MergePlan is null
+                && distinctIbResources.Count > 0
+                && !Dx11IniSyntax.HasTopLevelAssignment(draw.Body, "ib")
+                && !Dx11IniSyntax.HasTopLevelHandlingSkip(draw.Body)
+                && (analysis.IbWrapperHasUnconditionalSkipHashes is null || !analysis.IbWrapperHasUnconditionalSkipHashes.Contains(draw.Dx11Hash));
+
+            Dx11AssetUpgrader.SequentialMultiIbMergePlan? multiIbMergePlan = null;
             Dictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? drawRemap = null;
-            if (so0MergePlan is null)
+            if (so0MergePlan is null && !isConditionalGeometryDrawPreview && distinctIbResources.Count > 1)
+            {
+                multiIbMergePlan = Dx11AssetUpgrader.TryBuildSequentialMultiIbMerge(
+                    vfs,
+                    draw.Body,
+                    part.PartId,
+                    range.SubpartName,
+                    drawIdx,
+                    distinctIbResources,
+                    allResources,
+                    callableBodiesForDraws,
+                    meshesDir,
+                    sb);
+            }
+            if (so0MergePlan is null && multiIbMergePlan is null)
             {
                 var sectionDraws = Dx11IniSyntax.CollectDrawCalls(draw.Body, callableBodiesForDraws);
 
@@ -1047,7 +1094,11 @@ internal static class V3ScheduleEmitter
                 conditionalGeomInjectLines = ["handling = skip"];
             }
 
-            if (so0MergePlan is null && !isConditionalGeometryDraw && ibRenameMap.Count == 1 && !Regex.IsMatch(draw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            if (multiIbMergePlan is not null)
+            {
+                sb.AppendLine($"ib = {multiIbMergePlan.MergedIndexResName}");
+            }
+            else if (so0MergePlan is null && !isConditionalGeometryDraw && ibRenameMap.Count == 1 && !Regex.IsMatch(draw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             {
                 sb.AppendLine($"ib = {ibRenameMap.Values.First()}");
             }
@@ -1097,12 +1148,12 @@ internal static class V3ScheduleEmitter
             var translatedBody = TranslateDrawBody(
                 draw.Body,
                 part.TextureSlotMap,
-                so0MergePlan is null ? drawRemap : null,
+                so0MergePlan is null && multiIbMergePlan is null ? drawRemap : null,
                 referencedTextureResources,
-                so0MergePlan is null ? ibRenameMap : null,
+                so0MergePlan is null && multiIbMergePlan is null ? ibRenameMap : null,
                 knownResNames,
                 is3dDrawSection: true,
-                lineDrawRemap: so0MergePlan?.LineDrawRemap,
+                lineDrawRemap: so0MergePlan?.LineDrawRemap ?? multiIbMergePlan?.LineDrawRemap,
                 strippedSections: analysis.StrippedSectionNames,
                 copyBlockedResources: nonFileCopyBlockedResources,
                 conditionalIbPrependLines: conditionalGeomInjectLines,
@@ -1233,7 +1284,8 @@ internal static class V3ScheduleEmitter
                 strippedSections: analysis.StrippedSectionNames,
                 copyBlockedResources: nonFileCopyBlockedResources,
                 useFaceOutlineRouting: useFaceRoutingInCmd,
-                referencedCustomShaders: referencedBlendCustomShaders);
+                referencedCustomShaders: referencedBlendCustomShaders,
+                uiSavedSlotResources: uiSavedSlotResources);
             sb.AppendLine($"[{cmdName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -1292,6 +1344,7 @@ internal static class V3ScheduleEmitter
                 if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
                 if (Regex.IsMatch(t, @"^(?:vs|ps|cs|hs|ds|gs)\s*=", RegexOptions.IgnoreCase)) continue;
                 if (Regex.IsMatch(t, @"^run\s*=\s*BuiltInCommandList", RegexOptions.IgnoreCase)) continue;
+                t = Regex.Replace(t, @"^(o0\s*=\s*set_viewport)\s+no_view_cache\s+(bb\b)", "$1 $2", RegexOptions.IgnoreCase);
                 foreach (Match rm in Regex.Matches(t, @"\b(Resource[A-Za-z0-9_.-]+)\b"))
                 {
                     referencedTextureResources.Add(rm.Groups[1].Value);
@@ -1464,7 +1517,8 @@ internal static class V3ScheduleEmitter
         HashSet<string>? copyBlockedResources = null,
         List<string>? conditionalIbPrependLines = null,
         bool useFaceOutlineRouting = false,
-        HashSet<string>? referencedCustomShaders = null)
+        HashSet<string>? referencedCustomShaders = null,
+        HashSet<string>? uiSavedSlotResources = null)
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
@@ -1530,6 +1584,36 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
+            // Neutralize DX11 per-instance @vb0 / @so0 pointer & #Pool* lookup boilerplate in 3D draw sections
+            // (DX12 v3 PreSkin handles per-instance output automatically without DX11 FIFO pools).
+            if (is3dDrawSection)
+            {
+                if (Regex.IsMatch(trimmed, @"#Pool[A-Za-z0-9_.-]+\[", RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
+                if (Regex.IsMatch(trimmed, @"^local[ \t]+\$[A-Za-z0-9_]+[ \t]*=[ \t]*@(?:vb\d+|so\d+)\b", RegexOptions.IgnoreCase))
+                {
+                    sb.AppendLine(Regex.Replace(rawLine.TrimEnd(), @"@(?:vb\d+|so\d+)\b", "0", RegexOptions.IgnoreCase));
+                    continue;
+                }
+            }
+
+            // Strip DX11 2D UI high-slot save captures (`ResourceSaved = ref ps-t127`) and their cleanup (`ResourceSaved = null`).
+            var saveUiSlotMatch = Regex.Match(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?(Resource[^\s=]+)[ \t]*=[ \t]*ref[ \t]+(?:ps|vs)-t(\d+)\b", RegexOptions.IgnoreCase);
+            if (saveUiSlotMatch.Success
+                && int.TryParse(saveUiSlotMatch.Groups[2].Value, out var savedSlotNum)
+                && savedSlotNum >= 50
+                && (!is3dDrawSection || uiSavedSlotResources?.Contains(saveUiSlotMatch.Groups[1].Value.Trim()) == true))
+            {
+                continue;
+            }
+            var clearUiSavedMatch = Regex.Match(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?(Resource[^\s=]+)[ \t]*=[ \t]*null\b", RegexOptions.IgnoreCase);
+            if (clearUiSavedMatch.Success && uiSavedSlotResources?.Contains(clearUiSavedMatch.Groups[1].Value.Trim()) == true)
+            {
+                continue;
+            }
+
             // Translate Resource\ZZMI\Diffuse|NormalMap|LightMap|MaterialMap = ref/copy X -> ps-t3/4/5/6 = X (skipping Outline Pass ps == 2!).
             var zzmi = Dx11IniSyntax.ZzmiSlotRegex.Match(rawLine);
             if (zzmi.Success)
@@ -1573,17 +1657,25 @@ internal static class V3ScheduleEmitter
             }
 
             // Capture direct ps-tN / this resource bindings.
-            var psMatch = Regex.Match(trimmed, @"^ps-t(\d+)\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            var psMatch = Regex.Match(trimmed, @"^(?:(pre|post)[ \t]+)?ps-t(\d+)\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
             if (psMatch.Success)
             {
-                var slotNum = int.Parse(psMatch.Groups[1].Value);
+                var phasePrefix = psMatch.Groups[1].Success ? psMatch.Groups[1].Value + " " : string.Empty;
+                var slotNum = int.Parse(psMatch.Groups[2].Value);
                 if (is3dDrawSection && slotNum >= 8 && slotNum < 50)
                 {
                     // Drop undeclared DX11 RabbitFX high texture slots (ps-t8..ps-t19) on 3D character draws so fast ModDrawSrvDirect batching never falls back to slow ModDrawSrvLegacy.
                     continue;
                 }
 
-                var resName = psMatch.Groups[2].Value.Trim();
+                var resName = psMatch.Groups[3].Value.Trim();
+                if (slotNum >= 50 && uiSavedSlotResources is not null && uiSavedSlotResources.Contains(resName))
+                {
+                    var uiIndent = Regex.Match(rawLine, @"^[ \t]*").Value;
+                    sb.AppendLine($"{uiIndent}{phasePrefix}ps-t{slotNum} = null");
+                    continue;
+                }
+
                 if (resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
                 {
                     if (knownResourceNames is not null && !knownResourceNames.Contains(resName))
@@ -1607,25 +1699,26 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
-            // Remap drawindexed if packed (per-line remap takes priority for cross-part merged IBs).
-            var dm = Dx11IniSyntax.DrawIndexedRegex.Match(rawLine);
-            if (dm.Success)
+            // Remap drawindexed if packed (per-line remap takes priority for cross-part / sequential multi-IB merges).
+            if (lineDrawRemap is not null && lineDrawRemap.TryGetValue(lineIdx, out var directLineMapped))
             {
-                if (lineDrawRemap is not null && lineDrawRemap.TryGetValue(lineIdx, out var lineMapped))
+                var drawPos = rawLine.IndexOf("drawindexed", StringComparison.OrdinalIgnoreCase);
+                if (drawPos >= 0)
                 {
-                    var indent = rawLine[..rawLine.IndexOf("drawindexed", StringComparison.OrdinalIgnoreCase)];
-                    sb.AppendLine($"{indent}drawindexed = {lineMapped.Count}, {lineMapped.Start}, {lineMapped.Base}");
+                    var indent = rawLine[..drawPos];
+                    sb.AppendLine($"{indent}drawindexed = {directLineMapped.Count}, {directLineMapped.Start}, {directLineMapped.Base}");
                     continue;
                 }
-                if (drawRemap is not null)
+            }
+            var dm = Dx11IniSyntax.DrawIndexedRegex.Match(rawLine);
+            if (dm.Success && drawRemap is not null)
+            {
+                var key = (int.Parse(dm.Groups[1].Value), int.Parse(dm.Groups[2].Value), int.Parse(dm.Groups[3].Value));
+                if (drawRemap.TryGetValue(key, out var mapped))
                 {
-                    var key = (int.Parse(dm.Groups[1].Value), int.Parse(dm.Groups[2].Value), int.Parse(dm.Groups[3].Value));
-                    if (drawRemap.TryGetValue(key, out var mapped))
-                    {
-                        var indent = rawLine[..rawLine.IndexOf("drawindexed", StringComparison.OrdinalIgnoreCase)];
-                        sb.AppendLine($"{indent}drawindexed = {mapped.Count}, {mapped.Start}, {mapped.Base}");
-                        continue;
-                    }
+                    var indent = rawLine[..rawLine.IndexOf("drawindexed", StringComparison.OrdinalIgnoreCase)];
+                    sb.AppendLine($"{indent}drawindexed = {mapped.Count}, {mapped.Start}, {mapped.Base}");
+                    continue;
                 }
             }
 
@@ -1778,7 +1871,8 @@ internal static class V3ScheduleEmitter
         List<string> rawPresentBodies,
         HashSet<string> strippedSections,
         Dictionary<string, ShapeKeyPipeline> shapePipes,
-        HashSet<string> computeCommandLists)
+        HashSet<string> computeCommandLists,
+        HashSet<string>? uiSavedSlotResources = null)
     {
         var presentOut = new List<string>();
         var deferredOut = new List<string>();
@@ -1819,9 +1913,9 @@ internal static class V3ScheduleEmitter
                     var filtered = new List<string>();
                     foreach (var l in currentBlock)
                     {
-                        if (!ShouldStripPresentLine(l.Trim(), strippedSections, shapePipes))
+                        if (!ShouldStripPresentLine(l.Trim(), strippedSections, shapePipes, uiSavedSlotResources))
                         {
-                            filtered.Add(l);
+                            filtered.Add(RewritePresentUiRestoreLine(l, uiSavedSlotResources));
                         }
                     }
                     // Drop empty `if ... / endif` shells left behind when a stripped single-call block (e.g. CommandListCreditInfo) was removed.
@@ -1915,9 +2009,10 @@ internal static class V3ScheduleEmitter
     private static bool ShouldStripPresentLine(
         string trimmedLine,
         HashSet<string> strippedSections,
-        Dictionary<string, ShapeKeyPipeline> shapePipes)
+        Dictionary<string, ShapeKeyPipeline> shapePipes,
+        HashSet<string>? uiSavedSlotResources = null)
     {
-        var runM = Regex.Match(trimmedLine, @"^run\s*=\s*([^\s;]+)", RegexOptions.IgnoreCase);
+        var runM = Regex.Match(trimmedLine, @"^(?:pre[ \t]+|post[ \t]+)?run\s*=\s*([^\s;]+)", RegexOptions.IgnoreCase);
         if (runM.Success && strippedSections.Contains(runM.Groups[1].Value.Trim()))
         {
             return true;
@@ -1929,7 +2024,36 @@ internal static class V3ScheduleEmitter
             return true;
         }
 
+        var saveUiM = Regex.Match(trimmedLine, @"^(?:pre[ \t]+|post[ \t]+)?(Resource[^\s=]+)\s*=\s*ref\s+(?:ps|vs)-t(\d+)\b", RegexOptions.IgnoreCase);
+        if (saveUiM.Success
+            && int.TryParse(saveUiM.Groups[2].Value, out var slotNum)
+            && slotNum >= 50
+            && (uiSavedSlotResources is null || uiSavedSlotResources.Contains(saveUiM.Groups[1].Value.Trim())))
+        {
+            return true;
+        }
+
         return false;
+    }
+
+    private static string RewritePresentUiRestoreLine(string line, HashSet<string>? uiSavedSlotResources)
+    {
+        if (uiSavedSlotResources is null || uiSavedSlotResources.Count == 0)
+        {
+            return line;
+        }
+
+        var m = Regex.Match(line.Trim(), @"^(?:(pre|post)[ \t]+)?ps-t(\d+)\s*=\s*(?:ref\s+)?(Resource[^\s;]+)$", RegexOptions.IgnoreCase);
+        if (m.Success
+            && int.TryParse(m.Groups[2].Value, out var slotNum)
+            && slotNum >= 50
+            && uiSavedSlotResources.Contains(m.Groups[3].Value.Trim()))
+        {
+            var phase = m.Groups[1].Success ? m.Groups[1].Value + " " : string.Empty;
+            return $"{phase}ps-t{slotNum} = null";
+        }
+
+        return line;
     }
 
     private static bool ReferencesStrippedSection(string body, HashSet<string> strippedSections)

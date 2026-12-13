@@ -220,9 +220,17 @@
                             IsEnabled="{Binding CanCheckAppUpdate}"
                             Margin="0,0,8,0" />
                         <ui:Button
-                            Content="{DynamicResource Loc_OpenReleaseBtn}"
+                            Content="{DynamicResource Loc_AutoUpdateNowBtn}"
                             Appearance="Primary"
                             Icon="{ui:SymbolIcon ArrowDownload24}"
+                            Command="{Binding DownloadAndApplyAppUpdateCommand}"
+                            IsEnabled="{Binding CanAutoUpdateApp}"
+                            Visibility="{Binding HasAppDirectDownload, Converter={StaticResource BoolToVis}}"
+                            Margin="0,0,8,0" />
+                        <ui:Button
+                            Content="{DynamicResource Loc_OpenReleaseBtn}"
+                            Appearance="Secondary"
+                            Icon="{ui:SymbolIcon Globe24}"
                             Command="{Binding OpenAppReleasePageCommand}"
                             Visibility="{Binding HasAppUpdateAvailable, Converter={StaticResource BoolToVis}}" />
                     </StackPanel>

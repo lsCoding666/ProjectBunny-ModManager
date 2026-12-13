@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +10,14 @@ public sealed record RuntimeRegistrationInfo(
     string ManagerExePath,
     string CliExePath,
     DateTimeOffset UpdatedAtUtc);
+
+public sealed record DiscoveredInstallation(
+    string InstallDirectory,
+    string? ManagerExePath,
+    string? CliExePath,
+    string? DetectedVersion,
+    string Source,
+    bool IsOnUserPath);
 
 public static class RuntimeRegistryService
 {
@@ -144,6 +153,194 @@ public static class RuntimeRegistryService
         Environment.SetEnvironmentVariable("Path", updated, EnvironmentVariableTarget.User);
         BroadcastEnvironmentChange();
         return (true, false, $"已将 {normalizedTarget} 加入当前用户 PATH（新打开的终端/AI 会话可直接运行 pbmm）。");
+    }
+
+    public static bool IsDevelopmentBuildDirectory(string directory)
+    {
+        var norm = NormalizeDir(directory);
+        if (string.IsNullOrEmpty(norm)) return false;
+        return norm.Contains(@"\bin\Debug", StringComparison.OrdinalIgnoreCase)
+               || norm.Contains(@"\bin\Release", StringComparison.OrdinalIgnoreCase)
+               || norm.Contains(@"\obj\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static IReadOnlyList<DiscoveredInstallation> DiscoverOtherInstallations(
+        string currentDirectory,
+        string? customRuntimeFilePath = null,
+        string? customUserPath = null)
+    {
+        var currentNorm = NormalizeDir(currentDirectory);
+        var userPathRaw = customUserPath ?? (Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? string.Empty);
+        var userPathDirs = SplitPathEntries(userPathRaw)
+            .Select(NormalizeDir)
+            .Where(d => !string.IsNullOrEmpty(d))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var candidates = new Dictionary<string, (bool FromRuntime, bool FromPath)>(StringComparer.OrdinalIgnoreCase);
+
+        var reg = ReadRegistration(customRuntimeFilePath);
+        if (reg is not null && !string.IsNullOrWhiteSpace(reg.InstallDirectory))
+        {
+            var regDir = NormalizeDir(reg.InstallDirectory);
+            if (!string.IsNullOrEmpty(regDir)
+                && !string.Equals(regDir, currentNorm, StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(regDir))
+            {
+                candidates[regDir] = (true, userPathDirs.Contains(regDir));
+            }
+        }
+
+        foreach (var pathDir in userPathDirs)
+        {
+            if (string.Equals(pathDir, currentNorm, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(pathDir))
+            {
+                continue;
+            }
+
+            if (File.Exists(Path.Combine(pathDir, "ProjectBunnyModManager.exe"))
+                || File.Exists(Path.Combine(pathDir, "pbmm.exe")))
+            {
+                if (candidates.TryGetValue(pathDir, out var existing))
+                {
+                    candidates[pathDir] = (existing.FromRuntime, true);
+                }
+                else
+                {
+                    candidates[pathDir] = (false, true);
+                }
+            }
+        }
+
+        var results = new List<DiscoveredInstallation>();
+        foreach (var (dir, flags) in candidates)
+        {
+            var managerExe = Path.Combine(dir, "ProjectBunnyModManager.exe");
+            var cliExe = Path.Combine(dir, "pbmm.exe");
+            var hasManager = File.Exists(managerExe);
+            var hasCli = File.Exists(cliExe);
+            if (!hasManager && !hasCli) continue;
+
+            var version = ReadExecutableVersion(hasManager ? managerExe : cliExe);
+            var source = flags.FromRuntime && flags.FromPath
+                ? "runtime.json + PATH"
+                : (flags.FromRuntime ? "runtime.json" : "PATH");
+
+            results.Add(new DiscoveredInstallation(
+                InstallDirectory: dir,
+                ManagerExePath: hasManager ? managerExe : null,
+                CliExePath: hasCli ? cliExe : null,
+                DetectedVersion: version,
+                Source: source,
+                IsOnUserPath: flags.FromPath || userPathDirs.Contains(dir)));
+        }
+
+        return results
+            .OrderByDescending(x => x.Source.Contains("runtime.json", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(x => x.IsOnUserPath)
+            .ToList();
+    }
+
+    public static string BuildMigratedPathString(
+        string currentPathValue,
+        string newDirectory,
+        IEnumerable<string>? oldDirectoriesToRemove = null)
+    {
+        var normalizedNew = NormalizeDir(newDirectory);
+        var removeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (oldDirectoriesToRemove is not null)
+        {
+            foreach (var old in oldDirectoriesToRemove)
+            {
+                var n = NormalizeDir(old);
+                if (!string.IsNullOrEmpty(n) && !string.Equals(n, normalizedNew, StringComparison.OrdinalIgnoreCase))
+                {
+                    removeSet.Add(n);
+                }
+            }
+        }
+
+        var kept = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var insertedAt = -1;
+
+        foreach (var raw in SplitPathEntries(currentPathValue))
+        {
+            var norm = NormalizeDir(raw);
+            if (string.IsNullOrEmpty(norm)) continue;
+
+            var isStalePbmmDir = removeSet.Contains(norm)
+                || (!string.Equals(norm, normalizedNew, StringComparison.OrdinalIgnoreCase)
+                    && Directory.Exists(norm)
+                    && (File.Exists(Path.Combine(norm, "ProjectBunnyModManager.exe"))
+                        || File.Exists(Path.Combine(norm, "pbmm.exe"))));
+
+            if (isStalePbmmDir)
+            {
+                if (insertedAt < 0 && !string.IsNullOrEmpty(normalizedNew) && seen.Add(normalizedNew))
+                {
+                    insertedAt = kept.Count;
+                    kept.Add(normalizedNew);
+                }
+                continue;
+            }
+
+            if (seen.Add(norm))
+            {
+                kept.Add(raw);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(normalizedNew) && seen.Add(normalizedNew))
+        {
+            kept.Add(normalizedNew);
+        }
+
+        return string.Join(";", kept);
+    }
+
+    public static (bool Success, string Message) MigrateUserPath(
+        string newDirectory,
+        IEnumerable<string>? oldDirectoriesToRemove = null)
+    {
+        var normalizedNew = NormalizeDir(newDirectory);
+        if (string.IsNullOrEmpty(normalizedNew) || !Directory.Exists(normalizedNew))
+        {
+            return (false, $"目标目录不存在：{newDirectory}");
+        }
+
+        try
+        {
+            var current = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? string.Empty;
+            var updated = BuildMigratedPathString(current, normalizedNew, oldDirectoriesToRemove);
+            if (!string.Equals(current, updated, StringComparison.Ordinal))
+            {
+                Environment.SetEnvironmentVariable("Path", updated, EnvironmentVariableTarget.User);
+                BroadcastEnvironmentChange();
+            }
+            return (true, $"已将用户 PATH 切换至：{normalizedNew}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"更新用户 PATH 失败：{ex.Message}");
+        }
+    }
+
+    public static string? ReadExecutableVersion(string exePath)
+    {
+        try
+        {
+            if (!File.Exists(exePath)) return null;
+            var fvi = FileVersionInfo.GetVersionInfo(exePath);
+            var raw = !string.IsNullOrWhiteSpace(fvi.ProductVersion) ? fvi.ProductVersion : fvi.FileVersion;
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            var plusIdx = raw.IndexOf('+');
+            var clean = (plusIdx > 0 ? raw[..plusIdx] : raw).Trim().TrimStart('v', 'V');
+            return AppUpdateService.TryParseSemanticVersion(clean, out _) ? clean : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static List<string> SplitPathEntries(string pathValue)

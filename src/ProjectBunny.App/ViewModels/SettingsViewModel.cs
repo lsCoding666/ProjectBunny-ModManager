@@ -53,11 +53,21 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _detectedProxyStatusText = string.Empty;
     [ObservableProperty] private string _appVersionStatusText = $"v{AppUpdateService.GetCurrentVersion()}";
     [ObservableProperty] private bool _isCheckingAppUpdate;
+    [ObservableProperty] private bool _isAutoUpdatingApp;
     [ObservableProperty] private bool _hasAppUpdateAvailable;
+    [ObservableProperty] private bool _hasAppDirectDownload;
     [ObservableProperty] private string? _latestAppReleaseUrl;
+    private AppUpdateCheckResult? _latestAppUpdateResult;
 
-    public bool CanCheckAppUpdate => !IsCheckingAppUpdate;
+    public bool CanCheckAppUpdate => !IsCheckingAppUpdate && !IsAutoUpdatingApp;
+    public bool CanAutoUpdateApp => !IsAutoUpdatingApp && HasAppDirectDownload;
     partial void OnIsCheckingAppUpdateChanged(bool value) => OnPropertyChanged(nameof(CanCheckAppUpdate));
+    partial void OnIsAutoUpdatingAppChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanCheckAppUpdate));
+        OnPropertyChanged(nameof(CanAutoUpdateApp));
+    }
+    partial void OnHasAppDirectDownloadChanged(bool value) => OnPropertyChanged(nameof(CanAutoUpdateApp));
     [ObservableProperty] private bool _isCustomProxyEnabled;
     [ObservableProperty] private bool _isTestingProxy;
     [ObservableProperty] private string _runtimeDownloadUrl = AppSettings.DefaultRuntimeDownloadUrl;
@@ -679,16 +689,24 @@ public sealed partial class SettingsViewModel : ObservableObject
                 return;
             }
 
+            _latestAppUpdateResult = result;
             LatestAppReleaseUrl = result.ReleaseUrl;
             HasAppUpdateAvailable = result.HasUpdate;
+            HasAppDirectDownload = result.HasUpdate && !string.IsNullOrWhiteSpace(result.DownloadUrl);
             if (result.HasUpdate)
             {
-                AppVersionStatusText = Loc.Pick(
-                    $"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）！点击右侧按钮前往 GitHub Releases 下载更新。",
-                    $"New version v{result.LatestVersion} available (current v{result.CurrentVersion})! Click the button to download from GitHub Releases.");
+                AppVersionStatusText = HasAppDirectDownload
+                    ? Loc.Pick(
+                        $"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）！点击「一键自动更新」自动下载并原地重启升级。",
+                        $"New version v{result.LatestVersion} available (current v{result.CurrentVersion})! Click 'Update Now' for automatic in-place upgrade.")
+                    : Loc.Pick(
+                        $"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）！点击右侧按钮前往 GitHub Releases 下载更新。",
+                        $"New version v{result.LatestVersion} available (current v{result.CurrentVersion})! Click the button to download from GitHub Releases.");
                 _state.Notify(
                     Loc.Pick($"发现新版本 v{result.LatestVersion}", $"Update Available: v{result.LatestVersion}"),
-                    Loc.Pick("可点击「前往下载新版」打开 GitHub Release 页面。", "Click 'Download New Version' to open GitHub Releases."));
+                    HasAppDirectDownload
+                        ? Loc.Pick("支持一键下载并自动原地升级。", "Ready for one-click automatic in-place update.")
+                        : Loc.Pick("可点击「前往下载新版」打开 GitHub Release 页面。", "Click 'Download New Version' to open GitHub Releases."));
             }
             else
             {
@@ -703,6 +721,66 @@ public sealed partial class SettingsViewModel : ObservableObject
         finally
         {
             IsCheckingAppUpdate = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task DownloadAndApplyAppUpdateAsync()
+    {
+        if (IsAutoUpdatingApp || _latestAppUpdateResult is null || string.IsNullOrWhiteSpace(_latestAppUpdateResult.DownloadUrl))
+        {
+            OpenAppReleasePage();
+            return;
+        }
+
+        var targetDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var confirm = System.Windows.MessageBox.Show(
+            Loc.Pick(
+                $"即将自动下载 v{_latestAppUpdateResult.LatestVersion} 并覆盖更新当前目录：\n{targetDir}\n\n更新完成后会自动重启管理器（所有配置与已安装 Mod 均不受影响）。是否继续？",
+                $"Download v{_latestAppUpdateResult.LatestVersion} and update this folder in place?\n{targetDir}\n\nThe manager will restart automatically (settings & mods are preserved)."),
+            Loc.Pick("一键自动更新", "Auto-Update Manager"),
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Question);
+
+        if (confirm != System.Windows.MessageBoxResult.Yes) return;
+
+        IsAutoUpdatingApp = true;
+        try
+        {
+            var mode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
+            var progress = new Progress<(double Percent, string Status)>(p =>
+            {
+                AppVersionStatusText = Loc.Pick(
+                    $"正在升级至 v{_latestAppUpdateResult.LatestVersion}：{p.Status}",
+                    $"Updating to v{_latestAppUpdateResult.LatestVersion}: {p.Status}");
+            });
+
+            var staged = await _state.AppUpdate.DownloadAndStageUpdateAsync(
+                _latestAppUpdateResult,
+                mode,
+                HttpProxy,
+                progress);
+
+            AppUpdateService.LaunchExternalUpdater(
+                sourcePayloadDir: staged.PayloadDirectory,
+                targetInstallDir: targetDir,
+                waitForPid: Environment.ProcessId,
+                cleanupStagingRoot: staged.StagingRoot,
+                restartTarget: true,
+                restartArgs: "--post-upgrade");
+
+            Application.Current.Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            AppVersionStatusText = Loc.Pick(
+                $"自动更新失败：{ex.Message}",
+                $"Auto-update failed: {ex.Message}");
+            _state.Notify(Loc.Pick("自动更新失败", "Auto-Update Failed"), ex.Message, isError: true);
+        }
+        finally
+        {
+            IsAutoUpdatingApp = false;
         }
     }
 

@@ -62,7 +62,8 @@
           "knownDx11VbHashes": [
             "8688f9f0",
             "a41c9122",
-            "c59ac6f0"
+            "c59ac6f0",
+            "9d012702"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null
@@ -179,7 +180,9 @@
             "boneCount": null,
             "originalVertexCount": null
           },
-          "knownDx11Hashes": [],
+          "knownDx11Hashes": [
+            "7bc7dc59"
+          ],
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
           "knownDx11TextureHashes": null

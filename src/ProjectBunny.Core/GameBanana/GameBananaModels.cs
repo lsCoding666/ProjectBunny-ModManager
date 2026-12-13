@@ -105,6 +105,7 @@ public sealed record GbModFile(
 {
     public string FormattedSize => FormatBytes(FileSize);
     public DateTimeOffset DateAdded => DateTimeOffset.FromUnixTimeSeconds(DateAddedUnix).ToLocalTime();
+    public string FormattedDateAdded => DateAddedUnix > 0 ? $" · {DateAdded:yyyy-MM-dd HH:mm}" : string.Empty;
 
     public static string FormatBytes(long bytes)
     {

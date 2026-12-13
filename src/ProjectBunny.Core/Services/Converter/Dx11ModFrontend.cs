@@ -46,6 +46,8 @@ internal static class Dx11ModFrontend
         var uiOverlayShaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var gsShaderVfsPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var gsStrippedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var customLbsSkinShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var customLbsStrippedCommandLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var shapeShaderSections = new Dictionary<string, (string IniPath, string BaseDir, string Name, string Body, bool IsAnim)>(StringComparer.OrdinalIgnoreCase);
         var customComputeShaders = new Dictionary<string, (string IniPath, string BaseDir, string Name, string Body)>(StringComparer.OrdinalIgnoreCase);
         var textureComputeShaders = new Dictionary<string, TextureComputeShaderInfo>(StringComparer.OrdinalIgnoreCase);
@@ -122,6 +124,10 @@ internal static class Dx11ModFrontend
                         {
                             shapeShaderSections[name] = (iniPath, baseDir, name, body, isAnim);
                         }
+                        else if (HlslDx12Shim.TryClassifyCustomLbsSkinningShader(vfs, baseDir, name, body))
+                        {
+                            customLbsSkinShaders.Add(name);
+                        }
                         else
                         {
                             customComputeShaders[name] = (iniPath, baseDir, name, body);
@@ -179,6 +185,58 @@ internal static class Dx11ModFrontend
                     var so0Aliases = ExtractSo0AliasResources(body);
                     vbGroups.Add(new VbGroupInfo(iniPath, name, body, hash, vb0, vb2, vb1, null, vbFlags, variants, null, vbExtraTextures, so0Aliases));
                     continue;
+                }
+
+                if (customLbsSkinShaders.Count > 0 && string.IsNullOrEmpty(ibRes) && !isNullIb)
+                {
+                    string? lbsCmdName = null;
+                    string? lbsBody = null;
+                    foreach (Match rm in Regex.Matches(body, @"^[ \t]*run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        var target = rm.Groups[1].Value.Trim();
+                        if (customLbsSkinShaders.Contains(target))
+                        {
+                            lbsBody = body;
+                            break;
+                        }
+                        if (callableSectionBodies.TryGetValue(target, out var candidateBody)
+                            && Regex.Matches(candidateBody, @"^[ \t]*run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                                .Any(cm => customLbsSkinShaders.Contains(cm.Groups[1].Value.Trim())))
+                        {
+                            lbsCmdName = target;
+                            lbsBody = candidateBody;
+                            break;
+                        }
+                    }
+
+                    if (lbsBody is not null)
+                    {
+                        var lbsVariants = ExtractVbVariants(
+                            lbsBody,
+                            posSlotRegex: @"^cs-t1\s*=\s*(?:(?:copy|ref)\s+)?([^\s;]+)",
+                            blendSlotRegex: @"^cs-t2\s*=\s*(?:(?:copy|ref)\s+)?([^\s;]+)");
+                        if (lbsVariants.Count > 0)
+                        {
+                            if (lbsCmdName is not null) customLbsStrippedCommandLists.Add(lbsCmdName);
+                            var vbFlags = ExtractTopLevelFlagAssignments(body);
+                            var vbExtraTextures = ExtractTopLevelPsTextureBindings(body);
+                            vbGroups.Add(new VbGroupInfo(
+                                iniPath,
+                                name,
+                                body,
+                                hash,
+                                lbsVariants[0].PositionResource,
+                                lbsVariants[0].BlendResource,
+                                vb1,
+                                null,
+                                vbFlags,
+                                lbsVariants,
+                                null,
+                                vbExtraTextures,
+                                []));
+                            continue;
+                        }
+                    }
                 }
 
                 if (name.Contains("VertexLimitRaise", StringComparison.OrdinalIgnoreCase))
@@ -360,6 +418,12 @@ internal static class Dx11ModFrontend
         var strippedSections = new HashSet<string>(parsedShapeShaderNames, StringComparer.OrdinalIgnoreCase);
         foreach (var lmName in parsedLiveMorphNames) strippedSections.Add(lmName);
         foreach (var gsName in gsStrippedShaders) strippedSections.Add(gsName);
+        foreach (var lbsName in customLbsSkinShaders) strippedSections.Add(lbsName);
+        foreach (var lbsCmd in customLbsStrippedCommandLists) strippedSections.Add(lbsCmd);
+        if (customLbsSkinShaders.Count > 0)
+        {
+            warnings.Add($"已自动识别并升级 DX11 自定义 LBS 蒙皮着色器（{string.Join(", ", customLbsSkinShaders)}）为原生 DX12 v3 PreSkin 管线。");
+        }
         CollectUnsupportedPresentCommandLists(docs, strippedSections);
 
         if (hasCustomHlsl)
@@ -857,7 +921,10 @@ internal static class Dx11ModFrontend
         return result;
     }
 
-    public static List<VbVariantPair> ExtractVbVariants(string body)
+    public static List<VbVariantPair> ExtractVbVariants(
+        string body,
+        string posSlotRegex = @"^vb0\s*=\s*(?:ref\s+)?([^\s;]+)",
+        string blendSlotRegex = @"^vb2\s*=\s*(?:ref\s+)?([^\s;]+)")
     {
         // Walk lines tracking non-DRAW_TYPE if/elif/else conditions and collect vb0 and vb2 branches independently
         // so both combined and split (vb2 block + DRAW_TYPE==1 vb0 block) multi-variant mods pair accurately.
@@ -925,7 +992,7 @@ internal static class Dx11ModFrontend
                 continue;
             }
 
-            var vb0m = Regex.Match(t, @"^vb0\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            var vb0m = Regex.Match(t, posSlotRegex, RegexOptions.IgnoreCase);
             if (vb0m.Success)
             {
                 if (IsDx11Vb0IsNullBranch(condStack.Select(f => f.Current)))
@@ -940,7 +1007,7 @@ internal static class Dx11ModFrontend
                 continue;
             }
 
-            var vb2m = Regex.Match(t, @"^vb2\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            var vb2m = Regex.Match(t, blendSlotRegex, RegexOptions.IgnoreCase);
             if (vb2m.Success)
             {
                 var res = vb2m.Groups[1].Value.Trim();

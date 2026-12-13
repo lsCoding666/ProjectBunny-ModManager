@@ -387,6 +387,14 @@ public sealed class GameBananaApiClient : IDisposable
                     GetStringOrNull(f, "_sAvResult"),
                     GetBool(f, "_bIsArchived")));
             }
+
+            // GameBanana returns _aFiles oldest-first. Surface non-archived, newest uploads first so
+            // multi-stage releases (e.g. initial base upload -> Full Version) default to the latest file.
+            files = files
+                .OrderBy(f => f.IsArchived ? 1 : 0)
+                .ThenByDescending(f => f.DateAddedUnix)
+                .ThenByDescending(f => f.Id)
+                .ToList();
         }
 
         var rawHtml = GetString(root, "_sText");

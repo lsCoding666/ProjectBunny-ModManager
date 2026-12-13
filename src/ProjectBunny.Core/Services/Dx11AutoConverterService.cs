@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services.Converter;
 
@@ -33,6 +34,202 @@ public sealed class Dx11AutoConverterService
     {
         using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: true);
         return AnalyzeMod(vfs, sourcePath, characterOverride, skinOverride).Report;
+    }
+
+    public LocalPackageStagingInspection InspectPackageForStaging(string sourcePath)
+    {
+        var fullPath = Path.GetFullPath(sourcePath);
+        var fileName = Path.GetFileName(fullPath);
+        var fileSize = File.Exists(fullPath) ? new FileInfo(fullPath).Length : 0L;
+
+        using var vfs = ModSourceVfs.Open(fullPath, iniOnly: true, includePreviewImages: true);
+        var frontend = Dx11ModFrontend.Parse(vfs);
+        var candidateProfiles = _profileService.LoadAllProfiles();
+        ZzzCharacterRegistry.EnsureProfileCharactersRegistered(candidateProfiles);
+        var analysis = Dx11ProfileMatcher.Match(vfs, frontend, fullPath, candidateProfiles, characterOverride: null, skinOverride: null);
+        var report = analysis.Report;
+
+        string? manifestName = null;
+        string? manifestChar = null;
+        string? manifestAuthor = null;
+        string? manifestUrl = null;
+        string? manifestNotes = null;
+
+        var manifestKey = vfs.AllKeys.FirstOrDefault(k =>
+            Path.GetFileName(k).Equals(Dx12ModService.PackageManifestName, StringComparison.OrdinalIgnoreCase)
+            && vfs.HasBytes(k));
+        if (manifestKey is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(vfs.ReadBytes(manifestKey));
+                var rootEl = doc.RootElement;
+                if (rootEl.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String) manifestName = nEl.GetString();
+                if (rootEl.TryGetProperty("character", out var cEl) && cEl.ValueKind == JsonValueKind.String) manifestChar = cEl.GetString();
+                if (rootEl.TryGetProperty("author", out var aEl) && aEl.ValueKind == JsonValueKind.String) manifestAuthor = aEl.GetString();
+                if (rootEl.TryGetProperty("sourceUrl", out var uEl) && uEl.ValueKind == JsonValueKind.String) manifestUrl = uEl.GetString();
+                if (rootEl.TryGetProperty("notes", out var noEl) && noEl.ValueKind == JsonValueKind.String) manifestNotes = noEl.GetString();
+            }
+            catch
+            {
+                // Ignore malformed mod.json.
+            }
+        }
+
+        // Suggested display name: mod.json > archive filename (or top folder when archive filename is purely numeric).
+        var rawStem = Path.GetFileNameWithoutExtension(fileName);
+        if (Regex.IsMatch(rawStem, @"^\d+$"))
+        {
+            var topFolder = vfs.ListActiveIniPaths()
+                .Select(p => p.Contains('/') ? p.Split('/')[0] : Path.GetFileNameWithoutExtension(p))
+                .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
+            if (!string.IsNullOrWhiteSpace(topFolder))
+            {
+                rawStem = topFolder;
+            }
+        }
+
+        var cleanedStem = Regex.Replace(rawStem, @"_[0-9a-f]{5}$", string.Empty, RegexOptions.IgnoreCase);
+        if (!cleanedStem.Contains(' ') && cleanedStem.Contains('_'))
+        {
+            cleanedStem = cleanedStem.Replace('_', ' ');
+        }
+        var suggestedName = !string.IsNullOrWhiteSpace(manifestName)
+            ? manifestName.Trim()
+            : (string.IsNullOrWhiteSpace(cleanedStem) ? rawStem : cleanedStem.Trim());
+
+        // Character auto-detection across 4 tiers:
+        // 1) Matched skin profile (100% hash-verified)
+        // 2) Embedded mod.json character
+        // 3) Internal INI paths + TextureOverride section names against full ZzzCharacterRegistry
+        // 4) Archive filename / internal top-level folder against full ZzzCharacterRegistry
+        ZzzCharacterEntry? matchedChar = null;
+        if (report.MatchedSkin is not null)
+        {
+            matchedChar = ZzzCharacterRegistry.Resolve(report.MatchedSkin.CharacterId)
+                          ?? ZzzCharacterRegistry.Resolve(report.MatchedSkin.CharacterName);
+        }
+        if (matchedChar is null && !string.IsNullOrWhiteSpace(manifestChar))
+        {
+            matchedChar = ZzzCharacterRegistry.Resolve(manifestChar);
+        }
+        if (matchedChar is null)
+        {
+            var iniCorpusSb = new StringBuilder();
+            foreach (var doc in frontend.Inis)
+            {
+                iniCorpusSb.Append(' ').Append(doc.RelativePosixPath);
+                foreach (var sec in doc.Sections)
+                {
+                    if (sec.Name.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase))
+                    {
+                        iniCorpusSb.Append(' ').Append(sec.Name);
+                    }
+                }
+            }
+            matchedChar = MatchBestRegistryCharacterFromCorpus(iniCorpusSb.ToString());
+        }
+        if (matchedChar is null)
+        {
+            var outerCorpus = fileName + " " + string.Join(' ', vfs.AllKeys.Select(k => k.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
+            matchedChar = MatchBestRegistryCharacterFromCorpus(outerCorpus);
+        }
+
+        // Collect all INI [Resource*] filename targets so shader textures are never mistaken for cover previews.
+        var excludedResourceKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ((sourceIni, _), kv) in frontend.ResourcesByKey)
+        {
+            if (kv.TryGetValue("filename", out var relFile) && !string.IsNullOrWhiteSpace(relFile))
+            {
+                var baseDir = sourceIni.Contains('/')
+                    ? sourceIni[..sourceIni.LastIndexOf('/')]
+                    : string.Empty;
+                var resolved = vfs.ResolvePath(baseDir, relFile);
+                if (resolved is not null)
+                {
+                    excludedResourceKeys.Add(resolved);
+                }
+            }
+        }
+
+        byte[]? previewBytes = null;
+        string? previewExt = null;
+        var extractedPreview = vfs.TryExtractBestPreviewImage(excludedResourceKeys);
+        if (extractedPreview is not null)
+        {
+            previewBytes = extractedPreview.Value.Bytes;
+            previewExt = extractedPreview.Value.Extension;
+        }
+        else if (File.Exists(fullPath))
+        {
+            var parentDir = Path.GetDirectoryName(fullPath);
+            var stem = Path.GetFileNameWithoutExtension(fullPath);
+            if (!string.IsNullOrEmpty(parentDir))
+            {
+                foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp" })
+                {
+                    var sibling = Path.Combine(parentDir, stem + ext);
+                    if (File.Exists(sibling) && new FileInfo(sibling).Length <= 12L * 1024 * 1024)
+                    {
+                        previewBytes = File.ReadAllBytes(sibling);
+                        previewExt = ext;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return new LocalPackageStagingInspection(
+            SourcePath: fullPath,
+            FileName: fileName,
+            FileSize: fileSize,
+            SuggestedName: suggestedName,
+            SuggestedCharacterId: matchedChar?.Id,
+            SuggestedCharacterNameZh: matchedChar?.NameZh,
+            SuggestedCharacterNameEn: matchedChar?.NameEn,
+            SuggestedAuthor: manifestAuthor,
+            SuggestedSourceUrl: manifestUrl,
+            SuggestedNotes: manifestNotes,
+            EmbeddedPreviewBytes: previewBytes,
+            EmbeddedPreviewExtension: previewExt,
+            Preflight: report);
+    }
+
+    private static ZzzCharacterEntry? MatchBestRegistryCharacterFromCorpus(string rawCorpus)
+    {
+        if (string.IsNullOrWhiteSpace(rawCorpus)) return null;
+        var compactCorpus = Regex.Replace(rawCorpus.ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+        if (string.IsNullOrEmpty(compactCorpus)) return null;
+
+        ZzzCharacterEntry? best = null;
+        var bestTokenLen = 0;
+
+        foreach (var entry in ZzzCharacterRegistry.GetAllCharacters())
+        {
+            var tokens = new List<string?> { entry.Id, entry.NameZh, entry.NameEn };
+            if (entry.Aliases is not null) tokens.AddRange(entry.Aliases);
+
+            foreach (var tok in tokens)
+            {
+                if (string.IsNullOrWhiteSpace(tok)) continue;
+                var compactTok = Regex.Replace(tok.Trim().ToLowerInvariant(), @"[\s·・•\-_'\""\.\\/]+", string.Empty);
+                var hasCjk = compactTok.Any(c => c >= 0x4E00 && c <= 0x9FFF);
+                if (!hasCjk && compactTok.Length < 4) continue;
+                if (hasCjk && compactTok.Length < 2) continue;
+
+                if (compactCorpus.Contains(compactTok, StringComparison.Ordinal))
+                {
+                    var weight = hasCjk ? compactTok.Length * 3 : compactTok.Length;
+                    if (weight > bestTokenLen)
+                    {
+                        bestTokenLen = weight;
+                        best = entry;
+                    }
+                }
+            }
+        }
+
+        return best;
     }
 
     public AutoConvertResult ConvertToDx12Zip(

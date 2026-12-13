@@ -414,7 +414,9 @@
             "boneCount": 7,
             "originalVertexCount": 1381
           },
-          "knownDx11Hashes": null,
+          "knownDx11Hashes": [
+            "869976a3"
+          ],
           "knownDx11VbHashes": [
             "690ba2b1",
             "e0ee8d96",

@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
 using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
+using ProjectBunny.App.Views;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
 
@@ -41,6 +42,11 @@ public sealed partial class PendingModItemVm : ObservableObject
     public string FileName => Entry.ArchivePath is not null ? Path.GetFileName(Entry.ArchivePath) : Loc.Pick("(无压缩包)", "(No archive)");
     public string FormattedSize => Entry.FormattedSize;
     public string DownloadedAtText => Entry.DownloadedAt.ToString("yyyy-MM-dd HH:mm");
+    public string SubmitterInlineText => string.IsNullOrWhiteSpace(Entry.Submitter)
+        ? string.Empty
+        : Loc.Pick($" · 作者：{Entry.Submitter}", $" · By {Entry.Submitter}");
+    public bool HasNotes => !string.IsNullOrWhiteSpace(Entry.Notes);
+    public string NotesText => Entry.Notes ?? string.Empty;
     public bool CanExtractZip => !IsInstalled && Entry.ArchivePath is not null && Entry.ArchivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
     public bool HasDetectedOutputZip => !string.IsNullOrWhiteSpace(Entry.OutputDx12ZipPath);
     public string ImportButtonText => IsInstalled
@@ -137,8 +143,8 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             "暂无已导入归档记录。转换并导入游戏的皮肤会自动移到这里（或在设置中开启导入后自动删除原包）。",
             "No archived packages yet. Imported mods move here automatically (or enable auto-delete in Settings).")
         : Loc.Pick(
-            "待转换队列已清空！可前往「GameBanana 浏览」下载需要转换的 Mod。",
-            "Pending queue is empty! Browse GameBanana to download mods for DX12 porting.");
+            "待转换队列已清空！可点击右上角「导入 DX11 压缩包…」或前往「GameBanana 浏览」下载需要转换的 Mod。",
+            "Pending queue is empty! Click \"Import DX11 Package…\" above or browse GameBanana to add mods.");
 
     partial void OnIsViewingArchivedChanged(bool value)
     {
@@ -309,7 +315,20 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         try
         {
             var converter = new Dx11AutoConverterService();
-            var preflight = await Task.Run(() => converter.AnalyzePreflight(archivePath));
+            var preflight = await Task.Run(() =>
+            {
+                var initial = converter.AnalyzePreflight(archivePath);
+                if (initial.Readiness == AutoConvertReadiness.NeedsManualOrAi
+                    && ZzzCharacterRegistry.Resolve(item.Entry.Character) is { } confirmedChar)
+                {
+                    var withChar = converter.AnalyzePreflight(archivePath, characterOverride: confirmedChar.Id);
+                    if (withChar.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings)
+                    {
+                        return withChar;
+                    }
+                }
+                return initial;
+            });
             bool canConvert;
             string badgeZh;
             string badgeEn;
@@ -402,13 +421,25 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             var safeStem = CharacterProfileService.NormalizeId(item.Name);
             var outZip = Path.Combine(item.Entry.FolderPath, $"{safeStem}-DX12-v3.zip");
             var converter = new Dx11AutoConverterService();
-            var conv = await Task.Run(() => converter.ConvertToDx12Zip(
-                item.Entry.ArchivePath,
-                outZip,
-                new AutoConvertOptions(
+            var conv = await Task.Run(() =>
+            {
+                var baseOpts = new AutoConvertOptions(
                     ModName: item.Name,
                     SourceUrl: item.Entry.ProfileUrl,
-                    PreviewImagePath: item.Entry.PreviewImagePath)));
+                    PreviewImagePath: item.Entry.PreviewImagePath,
+                    Notes: item.Entry.Notes);
+                var direct = converter.ConvertToDx12Zip(item.Entry.ArchivePath, outZip, baseOpts);
+                if (!direct.Success
+                    && ZzzCharacterRegistry.Resolve(item.Entry.Character) is { } confirmedChar)
+                {
+                    var retry = converter.ConvertToDx12Zip(
+                        item.Entry.ArchivePath,
+                        outZip,
+                        baseOpts with { CharacterOverride = confirmedChar.Id });
+                    if (retry.Success) return retry;
+                }
+                return direct;
+            });
 
             if (!conv.Success || string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
             {
@@ -426,7 +457,8 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                 EnableAfterInstall = true,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
                 SourceUrl = item.Entry.ProfileUrl,
-                PreviewImagePath = item.Entry.PreviewImagePath
+                PreviewImagePath = item.Entry.PreviewImagePath,
+                Notes = item.Entry.Notes
             });
 
             if (installRes.Success)
@@ -470,6 +502,101 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         finally
         {
             item.IsConverting = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ImportLocalDx11PackageAsync()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = Loc.Pick("选择本地 DX11 Mod 压缩包（导入至待转换队列）", "Select Local DX11 Mod Package (Import to Pending Queue)"),
+            Filter = Loc.Pick("Mod 压缩包 (*.zip;*.7z;*.rar)|*.zip;*.7z;*.rar", "Mod Archives (*.zip;*.7z;*.rar)|*.zip;*.7z;*.rar"),
+            Multiselect = true
+        };
+
+        if (dialog.ShowDialog() != true || dialog.FileNames.Length == 0)
+        {
+            return;
+        }
+
+        await ImportLocalPackagesWithDialogAsync(dialog.FileNames);
+    }
+
+    public async Task ImportLocalPackagesWithDialogAsync(IEnumerable<string> archivePaths)
+    {
+        var files = archivePaths.Where(File.Exists).ToList();
+        if (files.Count == 0) return;
+
+        IsViewingArchived = false;
+        var pendingDir = _state.Settings.ResolvedPendingModsDirectory;
+        var converter = new Dx11AutoConverterService();
+        var importedCount = 0;
+        PendingModEntry? lastImported = null;
+
+        foreach (var file in files)
+        {
+            LocalPackageStagingInspection inspection;
+            try
+            {
+                IsLoading = true;
+                inspection = await Task.Run(() => converter.InspectPackageForStaging(file));
+            }
+            catch (Exception ex)
+            {
+                IsLoading = false;
+                _state.Notify(
+                    Loc.Pick("读取压缩包失败", "Failed to Read Package"),
+                    $"{Path.GetFileName(file)}：{ex.Message}",
+                    isError: true);
+                continue;
+            }
+            finally
+            {
+                IsLoading = false;
+            }
+
+            var confirmDialog = new ImportPendingModDialog(inspection, pendingDir)
+            {
+                Owner = Application.Current?.MainWindow
+            };
+
+            if (confirmDialog.ShowDialog() != true)
+            {
+                continue;
+            }
+
+            try
+            {
+                var req = confirmDialog.BuildImportRequest();
+                lastImported = await _state.Staging.ImportLocalPackageAsync(pendingDir, req);
+                importedCount++;
+            }
+            catch (Exception ex)
+            {
+                _state.Notify(
+                    Loc.Pick("导入待转换队列失败", "Failed to Stage Package"),
+                    ex.Message,
+                    isError: true);
+            }
+        }
+
+        if (importedCount > 0)
+        {
+            _state.RaisePendingModsChanged();
+            await RefreshCoreAsync(forceReprobe: true, notifySummary: false);
+            var charLabel = lastImported is not null
+                ? ZzzCharacterRegistry.FormatCharacterName(lastImported.Character, Loc.IsEnglish)
+                : string.Empty;
+            _state.Notify(
+                Loc.Pick("已导入待转换队列", "Added to Pending Queue"),
+                importedCount == 1 && lastImported is not null
+                    ? Loc.Pick(
+                        $"「{lastImported.Name}」（{charLabel}）已加入待转换队列。",
+                        $"\"{lastImported.Name}\" ({charLabel}) has been added to the pending queue.")
+                    : Loc.Pick(
+                        $"已成功导入 {importedCount} 个压缩包到待转换队列。",
+                        $"Imported {importedCount} package(s) into the pending queue."));
         }
     }
 
@@ -589,7 +716,8 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             Target = zipPath,
             CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
             SourceUrl = item.Entry.ProfileUrl,
-            PreviewImagePath = item.Entry.PreviewImagePath
+            PreviewImagePath = item.Entry.PreviewImagePath,
+            Notes = item.Entry.Notes
         });
 
         if (res.Success)

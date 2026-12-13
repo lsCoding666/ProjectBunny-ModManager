@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -12,10 +13,27 @@ public sealed class AppState : IDisposable
 {
     private GameBananaApiClient _apiClient;
 
+    public DiscoveredInstallation? PendingUpgradeTarget { get; private set; }
+
     public AppState(string? profileName = null, bool resetProfile = false, bool isolatedSkills = false)
     {
-        RuntimeRegistryService.RegisterCurrentInstallation();
         SettingsService = new SettingsService(profileName: profileName, isolatedSkills: isolatedSkills);
+        var currentDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!SettingsService.Profile.IsIsolated
+            && !RuntimeRegistryService.IsDevelopmentBuildDirectory(currentDir)
+            && File.Exists(Path.Combine(currentDir, "ProjectBunnyModManager.exe")))
+        {
+            var curVer = AppUpdateService.GetCurrentVersion();
+            var others = RuntimeRegistryService.DiscoverOtherInstallations(currentDir);
+            PendingUpgradeTarget = others.FirstOrDefault(o =>
+                string.IsNullOrWhiteSpace(o.DetectedVersion)
+                || AppUpdateService.IsNewerVersion(o.DetectedVersion, curVer));
+        }
+
+        if (PendingUpgradeTarget is null)
+        {
+            RuntimeRegistryService.RegisterCurrentInstallation();
+        }
         if (resetProfile)
         {
             SettingsService.ResetIsolatedProfile(SettingsService.Profile);
@@ -76,6 +94,8 @@ public sealed class AppState : IDisposable
 
         SettingsChanged?.Invoke();
     }
+
+    public void ClearPendingUpgradeTarget() => PendingUpgradeTarget = null;
 
     public void RaiseInstalledModsChanged() => InstalledModsChanged?.Invoke();
     public void RaisePendingModsChanged() => PendingModsChanged?.Invoke();

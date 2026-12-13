@@ -94,7 +94,7 @@ public sealed class D3dxIniParserTests
     }
 
     [Fact]
-    public void ExtractHotkeys_FormatsModifiersArrowsAndSkipsMouse()
+    public void ExtractHotkeys_FormatsModifiersArrowsAndMouseButtons()
     {
         var ini = """
         [KeySwap_0]
@@ -107,20 +107,21 @@ public sealed class D3dxIniParserTests
         type = cycle
         $Top = 0,1,2
 
-        [KeyMouse]
-        key = VK_LBUTTON
-        type = hold
-        $mouse_clicked = 1
+        [KeyClickedSlot]
+        key = no_ctrl no_shift alt VK_LBUTTON
+        run = CommandListClickedSlot
         """;
 
         var keys = D3dxIniParser.ExtractHotkeys(ini);
-        Assert.Equal(2, keys.Count);
+        Assert.Equal(3, keys.Count);
         Assert.Equal("→", keys[0].FormattedKey);
         Assert.Contains("披风", keys[0].Label);
         Assert.Equal("开关", keys[0].StateSummary);
         Assert.Equal("Ctrl + ↑", keys[1].FormattedKey);
         Assert.Contains("上衣", keys[1].Label);
         Assert.Equal("3 档循环", keys[1].StateSummary);
+        Assert.Equal("Alt + 鼠标左键", keys[2].FormattedKey);
+        Assert.Contains("面板点击切换", keys[2].Label);
     }
 
     [Theory]

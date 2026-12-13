@@ -582,7 +582,7 @@ internal static class Program
     {
         if (args.Length == 0)
         {
-            return Fail("缺少 pending 子命令（list / mark / prompt）。", jsonMode);
+            return Fail("缺少 pending 子命令（list / import / mark / prompt）。", jsonMode);
         }
 
         var sub = args[0].ToLowerInvariant();
@@ -615,6 +615,45 @@ internal static class Program
                             Console.WriteLine($"            Archive: {item.ArchivePath}");
                         }
                     }
+                }
+                return 0;
+            }
+            case "import":
+            {
+                var srcArchive = GetPositional(rest, 0);
+                if (string.IsNullOrWhiteSpace(srcArchive))
+                {
+                    return Fail("用法：pbmm pending import <dx11.zip|7z|rar> [--name \"<name>\"] [--character <idOrName>] [--author \"<author>\"] [--source-url <url>] [--preview <imgPath>] [--notes \"<text>\"] [--dir <dir>]", jsonMode);
+                }
+
+                var inspection = new Dx11AutoConverterService().InspectPackageForStaging(srcArchive);
+                var entry = await staging.ImportLocalPackageAsync(
+                    pendingDir,
+                    new LocalPendingImportRequest(
+                        SourceArchivePath: srcArchive,
+                        Name: GetOption(rest, "--name") ?? inspection.SuggestedName,
+                        Character: GetOption(rest, "--character") ?? inspection.SuggestedCharacterId ?? inspection.SuggestedCharacterNameEn,
+                        Submitter: GetOption(rest, "--author") ?? inspection.SuggestedAuthor,
+                        ProfileUrl: GetOption(rest, "--source-url") ?? inspection.SuggestedSourceUrl,
+                        Notes: GetOption(rest, "--notes") ?? inspection.SuggestedNotes,
+                        PreviewImagePath: GetOption(rest, "--preview"),
+                        PreviewImageBytes: inspection.EmbeddedPreviewBytes,
+                        PreviewImageExtension: inspection.EmbeddedPreviewExtension));
+
+                if (jsonMode)
+                {
+                    WriteJson(new
+                    {
+                        success = true,
+                        entry,
+                        autoMatchedCharacterId = inspection.SuggestedCharacterId,
+                        readiness = inspection.Preflight.Readiness.ToString(),
+                        matchedSkin = inspection.Preflight.MatchedSkin
+                    });
+                }
+                else
+                {
+                    Console.WriteLine($"已导入待转换队列：{entry.Name} [{entry.Character}] -> {entry.FolderPath}");
                 }
                 return 0;
             }
@@ -1829,6 +1868,7 @@ Project Bunny DX12 Mod Manager CLI (pbmm)
 
 待转换队列 (PendingMods):
   pbmm pending list [--dir <dir>] [--status all|pending|converted|installed] [--json]
+  pbmm pending import <dx11.zip|7z|rar> [--name "<name>"] [--character <idOrName>] [--author "<author>"] [--source-url <url>] [--preview <imgPath>] [--notes "<text>"] [--dir <dir>] [--json]
   pbmm pending mark <id-or-folder> --status <pending|converted|installed> [--output-zip <zip>] [--installed-id <id>] [--dir <dir>] [--json]
   pbmm pending prompt <id-or-folder> [--dir <dir>] [--json]
 

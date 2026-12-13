@@ -14,8 +14,8 @@ internal static class HlslDx12Shim
         {
             return true;
         }
-        return Regex.IsMatch(body, @"o0\s*=\s*set_viewport\s+bb", RegexOptions.IgnoreCase)
-            && Regex.IsMatch(body, @"topology\s*=\s*triangle_strip", RegexOptions.IgnoreCase);
+        return Regex.IsMatch(body, @"o0\s*=\s*set_viewport(?:\s+no_view_cache)?\s+bb\b", RegexOptions.IgnoreCase)
+            && Regex.IsMatch(body, @"topology\s*=\s*triangle_(?:strip|list)\b", RegexOptions.IgnoreCase);
     }
 
     public static bool TryClassifyShapeKeyShader(ModSourceVfs vfs, string baseDir, string sectionName, string body, out bool isAnim)
@@ -63,6 +63,45 @@ internal static class HlslDx12Shim
         }
 
         return false;
+    }
+
+    public static bool TryClassifyCustomLbsSkinningShader(
+        ModSourceVfs vfs,
+        string baseDir,
+        string sectionName,
+        string body)
+    {
+        var csMatch = Regex.Match(body, @"^[ \t]*cs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        if (!csMatch.Success) return false;
+        var csRel = csMatch.Groups[1].Value.Trim();
+        var hlslPath = vfs.ResolvePath(baseDir, csRel);
+        if (hlslPath is null || !vfs.HasBytes(hlslPath)) return false;
+
+        string hlslText;
+        try
+        {
+            hlslText = D3dxIniParser.DecodeUtf8(vfs.ReadBytes(hlslPath));
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (Regex.IsMatch(hlslText, @"\bRWTexture2D(?:Array)?\b")
+            || hlslText.Contains("shapekey", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var hasBoneBuffer = Regex.IsMatch(hlslText, @"\bBuffer\s*<\s*float4\s*>[^;]*:\s*register\s*\(\s*t0\s*\)", RegexOptions.IgnoreCase);
+        var hasBasePos = Regex.IsMatch(hlslText, @"\bStructuredBuffer\s*<[^>]+>[^;]*:\s*register\s*\(\s*t1\s*\)", RegexOptions.IgnoreCase);
+        var hasBlend = Regex.IsMatch(hlslText, @"\bStructuredBuffer\s*<[^>]+>[^;]*:\s*register\s*\(\s*t2\s*\)", RegexOptions.IgnoreCase);
+        var hasOutPos = Regex.IsMatch(hlslText, @"\bRWStructuredBuffer\s*<[^>]+>[^;]*:\s*register\s*\(\s*u0\s*\)", RegexOptions.IgnoreCase);
+        var hasLbsMath = hlslText.Contains("SV_DispatchThreadID", StringComparison.OrdinalIgnoreCase)
+            && hlslText.Contains("dot(", StringComparison.OrdinalIgnoreCase)
+            && hlslText.Contains(".Load(", StringComparison.OrdinalIgnoreCase);
+
+        return hasBoneBuffer && hasBasePos && hasBlend && hasOutPos && hasLbsMath;
     }
 
     public static bool TryClassifyTextureComputeShader(

@@ -46,7 +46,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _appVersionBadge = $"v{AppUpdateService.GetCurrentVersion()}";
     [ObservableProperty] private bool _isUpdateBannerVisible;
     [ObservableProperty] private string _updateBannerText = string.Empty;
+    [ObservableProperty] private bool _isAutoUpdating;
+    [ObservableProperty] private bool _hasDirectUpdateAsset;
+    private AppUpdateCheckResult? _latestUpdateResult;
     private string? _updateReleaseUrl;
+
+    public bool CanRunAppAutoUpdate => !IsAutoUpdating && HasDirectUpdateAsset;
+    partial void OnIsAutoUpdatingChanged(bool value) => OnPropertyChanged(nameof(CanRunAppAutoUpdate));
+    partial void OnHasDirectUpdateAssetChanged(bool value) => OnPropertyChanged(nameof(CanRunAppAutoUpdate));
 
     public bool CanLaunchModGame => !IsLaunchBusy;
     public bool CanLaunchVanillaGame => !IsLaunchBusy && !IsGameRunning;
@@ -354,16 +361,82 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             var result = await _state.AppUpdate.CheckForUpdatesAsync(settings.ResolvedProxyMode, settings.HttpProxy);
             if (result.Success && result.HasUpdate && !string.IsNullOrWhiteSpace(result.LatestVersion))
             {
+                _latestUpdateResult = result;
                 _updateReleaseUrl = result.ReleaseUrl;
-                UpdateBannerText = Loc.Pick(
-                    $"发现新版 Mod 管理器 v{result.LatestVersion}（当前 v{result.CurrentVersion}），点击查看更新内容与下载链接。",
-                    $"New Mod Manager v{result.LatestVersion} is available (current v{result.CurrentVersion}).");
+                HasDirectUpdateAsset = !string.IsNullOrWhiteSpace(result.DownloadUrl);
+                UpdateBannerText = HasDirectUpdateAsset
+                    ? Loc.Pick(
+                        $"发现新版 Mod 管理器 v{result.LatestVersion}（当前 v{result.CurrentVersion}），支持一键自动下载并原地更新。",
+                        $"New Mod Manager v{result.LatestVersion} is available (current v{result.CurrentVersion}). Click Update Now to install automatically.")
+                    : Loc.Pick(
+                        $"发现新版 Mod 管理器 v{result.LatestVersion}（当前 v{result.CurrentVersion}），点击查看更新内容与下载链接。",
+                        $"New Mod Manager v{result.LatestVersion} is available (current v{result.CurrentVersion}).");
                 IsUpdateBannerVisible = true;
             }
         }
         catch
         {
             // Silent startup check: never disrupt offline users.
+        }
+    }
+
+    [RelayCommand]
+    private async Task DownloadAndApplyUpdateAsync()
+    {
+        if (IsAutoUpdating || _latestUpdateResult is null || string.IsNullOrWhiteSpace(_latestUpdateResult.DownloadUrl))
+        {
+            OpenUpdateRelease();
+            return;
+        }
+
+        var targetDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var confirm = MessageBox.Show(
+            Loc.Pick(
+                $"即将自动下载 v{_latestUpdateResult.LatestVersion} 并覆盖更新当前目录：\n{targetDir}\n\n更新完成后会自动重启管理器（所有配置与已安装 Mod 均不受影响）。是否继续？",
+                $"Download v{_latestUpdateResult.LatestVersion} and update this folder in place?\n{targetDir}\n\nThe manager will restart automatically (settings & mods are preserved)."),
+            Loc.Pick("一键自动更新", "Auto-Update Manager"),
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes) return;
+
+        IsAutoUpdating = true;
+        try
+        {
+            var settings = _state.Settings;
+            var progress = new Progress<(double Percent, string Status)>(p =>
+            {
+                UpdateBannerText = Loc.Pick(
+                    $"正在更新至 v{_latestUpdateResult.LatestVersion}：{p.Status}",
+                    $"Updating to v{_latestUpdateResult.LatestVersion}: {p.Status}");
+            });
+
+            var staged = await _state.AppUpdate.DownloadAndStageUpdateAsync(
+                _latestUpdateResult,
+                settings.ResolvedProxyMode,
+                settings.HttpProxy,
+                progress);
+
+            AppUpdateService.LaunchExternalUpdater(
+                sourcePayloadDir: staged.PayloadDirectory,
+                targetInstallDir: targetDir,
+                waitForPid: Environment.ProcessId,
+                cleanupStagingRoot: staged.StagingRoot,
+                restartTarget: true,
+                restartArgs: "--post-upgrade");
+
+            Application.Current.Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            UpdateBannerText = Loc.Pick(
+                $"自动更新失败：{ex.Message}（可点击右侧「查看更新」手动下载）",
+                $"Auto-update failed: {ex.Message}");
+            _state.Notify(Loc.Pick("自动更新失败", "Auto-Update Failed"), ex.Message, isError: true);
+        }
+        finally
+        {
+            IsAutoUpdating = false;
         }
     }
 

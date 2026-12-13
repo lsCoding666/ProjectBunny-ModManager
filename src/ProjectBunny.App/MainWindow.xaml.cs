@@ -3,6 +3,7 @@ using System.Windows;
 using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.App.ViewModels;
+using ProjectBunny.App.Views;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
 using Wpf.Ui;
@@ -54,9 +55,14 @@ public partial class MainWindow : FluentWindow
         Loaded += async (_, _) =>
         {
             SelectTab(0);
+            if (await HandleStartupUpgradeFlowAsync())
+            {
+                return;
+            }
             await _installedVm.RefreshAsync();
             await _stagingVm.RefreshAsync();
             await _installedVm.RunStartupOnboardingAsync();
+            await HandlePostUpgradeCompanionSyncAsync();
         };
 
         Closed += (_, _) =>
@@ -64,6 +70,146 @@ public partial class MainWindow : FluentWindow
             Loc.LanguageChanged -= UpdateWindowTitle;
             _mainVm.Dispose();
         };
+    }
+
+    private async Task<bool> HandleStartupUpgradeFlowAsync()
+    {
+        var oldInstall = _state.PendingUpgradeTarget;
+        if (oldInstall is null) return false;
+
+        _state.ClearPendingUpgradeTarget();
+        var currentDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var currentVer = AppUpdateService.GetCurrentVersion();
+
+        var dlg = new UpgradeInstallDialog(oldInstall, currentDir, currentVer)
+        {
+            Owner = this
+        };
+        dlg.ShowDialog();
+
+        if (dlg.Choice == UpgradeInstallChoice.OverwriteOldAndRestart)
+        {
+            try
+            {
+                RuntimeRegistryService.RegisterCurrentInstallation(customBaseDir: oldInstall.InstallDirectory);
+                AppUpdateService.LaunchExternalUpdater(
+                    sourcePayloadDir: currentDir,
+                    targetInstallDir: oldInstall.InstallDirectory,
+                    waitForPid: Environment.ProcessId,
+                    cleanupStagingRoot: null,
+                    restartTarget: true,
+                    restartArgs: "--post-upgrade");
+                Application.Current.Shutdown(0);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _state.Notify(
+                    Loc.Pick("启动升级程序失败", "Failed to Start Updater"),
+                    ex.Message,
+                    isError: true);
+            }
+        }
+        else if (dlg.Choice == UpgradeInstallChoice.UseCurrentAndMigratePath)
+        {
+            RuntimeRegistryService.RegisterCurrentInstallation();
+            if (oldInstall.IsOnUserPath)
+            {
+                var (_, msg) = RuntimeRegistryService.MigrateUserPath(currentDir, [oldInstall.InstallDirectory]);
+                _state.Notify(Loc.Pick("已切换到当前目录", "Switched Install Folder"), msg);
+            }
+            else
+            {
+                _state.Notify(
+                    Loc.Pick("已切换到当前目录", "Switched Install Folder"),
+                    Loc.Pick($"已将 {currentDir} 设为当前正式安装目录。", $"Registered {currentDir} as the active installation."));
+            }
+            await Task.CompletedTask;
+        }
+
+        return false;
+    }
+
+    private async Task HandlePostUpgradeCompanionSyncAsync()
+    {
+        if (!Program.LaunchOptions.PostUpgrade) return;
+
+        var curVer = AppUpdateService.GetCurrentVersion();
+        _state.Notify(
+            Loc.Pick($"已升级到 v{curVer}", $"Upgraded to v{curVer}"),
+            Loc.Pick("新版 Project Bunny Mod 管理器已就绪。", "The updated Project Bunny Mod Manager is ready."));
+
+        var gameDir = _state.Settings.GameDirectory;
+        var needDllUpdate = false;
+        if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+        {
+            var gameDll = Path.Combine(gameDir, ProjectBunnyRuntimeService.DllFileName);
+            var bundledDll = Path.Combine(AppContext.BaseDirectory, ProjectBunnyRuntimeService.RuntimeFolderName, ProjectBunnyRuntimeService.DllFileName);
+            if (File.Exists(gameDll) && File.Exists(bundledDll) && _state.Launcher.GetRunningGamePids().Count == 0)
+            {
+                var gameHash = ComputeQuickSha256(gameDll);
+                var bundledHash = ComputeQuickSha256(bundledDll);
+                needDllUpdate = !string.Equals(gameHash, bundledHash, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        var installedSkill = _state.SkillInstaller.ListInstalledSkills()
+            .Any(s => s.Name.Equals("port-dx12-mods", StringComparison.OrdinalIgnoreCase));
+
+        if (!needDllUpdate && !installedSkill) return;
+
+        var itemsText = new List<string>();
+        if (needDllUpdate) itemsText.Add(Loc.Pick("游戏目录的 d3d12.dll 运行时", "d3d12.dll runtime in game folder"));
+        if (installedSkill) itemsText.Add(Loc.Pick("~/.agents/skills 中的 port-dx12-mods 技能与角色指纹", "port-dx12-mods skill & profiles in ~/.agents/skills"));
+
+        var ask = System.Windows.MessageBox.Show(
+            Loc.Pick(
+                $"管理器已成功升级至 v{curVer}！\n\n是否顺便将以下配套组件同步到最新版本？\n• {string.Join("\n• ", itemsText)}",
+                $"Upgraded to v{curVer}!\n\nSync these companion components to the latest bundled version?\n• {string.Join("\n• ", itemsText)}"),
+            Loc.Pick("同步配套组件", "Sync Companion Components"),
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Question);
+
+        if (ask != System.Windows.MessageBoxResult.Yes) return;
+
+        var messages = new List<string>();
+        if (needDllUpdate && !string.IsNullOrWhiteSpace(gameDir))
+        {
+            var bundledDll = Path.Combine(AppContext.BaseDirectory, ProjectBunnyRuntimeService.RuntimeFolderName, ProjectBunnyRuntimeService.DllFileName);
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "runtime-install",
+                GameDirectory = gameDir,
+                Target = bundledDll,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            messages.Add(res.Message);
+        }
+
+        if (installedSkill)
+        {
+            var sr = _state.SkillInstaller.InstallBundledSkill(SkillInstallerService.DefaultBundledSkillName, overwrite: true);
+            messages.Add(sr.Message);
+        }
+
+        if (messages.Count > 0)
+        {
+            _state.Notify(Loc.Pick("配套组件同步完成", "Companion Sync Complete"), string.Join(" ", messages));
+            await _mainVm.RefreshStatusAsync();
+        }
+    }
+
+    private static string? ComputeQuickSha256(string path)
+    {
+        try
+        {
+            using var fs = File.OpenRead(path);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs)).ToLowerInvariant();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private void UpdateWindowTitle()
@@ -165,6 +311,12 @@ public partial class MainWindow : FluentWindow
             || f.EndsWith(".rar", StringComparison.OrdinalIgnoreCase))).ToList();
         if (archives.Count == 0) return;
 
+        if (StagingView.Visibility == Visibility.Visible)
+        {
+            await _stagingVm.ImportLocalPackagesWithDialogAsync(archives);
+            return;
+        }
+
         SelectTab(0);
         var converter = new Dx11AutoConverterService();
         foreach (var file in archives)
@@ -227,7 +379,18 @@ public partial class MainWindow : FluentWindow
                 var reason = preflight.BlockingReasons.Count > 0
                     ? string.Join("；", preflight.BlockingReasons)
                     : Loc.Pick("未命中内置角色皮肤指纹。", "No matching character skin profile found.");
-                _state.Notify(Loc.Pick("需要抓帧或 AI 移植", "Needs Capture or AI Porting"), reason, isError: true);
+                var stageAsk = System.Windows.MessageBox.Show(
+                    Loc.Pick(
+                        $"检测到 DX11 Mod「{Path.GetFileName(file)}」暂无法直接免 AI 转换：\n{reason}\n\n是否将其导入「待转换队列」并确认角色/封面等信息？",
+                        $"DX11 Mod \"{Path.GetFileName(file)}\" cannot be auto-converted directly:\n{reason}\n\nImport it into the Pending Queue and confirm character/cover metadata?"),
+                    Loc.Pick("导入待转换队列", "Import to Pending Queue"),
+                    System.Windows.MessageBoxButton.YesNo,
+                    System.Windows.MessageBoxImage.Question);
+                if (stageAsk == System.Windows.MessageBoxResult.Yes)
+                {
+                    SelectTab(2);
+                    await _stagingVm.ImportLocalPackagesWithDialogAsync([file]);
+                }
             }
         }
     }

@@ -51,12 +51,14 @@
     <sys:String x:Key="Loc_OpenExternalTooltip">在外部浏览器查看原帖</sys:String>
     <sys:String x:Key="Loc_CloseTooltip">关闭</sys:String>
     <sys:String x:Key="Loc_ClickUnblurHint">点击解除 NSFW 模糊预览</sys:String>
-    <sys:String x:Key="Loc_DownloadableFilesHeader">可下载文件（将保存至 PendingMods 待转换目录）</sys:String>
+    <sys:String x:Key="Loc_DownloadableFilesHeader">可下载文件（按最新上传倒序 · 将保存至 PendingMods 待转换目录）</sys:String>
+    <sys:String x:Key="Loc_ArchivedFileBadge">已归档旧版</sys:String>
     <sys:String x:Key="Loc_DownloadToPendingBtn">下载到待转换</sys:String>
     <sys:String x:Key="Loc_ModDescriptionHeader">Mod 说明</sys:String>
 
     <!-- StagingQueueView -->
     <sys:String x:Key="Loc_StagingHeader">下载与转换库 (PendingMods)</sys:String>
+    <sys:String x:Key="Loc_ImportDx11ZipBtn">导入 DX11 压缩包…</sys:String>
     <sys:String x:Key="Loc_OpenPendingDirBtn">打开 PendingMods 目录</sys:String>
     <sys:String x:Key="Loc_DownloadTasksHeader">下载任务</sys:String>
     <sys:String x:Key="Loc_ClearFinishedBtn">清除已完成</sys:String>
@@ -169,7 +171,8 @@
     <sys:String x:Key="Loc_DownloadsSuffix"> 次</sys:String>
     <sys:String x:Key="Loc_AppUpdateHeader">软件版本与检查更新</sys:String>
     <sys:String x:Key="Loc_CheckUpdateBtn">检查更新</sys:String>
-    <sys:String x:Key="Loc_OpenReleaseBtn">前往下载新版</sys:String>
-    <sys:String x:Key="Loc_ViewUpdateBtn">查看更新</sys:String>
+    <sys:String x:Key="Loc_AutoUpdateNowBtn">一键自动更新</sys:String>
+    <sys:String x:Key="Loc_OpenReleaseBtn">打开发布页</sys:String>
+    <sys:String x:Key="Loc_ViewUpdateBtn">查看发布页</sys:String>
 
 </ResourceDictionary>

@@ -51,12 +51,14 @@
     <sys:String x:Key="Loc_OpenExternalTooltip">Open on GameBanana in browser</sys:String>
     <sys:String x:Key="Loc_CloseTooltip">Close</sys:String>
     <sys:String x:Key="Loc_ClickUnblurHint">Click to toggle NSFW blur</sys:String>
-    <sys:String x:Key="Loc_DownloadableFilesHeader">Downloadable Files (Saved to PendingMods)</sys:String>
+    <sys:String x:Key="Loc_DownloadableFilesHeader">Downloadable Files (Newest First · Saved to PendingMods)</sys:String>
+    <sys:String x:Key="Loc_ArchivedFileBadge">Archived</sys:String>
     <sys:String x:Key="Loc_DownloadToPendingBtn">Download to Queue</sys:String>
     <sys:String x:Key="Loc_ModDescriptionHeader">Description</sys:String>
 
     <!-- StagingQueueView -->
     <sys:String x:Key="Loc_StagingHeader">Downloads &amp; Conversion Library (PendingMods)</sys:String>
+    <sys:String x:Key="Loc_ImportDx11ZipBtn">Import DX11 Package…</sys:String>
     <sys:String x:Key="Loc_OpenPendingDirBtn">Open PendingMods Folder</sys:String>
     <sys:String x:Key="Loc_DownloadTasksHeader">Active Downloads</sys:String>
     <sys:String x:Key="Loc_ClearFinishedBtn">Clear Finished</sys:String>
@@ -169,7 +171,8 @@
     <sys:String x:Key="Loc_DownloadsSuffix"> downloads</sys:String>
     <sys:String x:Key="Loc_AppUpdateHeader">App Version &amp; Updates</sys:String>
     <sys:String x:Key="Loc_CheckUpdateBtn">Check for Updates</sys:String>
-    <sys:String x:Key="Loc_OpenReleaseBtn">Download New Version</sys:String>
-    <sys:String x:Key="Loc_ViewUpdateBtn">View Release</sys:String>
+    <sys:String x:Key="Loc_AutoUpdateNowBtn">Update Now</sys:String>
+    <sys:String x:Key="Loc_OpenReleaseBtn">Open Release Page</sys:String>
+    <sys:String x:Key="Loc_ViewUpdateBtn">Release Notes</sys:String>
 
 </ResourceDictionary>

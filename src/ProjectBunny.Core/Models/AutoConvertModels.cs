@@ -54,3 +54,18 @@ public sealed record AutoConvertResult(
     AutoConvertPreflightReport? Preflight,
     ModDiagnosticReport? Diagnostics,
     IReadOnlyList<string>? Warnings = null);
+
+public sealed record LocalPackageStagingInspection(
+    string SourcePath,
+    string FileName,
+    long FileSize,
+    string SuggestedName,
+    string? SuggestedCharacterId,
+    string? SuggestedCharacterNameZh,
+    string? SuggestedCharacterNameEn,
+    string? SuggestedAuthor,
+    string? SuggestedSourceUrl,
+    string? SuggestedNotes,
+    byte[]? EmbeddedPreviewBytes,
+    string? EmbeddedPreviewExtension,
+    AutoConvertPreflightReport Preflight);

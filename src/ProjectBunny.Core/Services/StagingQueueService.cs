@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ProjectBunny.Core.GameBanana;
@@ -43,7 +44,19 @@ public sealed class PendingModMetadata
     public string? PreviewImage { get; set; }
     public string? OutputDx12ZipPath { get; set; }
     public string? InstalledModId { get; set; }
+    public string? Notes { get; set; }
 }
+
+public sealed record LocalPendingImportRequest(
+    string SourceArchivePath,
+    string? Name = null,
+    string? Character = null,
+    string? Submitter = null,
+    string? ProfileUrl = null,
+    string? Notes = null,
+    string? PreviewImagePath = null,
+    byte[]? PreviewImageBytes = null,
+    string? PreviewImageExtension = null);
 
 public sealed record PendingModEntry(
     string Id,
@@ -60,7 +73,8 @@ public sealed record PendingModEntry(
     string? PreviewImagePath,
     string? OutputDx12ZipPath,
     string? InstalledModId,
-    bool HasMetadata)
+    bool HasMetadata,
+    string? Notes = null)
 {
     public string FormattedSize => GbModFile.FormatBytes(FileSize);
 
@@ -172,7 +186,8 @@ public sealed class StagingQueueService
                     previewPath,
                     detectedOutputZip,
                     meta.InstalledModId,
-                    HasMetadata: true));
+                    HasMetadata: true,
+                    Notes: string.IsNullOrWhiteSpace(meta.Notes) ? null : meta.Notes));
             }
             catch
             {
@@ -343,6 +358,127 @@ public sealed class StagingQueueService
         }
     }
 
+    public async Task<PendingModEntry> ImportLocalPackageAsync(
+        string pendingRoot,
+        LocalPendingImportRequest request,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(pendingRoot))
+        {
+            throw new InvalidOperationException("未配置 PendingMods 待转换目录。");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.SourceArchivePath) || !File.Exists(request.SourceArchivePath))
+        {
+            throw new FileNotFoundException($"找不到要导入的压缩包文件：{request.SourceArchivePath}");
+        }
+
+        var srcFull = Path.GetFullPath(request.SourceArchivePath);
+        var ext = Path.GetExtension(srcFull);
+        if (!ArchiveExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"不支持的压缩包格式：{ext}（支持 .zip / .7z / .rar）。");
+        }
+
+        var resolvedChar = ZzzCharacterRegistry.Resolve(request.Character);
+        var canonicalCharacter = resolvedChar is not null
+            ? resolvedChar.NameEn
+            : (string.IsNullOrWhiteSpace(request.Character) ? "General" : request.Character.Trim());
+
+        var categoryFolder = SanitizePathSegment(canonicalCharacter, "General", 48);
+        var modName = !string.IsNullOrWhiteSpace(request.Name)
+            ? request.Name.Trim()
+            : Path.GetFileNameWithoutExtension(srcFull);
+        var baseFolderSlug = SanitizePathSegment(modName, "local-mod", 64);
+
+        var fullRoot = Path.GetFullPath(pendingRoot);
+        var charRoot = Path.Combine(fullRoot, categoryFolder);
+        Directory.CreateDirectory(charRoot);
+
+        var targetDir = Path.Combine(charRoot, baseFolderSlug);
+        var suffix = 2;
+        while (Directory.Exists(targetDir) && Directory.EnumerateFileSystemEntries(targetDir).Any())
+        {
+            targetDir = Path.Combine(charRoot, $"{baseFolderSlug}-{suffix}");
+            suffix++;
+        }
+        Directory.CreateDirectory(targetDir);
+
+        var safeFileName = SanitizeFileName(Path.GetFileName(srcFull), "source" + ext.ToLowerInvariant());
+        var destArchivePath = Path.Combine(targetDir, safeFileName);
+        if (!string.Equals(srcFull, destArchivePath, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(srcFull, destArchivePath, overwrite: true);
+        }
+
+        var fi = new FileInfo(destArchivePath);
+        string md5Hex;
+        await using (var fs = File.OpenRead(destArchivePath))
+        {
+            var hash = await MD5.HashDataAsync(fs, ct);
+            md5Hex = Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        string? savedPreviewName = null;
+        if (!string.IsNullOrWhiteSpace(request.PreviewImagePath) && File.Exists(request.PreviewImagePath))
+        {
+            var imgExt = Path.GetExtension(request.PreviewImagePath).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(imgExt) || imgExt.Length > 5) imgExt = ".png";
+            savedPreviewName = "preview" + imgExt;
+            File.Copy(request.PreviewImagePath, Path.Combine(targetDir, savedPreviewName), overwrite: true);
+        }
+        else if (request.PreviewImageBytes is { Length: > 0 })
+        {
+            var imgExt = string.IsNullOrWhiteSpace(request.PreviewImageExtension)
+                ? ".png"
+                : (request.PreviewImageExtension.StartsWith('.') ? request.PreviewImageExtension.ToLowerInvariant() : "." + request.PreviewImageExtension.ToLowerInvariant());
+            savedPreviewName = "preview" + imgExt;
+            await File.WriteAllBytesAsync(Path.Combine(targetDir, savedPreviewName), request.PreviewImageBytes, ct);
+        }
+
+        var meta = new PendingModMetadata
+        {
+            SchemaVersion = 1,
+            Source = "local",
+            GameId = GameBananaConstants.ZzzGameId,
+            ModId = 0,
+            Name = modName,
+            Character = canonicalCharacter,
+            RootCategory = "Skins",
+            Submitter = request.Submitter?.Trim() ?? string.Empty,
+            ProfileUrl = request.ProfileUrl?.Trim() ?? string.Empty,
+            Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
+            FileName = safeFileName,
+            FileSize = fi.Length,
+            Md5 = md5Hex,
+            DownloadedAtUtc = DateTimeOffset.UtcNow,
+            Status = PendingModStatus.Pending,
+            PreviewImage = savedPreviewName
+        };
+
+        var metaPath = Path.Combine(targetDir, MetaFileName);
+        await WriteMetadataAsync(metaPath, meta, ct);
+
+        return FindEntry(fullRoot, targetDir)
+               ?? new PendingModEntry(
+                   Path.GetRelativePath(fullRoot, targetDir).Replace('\\', '/'),
+                   null,
+                   modName,
+                   canonicalCharacter,
+                   meta.Submitter,
+                   PendingModStatus.Pending,
+                   targetDir,
+                   destArchivePath,
+                   fi.Length,
+                   meta.DownloadedAtUtc.ToLocalTime(),
+                   string.IsNullOrWhiteSpace(meta.ProfileUrl) ? null : meta.ProfileUrl,
+                   savedPreviewName is not null ? Path.Combine(targetDir, savedPreviewName) : null,
+                   null,
+                   null,
+                   HasMetadata: true,
+                   Notes: meta.Notes);
+    }
+
     public static string BuildAiPortingPrompt(PendingModEntry entry)
     {
         var sb = new StringBuilder();
@@ -356,10 +492,31 @@ public sealed class StagingQueueService
         sb.AppendLine($"- 待转换目录：{entry.FolderPath}");
         if (!string.IsNullOrWhiteSpace(entry.ProfileUrl))
         {
-            sb.AppendLine($"- GameBanana 来源：{entry.ProfileUrl}");
+            sb.AppendLine($"- 来源链接：{entry.ProfileUrl}");
+        }
+        if (!string.IsNullOrWhiteSpace(entry.Notes))
+        {
+            sb.AppendLine($"- 备注说明：{entry.Notes}");
         }
         sb.AppendLine($"- 队列条目 ID：{entry.Id}");
         return sb.ToString().TrimEnd();
+    }
+
+    private static string SanitizePathSegment(string? raw, string fallback, int maxLen = 64)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(raw.Trim().Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim('.', ' ');
+        if (cleaned.Length > maxLen) cleaned = cleaned[..maxLen].Trim('.', ' ');
+        return string.IsNullOrWhiteSpace(cleaned) ? fallback : cleaned;
+    }
+
+    private static string SanitizeFileName(string? raw, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(raw.Trim().Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? fallback : cleaned;
     }
 
     private static string? FindFirstArchive(string folder)

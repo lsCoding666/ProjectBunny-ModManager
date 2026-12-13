@@ -5,11 +5,12 @@ namespace ProjectBunny.App;
 public sealed record AppLaunchOptions(
     string? ProfileName,
     bool ResetProfile,
-    bool IsolatedSkills);
+    bool IsolatedSkills,
+    bool PostUpgrade = false);
 
 public static class Program
 {
-    public static AppLaunchOptions LaunchOptions { get; private set; } = new(null, false, false);
+    public static AppLaunchOptions LaunchOptions { get; private set; } = new(null, false, false, false);
 
     [STAThread]
     public static int Main(string[] args)
@@ -22,6 +23,7 @@ public static class Program
         string? profileName = null;
         var resetProfile = false;
         var isolatedSkills = false;
+        var postUpgrade = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -41,9 +43,13 @@ public static class Program
             {
                 isolatedSkills = true;
             }
+            else if (args[i].Equals("--post-upgrade", StringComparison.OrdinalIgnoreCase))
+            {
+                postUpgrade = true;
+            }
         }
 
-        LaunchOptions = new AppLaunchOptions(profileName, resetProfile, isolatedSkills);
+        LaunchOptions = new AppLaunchOptions(profileName, resetProfile, isolatedSkills, postUpgrade);
 
         var app = new App();
         app.InitializeComponent();

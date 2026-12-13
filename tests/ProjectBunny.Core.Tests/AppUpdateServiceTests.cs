@@ -86,6 +86,66 @@ public class AppUpdateServiceTests
         Assert.Contains("403", result.ErrorMessage);
     }
 
+    [Fact]
+    public void ParseSha256Sums_And_BuildExternalUpdaterScript_WorkAsExpected()
+    {
+        var sums = AppUpdateService.ParseSha256Sums(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ProjectBunny-ModManager-v1.6.0-win-x64.zip\n" +
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *d3d12.dll\n");
+        Assert.Equal(2, sums.Count);
+        Assert.Equal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sums["ProjectBunny-ModManager-v1.6.0-win-x64.zip"]);
+        Assert.Equal("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", sums["d3d12.dll"]);
+
+        var script = AppUpdateService.BuildExternalUpdaterScript(
+            @"C:\Temp\new's\payload",
+            @"D:\Games\Mod Manager",
+            waitForPid: 1234,
+            cleanupStagingRoot: @"C:\Temp\new's",
+            restartTarget: true,
+            restartArgs: "--post-upgrade");
+
+        Assert.Contains("'C:\\Temp\\new''s\\payload'", script);
+        Assert.Contains("'D:\\Games\\Mod Manager'", script);
+        Assert.Contains("$waitPid = 1234", script);
+        Assert.Contains("--post-upgrade", script);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_FallsBackToWebRedirectWhenGitHubApiRateLimited()
+    {
+        var service = new AppUpdateService((_, _) => new RateLimitedFallbackHandler());
+        var result = await service.CheckForUpdatesAsync(currentVersionOverride: "1.5.0");
+
+        Assert.True(result.Success);
+        Assert.True(result.HasUpdate);
+        Assert.Equal("1.6.0", result.LatestVersion);
+        Assert.Equal("https://github.com/lsCoding666/ProjectBunny-ModManager/releases/tag/v1.6.0", result.ReleaseUrl);
+        Assert.Equal("https://github.com/lsCoding666/ProjectBunny-ModManager/releases/download/v1.6.0/ProjectBunny-ModManager-v1.6.0-win-x64.zip", result.DownloadUrl);
+        Assert.Equal("https://github.com/lsCoding666/ProjectBunny-ModManager/releases/download/v1.6.0/SHA256SUMS.txt", result.Sha256SumsUrl);
+    }
+
+    private sealed class RateLimitedFallbackHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)
+                {
+                    ReasonPhrase = "rate limit exceeded",
+                    Content = new StringContent("{}", Encoding.UTF8, "application/json")
+                });
+            }
+
+            var redirectedReq = new HttpRequestMessage(HttpMethod.Get, "https://github.com/lsCoding666/ProjectBunny-ModManager/releases/tag/v1.6.0");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = redirectedReq,
+                Content = new StringContent("<html></html>", Encoding.UTF8, "text/html")
+            });
+        }
+    }
+
     private sealed class StubHttpMessageHandler(HttpStatusCode statusCode, string body) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

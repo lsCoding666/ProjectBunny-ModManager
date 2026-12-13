@@ -262,4 +262,172 @@ public sealed class Dx11ConverterPipelineStageTests
 
         Assert.Empty(hints);
     }
+
+    [Fact]
+    public void Emitter_TranslateDrawBody_Normalizes2dUiHighSlotSaveRestoreToNull_AndParserExtractsSemicolonHotkey()
+    {
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceClickBg", "ResourceClickIcons", "ResourceClickSaved" };
+        var uiSaved = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceClickSaved" };
+
+        const string uiCmdBody = """
+        ResourceClickSaved = ref ps-t127
+        ps-t127 = ResourceClickBg
+        run = CustomShaderClickMenu
+        ps-t127 = ResourceClickIcons
+        run = CustomShaderClickMenu
+        ps-t127 = ref ResourceClickSaved
+        """;
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            uiCmdBody,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            knownResourceNames: known,
+            is3dDrawSection: false,
+            uiSavedSlotResources: uiSaved);
+
+        Assert.DoesNotContain("ResourceClickSaved", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ResourceClickSaved", refs);
+        Assert.Contains("ps-t127 = ResourceClickBg", translated, StringComparison.Ordinal);
+        Assert.Contains("ps-t127 = ResourceClickIcons", translated, StringComparison.Ordinal);
+        Assert.Contains("ps-t127 = null", translated, StringComparison.Ordinal);
+
+        const string hotkeyIni = """
+        [KeyMenu]
+        key = no_ctrl no_shift no_alt /
+        type = cycle
+        $mc_open = 0,1
+
+        [KeySwapTattoo]
+        key = ;
+        run = CommandListCycleTattoo
+        """;
+
+        var hotkeys = ProjectBunny.Core.Services.D3dxIniParser.ExtractHotkeys(hotkeyIni);
+        Assert.Equal(2, hotkeys.Count);
+        Assert.Equal("/", hotkeys[0].FormattedKey);
+        Assert.Equal(";", hotkeys[1].FormattedKey);
+    }
+
+    [Fact]
+    public void Frontend_RecognizesCustomLbsSkinningCsVariants_AndTriangleListNoViewCache2dGui()
+    {
+        const string uiBody = """
+            vs = Shader/Gui.hlsl
+            ps = Shader/Gui.hlsl
+            cull = none
+            topology = triangle_list
+            o0 = set_viewport no_view_cache bb
+            draw = 6, 0
+            """;
+        Assert.True(HlslDx12Shim.Is2dUiOverlayShader("CustomShaderLindRQGui", uiBody));
+
+        const string cmdBody = """
+            cs-t0 = copy vs-t0
+            if $shoes == 2
+                if $body_shape == 0
+                    cs-t1 = copy ResourceRQPosSlimHeels
+                else
+                    cs-t1 = copy ResourceRQPosCurvyHeels
+                endif
+            else
+                if $body_shape == 0
+                    cs-t1 = copy ResourceRQPosSlim
+                else
+                    cs-t1 = copy ResourceRQPosCurvy
+                endif
+            endif
+            cs-t2 = copy ResourceRQBlend
+            cs-u0 = copy ResourceRQPosed
+            run = CustomShaderRQCSPose
+            """;
+
+        var variants = Dx11ModFrontend.ExtractVbVariants(
+            cmdBody,
+            posSlotRegex: @"^cs-t1\s*=\s*(?:(?:copy|ref)\s+)?([^\s;]+)",
+            blendSlotRegex: @"^cs-t2\s*=\s*(?:(?:copy|ref)\s+)?([^\s;]+)");
+
+        Assert.Equal(4, variants.Count);
+        Assert.Contains(variants, v => v.PositionResource == "ResourceRQPosSlimHeels" && v.BlendResource == "ResourceRQBlend");
+        Assert.Contains(variants, v => v.PositionResource == "ResourceRQPosCurvyHeels" && v.BlendResource == "ResourceRQBlend");
+        Assert.Contains(variants, v => v.PositionResource == "ResourceRQPosSlim" && v.BlendResource == "ResourceRQBlend");
+        Assert.Contains(variants, v => v.PositionResource == "ResourceRQPosCurvy" && v.BlendResource == "ResourceRQBlend");
+    }
+
+    [Fact]
+    public void AssetUpgrader_MergesSequentialMultiIbWithMixedR16AndR32AndBranches()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-multiib-test-" + Guid.NewGuid().ToString("N"));
+        var meshesDir = Path.Combine(tmpDir, "out");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(meshesDir);
+        try
+        {
+            // IB1: R16_UINT with 3 indices [0, 1, 2]
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib1.ib"), [0, 0, 1, 0, 2, 0]);
+            // IB2: R32_UINT with 3 indices [70000, 70001, 70002]
+            var ib2 = new byte[12];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ib2.AsSpan(0, 4), 70000);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ib2.AsSpan(4, 4), 70001);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ib2.AsSpan(8, 4), 70002);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib2.ib"), ib2);
+            // IB3: R16_UINT with 3 indices [10, 11, 12]
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib3.ib"), [10, 0, 11, 0, 12, 0]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var resources = new Dictionary<string, (string IniPath, string BaseDir, string OrigName, Dictionary<string, string> Kv)>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ResIb1"] = ("mod.ini", "", "ResIb1", new(StringComparer.OrdinalIgnoreCase) { ["filename"] = "ib1.ib", ["format"] = "DXGI_FORMAT_R16_UINT" }),
+                ["ResIb2"] = ("mod.ini", "", "ResIb2", new(StringComparer.OrdinalIgnoreCase) { ["filename"] = "ib2.ib", ["format"] = "DXGI_FORMAT_R32_UINT" }),
+                ["ResIb3"] = ("mod.ini", "", "ResIb3", new(StringComparer.OrdinalIgnoreCase) { ["filename"] = "ib3.ib", ["format"] = "DXGI_FORMAT_R16_UINT" }),
+            };
+            const string body = """
+                ib = ResIb1
+                if $skin == 0
+                    ps-t3 = ResTexA
+                else
+                    ps-t3 = ResTexB
+                endif
+                drawindexed = 3, 0, 0
+                if $shoes == 1
+                    ib = ResIb2
+                    drawindexed = 3, 0, 0
+                else
+                    ib = ResIb3
+                    drawindexed = auto
+                endif
+                """;
+            var sb = new System.Text.StringBuilder();
+            var plan = Dx11AssetUpgrader.TryBuildSequentialMultiIbMerge(
+                vfs,
+                body,
+                "Body",
+                "BodyA",
+                1,
+                ["ResIb1", "ResIb2", "ResIb3"],
+                resources,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                meshesDir,
+                sb);
+
+            Assert.NotNull(plan);
+            Assert.Equal("r32_uint", plan!.MergedFormat);
+            Assert.Equal(9, plan.TotalIndexCount);
+            Assert.Equal("Resource_Body_BodyA_1_Index", plan.MergedIndexResName);
+            Assert.Equal(3, plan.LineDrawRemap.Count);
+            Assert.Contains(plan.LineDrawRemap.Values, v => v == (3, 0, 0));
+            Assert.Contains(plan.LineDrawRemap.Values, v => v == (3, 3, 0));
+            Assert.Contains(plan.LineDrawRemap.Values, v => v == (3, 6, 0));
+            var mergedBytes = File.ReadAllBytes(Path.Combine(meshesDir, "Body_BodyA_1.ib"));
+            Assert.Equal(36, mergedBytes.Length);
+            Assert.Equal(70000u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(mergedBytes.AsSpan(12, 4)));
+            Assert.Equal(12u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(mergedBytes.AsSpan(32, 4)));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }
