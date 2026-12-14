@@ -841,7 +841,23 @@
             ],
             "ps-t3": [
               "cc36a8c3",
-              "8df1c85a"
+              "8df1c85a",
+              "988ded22",
+              "3f573933",
+              "2ca3f765",
+              "b3f5f0a6"
+            ],
+            "ps-t5": [
+              "48ece6e8",
+              "22b4f8ab",
+              "64b2da48",
+              "a8072c81"
+            ],
+            "ps-t6": [
+              "ed40f87e",
+              "ca53350a",
+              "7c2d3cdb",
+              "05e20bdc"
             ]
           },
           "knownDx12IbHashes": [
@@ -982,7 +998,9 @@
             ],
             "ps-t3": [
               "a33db44a",
-              "e2fad4d3"
+              "e2fad4d3",
+              "f786f1ab",
+              "6eaed274"
             ],
             "ps-t4": [
               "a127bc8d",
@@ -992,11 +1010,15 @@
             ],
             "ps-t5": [
               "e9b1880f",
-              "4ba4033b"
+              "4ba4033b",
+              "bd0acdee",
+              "301301ff"
             ],
             "ps-t6": [
               "be2a1739",
-              "1c3f9c0d"
+              "1c3f9c0d",
+              "ea9152d8",
+              "966cf15e"
             ]
           },
           "knownDx12IbHashes": [
