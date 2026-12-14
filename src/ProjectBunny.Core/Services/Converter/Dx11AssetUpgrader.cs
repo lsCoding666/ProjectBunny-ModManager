@@ -53,6 +53,28 @@ internal static class Dx11AssetUpgrader
             return (maxBone, bones.Count);
         }
 
+        if (blendStride is 8 or 16)
+        {
+            var weightCount = blendStride / 8;
+            var idxOffset = weightCount * 4;
+            var vertsCompact = bytes.Length / blendStride;
+            for (var i = 0; i < vertsCompact; i++)
+            {
+                var off = i * blendStride;
+                for (var j = 0; j < weightCount; j++)
+                {
+                    var w = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(off + j * 4, 4));
+                    if (w > 0f)
+                    {
+                        var bi = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(off + idxOffset + j * 4, 4));
+                        bones.Add(bi);
+                        if (bi <= int.MaxValue && (int)bi > maxBone) maxBone = (int)bi;
+                    }
+                }
+            }
+            return (maxBone, bones.Count);
+        }
+
         var stride = Math.Max(32, blendStride);
         var verts = bytes.Length / stride;
         for (var i = 0; i < verts; i++)
@@ -70,6 +92,31 @@ internal static class Dx11AssetUpgrader
             }
         }
         return (maxBone, bones.Count);
+    }
+
+    /// <summary>
+    /// Upgrades compact 8-byte (1 weight + 1 bone index) or 16-byte (2 weights + 2 bone indices) Blend buffers
+    /// into standard 32-byte (float4 weights + uint4 bone indices) layout for generic_lbs_skin_dx12.cso.
+    /// </summary>
+    public static byte[] UpgradeCompactBlendTo32(byte[] src, int blendStride)
+    {
+        if (blendStride is not (8 or 16))
+        {
+            return src;
+        }
+
+        var weightCount = blendStride / 8;
+        var halfBytes = weightCount * 4;
+        var vertexCount = src.Length / blendStride;
+        var dst = new byte[vertexCount * 32];
+        for (var i = 0; i < vertexCount; i++)
+        {
+            var srcOff = i * blendStride;
+            var dstOff = i * 32;
+            Buffer.BlockCopy(src, srcOff, dst, dstOff, halfBytes);
+            Buffer.BlockCopy(src, srcOff + halfBytes, dst, dstOff + 16, halfBytes);
+        }
+        return dst;
     }
 
     public static (byte[] OutBytes, string OutFormat, Dictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? Remap)

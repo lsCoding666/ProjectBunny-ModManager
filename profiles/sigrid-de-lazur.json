@@ -1,26 +1,26 @@
 {
   "id": "sigrid-de-lazur",
-  "displayName": "希格莉德·德拉叙尔",
+  "displayName": "\u5E0C\u683C\u8389\u5FB7\u00B7\u5FB7\u62C9\u53D9\u5C14",
   "aliases": [
-    "希格莉德·德拉叙尔",
-    "Sigrid de L'Azur",
-    "希格莉德",
+    "\u5E0C\u683C\u8389\u5FB7\u00B7\u5FB7\u62C9\u53D9\u5C14",
+    "Sigrid de L\u0027Azur",
+    "\u5E0C\u683C\u8389\u5FB7",
     "Sigrid",
     "sigrid-de-lazur"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "默认皮肤",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
       "aliases": [
         "default",
-        "默认皮肤"
+        "\u9ED8\u8BA4\u76AE\u80A4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "d8a8a86a",
           "ranges": [
             {
@@ -104,7 +104,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "561504cc",
           "ranges": [
             {
@@ -188,7 +188,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "9dea4e0c",
           "ranges": [
             {
@@ -265,7 +265,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "de91f163",
           "ranges": [
             {
@@ -346,7 +346,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "刘海阴影 (FaceShadow)",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
           "dx12IbHash": "013f35a2",
           "ranges": [
             {
@@ -400,7 +400,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "7347e8f7",
           "ranges": [
             {
@@ -477,7 +477,7 @@
         },
         {
           "partId": "Part5",
-          "displayName": "配件/部件 (Part5)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
           "dx12IbHash": "a60fcb31",
           "ranges": [
             {
@@ -554,7 +554,7 @@
         },
         {
           "partId": "Part6",
-          "displayName": "配件/部件 (Part6)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part6)",
           "dx12IbHash": "84aac2b5",
           "ranges": [
             {
@@ -627,7 +627,7 @@
         },
         {
           "partId": "Part7",
-          "displayName": "1-bone 配件 (Part7)",
+          "displayName": "1-bone \u914D\u4EF6 (Part7)",
           "dx12IbHash": "84f40520",
           "ranges": [
             {
@@ -704,7 +704,7 @@
         },
         {
           "partId": "Part8",
-          "displayName": "配件/部件 (Part8)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part8)",
           "dx12IbHash": "0e382195",
           "ranges": [
             {
@@ -781,7 +781,7 @@
         },
         {
           "partId": "Part9",
-          "displayName": "1-bone 配件 (Part9)",
+          "displayName": "1-bone \u914D\u4EF6 (Part9)",
           "dx12IbHash": "fec763e7",
           "ranges": [
             {
@@ -858,7 +858,7 @@
         },
         {
           "partId": "EyeBrows",
-          "displayName": "眉毛/眼部细节 (EyeBrows)",
+          "displayName": "\u7709\u6BDB/\u773C\u90E8\u7EC6\u8282 (EyeBrows)",
           "dx12IbHash": "62aa30cb",
           "ranges": [
             {
@@ -925,7 +925,7 @@
         },
         {
           "partId": "Part10",
-          "displayName": "配件/部件 (Part10)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part10)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -983,39 +983,39 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     },
     {
-      "skinId": "惊鸿逐浪",
-      "displayName": "惊鸿逐浪",
+      "skinId": "\u60CA\u9E3F\u9010\u6D6A",
+      "displayName": "\u60CA\u9E3F\u9010\u6D6A",
       "aliases": [
-        "惊鸿逐浪"
+        "\u60CA\u9E3F\u9010\u6D6A"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "aac34c37",
           "ranges": [
             {
@@ -1099,7 +1099,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "561504cc",
           "ranges": [
             {
@@ -1183,7 +1183,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "4fb16c10",
           "ranges": [
             {
@@ -1267,7 +1267,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "de91f163",
           "ranges": [
             {
@@ -1348,7 +1348,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "刘海阴影 (FaceShadow)",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
           "dx12IbHash": "013f35a2",
           "ranges": [
             {
@@ -1402,7 +1402,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "a60fcb31",
           "ranges": [
             {
@@ -1479,7 +1479,7 @@
         },
         {
           "partId": "Part5",
-          "displayName": "配件/部件 (Part5)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
           "dx12IbHash": "84aac2b5",
           "ranges": [
             {
@@ -1548,7 +1548,7 @@
         },
         {
           "partId": "Part6",
-          "displayName": "配件/部件 (Part6)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part6)",
           "dx12IbHash": "0e382195",
           "ranges": [
             {
@@ -1625,7 +1625,7 @@
         },
         {
           "partId": "Part7",
-          "displayName": "1-bone 配件 (Part7)",
+          "displayName": "1-bone \u914D\u4EF6 (Part7)",
           "dx12IbHash": "cb58f12f",
           "ranges": [
             {
@@ -1702,7 +1702,7 @@
         },
         {
           "partId": "EyeBrows",
-          "displayName": "眉毛/眼部细节 (EyeBrows)",
+          "displayName": "\u7709\u6BDB/\u773C\u90E8\u7EC6\u8282 (EyeBrows)",
           "dx12IbHash": "62aa30cb",
           "ranges": [
             {
@@ -1769,7 +1769,7 @@
         },
         {
           "partId": "Part8",
-          "displayName": "配件/部件 (Part8)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part8)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -1827,29 +1827,29 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     }
   ],
   "sharedShaderFilters": null,
-  "displayNameEn": "Sigrid de L'Azur"
+  "displayNameEn": "Sigrid de L\u0027Azur"
 }

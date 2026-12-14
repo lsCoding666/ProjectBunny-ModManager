@@ -1,23 +1,23 @@
 {
   "id": "cissia",
-  "displayName": "希希芙",
+  "displayName": "\u5E0C\u5E0C\u8299",
   "aliases": [
-    "希希芙",
+    "\u5E0C\u5E0C\u8299",
     "Cissia"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "默认皮肤",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
       "aliases": [
         "default",
-        "默认皮肤"
+        "\u9ED8\u8BA4\u76AE\u80A4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "498b8f27",
           "ranges": [
             {
@@ -128,7 +128,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "e6fcf10a",
           "ranges": [
             {
@@ -212,7 +212,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "ef747c4e",
           "ranges": [
             {
@@ -293,7 +293,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "eac99b3f",
           "ranges": [
             {
@@ -377,7 +377,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "刘海阴影 (FaceShadow)",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
           "dx12IbHash": "b469f4c1",
           "ranges": [
             {
@@ -431,7 +431,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "1-bone 配件 (Part4)",
+          "displayName": "1-bone \u914D\u4EF6 (Part4)",
           "dx12IbHash": "a297f581",
           "ranges": [
             {
@@ -508,7 +508,7 @@
         },
         {
           "partId": "Part5",
-          "displayName": "1-bone 配件 (Part5)",
+          "displayName": "1-bone \u914D\u4EF6 (Part5)",
           "dx12IbHash": "507a6f3e",
           "ranges": [
             {
@@ -585,7 +585,7 @@
         },
         {
           "partId": "Part6",
-          "displayName": "配件/部件 (Part6)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part6)",
           "dx12IbHash": "5949a860",
           "ranges": [
             {
@@ -662,7 +662,7 @@
         },
         {
           "partId": "EyeBrows",
-          "displayName": "眉毛/眼部细节 (EyeBrows)",
+          "displayName": "\u7709\u6BDB/\u773C\u90E8\u7EC6\u8282 (EyeBrows)",
           "dx12IbHash": "99c88bea",
           "ranges": [
             {
@@ -729,7 +729,7 @@
         },
         {
           "partId": "Part7",
-          "displayName": "1-bone 配件 (Part7)",
+          "displayName": "1-bone \u914D\u4EF6 (Part7)",
           "dx12IbHash": "d7a03d4f",
           "ranges": [
             {
@@ -806,7 +806,7 @@
         },
         {
           "partId": "Face3",
-          "displayName": "面部子件 (Face3)",
+          "displayName": "\u9762\u90E8\u5B50\u4EF6 (Face3)",
           "dx12IbHash": "dc63db2f",
           "ranges": [
             {
@@ -873,7 +873,7 @@
         },
         {
           "partId": "Part8",
-          "displayName": "配件/部件 (Part8)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part8)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -931,25 +931,25 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     }

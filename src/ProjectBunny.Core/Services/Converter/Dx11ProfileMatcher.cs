@@ -116,6 +116,9 @@ internal static class Dx11ProfileMatcher
                     .Select(m => m.Part.Dx12IbHash)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+                var exactMatchedPurePartIbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var unmatchedPureTex = new List<PureTexOverrideInfo>();
+
                 foreach (var pt in pureTexOverrides)
                 {
                     string? targetSlot = null;
@@ -142,22 +145,31 @@ internal static class Dx11ProfileMatcher
                         }
                     }
 
-                    if (part is null && isCharHinted)
-                    {
-                        var sem = ExtractSemanticPartFromSection(pt.SectionName);
-                        if (sem is not null)
-                        {
-                            part = skin.Parts.FirstOrDefault(p =>
-                                p.PartId.Equals(sem.Value.CanonicalPart, StringComparison.OrdinalIgnoreCase));
-                            targetSlot ??= InferTextureSlotFromSectionName(pt.SectionName, part?.TextureSlotMap);
-                        }
-                    }
-                    else if (part is not null && targetSlot is null)
-                    {
-                        targetSlot = InferTextureSlotFromSectionName(pt.SectionName, part.TextureSlotMap);
-                    }
                     if (part is not null)
                     {
+                        targetSlot ??= InferTextureSlotFromSectionName(pt.SectionName, part.TextureSlotMap);
+                        exactMatchedPurePartIbs.Add(part.Dx12IbHash);
+                        score += 3;
+                        curPureTex.Add((pt, part, targetSlot));
+                    }
+                    else
+                    {
+                        unmatchedPureTex.Add(pt);
+                    }
+                }
+
+                if (isCharHinted && unmatchedPureTex.Count > 0)
+                {
+                    foreach (var pt in unmatchedPureTex)
+                    {
+                        var sem = ExtractSemanticPartFromSection(pt.SectionName);
+                        if (sem is null) continue;
+                        var part = skin.Parts.FirstOrDefault(p =>
+                            p.PartId.Equals(sem.Value.CanonicalPart, StringComparison.OrdinalIgnoreCase));
+                        if (part is null) continue;
+                        // Never let a 0-hash semantic fallback hijack a part that already has an exact-hash pure-tex or 3D mesh match.
+                        if (exactMatchedPurePartIbs.Contains(part.Dx12IbHash) || replacedPartIbs.Contains(part.Dx12IbHash)) continue;
+                        var targetSlot = InferTextureSlotFromSectionName(pt.SectionName, part.TextureSlotMap);
                         score += 3;
                         curPureTex.Add((pt, part, targetSlot));
                     }
@@ -345,6 +357,39 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        // Warn when a 3D mesh mod has unmatched pure-texture overrides and a primary part (Body/Hair) lacks `ps-t3` (Diffuse),
+        // which strongly indicates missing legacy DX11 texture hashes in the character profile (would render vanilla texture on modded UV).
+        var unmatchedPureTexCount = pureTexOverrides.Count(p => !p.IsSkipOnly) - bestPureTex.Count(p => !p.Override.IsSkipOnly);
+        if (unmatchedPureTexCount > 0 && bestMatches.Count > 0)
+        {
+            var pureTexPartsWithDiffuse = bestPureTex
+                .Where(p => !p.Override.IsSkipOnly
+                            && (string.Equals(p.TargetSlot, "ps-t3", StringComparison.OrdinalIgnoreCase)
+                                || Dx11IniSyntax.CollectBoundPsSlots(p.Override.Body, p.Part.TextureSlotMap).Contains("ps-t3")))
+                .Select(p => p.Part.PartId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var primaryMissingDiffuse = bestMatches
+                .Where(m => !m.Draw.IsNullIb
+                            && m.Part.PreSkin is not null
+                            && !string.IsNullOrEmpty(m.Draw.IndexResource)
+                            && (m.Part.PartId.Equals("Body", StringComparison.OrdinalIgnoreCase)
+                                || m.Part.PartId.Equals("Hair", StringComparison.OrdinalIgnoreCase)))
+                .GroupBy(m => m.Part.PartId, StringComparer.OrdinalIgnoreCase)
+                .Where(g => !pureTexPartsWithDiffuse.Contains(g.Key)
+                            && !g.Any(m =>
+                                Dx11IniSyntax.CollectBoundPsSlots(m.Draw.Body, m.Part.TextureSlotMap).Contains("ps-t3")
+                                || (m.Draw.SiblingTextures?.Any(t => Dx11IniSyntax.ResolveTextureSlot(t.SlotKind, m.Part.TextureSlotMap).Equals("ps-t3", StringComparison.OrdinalIgnoreCase)) == true)
+                                || (m.VbGroup?.ExtraTextureBindings?.Any(t => t.Slot == 3) == true)))
+                .Select(g => g.Key)
+                .ToList();
+
+            if (primaryMissingDiffuse.Count > 0)
+            {
+                warnings.Add($"【疑似缺少历史贴图哈希】主部位 {string.Join(", ", primaryMissingDiffuse)} 已替换 3D 模型但未绑定 ps-t3（主贴图），且源 Mod 仍有 {unmatchedPureTexCount} 个未命中的纯贴图段；若进游戏显示原版贴图，请补充该角色指纹的旧版 DX11 贴图哈希。");
+            }
+        }
+
         var unmatchedCount = ibDraws.Count - bestMatches.Count;
         if (unmatchedCount > 0)
         {
@@ -353,6 +398,21 @@ internal static class Dx11ProfileMatcher
                 .Select(d => $"{d.SectionName}({d.Dx11Hash})")
                 .Take(6);
             warnings.Add($"有 {unmatchedCount} 个附加网格未在当前皮肤指纹中登记，转换时将跳过：{string.Join(", ", unmatchedNames)}（如该部位已抓帧为 Part3/Part4，可在「抓帧建档」用「隐藏看部位」确认并改名为对应部位名如 Tail/Wings 后覆盖入库）");
+        }
+
+        // Warn when two distinct DX11 IB hashes collapse onto the exact same DX12 (PartId, SubpartName) range.
+        foreach (var grp in bestMatches
+                     .Where(m => !m.Draw.IsNullIb)
+                     .GroupBy(m => (PartId: m.Part.PartId, Subpart: m.Range.SubpartName)))
+        {
+            var distinctHashes = grp
+                .Select(m => m.Draw.Dx11Hash)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinctHashes.Count > 1)
+            {
+                warnings.Add($"【同部位双哈希碰撞】多个不同 DX11 IB 哈希（{string.Join(", ", distinctHashes)}）同时映射到 {grp.Key.PartId}/{grp.Key.Subpart}，如游戏内出现部件重叠或缺失，请核查指纹库是否需要拆分独立部位。");
+            }
         }
 
         var skinMatch = new SkinMatchResult(
@@ -400,6 +460,14 @@ internal static class Dx11ProfileMatcher
             frontend.IbWrapperHasUnconditionalSkipHashes);
     }
 
+    private static readonly Regex VbLikeSectionNameRegex = new(
+        @"(?:^|[^a-z0-9])vb\d*(?:$|[^a-z0-9])|(?:position|blend|texcoord|drawvb|vertexlimit)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex VbSlotBindingRegex = new(
+        @"^[ \t]*vb[012][ \t]*=",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static List<LearnedPartDx11Mapping> CollectLearnedMappings(Dx11MatchedModIr analysis)
     {
         var list = new List<LearnedPartDx11Mapping>();
@@ -433,11 +501,40 @@ internal static class Dx11ProfileMatcher
                 }
             }
 
-            list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [draw.Dx11Hash], vbHashes, texHashes));
+            // Guard: never pollute KnownDx11Hashes with IsNullIb sections, VB-like sections, or hashes already classified as VB hashes.
+            var isKnownVbHash = vbHashes.Contains(draw.Dx11Hash, StringComparer.OrdinalIgnoreCase)
+                || (part.KnownDx11VbHashes?.Contains(draw.Dx11Hash, StringComparer.OrdinalIgnoreCase) == true);
+            var isSuspiciousVbSection = VbLikeSectionNameRegex.IsMatch(draw.SectionName)
+                || (string.IsNullOrEmpty(draw.IndexResource) && VbSlotBindingRegex.IsMatch(draw.Body));
+            var canLearnIbHash = !draw.IsNullIb
+                && !string.IsNullOrWhiteSpace(draw.Dx11Hash)
+                && !isKnownVbHash
+                && !isSuspiciousVbSection;
+
+            List<string> ibHashes = canLearnIbHash ? [draw.Dx11Hash] : [];
+            if (ibHashes.Count > 0 || vbHashes.Count > 0 || texHashes is { Count: > 0 })
+            {
+                list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, ibHashes, vbHashes, texHashes));
+            }
         }
 
         foreach (var (pt, part, matchedSlot) in analysis.MatchedPureTextures)
         {
+            if (string.IsNullOrWhiteSpace(pt.Dx11Hash)) continue;
+            if (VbLikeSectionNameRegex.IsMatch(pt.SectionName)
+                || (part.KnownDx11VbHashes?.Contains(pt.Dx11Hash, StringComparer.OrdinalIgnoreCase) == true))
+            {
+                continue;
+            }
+
+            // Guard: never auto-learn unverified 0-hash semantic fallback pure-texture overrides into KnownDx11Hashes / KnownDx11TextureHashes.
+            var isVerifiedExactHash = (part.KnownDx11Hashes?.Contains(pt.Dx11Hash, StringComparer.OrdinalIgnoreCase) == true)
+                || (part.KnownDx11TextureHashes?.Values.Any(hs => hs.Contains(pt.Dx11Hash, StringComparer.OrdinalIgnoreCase)) == true);
+            if (!isVerifiedExactHash)
+            {
+                continue;
+            }
+
             if (pt.IsSkipOnly || !Regex.IsMatch(pt.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             {
                 list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [pt.Dx11Hash]));

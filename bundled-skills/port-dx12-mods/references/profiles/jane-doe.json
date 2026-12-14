@@ -1,26 +1,26 @@
 {
   "id": "jane-doe",
-  "displayName": "简",
+  "displayName": "\u7B80",
   "aliases": [
-    "简",
+    "\u7B80",
     "Jane Doe",
-    "简·杜",
+    "\u7B80\u00B7\u675C",
     "Jane",
     "jane-doe"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "默认皮肤",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
       "aliases": [
         "default",
-        "默认皮肤"
+        "\u9ED8\u8BA4\u76AE\u80A4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "997a5d74",
           "ranges": [
             {
@@ -101,7 +101,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "34faaebd",
           "ranges": [
             {
@@ -194,7 +194,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "9d56a8cc",
           "ranges": [
             {
@@ -271,7 +271,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "de2ca6ef",
           "ranges": [
             {
@@ -352,7 +352,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "刘海阴影 (FaceShadow)",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
           "dx12IbHash": "f7f5cd53",
           "ranges": [
             {
@@ -406,7 +406,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "9a1ec92b",
           "ranges": [
             {
@@ -487,39 +487,39 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     },
     {
-      "skinId": "漪光夜曲",
-      "displayName": "漪光夜曲",
+      "skinId": "\u6F2A\u5149\u591C\u66F2",
+      "displayName": "\u6F2A\u5149\u591C\u66F2",
       "aliases": [
-        "漪光夜曲"
+        "\u6F2A\u5149\u591C\u66F2"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "680ea843",
           "ranges": [
             {
@@ -604,7 +604,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "34faaebd",
           "ranges": [
             {
@@ -697,7 +697,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "de2ca6ef",
           "ranges": [
             {
@@ -778,7 +778,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "刘海阴影 (FaceShadow)",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
           "dx12IbHash": "f7f5cd53",
           "ranges": [
             {
@@ -832,7 +832,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "9a1ec92b",
           "ranges": [
             {
@@ -909,7 +909,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "449707ff",
           "ranges": [
             {
@@ -986,25 +986,25 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     }

@@ -118,16 +118,75 @@ internal sealed class ModSourceVfs : IDisposable
 
     public List<string> ListActiveIniPaths()
     {
-        return _allKeys
+        var candidates = _allKeys
             .Where(k =>
                 k.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
                 && !k.Contains("__MACOSX/", StringComparison.OrdinalIgnoreCase)
                 && !Path.GetFileName(k).Equals("d3dx.ini", StringComparison.OrdinalIgnoreCase)
                 && !Path.GetFileName(k).Equals("d3dx_user.ini", StringComparison.OrdinalIgnoreCase)
-                && !Path.GetFileName(k).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)
-                && !k.Split('/').Any(seg => seg.StartsWith("disabled", StringComparison.OrdinalIgnoreCase)))
+                && !Path.GetFileName(k).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        var active = candidates
+            .Where(k => !k.Split('/').Any(seg => seg.StartsWith("disabled", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        if (active.Count == 0 && candidates.Count > 0)
+        {
+            // Fallback: if the entire archive is wrapped inside a single top-level `disabled*` folder
+            // (e.g. a mod manager export like `disabled-HASH\MOD.ini`), unwrap that top-level prefix
+            // while still respecting any nested `disabled*` subfolders or `disabled*.ini` files.
+            var topFolders = candidates
+                .Select(k => k.Split('/'))
+                .Where(segs => segs.Length >= 2)
+                .Select(segs => segs[0])
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (topFolders.Count == 1 && topFolders[0].StartsWith("disabled", StringComparison.OrdinalIgnoreCase))
+            {
+                active = candidates
+                    .Where(k =>
+                    {
+                        var segs = k.Split('/');
+                        return segs.Length >= 2
+                            && segs[0].Equals(topFolders[0], StringComparison.OrdinalIgnoreCase)
+                            && !segs.Skip(1).Any(seg => seg.StartsWith("disabled", StringComparison.OrdinalIgnoreCase));
+                    })
+                    .ToList();
+            }
+        }
+
+        // Follow explicit `[Include] include = <path>` directives from active INIs (including `DISABLED*.ini`
+        // helper files that XXMI mods deliberately prefix with DISABLED so 3DMigoto only loads them via [Include]).
+        if (active.Count > 0)
+        {
+            var seen = new HashSet<string>(active, StringComparer.OrdinalIgnoreCase);
+            var queue = new Queue<string>(active);
+            while (queue.Count > 0)
+            {
+                var iniKey = queue.Dequeue();
+                if (!HasBytes(iniKey)) continue;
+                var text = System.Text.Encoding.UTF8.GetString(ReadBytes(iniKey));
+                var baseDir = Dx11IniSyntax.GetPosixParent(iniKey);
+                foreach (Match im in Regex.Matches(text, @"^[ \t]*include[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    var rawRef = im.Groups[1].Value.Trim();
+                    if (string.IsNullOrEmpty(rawRef)) continue;
+                    var resolved = ResolvePath(baseDir, rawRef);
+                    if (resolved is not null
+                        && resolved.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
+                        && seen.Add(resolved))
+                    {
+                        active.Add(resolved);
+                        queue.Enqueue(resolved);
+                    }
+                }
+            }
+        }
+
+        return active;
     }
 
     public bool HasBytes(string key) =>

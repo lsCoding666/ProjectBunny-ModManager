@@ -35,9 +35,11 @@ internal static class V3ScheduleEmitter
             ? options.ModName.Trim()
             : Path.GetFileNameWithoutExtension(analysis.Report.SourcePath);
         var modId = !string.IsNullOrWhiteSpace(options.ModId)
-            ? CharacterProfileService.NormalizeId(options.ModId)
-            : CharacterProfileService.NormalizeId($"{profile.Id}-{modDisplayName}-v3");
-        if (modId.Length > 60) modId = modId[..60].TrimEnd('-', '_');
+            ? CharacterProfileService.NormalizeAsciiModId(options.ModId)
+            : CharacterProfileService.NormalizeAsciiModId(
+                $"{profile.Id}-{modDisplayName}",
+                hashSeed: $"{profile.Id}:{modDisplayName}",
+                suffix: "v3");
 
         // Index all resources & non-HLSL CustomShaders & CommandLists across INIs.
         var allResources = new Dictionary<string, (string IniPath, string BaseDir, string OrigName, Dictionary<string, string> Kv)>(StringComparer.OrdinalIgnoreCase);
@@ -181,15 +183,41 @@ internal static class V3ScheduleEmitter
 
         sb.AppendLine(";;__PB_CONSTANTS_PLACEHOLDER__");
 
+        var definedCallables = new HashSet<string>(
+            allCommandLists.Select(c => c.Name)
+                .Concat(allUiOverlayShaders.Select(c => c.Name))
+                .Concat(allBlendCustomShaders.Select(c => c.Name)),
+            StringComparer.OrdinalIgnoreCase);
+
         if (mergedPresentLines.Count > 0)
         {
-            sb.AppendLine("[Present]");
-            foreach (var l in mergedPresentLines) sb.AppendLine(l);
-            sb.AppendLine();
+            var filteredPresentLines = mergedPresentLines
+                .Where(l =>
+                {
+                    var rm = Regex.Match(l.Split(';')[0].Trim(), @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+                    if (!rm.Success) return true;
+                    var tgt = rm.Groups[1].Value.Trim();
+                    return definedCallables.Contains(tgt) || tgt.Equals("CommandListSkinTexture", StringComparison.OrdinalIgnoreCase);
+                })
+                .ToList();
+            if (filteredPresentLines.Count > 0)
+            {
+                sb.AppendLine("[Present]");
+                foreach (var l in filteredPresentLines) sb.AppendLine(l);
+                sb.AppendLine();
+            }
         }
 
         foreach (var (kName, kBody) in allKeySections)
         {
+            var hasUndefinedRun = Regex.Matches(kBody, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                .Cast<Match>()
+                .Select(m => m.Groups[1].Value.Trim())
+                .Any(tgt => !definedCallables.Contains(tgt) && !tgt.Equals("CommandListSkinTexture", StringComparison.OrdinalIgnoreCase));
+            if (hasUndefinedRun)
+            {
+                continue;
+            }
             sb.AppendLine($"[{kName}]");
             sb.AppendLine(kBody.TrimEnd());
             sb.AppendLine();
@@ -242,15 +270,26 @@ internal static class V3ScheduleEmitter
             }
         }
 
-        // Detect cross-part `ResourceX = ref so0` borrows (e.g. Legs draw borrowing Body's skinned VB0 to draw bare-skin torso with Legs' material).
+        // Detect cross-part `ResourceX = ref so0` (VB stage) and `ResourceX = copy/ref vb0` (IB draw stage) borrows
+        // (e.g. HairA capturing `ResourceEllenLegsVB = copy vb0` so BodyA can draw legs with Body's shader).
         var so0ProducerKeyByAlias = new Dictionary<string, (string PreSkinKey, string PartId)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (_, part, _, vg) in analysis.MatchedDraws)
+        foreach (var (draw, part, _, vg) in analysis.MatchedDraws)
         {
-            if (part.PreSkin is null || vg?.So0AliasResources is not { Count: > 0 }) continue;
+            if (part.PreSkin is null) continue;
             var key = part.PreSkin.T0PositionHash.ToLowerInvariant();
-            foreach (var alias in vg.So0AliasResources)
+            if (vg?.So0AliasResources is { Count: > 0 })
             {
-                so0ProducerKeyByAlias.TryAdd(alias, (key, part.PartId));
+                foreach (var alias in vg.So0AliasResources)
+                {
+                    so0ProducerKeyByAlias.TryAdd(alias, (key, part.PartId));
+                }
+            }
+            if (!draw.IsNullIb)
+            {
+                foreach (Match cm in Regex.Matches(draw.Body, @"^[ \t]*(Resource[A-Za-z0-9_.-]+)[ \t]*=[ \t]*(?:copy|ref)[ \t]+(?:vb0|so0)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    so0ProducerKeyByAlias.TryAdd(cm.Groups[1].Value.Trim(), (key, part.PartId));
+                }
             }
         }
 
@@ -351,7 +390,27 @@ internal static class V3ScheduleEmitter
                 neededShaders.Add(sFile);
 
                 var posRel = CopyAsset(posVfs, "PortMeshes", meshesDir);
-                var blendRel = CopyAsset(blendVfs, "PortMeshes", meshesDir);
+                string blendRel;
+                if (blendStride is 8 or 16)
+                {
+                    var upgradedBlend = Dx11AssetUpgrader.UpgradeCompactBlendTo32(vfs.ReadBytes(blendVfs), blendStride);
+                    var blendStem = Path.GetFileNameWithoutExtension(Dx11IniSyntax.SanitizeFileName(Path.GetFileName(blendVfs.Replace('/', Path.DirectorySeparatorChar))));
+                    var upgradedFileName = $"{blendStem}_32b.buf";
+                    var upgradedOutPath = Path.Combine(meshesDir, upgradedFileName);
+                    if (File.Exists(upgradedOutPath))
+                    {
+                        var shortHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(blendVfs)))[..6].ToLowerInvariant();
+                        upgradedFileName = $"{blendStem}_{shortHash}_32b.buf";
+                        upgradedOutPath = Path.Combine(meshesDir, upgradedFileName);
+                    }
+                    File.WriteAllBytes(upgradedOutPath, upgradedBlend);
+                    blendRel = $@"PortMeshes\{upgradedFileName}";
+                    blendStride = 32;
+                }
+                else
+                {
+                    blendRel = CopyAsset(blendVfs, "PortMeshes", meshesDir);
+                }
                 var suffix = variants.Count == 1 ? string.Empty : $"_v{vi + 1}";
                 var basePosOutName = $"Resource_{part.PartId}{suffix}_Position";
                 var blendOutName = $"Resource_{part.PartId}{suffix}_Blend";
@@ -1163,6 +1222,8 @@ internal static class V3ScheduleEmitter
             }
 
             var isFaceDrawWithOutline = hasFaceOutlineFilter && part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
+            var appendDrawAutoAfterConditionalIb = isConditionalGeometryDraw
+                && !Dx11IniSyntax.HasTransitiveDrawCall(draw.Body, callableBodiesForDraws);
             var translatedBody = TranslateDrawBody(
                 draw.Body,
                 part.TextureSlotMap,
@@ -1176,7 +1237,8 @@ internal static class V3ScheduleEmitter
                 copyBlockedResources: nonFileCopyBlockedResources,
                 conditionalIbPrependLines: conditionalGeomInjectLines,
                 useFaceOutlineRouting: isFaceDrawWithOutline,
-                referencedCustomShaders: referencedBlendCustomShaders);
+                referencedCustomShaders: referencedBlendCustomShaders,
+                appendDrawAutoAfterConditionalIb: appendDrawAutoAfterConditionalIb);
             translatedBody = Dx11IniSyntax.SanitizeUnbalancedControlFlow(translatedBody);
             if (!string.IsNullOrWhiteSpace(translatedBody))
             {
@@ -1202,20 +1264,95 @@ internal static class V3ScheduleEmitter
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var knownPureResNames = validResNames;
         var ptIdx = 0;
-        foreach (var (pt, part, targetSlot) in analysis.MatchedPureTextures)
+
+        // First emit standalone skip-only overrides.
+        foreach (var (pt, part, _) in analysis.MatchedPureTextures.Where(x => x.Override.IsSkipOnly))
         {
             ptIdx++;
-            if (pt.IsSkipOnly)
+            var skipBody = BuildCleanSkipBody(pt.Body, analysis.StrippedSectionNames);
+            var skipRanges = part.Ranges
+                .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{part.Dx12IbHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
+                .ToList();
+
+            if (skipRanges.Count > 0)
+            {
+                for (var rIdx = 0; rIdx < skipRanges.Count; rIdx++)
+                {
+                    var rng = skipRanges[rIdx];
+                    emittedDrawRangeKeys.Add($"{part.Dx12IbHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
+                    var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
+                    sb.AppendLine($"[TextureOverride_{part.PartId}_Skip_{ptIdx}{rangeSuffix}]");
+                    sb.AppendLine($"hash = {part.Dx12IbHash}");
+                    sb.AppendLine("match_indexed_draw = 1");
+                    sb.AppendLine($"match_first_index = {rng.FirstIndex}");
+                    sb.AppendLine($"match_index_count = {rng.IndexCount}");
+                    sb.AppendLine($"match_instance_count = {Math.Max(1, rng.Instances)}");
+                    sb.AppendLine(skipBody);
+                    sb.AppendLine();
+                }
+            }
+            else
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_Skip_{ptIdx}]");
                 sb.AppendLine($"hash = {part.Dx12IbHash}");
                 sb.AppendLine("match_indexed_draw = 1");
-                sb.AppendLine(BuildCleanSkipBody(pt.Body, analysis.StrippedSectionNames));
+                sb.AppendLine(skipBody);
                 sb.AppendLine();
-                continue;
             }
+        }
 
-            var translated = TranslatePureTextureBody(pt.Body, part.TextureSlotMap, referencedTextureResources, knownPureResNames, targetSlot, analysis.StrippedSectionNames);
+        // Group non-skip pure-texture overrides by target part DX12 IB hash so multi-slot recolor mods
+        // (e.g. separate Diffuse + NormalMap + LightMap + MaterialMap `this =` overrides for Body) combine cleanly
+        // into a single `[TextureOverride_{Part}_{Range}_{idx}PureTex]` per draw range instead of colliding!
+        foreach (var partGroup in analysis.MatchedPureTextures
+                     .Where(x => !x.Override.IsSkipOnly)
+                     .GroupBy(x => x.Part.Dx12IbHash, StringComparer.OrdinalIgnoreCase))
+        {
+            ptIdx++;
+            var part = partGroup.First().Part;
+            var seenSlotBindings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenTopLevelSlotLines = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var combinedLines = new List<string>();
+            foreach (var (pt, _, targetSlot) in partGroup)
+            {
+                var translated = TranslatePureTextureBody(pt.Body, part.TextureSlotMap, referencedTextureResources, knownPureResNames, targetSlot, analysis.StrippedSectionNames);
+                if (string.IsNullOrWhiteSpace(translated)) continue;
+                var slotKey = targetSlot ?? $"raw:{pt.SectionName}";
+                // Deduplicate identical slot overrides (e.g. 1024 + 2048 Diffuse aliases for the same texture).
+                if (!string.IsNullOrWhiteSpace(targetSlot) && !seenSlotBindings.Add(slotKey))
+                {
+                    continue;
+                }
+                var depth = 0;
+                foreach (var line in translated.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var t = line.Trim();
+                    if (Regex.IsMatch(t, @"^if\b", RegexOptions.IgnoreCase))
+                    {
+                        depth++;
+                        combinedLines.Add(line);
+                        continue;
+                    }
+                    if (Regex.IsMatch(t, @"^endif\b", RegexOptions.IgnoreCase))
+                    {
+                        depth = Math.Max(0, depth - 1);
+                        combinedLines.Add(line);
+                        continue;
+                    }
+                    if (depth == 0 && Regex.IsMatch(t, @"^ps-t\d+\s*=", RegexOptions.IgnoreCase))
+                    {
+                        var normalizedLine = Regex.Replace(t, @"\s+", " ");
+                        if (!seenTopLevelSlotLines.Add(normalizedLine))
+                        {
+                            continue;
+                        }
+                    }
+                    combinedLines.Add(line);
+                }
+            }
+            if (combinedLines.Count == 0) continue;
+
+            var combinedTranslated = string.Join(Environment.NewLine, combinedLines);
             var isFacePart = part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
 
             void EmitPureTextureLines(StringBuilder dst)
@@ -1223,13 +1360,13 @@ internal static class V3ScheduleEmitter
                 if (isFacePart && skin.ShaderFilters is { Count: > 0 })
                 {
                     dst.AppendLine("if ps == 3");
-                    foreach (var line in translated.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                    foreach (var line in combinedLines)
                     {
                         dst.AppendLine("    " + line);
                     }
                     if (hasFaceOutlineFilter)
                     {
-                        var outlineTranslated = Regex.Replace(translated, @"\bps-t3\b", "ps-t2", RegexOptions.IgnoreCase);
+                        var outlineTranslated = Regex.Replace(combinedTranslated, @"\bps-t3\b", "ps-t2", RegexOptions.IgnoreCase);
                         dst.AppendLine("elif ps == 4");
                         foreach (var line in outlineTranslated.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
                         {
@@ -1241,7 +1378,7 @@ internal static class V3ScheduleEmitter
                 else if (skin.ShaderFilters is { Count: > 0 })
                 {
                     dst.AppendLine("if ps != 2");
-                    foreach (var line in translated.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                    foreach (var line in combinedLines)
                     {
                         dst.AppendLine("    " + line);
                     }
@@ -1249,7 +1386,7 @@ internal static class V3ScheduleEmitter
                 }
                 else
                 {
-                    dst.AppendLine(translated);
+                    dst.AppendLine(combinedTranslated);
                 }
             }
 
@@ -1417,6 +1554,20 @@ internal static class V3ScheduleEmitter
             sb.AppendLine();
         }
 
+        // Track Resource* references directly inside [Present] and [Key*] (e.g. 2D help/overlay images like ResourceImageToRender).
+        foreach (var line in mergedPresentLines.Concat(allKeySections.SelectMany(k => k.Body.Split(['\r', '\n']))))
+        {
+            var code = line.Split(';')[0];
+            foreach (Match rm in Regex.Matches(code, @"\b(Resource[A-Za-z0-9_.-]+)\b"))
+            {
+                var rName = rm.Groups[1].Value;
+                if (!uiSavedSlotResources.Contains(rName) && allResources.ContainsKey(rName))
+                {
+                    referencedTextureResources.Add(rName);
+                }
+            }
+        }
+
         // Emit all referenced texture / auxiliary / persistent RWTexture2D resources and copy their files into PortTextures\.
         var emittedResourceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var resName in referencedTextureResources.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
@@ -1481,7 +1632,8 @@ internal static class V3ScheduleEmitter
             foreach (var l in mergedConstantsLines) constantsSb.AppendLine(l);
             foreach (var l in extraConstantsLines) constantsSb.AppendLine(l);
         }
-        var finalIniText = sb.ToString().Replace(";;__PB_CONSTANTS_PLACEHOLDER__", constantsSb.ToString().TrimEnd());
+        var finalIniText = NormalizeIdentifierCasing(
+            sb.ToString().Replace(";;__PB_CONSTANTS_PLACEHOLDER__", constantsSb.ToString().TrimEnd()));
         var entryIniPath = Path.Combine(pkgRoot, "port_v2.ini");
         File.WriteAllText(entryIniPath, finalIniText, new UTF8Encoding(false));
 
@@ -1536,7 +1688,8 @@ internal static class V3ScheduleEmitter
         List<string>? conditionalIbPrependLines = null,
         bool useFaceOutlineRouting = false,
         HashSet<string>? referencedCustomShaders = null,
-        HashSet<string>? uiSavedSlotResources = null)
+        HashSet<string>? uiSavedSlotResources = null,
+        bool appendDrawAutoAfterConditionalIb = false)
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
@@ -1565,16 +1718,25 @@ internal static class V3ScheduleEmitter
                         }
                     }
                     sb.AppendLine($"{ibIndent}ib = {dstIb}");
+                    if (appendDrawAutoAfterConditionalIb)
+                    {
+                        sb.AppendLine($"{ibIndent}drawindexed = auto");
+                    }
                 }
                 continue;
             }
 
-            // Drop DX11 header/routing directives and uninstalled DX11 RabbitFX calls.
+            // Drop DX11 header/routing directives and uninstalled DX11 RabbitFX calls (preserve standard RabbitFX PBR texture slots for ZzmiSlotRegex below).
             if (Regex.IsMatch(trimmed, @"^(?:hash|match_first_index|match_index_count|match_priority|handling|vb[0-3]|checktextureoverride)\s*=", RegexOptions.IgnoreCase))
             {
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|Resource\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase))
+            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|\$\\RabbitFX\\)", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^Resource\\RabbitFX\\", RegexOptions.IgnoreCase)
+                && !Dx11IniSyntax.ZzmiSlotRegex.IsMatch(rawLine))
             {
                 continue;
             }
@@ -1602,11 +1764,15 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
-            // Neutralize DX11 per-instance @vb0 / @so0 pointer & #Pool* lookup boilerplate in 3D draw sections
-            // (DX12 v3 PreSkin handles per-instance output automatically without DX11 FIFO pools).
+            // Neutralize DX11 per-instance @vb0 / @so0 pointer, #Pool* lookup, and cross-part vs-cb* swap boilerplate in 3D draw sections
+            // (DX12 v3 PreSkin + CrossPartSo0Merge already produce unified pre-skinned buffers; swapping vs-cb1 to an empty DX11 capture corrupts vertices).
             if (is3dDrawSection)
             {
                 if (Regex.IsMatch(trimmed, @"#Pool[A-Za-z0-9_.-]+\[", RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
+                if (Regex.IsMatch(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?(?:vs-cb\d+[ \t]*=|Resource[^\s=]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+vs-cb\d+\b)", RegexOptions.IgnoreCase))
                 {
                     continue;
                 }
@@ -1828,7 +1994,8 @@ internal static class V3ScheduleEmitter
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
             if (Regex.IsMatch(trimmed, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index|checktextureoverride)\s*=", RegexOptions.IgnoreCase)) continue;
-            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|Resource\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase)) continue;
+            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|\$\\RabbitFX\\)", RegexOptions.IgnoreCase)) continue;
+            if (Regex.IsMatch(trimmed, @"^Resource\\RabbitFX\\", RegexOptions.IgnoreCase) && !Dx11IniSyntax.ZzmiSlotRegex.IsMatch(rawLine)) continue;
 
             var runMatch = Regex.Match(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
             if (runMatch.Success && strippedSections is not null && strippedSections.Contains(runMatch.Groups[1].Value.Trim()))
@@ -2107,5 +2274,61 @@ internal static class V3ScheduleEmitter
         }
         var cleaned = Dx11IniSyntax.SanitizeUnbalancedControlFlow(sb.ToString());
         return string.IsNullOrWhiteSpace(cleaned) ? "handling = skip" : cleaned;
+    }
+
+    /// <summary>
+    /// Normalizes Resource* and global $var reference casing to match their declared section/constant definitions.
+    /// DX11 3DMigoto lookups are case-insensitive, whereas DX12 runtime lookups can be case-sensitive.
+    /// </summary>
+    public static string NormalizeIdentifierCasing(string iniText)
+    {
+        var declaredResources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var declaredGlobals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (Match hm in Regex.Matches(iniText, @"^\[[ \t]*(Resource[^\]\r\n]+)[ \t]*\]", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            var resName = hm.Groups[1].Value.Trim();
+            declaredResources.TryAdd(resName, resName);
+        }
+
+        foreach (Match gm in Regex.Matches(iniText, @"^[ \t]*global(?:[ \t]+persist)?[ \t]+(\$[A-Za-z0-9_]+)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            var varName = gm.Groups[1].Value;
+            declaredGlobals.TryAdd(varName, varName);
+        }
+
+        if (declaredResources.Count == 0 && declaredGlobals.Count == 0)
+        {
+            return iniText;
+        }
+
+        return Regex.Replace(iniText, @"^[^\r\n]+", lineMatch =>
+        {
+            var line = lineMatch.Value;
+            var trimmed = line.TrimStart();
+            if (trimmed.StartsWith(';') || trimmed.StartsWith('['))
+            {
+                return line;
+            }
+
+            var semiIdx = line.IndexOf(';');
+            var code = semiIdx >= 0 ? line[..semiIdx] : line;
+            var comment = semiIdx >= 0 ? line[semiIdx..] : string.Empty;
+
+            if (declaredResources.Count > 0 && code.Contains("Resource", StringComparison.OrdinalIgnoreCase))
+            {
+                code = Regex.Replace(code, @"\bResource[A-Za-z0-9_.-]+\b", m =>
+                    declaredResources.TryGetValue(m.Value, out var canon) ? canon : m.Value,
+                    RegexOptions.IgnoreCase);
+            }
+
+            if (declaredGlobals.Count > 0 && code.Contains('$'))
+            {
+                code = Regex.Replace(code, @"\$[A-Za-z0-9_]+\b", m =>
+                    declaredGlobals.TryGetValue(m.Value, out var canon) ? canon : m.Value);
+            }
+
+            return code + comment;
+        }, RegexOptions.Multiline);
     }
 }

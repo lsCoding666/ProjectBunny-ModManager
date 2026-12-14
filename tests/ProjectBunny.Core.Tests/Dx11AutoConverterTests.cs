@@ -978,10 +978,10 @@ public sealed class Dx11AutoConverterTests : IDisposable
         using (var z = ZipFile.Open(namedZip, ZipArchiveMode.Create))
         {
             AddText(z, "TestAutoLearnMod/TestAutoLearn.ini", namedIni);
-            AddBytes(z, "WiseMod/p.buf", new byte[12 * 40]);
-            AddBytes(z, "WiseMod/b.buf", new byte[12 * 32]);
-            AddBytes(z, "WiseMod/t.buf", new byte[12 * 20]);
-            AddBytes(z, "WiseMod/i.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5]));
+            AddBytes(z, "TestAutoLearnMod/p.buf", new byte[12 * 40]);
+            AddBytes(z, "TestAutoLearnMod/b.buf", new byte[12 * 32]);
+            AddBytes(z, "TestAutoLearnMod/t.buf", new byte[12 * 20]);
+            AddBytes(z, "TestAutoLearnMod/i.ib", MakeUint32Ib([0, 1, 2, 3, 4, 5]));
         }
 
         var res1 = _converter.ConvertToDx12Zip(namedZip, Path.Combine(_tempRoot, "wise-out1.zip"));

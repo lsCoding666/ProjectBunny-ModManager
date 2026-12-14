@@ -154,7 +154,7 @@ internal sealed record BuiltPackageInfo(string ModId, string EntryIniPath);
 internal static class Dx11IniSyntax
 {
     public static readonly Regex SectionRegex = new(
-        @"^\[[ \t]*([^\]\r\n]+)[ \t]*\][ \t]*\r?\n(.*?)(?=^\[|\z)",
+        @"^\[[ \t]*([^\]\r\n]+)[ \t]*\][ \t]*\r?\n(.*?)(?=^(?:\[|[ \t]*//+[ \t]*\[)|\z)",
         RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.Compiled);
 
     public static readonly Regex AssignmentRegex = new(
@@ -174,7 +174,7 @@ internal static class Dx11IniSyntax
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex ZzmiSlotRegex = new(
-        @"^([ \t]*)Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)(.*)$",
+        @"^([ \t]*)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)(.*)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex GlobalDeclRegex = new(
@@ -242,7 +242,7 @@ internal static class Dx11IniSyntax
     }
 
     public static bool ContainsTextureBinding(string body) =>
-        Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|Resource\\ZZMI\\[A-Za-z0-9_]+)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|Resource\\ZZMI\\[A-Za-z0-9_]+|Resource\\RabbitFX\\(?:Diffuse|NormalMap|LightMap|MaterialMap))[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
     public static string ResolveTextureSlot(string kind, Dictionary<string, string>? slotMap)
     {
@@ -273,7 +273,7 @@ internal static class Dx11IniSyntax
         {
             slots.Add(m.Groups[1].Value.Trim());
         }
-        foreach (Match m in Regex.Matches(body, @"^[ \t]*Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
         {
             slots.Add(ResolveTextureSlot(m.Groups[1].Value.Trim(), slotMap));
         }

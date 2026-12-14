@@ -1,25 +1,25 @@
 {
   "id": "pan-yinhu",
-  "displayName": "潘引壶",
+  "displayName": "\u6F58\u5F15\u58F6",
   "aliases": [
-    "潘引壶",
+    "\u6F58\u5F15\u58F6",
     "Pan Yinhu",
-    "引壶",
+    "\u5F15\u58F6",
     "pan-yinhu"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "默认皮肤",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
       "aliases": [
         "default",
-        "默认皮肤"
+        "\u9ED8\u8BA4\u76AE\u80A4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "32d5b1b2",
           "ranges": [
             {
@@ -137,7 +137,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "5732d67f",
           "ranges": [
             {
@@ -214,7 +214,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "6c357217",
           "ranges": [
             {
@@ -308,7 +308,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "0a1d900f",
           "ranges": [
             {
@@ -385,7 +385,7 @@
         },
         {
           "partId": "Part5",
-          "displayName": "配件/部件 (Part5)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part5)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -443,21 +443,21 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         }
       ]
     },
     {
-      "skinId": "馔玉烹金",
-      "displayName": "馔玉烹金",
+      "skinId": "\u9994\u7389\u70F9\u91D1",
+      "displayName": "\u9994\u7389\u70F9\u91D1",
       "aliases": [
-        "馔玉烹金"
+        "\u9994\u7389\u70F9\u91D1"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "788d4ab5",
           "ranges": [
             {
@@ -573,7 +573,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "5732d67f",
           "ranges": [
             {
@@ -650,7 +650,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "1-bone 配件 (Part3)",
+          "displayName": "1-bone \u914D\u4EF6 (Part3)",
           "dx12IbHash": "3e4698cb",
           "ranges": [
             {
@@ -723,7 +723,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -781,7 +781,7 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         }
       ]
     }

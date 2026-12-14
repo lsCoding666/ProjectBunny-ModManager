@@ -24,9 +24,14 @@ public sealed class CharacterProfileService
         RegexOptions.Multiline | RegexOptions.Compiled);
 
     private static readonly Regex IdCleanRegex = new(@"[^\p{L}\p{Nd}_-]+", RegexOptions.Compiled);
+    private static readonly Regex AsciiModIdCleanRegex = new(@"[^a-z0-9_-]+", RegexOptions.Compiled);
+
+    public const string BundledProfileSyncRevision = "2026-12-14-v1";
+    private const string SyncRevisionMarkerFileName = ".bundled-sync-rev";
 
     private readonly IReadOnlyList<string> _searchDirectories;
     private readonly string _userProfilesDirectory;
+    private bool _bundledSyncChecked;
 
     public CharacterProfileService(
         IEnumerable<string>? searchDirectories = null,
@@ -81,6 +86,8 @@ public sealed class CharacterProfileService
 
     public IReadOnlyList<CharacterProfileEntry> LoadAllProfileEntries()
     {
+        SyncBundledSkinsToUserProfilesIfNeeded();
+
         var byId = new Dictionary<string, CharacterProfileEntry>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var dir in _searchDirectories)
@@ -819,6 +826,45 @@ public sealed class CharacterProfileService
         return string.IsNullOrEmpty(cleaned) ? "unknown" : cleaned;
     }
 
+    /// <summary>
+    /// Normalizes a mod identifier to strictly match Dx12ModService's ASCII ModIdRegex
+    /// (^[a-z0-9][a-z0-9_-]{0,63}$). When non-ASCII characters (e.g., Chinese names)
+    /// are stripped, appends a short deterministic hash so distinct mods do not collide.
+    /// </summary>
+    public static string NormalizeAsciiModId(string raw, string? hashSeed = null, string suffix = "")
+    {
+        var trimmed = raw.Trim();
+        var lowered = trimmed.ToLowerInvariant();
+        var asciiOnly = AsciiModIdCleanRegex.Replace(lowered, "-");
+        asciiOnly = Regex.Replace(asciiOnly, "-{2,}", "-").Trim('-', '_');
+
+        var unicodeCleaned = IdCleanRegex.Replace(lowered, "-").Trim('-', '_');
+        var lostNonAscii = !string.Equals(asciiOnly, asciiOnly == string.Empty ? string.Empty : unicodeCleaned, StringComparison.Ordinal)
+            && trimmed.Any(c => c > 127 && (char.IsLetterOrDigit(c)));
+
+        if (lostNonAscii || string.IsNullOrEmpty(asciiOnly))
+        {
+            var seedBytes = Encoding.UTF8.GetBytes(string.IsNullOrEmpty(hashSeed) ? trimmed : hashSeed);
+            var hashHex = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(seedBytes)).ToLowerInvariant()[..6];
+            asciiOnly = string.IsNullOrEmpty(asciiOnly) ? hashHex : $"{asciiOnly}-{hashHex}";
+        }
+
+        var cleanSuffix = AsciiModIdCleanRegex.Replace(suffix.Trim().ToLowerInvariant(), "-").Trim('-', '_');
+        var combined = string.IsNullOrEmpty(cleanSuffix) ? asciiOnly : $"{asciiOnly}-{cleanSuffix}";
+        if (combined.Length > 60)
+        {
+            combined = combined[..60].TrimEnd('-', '_');
+        }
+
+        if (string.IsNullOrEmpty(combined) || !char.IsAsciiLetterOrDigit(combined[0]))
+        {
+            combined = "mod-" + combined.TrimStart('-', '_');
+            if (combined.Length > 60) combined = combined[..60].TrimEnd('-', '_');
+        }
+
+        return combined;
+    }
+
     private static CharacterProfile? TryParseCharacterProfile(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -949,6 +995,17 @@ public sealed class CharacterProfileService
             }
         }
 
+        if (dx11Vbs.Count > 0)
+        {
+            var vbLookup = new HashSet<string>(dx11Vbs, StringComparer.OrdinalIgnoreCase);
+            dx11Ibs.RemoveAll(vbLookup.Contains);
+        }
+        if (mergedTex is not null && mergedTex.Count > 0)
+        {
+            var texLookup = new HashSet<string>(mergedTex.Values.SelectMany(v => v), StringComparer.OrdinalIgnoreCase);
+            dx11Ibs.RemoveAll(texLookup.Contains);
+        }
+
         return updated with
         {
             KnownDx11Hashes = dx11Ibs.Count > 0 ? dx11Ibs : null,
@@ -958,6 +1015,139 @@ public sealed class CharacterProfileService
             KnownDx12T0Hashes = dx12T0s.Count > 0 ? dx12T0s : null,
             KnownDx12T1Hashes = dx12T1s.Count > 0 ? dx12T1s : null
         };
+    }
+
+    /// <summary>
+    /// One-time per-revision migration: replaces ONLY `(characterId, skinId)` entries in the user's local
+    /// profiles directory that already exist in bundled profiles (purging stale/polluted hashes and updating
+    /// official texture hashes), while leaving user-created characters and custom skins completely untouched.
+    /// </summary>
+    public int SyncBundledSkinsToUserProfiles(string revision = BundledProfileSyncRevision)
+    {
+        if (!Directory.Exists(_userProfilesDirectory))
+        {
+            return 0;
+        }
+
+        var markerPath = Path.Combine(_userProfilesDirectory, SyncRevisionMarkerFileName);
+        if (File.Exists(markerPath))
+        {
+            try
+            {
+                var currentRev = File.ReadAllText(markerPath, Encoding.UTF8).Trim();
+                if (string.Equals(currentRev, revision, StringComparison.Ordinal))
+                {
+                    return 0;
+                }
+            }
+            catch
+            {
+                // Re-run migration if marker cannot be read.
+            }
+        }
+
+        var userDirFull = Path.GetFullPath(_userProfilesDirectory);
+        var bundledById = new Dictionary<string, CharacterProfile>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in _searchDirectories)
+        {
+            if (!Directory.Exists(dir)) continue;
+            if (Path.GetFullPath(dir).Equals(userDirFull, StringComparison.OrdinalIgnoreCase)) continue;
+
+            foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
+                         .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                if (Path.GetFileName(file).Equals("index.json", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    var raw = TryParseCharacterProfile(File.ReadAllText(file, Encoding.UTF8));
+                    if (raw is null) continue;
+                    var canon = CanonicalizeProfile(raw);
+                    bundledById[canon.Id] = bundledById.TryGetValue(canon.Id, out var prev)
+                        ? MergeProfiles(prev, canon)
+                        : canon;
+                }
+                catch
+                {
+                    // Skip invalid JSON files.
+                }
+            }
+        }
+
+        if (bundledById.Count == 0)
+        {
+            return 0;
+        }
+
+        var replacedSkinsCount = 0;
+        foreach (var userFile in Directory.EnumerateFiles(_userProfilesDirectory, "*.json", SearchOption.TopDirectoryOnly)
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            if (Path.GetFileName(userFile).Equals("index.json", StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                var rawUser = TryParseCharacterProfile(File.ReadAllText(userFile, Encoding.UTF8));
+                if (rawUser is null) continue;
+                var userProfile = CanonicalizeProfile(rawUser);
+                if (!bundledById.TryGetValue(userProfile.Id, out var bundledProfile))
+                {
+                    continue;
+                }
+
+                var bundledSkinsById = bundledProfile.Skins.ToDictionary(s => s.SkinId, StringComparer.OrdinalIgnoreCase);
+                var updatedSkins = new List<CharacterSkinProfile>(userProfile.Skins.Count);
+                var changed = false;
+                foreach (var userSkin in userProfile.Skins)
+                {
+                    if (bundledSkinsById.TryGetValue(userSkin.SkinId, out var freshSkin))
+                    {
+                        updatedSkins.Add(EnsureSkinDx12History(freshSkin));
+                        replacedSkinsCount++;
+                        changed = true;
+                    }
+                    else
+                    {
+                        updatedSkins.Add(userSkin);
+                    }
+                }
+
+                if (changed)
+                {
+                    var updatedProfile = userProfile with { Skins = updatedSkins };
+                    var tmpPath = userFile + ".tmp";
+                    File.WriteAllText(tmpPath, JsonSerializer.Serialize(updatedProfile, JsonOptions), new UTF8Encoding(false));
+                    File.Move(tmpPath, userFile, overwrite: true);
+                }
+            }
+            catch
+            {
+                // Best-effort per-file migration; never break startup.
+            }
+        }
+
+        try
+        {
+            File.WriteAllText(markerPath, revision, new UTF8Encoding(false));
+        }
+        catch
+        {
+            // Ignore marker write failures on read-only paths.
+        }
+
+        return replacedSkinsCount;
+    }
+
+    private void SyncBundledSkinsToUserProfilesIfNeeded()
+    {
+        if (_bundledSyncChecked) return;
+        _bundledSyncChecked = true;
+        try
+        {
+            SyncBundledSkinsToUserProfiles(BundledProfileSyncRevision);
+        }
+        catch
+        {
+            // Never block profile loading on best-effort migration.
+        }
     }
 
     private static List<string> MergeHashList(IReadOnlyList<string>? list, string? single)

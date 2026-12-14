@@ -1,8 +1,8 @@
 {
   "id": "remielle",
-  "displayName": "蕾米埃尔",
+  "displayName": "\u857E\u7C73\u57C3\u5C14",
   "aliases": [
-    "蕾米埃尔",
+    "\u857E\u7C73\u57C3\u5C14",
     "Remielle Dan",
     "Remielle",
     "Ramiel"
@@ -10,18 +10,18 @@
   "skins": [
     {
       "skinId": "default",
-      "displayName": "空羽呢喃（默认皮肤）",
+      "displayName": "\u7A7A\u7FBD\u5462\u5583\uFF08\u9ED8\u8BA4\u76AE\u80A4\uFF09",
       "aliases": [
         "default",
         "OG",
-        "空羽呢喃",
-        "空羽呢喃（默认皮肤）"
+        "\u7A7A\u7FBD\u5462\u5583",
+        "\u7A7A\u7FBD\u5462\u5583\uFF08\u9ED8\u8BA4\u76AE\u80A4\uFF09"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "8d2e74dd",
           "ranges": [
             {
@@ -71,7 +71,7 @@
         },
         {
           "partId": "Legs",
-          "displayName": "腿部/下装 (Legs)",
+          "displayName": "\u817F\u90E8/\u4E0B\u88C5 (Legs)",
           "dx12IbHash": "232c24fa",
           "ranges": [
             {
@@ -115,7 +115,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "06cbb285",
           "ranges": [
             {
@@ -166,7 +166,7 @@
         },
         {
           "partId": "Wings",
-          "displayName": "翅膀 (Wings)",
+          "displayName": "\u7FC5\u8180 (Wings)",
           "dx12IbHash": "b37e3b59",
           "ranges": [
             {
@@ -209,7 +209,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "刘海阴影 (FaceShadow)",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
           "dx12IbHash": "de72617a",
           "ranges": [
             {
@@ -248,7 +248,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "面部/妆容 (Face)",
+          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
           "dx12IbHash": "f1c077d0",
           "ranges": [
             {
@@ -305,7 +305,7 @@
         },
         {
           "partId": "EyeBrows",
-          "displayName": "眉毛/眼部细节 (EyeBrows)",
+          "displayName": "\u7709\u6BDB/\u773C\u90E8\u7EC6\u8282 (EyeBrows)",
           "dx12IbHash": "56afff9a",
           "ranges": [
             {
@@ -344,7 +344,7 @@
         },
         {
           "partId": "Part6",
-          "displayName": "配件/部件 (Part6)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part6)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -385,31 +385,31 @@
           "name": "ShaderOverride_PS_Face_075576",
           "shaderHash": "075576ea576f3608",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "自动检测到的轮廓/阴影通道"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "自动检测到的面部主色通道 (ps-t3)"
+          "notes": "\u81EA\u52A8\u68C0\u6D4B\u5230\u7684\u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
       ]
     }

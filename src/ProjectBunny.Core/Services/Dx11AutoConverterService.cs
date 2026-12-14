@@ -288,9 +288,33 @@ public sealed class Dx11AutoConverterService
 
             // Self-validate with ModDiagnosticService + strict PortIniValidator in an isolated stub game dir before zipping.
             var diag = RunOfflineDiagnostics(tempWork, pkgRoot, generatedIni.ModId, profile.DisplayName);
+            var generatedIniText = File.ReadAllText(generatedIni.EntryIniPath);
             var strictVarErrors = PortIniValidator.Validate(generatedIni.EntryIniPath, strictVariables: true)
                 .Where(f => f.Code == "v3-undeclared-variable" && f.Severity == "error")
                 .ToList();
+
+            // Guard against silent degradation to vanilla passthrough: if the source mod has matched 3D replacement meshes
+            // with PreSkin-capable parts + VB groups, the emitted port_v2.ini MUST contain PreSkin or replacement `ib =`.
+            var expects3dMeshReplacement = analysis.MatchedDraws.Any(m =>
+                !m.Draw.IsNullIb
+                && m.Part.PreSkin is not null
+                && m.VbGroup is not null
+                && (!string.IsNullOrEmpty(m.Draw.IndexResource)
+                    || Regex.IsMatch(m.Draw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase)));
+            var hasEmittedMeshReplacement = diag.IsV3PreSkin
+                || Regex.IsMatch(generatedIniText, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if (expects3dMeshReplacement && !hasEmittedMeshReplacement)
+            {
+                return new AutoConvertResult(
+                    false,
+                    "自动转换产物未通过 v3 诊断校验：检测到 3D 网格替换但产物未生成任何 PreSkin / 替换 IB（已阻断静默退化为原版透传）。",
+                    null,
+                    report.MatchedSkin,
+                    report,
+                    diag,
+                    report.Warnings);
+            }
+
             if (diag.ErrorCount > 0 || strictVarErrors.Count > 0)
             {
                 var allErrors = diag.Findings.Where(f => f.Severity == "error").Concat(strictVarErrors);

@@ -1,25 +1,25 @@
 {
   "id": "starlight-billy",
-  "displayName": "星徽·比利",
+  "displayName": "\u661F\u5FBD\u00B7\u6BD4\u5229",
   "aliases": [
-    "星徽·比利",
+    "\u661F\u5FBD\u00B7\u6BD4\u5229",
     "Starlight Billy",
-    "星徽骑士比利",
+    "\u661F\u5FBD\u9A91\u58EB\u6BD4\u5229",
     "starlight-billy"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "默认皮肤",
+      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
       "aliases": [
         "default",
-        "默认皮肤"
+        "\u9ED8\u8BA4\u76AE\u80A4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "主体 (Body)",
+          "displayName": "\u4E3B\u4F53 (Body)",
           "dx12IbHash": "e23225e7",
           "ranges": [
             {
@@ -96,7 +96,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "头发 (Hair)",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "a1196d43",
           "ranges": [
             {
@@ -170,7 +170,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "配件/部件 (Part3)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
           "dx12IbHash": "2807c575",
           "ranges": [
             {
@@ -244,7 +244,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "配件/部件 (Part4)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
           "dx12IbHash": "56f28231",
           "ranges": [
             {
@@ -321,7 +321,7 @@
         },
         {
           "partId": "Part5",
-          "displayName": "1-bone 配件 (Part5)",
+          "displayName": "1-bone \u914D\u4EF6 (Part5)",
           "dx12IbHash": "e5912177",
           "ranges": [
             {
@@ -398,7 +398,7 @@
         },
         {
           "partId": "Part6",
-          "displayName": "1-bone 配件 (Part6)",
+          "displayName": "1-bone \u914D\u4EF6 (Part6)",
           "dx12IbHash": "c098ad71",
           "ranges": [
             {
@@ -475,7 +475,7 @@
         },
         {
           "partId": "Part7",
-          "displayName": "配件/部件 (Part7)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part7)",
           "dx12IbHash": "d12a0394",
           "ranges": [
             {
@@ -552,7 +552,7 @@
         },
         {
           "partId": "Part8",
-          "displayName": "1-bone 配件 (Part8)",
+          "displayName": "1-bone \u914D\u4EF6 (Part8)",
           "dx12IbHash": "81a8793a",
           "ranges": [
             {
@@ -611,7 +611,7 @@
         },
         {
           "partId": "Part9",
-          "displayName": "1-bone 配件 (Part9)",
+          "displayName": "1-bone \u914D\u4EF6 (Part9)",
           "dx12IbHash": "5d8f89e3",
           "ranges": [
             {
@@ -688,7 +688,7 @@
         },
         {
           "partId": "Part10",
-          "displayName": "配件/部件 (Part10)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part10)",
           "dx12IbHash": "ddf95e10",
           "ranges": [
             {
@@ -765,7 +765,7 @@
         },
         {
           "partId": "Part11",
-          "displayName": "1-bone 配件 (Part11)",
+          "displayName": "1-bone \u914D\u4EF6 (Part11)",
           "dx12IbHash": "55c5833d",
           "ranges": [
             {
@@ -842,7 +842,7 @@
         },
         {
           "partId": "Part12",
-          "displayName": "1-bone 配件 (Part12)",
+          "displayName": "1-bone \u914D\u4EF6 (Part12)",
           "dx12IbHash": "f3d1cd85",
           "ranges": [
             {
@@ -919,7 +919,7 @@
         },
         {
           "partId": "Part13",
-          "displayName": "配件/部件 (Part13)",
+          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part13)",
           "dx12IbHash": "0e382195",
           "ranges": [
             {
@@ -996,7 +996,7 @@
         },
         {
           "partId": "Part14",
-          "displayName": "1-bone 配件 (Part14)",
+          "displayName": "1-bone \u914D\u4EF6 (Part14)",
           "dx12IbHash": "75cf05f8",
           "ranges": [
             {
@@ -1073,7 +1073,7 @@
         },
         {
           "partId": "Part15",
-          "displayName": "1-bone 配件 (Part15)",
+          "displayName": "1-bone \u914D\u4EF6 (Part15)",
           "dx12IbHash": "dc3dc41c",
           "ranges": [
             {
@@ -1150,7 +1150,7 @@
         },
         {
           "partId": "Part16",
-          "displayName": "1-bone 配件 (Part16)",
+          "displayName": "1-bone \u914D\u4EF6 (Part16)",
           "dx12IbHash": "5735a203",
           "ranges": [
             {
@@ -1231,7 +1231,7 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "静态 DXIL 反射 + 轮廓/阴影通道"
+          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
         }
       ]
     }

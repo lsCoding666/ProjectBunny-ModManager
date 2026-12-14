@@ -487,4 +487,802 @@ public sealed class Dx11ConverterPipelineStageTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void V3ScheduleEmitter_NormalizesNonAsciiModNameToValidAsciiModId()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb_nonascii_id_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var outDir1 = Path.Combine(tmpDir, "out1");
+            var outDir2 = Path.Combine(tmpDir, "out2");
+            Directory.CreateDirectory(outDir1);
+            Directory.CreateDirectory(outDir2);
+            File.WriteAllBytes(Path.Combine(tmpDir, "face.dds"), [0x44, 0x44, 0x53, 0x20]);
+            const string ini = """
+                [TextureOverrideFace]
+                hash = 2414f4b9
+                ps-t3 = ResourceFaceDiff
+                [ResourceFaceDiff]
+                filename = face.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new System.Text.UTF8Encoding(false));
+
+            var facePart = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Face", "面部", "e6a542e3", [new("FaceA", 0, 7398)], KnownDx11Hashes: ["2414f4b9"]);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile(
+                "default", "默认皮肤", [], "3.4.0", [facePart]);
+            var profile = new ProjectBunny.Core.Models.CharacterProfile("velina-airgid", "维琳娜·艾嘉德", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var fe = Dx11ModFrontend.Parse(vfs);
+            var matched = Dx11ProfileMatcher.Match(vfs, fe, tmpDir, [profile], "velina-airgid", "default");
+
+            var emitted1 = V3ScheduleEmitter.EmitPackage(vfs, matched, outDir1, outDir1, new ProjectBunny.Core.Models.AutoConvertOptions { ModName = "新建压缩" });
+            var emitted2 = V3ScheduleEmitter.EmitPackage(vfs, matched, outDir2, outDir2, new ProjectBunny.Core.Models.AutoConvertOptions { ModName = "测试皮肤" });
+
+            Assert.Matches(@"^[a-z0-9][a-z0-9_-]{0,63}$", emitted1.ModId);
+            Assert.Matches(@"^[a-z0-9][a-z0-9_-]{0,63}$", emitted2.ModId);
+            Assert.NotEqual(emitted1.ModId, emitted2.ModId);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void ModSourceVfs_UnwrapsSingleTopLevelDisabledFolderWhileKeepingNestedDisabledExcluded()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb_disabled_wrap_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var top = Path.Combine(tmpDir, "disabled-ABC123");
+            var nestedDisabled = Path.Combine(top, "disabled_backup");
+            Directory.CreateDirectory(top);
+            Directory.CreateDirectory(nestedDisabled);
+            File.WriteAllText(Path.Combine(top, "MOD.ini"), "[Constants]\n");
+            File.WriteAllText(Path.Combine(top, "disabled_old.ini"), "[Constants]\n");
+            File.WriteAllText(Path.Combine(nestedDisabled, "backup.ini"), "[Constants]\n");
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var active = vfs.ListActiveIniPaths();
+
+            Assert.Single(active);
+            Assert.Equal("disabled-ABC123/MOD.ini", active[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void Dx11IniSyntax_ParseSections_StopsAtSlashSlashCommentedSectionHeader()
+    {
+        const string ini = """
+            [TextureOverrideBodyA]
+            hash = 02d8a2cb
+            ib = ResourceBodyAIB
+            //[TextureOverrideHairB]
+            hash = 53cdac6c
+            ib = ResourceHairBIB
+            [ResourceBodyAIB]
+            filename = BodyA.ib
+            """;
+
+        var sections = Dx11IniSyntax.ParseSections(ini);
+        Assert.Equal(2, sections.Count);
+        var bodyKv = Dx11IniSyntax.ParseAssignments(sections[0].Body);
+        Assert.Equal("02d8a2cb", bodyKv["hash"]);
+        Assert.Equal("ResourceBodyAIB", bodyKv["ib"]);
+    }
+
+    [Fact]
+    public void Dx11AssetUpgrader_InspectBlendBoneRange_HandlesStride8And16WithoutFloatMisread()
+    {
+        // Stride 16: 2 float weights (0.774f, 0.226f) + 2 uint32 bone indices (12, 35)
+        var stride16 = new byte[16 * 2];
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(stride16.AsSpan(0, 4), 0.774f);
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(stride16.AsSpan(4, 4), 0.226f);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(stride16.AsSpan(8, 4), 12);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(stride16.AsSpan(12, 4), 35);
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(stride16.AsSpan(16, 4), 1.0f);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(stride16.AsSpan(24, 4), 7);
+
+        var (max16, distinct16) = Dx11AssetUpgrader.InspectBlendBoneRange(stride16, 16);
+        Assert.Equal(35, max16);
+        Assert.Equal(3, distinct16);
+
+        // Stride 8: 1 float weight (1.0f) + 1 uint32 bone index (5)
+        var stride8 = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(stride8.AsSpan(0, 4), 1.0f);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(stride8.AsSpan(4, 4), 5);
+
+        var (max8, distinct8) = Dx11AssetUpgrader.InspectBlendBoneRange(stride8, 8);
+        Assert.Equal(5, max8);
+        Assert.Equal(1, distinct8);
+
+        var up16 = Dx11AssetUpgrader.UpgradeCompactBlendTo32(stride16, 16);
+        Assert.Equal(64, up16.Length);
+        var (upMax16, upDistinct16) = Dx11AssetUpgrader.InspectBlendBoneRange(up16, 32);
+        Assert.Equal(35, upMax16);
+        Assert.Equal(3, upDistinct16);
+
+        var up8 = Dx11AssetUpgrader.UpgradeCompactBlendTo32(stride8, 8);
+        Assert.Equal(32, up8.Length);
+        var (upMax8, upDistinct8) = Dx11AssetUpgrader.InspectBlendBoneRange(up8, 32);
+        Assert.Equal(5, upMax8);
+        Assert.Equal(1, upDistinct8);
+    }
+
+    [Fact]
+    public void V3ScheduleEmitter_NormalizeIdentifierCasing_FixesResourceAndGlobalVarCaseMismatch()
+    {
+        const string input = """
+            [Constants]
+            global persist $Color = 0
+
+            [TextureOverride_Body]
+            if $color == 1
+                ps-t3 = ResourceBody_ADiffuse_alt
+            endif
+
+            [CommandListClick]
+            $color = 1 - $color ; keep $color comment untouched
+
+            [ResourceBody_ADiffuse_Alt]
+            filename = PortTextures\Body_Alt.dds
+            """;
+
+        var output = V3ScheduleEmitter.NormalizeIdentifierCasing(input);
+        Assert.Contains("if $Color == 1", output);
+        Assert.Contains("ps-t3 = ResourceBody_ADiffuse_Alt", output);
+        Assert.Contains("$Color = 1 - $Color ; keep $color comment untouched", output);
+    }
+
+    [Fact]
+    public void V3ScheduleEmitter_TranslatesRabbitFxStandardPbrSlotsAndDropsNonStandardFx()
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceDiff", "ResourceNorm", "ResourceAtm" };
+        const string body = """
+            Resource\RabbitFX\Diffuse = ref ResourceDiff
+            Resource\RabbitFX\NormalMap = ref ResourceNorm
+            Resource\RabbitFX\ATM = ref ResourceAtm
+            run = CommandList\RabbitFX\SetTextures
+            run = CommandList\RabbitFX\Run
+            """;
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(body, null, null, referenced, knownResourceNames: known);
+        Assert.Contains("ps-t3 = ResourceDiff", translated);
+        Assert.Contains("ps-t4 = ResourceNorm", translated);
+        Assert.DoesNotContain("ResourceAtm", translated);
+        Assert.DoesNotContain("RabbitFX", translated);
+        Assert.Contains("ResourceDiff", referenced);
+        Assert.Contains("ResourceNorm", referenced);
+    }
+
+    [Fact]
+    public void V3ScheduleEmitter_EmitsExplicitSkipRangesAndPreservesPresentImageResources()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb_skip_present_" + Guid.NewGuid().ToString("N"));
+        var outDir = Path.Combine(tmpDir, "out");
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "help.png"), [0x89, 0x50, 0x4E, 0x47]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "face.dds"), [0x44, 0x44, 0x53, 0x20]);
+            const string ini = """
+                [Present]
+                ps-t100 = ResourceImageToRender
+
+                [TextureOverridePart5]
+                hash = 11223344
+                handling = skip
+
+                [TextureOverrideFace]
+                hash = 2414f4b9
+                ps-t3 = ResourceFaceDiff
+
+                [ResourceFaceDiff]
+                filename = face.dds
+
+                [ResourceImageToRender]
+                filename = help.png
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new System.Text.UTF8Encoding(false));
+
+            var part5 = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Part5", "部件5", "99746d2a", [new("Part5A", 0, 66), new("Part5B", 66, 3534)], KnownDx11Hashes: ["11223344"]);
+            var facePart = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Face", "面部", "da5661ac", [new("FaceA", 0, 8262)], KnownDx11Hashes: ["2414f4b9"]);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile(
+                "default", "默认皮肤", [], "3.4.0", [part5, facePart]);
+            var profile = new ProjectBunny.Core.Models.CharacterProfile("yixuan", "仪玄", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var fe = Dx11ModFrontend.Parse(vfs);
+            var matched = Dx11ProfileMatcher.Match(vfs, fe, tmpDir, [profile], "yixuan", "default");
+            V3ScheduleEmitter.EmitPackage(vfs, matched, outDir, outDir, new ProjectBunny.Core.Models.AutoConvertOptions { ModName = "SkipPresentTest" });
+            var portIni = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"));
+
+            Assert.Contains("[TextureOverride_Part5_Skip_1_r0]", portIni);
+            Assert.Contains("match_first_index = 0", portIni);
+            Assert.Contains("match_index_count = 66", portIni);
+            Assert.Contains("[TextureOverride_Part5_Skip_1_r1]", portIni);
+            Assert.Contains("match_first_index = 66", portIni);
+            Assert.Contains("match_index_count = 3534", portIni);
+            Assert.Contains("[ResourceImageToRender]", portIni);
+            Assert.True(File.Exists(Path.Combine(outDir, "PortTextures", "help.png")));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void Dx11ProfileMatcher_CollectLearnedMappings_BlocksNullIbVbAndSemanticFallbackPureTexPollution()
+    {
+        var hairRange = new ProjectBunny.Core.Models.PartDrawRange("HairA", 0, 1200);
+        var hairPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            "Hair", "头发", "e38f9f18", [hairRange],
+            KnownDx11Hashes: ["aabbccdd"],
+            KnownDx11VbHashes: ["53954bd7"]);
+        var facePart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            "Face", "面部", "674c48b6", [new("FaceA", 0, 900)],
+            KnownDx11TextureHashes: new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ps-t3"] = ["93ce2562"]
+            });
+        var skin = new ProjectBunny.Core.Models.CharacterSkinProfile("default", "默认皮肤", [], "3.4.0", [hairPart, facePart]);
+        var profile = new ProjectBunny.Core.Models.CharacterProfile("velina-airgid", "维琳娜", [], [skin]);
+
+        var realDraw = new IbDrawInfo(
+            "Velina.ini", "TextureOverrideHairIB", "hash = 11223344\nib = ResourceHairIB", "11223344",
+            0, 1200, "ResourceHairIB", null, IsNullIb: false);
+        var realVg = new VbGroupInfo(
+            "Velina.ini", "TextureOverrideHairPosition", "vb0 = ResourceHairPos", "53954bd7",
+            "ResourceHairPos", "ResourceHairBlend", "ResourceHairTex", null, [], []);
+        var strayNullIbVbDraw = new IbDrawInfo(
+            "Velina.ini", "TextureOverride_VB_5eb66b57_Position", "hash = 53954bd7\nib = null\nvb0 = ResourcePos", "53954bd7",
+            0, null, null, null, IsNullIb: true);
+        var unverifiedSemanticPureTex = new PureTexOverrideInfo(
+            "Velina.ini", "TextureOverrideFaceDiffuse", "hash = dc6853c3\nthis = Resource_hair", "dc6853c3", IsSkipOnly: false);
+
+        var ir = new Dx11MatchedModIr(
+            new ProjectBunny.Core.Models.AutoConvertPreflightReport(
+                ProjectBunny.Core.Models.AutoConvertReadiness.Ready, "test", null, 2, 0, 1, false, [], [], []),
+            [],
+            profile,
+            skin,
+            [(realDraw, hairPart, hairRange, realVg), (strayNullIbVbDraw, hairPart, hairRange, null)],
+            [(unverifiedSemanticPureTex, facePart, "ps-t3")],
+            [],
+            [],
+            []);
+
+        var learned = Dx11ProfileMatcher.CollectLearnedMappings(ir);
+
+        // Real 3D mesh IB + VB mapping is learned.
+        var hairLearned = Assert.Single(learned);
+        Assert.Equal("e38f9f18", hairLearned.Dx12IbHash);
+        Assert.Contains("11223344", hairLearned.Dx11IbHashes);
+        Assert.DoesNotContain("53954bd7", hairLearned.Dx11IbHashes);
+        Assert.NotNull(hairLearned.Dx11VbHashes);
+        Assert.Contains("53954bd7", hairLearned.Dx11VbHashes!);
+
+        // Unverified 0-hash semantic fallback pure-texture override (dc6853c3) is NOT learned.
+        Assert.DoesNotContain(learned, m => m.Dx12IbHash == "674c48b6");
+    }
+
+    [Fact]
+    public void ModSourceVfs_FollowsIncludeDirectivesIntoDisabledIni()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb_include_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tmpDir, "main.ini"), "[Include]\ninclude = DISABLED_res0.ini\n");
+            File.WriteAllText(Path.Combine(tmpDir, "DISABLED_res0.ini"), "[TextureOverrideHairA]\nhash = d44a8015\n");
+            File.WriteAllText(Path.Combine(tmpDir, "DISABLED_BACKUP_old.ini"), "[TextureOverrideOld]\nhash = 00000000\n");
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var active = vfs.ListActiveIniPaths();
+
+            Assert.Contains("main.ini", active);
+            Assert.Contains("DISABLED_res0.ini", active);
+            Assert.DoesNotContain("DISABLED_BACKUP_old.ini", active);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void Dx11ModFrontend_ResolvesIndirectCommandListVbAndLodSiblingTextures()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb_cmdvb_lod_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string ini = """
+                [CommandList_VB_7f32eeae_Position]
+                vb2 = Resource7f32eeaeBlend
+                vb0 = Resource7f32eeaePosition
+                handling = skip
+                draw = 1000, 0
+
+                [CommandList_VB_7f32eeae_Texcoord]
+                vb1 = Resource7f32eeaeTexcoord
+
+                [TextureOverride_VB_7f32eeae_Position]
+                hash = e4ae41fd
+                run = CommandList_VB_7f32eeae_Position
+
+                [TextureOverride_VB_7f32eeae_Texcoord]
+                hash = b3c0a13c
+                run = CommandList_VB_7f32eeae_Texcoord
+
+                [TextureOverrideBodyA.LOD0]
+                hash = 7f32eeae
+                match_first_index = 0
+                ib = ResourceBodyAIB
+
+                [TextureOverrideBodyALightMap.LOD0]
+                hash = f4487235
+                this = ResourceBodyALightMap
+
+                [TextureOverrideBodyAMaterialMap.LOD0]
+                hash = ff26fb83
+                this = ResourceBodyAMaterialMap
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var fe = Dx11ModFrontend.Parse(vfs);
+
+            var vg = Assert.Single(fe.VbGroups);
+            Assert.Equal("e4ae41fd", vg.Dx11Hash);
+            Assert.Equal("Resource7f32eeaePosition", vg.PositionResource);
+            Assert.Equal("Resource7f32eeaeBlend", vg.BlendResource);
+            Assert.True(fe.TexcoordByHash.ContainsKey("b3c0a13c"));
+
+            var draw = Assert.Single(fe.IbDraws);
+            Assert.NotNull(draw.SiblingTextures);
+            Assert.Contains(draw.SiblingTextures!, t => t.SlotKind == "LightMap" && t.Dx11TexHash == "f4487235");
+            Assert.Contains(draw.SiblingTextures!, t => t.SlotKind == "MaterialMap" && t.Dx11TexHash == "ff26fb83");
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void V3ScheduleEmitter_StripsCrossPartVsCb1SwapIn3dDraw()
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        const string body = """
+            ResourceBodyCB1 = ref vs-cb1
+            vs-cb1 = ResourceLegsCB1
+            drawindexed = 100, 0, 0
+            vs-cb1 = ResourceBodyCB1
+            """;
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(body, null, null, referenced, is3dDrawSection: true);
+        Assert.DoesNotContain("vs-cb1", translated);
+        Assert.Contains("drawindexed = 100, 0, 0", translated);
+    }
+
+    [Fact]
+    public void Dx11ModFrontend_CollidingUnnamespacedInisWithUnicodeSectionNames_IsolateAndResolve()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-ns-unicode-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tmpDir, "body.ini"), """
+                [Constants]
+                global $active0
+                global persist $swapkey0 = 0
+                [KeySwap0]
+                condition = $active0 == 1
+                key = ctrl up
+                type = cycle
+                $swapkey0 = 0,1
+                [TextureOverride_IB_身体_Component1]
+                hash = 7f32eeae
+                handling = skip
+                ib = Resource_7f32eeae_身体_Component1
+                run = CommandList_IB_身体_Component1
+                [CommandList_IB_身体_Component1]
+                if $swapkey0 == 0
+                    drawindexed = 120, 0, 0
+                endif
+                [Resource_7f32eeae_身体_Component1]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                """);
+            File.WriteAllText(Path.Combine(tmpDir, "tex.ini"), """
+                [Constants]
+                global $active0
+                global persist $swapkey0 = 0
+                [KeySwap0]
+                condition = $active0 == 1
+                key = alt right
+                type = cycle
+                $swapkey0 = 0,1
+                [TextureOverride_Tex_6631eadc]
+                hash = 6631eadc
+                if $swapkey0 == 0
+                    this = Resource_Tex_A
+                endif
+                [Resource_Tex_A]
+                filename = a.dds
+                """);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "a.dds"), new byte[16]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var fe = Dx11ModFrontend.Parse(vfs);
+
+            var draw = Assert.Single(fe.IbDraws);
+            Assert.NotNull(draw.IndexResource);
+            Assert.Contains("_ns_", draw.IndexResource, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("身体", draw.IndexResource, StringComparison.Ordinal);
+            Assert.Contains("run = CommandList_ns_", draw.Body, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("身体", draw.Body, StringComparison.Ordinal);
+
+            var pt = Assert.Single(fe.PureTexOverrides);
+            Assert.Contains("$ns_", pt.Body, StringComparison.OrdinalIgnoreCase);
+            Assert.NotEqual(
+                System.Text.RegularExpressions.Regex.Match(draw.Body, @"\$ns_[a-z0-9_]+_swapkey0").Value,
+                System.Text.RegularExpressions.Regex.Match(pt.Body, @"\$ns_[a-z0-9_]+_swapkey0").Value);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void V3ScheduleEmitter_CrlfMergedIniLocalCommandListAndConditionalIb_EmitsPreSkinAndDrawAuto()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-crlf-merged-" + Guid.NewGuid().ToString("N"));
+        var outDir = Path.Combine(tmpDir, "out");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            var crlfIni = string.Join("\r\n", [
+                "[Constants]",
+                "global persist $swapvar = 0",
+                "global $active",
+                "[TextureOverrideZhuYuanBodyBlend]",
+                "hash = 11112222",
+                "vb0 = ResourceBodyPosition",
+                "vb2 = ResourceBodyBlend",
+                "vb1 = ResourceBodyTexcoord",
+                "[TextureOverrideZhuYuanBodyIB]",
+                "hash = 6619364f",
+                "run = CommandListZhuYuanBodyIB",
+                "[TextureOverrideZhuYuanBodyA]",
+                "hash = 6619364f",
+                "match_first_index = 0",
+                "run = CommandListZhuYuanBodyA",
+                "[CommandListZhuYuanBodyIB]",
+                "if $swapvar == 0",
+                "    handling = skip",
+                "    drawindexed = auto",
+                "else if $swapvar == 1",
+                "    handling = skip",
+                "    drawindexed = auto",
+                "endif",
+                "[CommandListZhuYuanBodyA]",
+                "if $swapvar == 0",
+                "    ib = ResourceBodyAIB.0",
+                "else if $swapvar == 1",
+                "    ib = ResourceBodyAIB.1",
+                "endif",
+                "[ResourceBodyPosition]",
+                "type = Buffer",
+                "stride = 40",
+                "filename = pos.buf",
+                "[ResourceBodyBlend]",
+                "type = Buffer",
+                "stride = 32",
+                "filename = blend.buf",
+                "[ResourceBodyTexcoord]",
+                "type = Buffer",
+                "stride = 20",
+                "filename = tex.buf",
+                "[ResourceBodyAIB.0]",
+                "type = Buffer",
+                "format = DXGI_FORMAT_R32_UINT",
+                "filename = a0.ib",
+                "[ResourceBodyAIB.1]",
+                "type = Buffer",
+                "format = DXGI_FORMAT_R32_UINT",
+                "filename = a1.ib"
+            ]);
+            File.WriteAllText(Path.Combine(tmpDir, "merged.ini"), crlfIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[40 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[32 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[20 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "a0.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "a1.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(outDir, "generic_lbs_skin_dx12.cso"), new byte[4]);
+
+            var bodyPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Body", "身体", "405fce84", [new("BodyA", 0, 36381)],
+                PreSkin: new ProjectBunny.Core.Models.PreSkinSignature("aaaa1111", "bbbb2222", "cccc3333", 2, 32, 64),
+                KnownDx11Hashes: ["6619364f"],
+                KnownDx11VbHashes: ["11112222"]);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile("default", "默认皮肤", [], "3.4.0", [bodyPart]);
+            var profile = new ProjectBunny.Core.Models.CharacterProfile("zhuyuan-test", "朱鸢测试", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var fe = Dx11ModFrontend.Parse(vfs);
+            var matched = Dx11ProfileMatcher.Match(vfs, fe, tmpDir, [profile], "zhuyuan-test", "default");
+            V3ScheduleEmitter.EmitPackage(vfs, matched, outDir, outDir, new ProjectBunny.Core.Models.AutoConvertOptions { ModName = "CrlfMergedTest" });
+            var portIni = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"));
+
+            Assert.Contains("[TextureOverride_PreSkin_Body]", portIni);
+            var drawSection = Dx11IniSyntax.ParseSections(portIni)
+                .Single(s => s.Name.Equals("TextureOverride_Body_BodyA_1Draw", StringComparison.OrdinalIgnoreCase)).Body;
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(drawSection, @"drawindexed = auto").Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void V3ScheduleEmitter_MultiSlotPureTextureOverrides_CombineAndDeduplicateSlotLines()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-puretex-dedup-" + Guid.NewGuid().ToString("N"));
+        var outDir = Path.Combine(tmpDir, "out");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tmpDir, "skin.ini"), """
+                [TextureOverrideDiffuse]
+                hash = 8212713f
+                this = ResourceDiffuse
+                [TextureOverrideNormalA]
+                hash = 798adba3
+                this = ResourceNormal
+                [TextureOverrideNormalB]
+                hash = 798adba4
+                this = ResourceNormal
+                [TextureOverrideLight]
+                hash = cf8ecb3b
+                this = ResourceLight
+                [TextureOverrideMat]
+                hash = 03df0be9
+                this = ResourceMat
+                [ResourceDiffuse]
+                filename = d.dds
+                [ResourceNormal]
+                filename = n.dds
+                [ResourceLight]
+                filename = l.dds
+                [ResourceMat]
+                filename = m.dds
+                """);
+            foreach (var f in new[] { "d.dds", "n.dds", "l.dds", "m.dds" })
+            {
+                File.WriteAllBytes(Path.Combine(tmpDir, f), new byte[16]);
+            }
+
+            var texMap = new Dictionary<string, List<string>>
+            {
+                ["ps-t3"] = ["8212713f"],
+                ["ps-t4"] = ["798adba3", "798adba4"],
+                ["ps-t5"] = ["cf8ecb3b"],
+                ["ps-t6"] = ["03df0be9"]
+            };
+            var bodyPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Body", "身体", "7f6b45d6", [new("BodyA", 0, 66327)],
+                KnownDx11TextureHashes: texMap);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile("crystal", "水晶灯下", [], "3.4.0", [bodyPart]);
+            var profile = new ProjectBunny.Core.Models.CharacterProfile("astra-test", "耀佳音测试", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var fe = Dx11ModFrontend.Parse(vfs);
+            var matched = Dx11ProfileMatcher.Match(vfs, fe, tmpDir, [profile], "astra-test", "crystal");
+            V3ScheduleEmitter.EmitPackage(vfs, matched, outDir, outDir, new ProjectBunny.Core.Models.AutoConvertOptions { ModName = "PureTexDedupTest" });
+            var portIni = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"));
+
+            Assert.Contains("[TextureOverride_Body_BodyA_1PureTex]", portIni);
+            Assert.Contains("ps-t3 = ResourceDiffuse", portIni);
+            Assert.Contains("ps-t5 = ResourceLight", portIni);
+            Assert.Contains("ps-t6 = ResourceMat", portIni);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(portIni, @"ps-t4 = ResourceNormal"));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void ProfilesRepository_AllProfilesHaveValidHashesAndDisjointIbVbTextureSets()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? profilesDir = null;
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "profiles");
+            if (Directory.Exists(candidate) && Directory.EnumerateFiles(candidate, "*.json").Any())
+            {
+                profilesDir = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.False(string.IsNullOrEmpty(profilesDir), "Could not locate repository profiles/ directory.");
+
+        var hex8 = new System.Text.RegularExpressions.Regex("^[0-9a-f]{8}$");
+        var violations = new List<string>();
+        var checkedProfileCount = 0;
+        foreach (var file in Directory.EnumerateFiles(profilesDir!, "*.json").OrderBy(f => f))
+        {
+            var profile = System.Text.Json.JsonSerializer.Deserialize<ProjectBunny.Core.Models.CharacterProfile>(
+                File.ReadAllText(file),
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (profile?.Skins is null) continue;
+            checkedProfileCount++;
+            foreach (var skin in profile.Skins)
+            {
+                foreach (var part in skin.Parts)
+                {
+                    var ctx = $"{Path.GetFileName(file)}/{skin.SkinId}/{part.PartId}";
+                    if (!string.IsNullOrWhiteSpace(part.Dx12IbHash) && !hex8.IsMatch(part.Dx12IbHash.ToLowerInvariant()))
+                    {
+                        violations.Add($"{ctx}: invalid dx12IbHash '{part.Dx12IbHash}'");
+                    }
+                    var ibSet = (part.KnownDx11Hashes ?? []).Select(h => h.Trim().ToLowerInvariant()).ToHashSet();
+                    var vbSet = (part.KnownDx11VbHashes ?? []).Select(h => h.Trim().ToLowerInvariant()).ToHashSet();
+                    var texSet = (part.KnownDx11TextureHashes?.Values.SelectMany(v => v) ?? []).Select(h => h.Trim().ToLowerInvariant()).ToHashSet();
+
+                    foreach (var h in ibSet.Concat(vbSet).Concat(texSet))
+                    {
+                        if (!hex8.IsMatch(h)) violations.Add($"{ctx}: invalid DX11 hash '{h}'");
+                    }
+                    foreach (var h in ibSet.Intersect(vbSet))
+                    {
+                        violations.Add($"{ctx}: hash '{h}' appears in BOTH knownDx11Hashes (IB) and knownDx11VbHashes (VB)");
+                    }
+                    foreach (var h in ibSet.Intersect(texSet))
+                    {
+                        violations.Add($"{ctx}: hash '{h}' appears in BOTH knownDx11Hashes (IB) and knownDx11TextureHashes");
+                    }
+                    foreach (var h in vbSet.Intersect(texSet))
+                    {
+                        violations.Add($"{ctx}: hash '{h}' appears in BOTH knownDx11VbHashes (VB) and knownDx11TextureHashes");
+                    }
+                }
+            }
+        }
+
+        Assert.True(violations.Count == 0, "Profile integrity violations:\n" + string.Join("\n", violations));
+
+        // Ensure bundled-skills profiles stay 100% in sync with repository profiles/ so releases never ship stale profiles.
+        var repoRoot = Directory.GetParent(profilesDir!)!.FullName;
+        var bundledProfilesDir = Path.Combine(repoRoot, "bundled-skills", "port-dx12-mods", "references", "profiles");
+        if (Directory.Exists(bundledProfilesDir))
+        {
+            var repoFiles = Directory.EnumerateFiles(profilesDir!, "*.json").Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            var bundledFiles = Directory.EnumerateFiles(bundledProfilesDir, "*.json").Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            Assert.Equal(repoFiles, bundledFiles);
+            foreach (var name in repoFiles)
+            {
+                var repoBytes = File.ReadAllBytes(Path.Combine(profilesDir!, name!));
+                var bundledBytes = File.ReadAllBytes(Path.Combine(bundledProfilesDir, name!));
+                Assert.True(repoBytes.SequenceEqual(bundledBytes), $"Profile out of sync between profiles/ and bundled-skills/: {name}");
+            }
+        }
+    }
+
+    [Fact]
+    public void CharacterProfileService_BundledSyncReplacesMatchingSkinsOnlyAndPreservesCustomCharsAndSkins()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-bundled-sync-" + Guid.NewGuid().ToString("N"));
+        var bundledDir = Path.Combine(tmpDir, "bundled");
+        var userDir = Path.Combine(tmpDir, "user");
+        Directory.CreateDirectory(bundledDir);
+        Directory.CreateDirectory(userDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+            };
+
+            // Bundled has clean ellen-joe/default (no dirty VB hash in IB list, has new texture hash).
+            var bundledEllen = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["OG"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile(
+                                "Body", "主体", "ea9ad6ca", [new("BodyA", 0, 41160)],
+                                KnownDx11Hashes: ["e30fae03"],
+                                KnownDx11VbHashes: ["cdce1fc2"],
+                                KnownDx11TextureHashes: new Dictionary<string, List<string>> { ["ps-t3"] = ["11223344"] })
+                        ])
+                ]);
+            File.WriteAllText(Path.Combine(bundledDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(bundledEllen, jsonOpts));
+
+            // User dir has:
+            // 1) ellen-joe.json with polluted `default` skin (VB hash cdce1fc2 inside KnownDx11Hashes) PLUS user's custom `my-custom-skin`
+            // 2) custom-char.json (user-captured character not in bundled)
+            var userEllen = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["OG"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile(
+                                "Body", "主体", "ea9ad6ca", [new("BodyA", 0, 41160)],
+                                KnownDx11Hashes: ["e30fae03", "cdce1fc2"],
+                                KnownDx11VbHashes: ["cdce1fc2"])
+                        ]),
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "my-custom-skin", "玩家自抓皮肤", [], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile(
+                                "Body", "主体", "deadbeef", [new("BodyA", 0, 1000)],
+                                KnownDx11Hashes: ["abcdef01"])
+                        ])
+                ]);
+            var userCustomChar = new ProjectBunny.Core.Models.CharacterProfile(
+                "custom-char", "自抓角色", [],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", [], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile(
+                                "Body", "主体", "cafebabe", [new("BodyA", 0, 500)])
+                        ])
+                ]);
+            File.WriteAllText(Path.Combine(userDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(userEllen, jsonOpts));
+            File.WriteAllText(Path.Combine(userDir, "custom-char.json"), System.Text.Json.JsonSerializer.Serialize(userCustomChar, jsonOpts));
+
+            var svc = new ProjectBunny.Core.Services.CharacterProfileService([bundledDir, userDir], userDir);
+            var profiles = svc.LoadAllProfiles();
+
+            var ellen = profiles.Single(p => p.Id == "ellen-joe");
+            Assert.Equal(2, ellen.Skins.Count);
+
+            var defaultSkin = ellen.Skins.Single(s => s.SkinId == "default");
+            var body = defaultSkin.Parts.Single(p => p.PartId == "Body");
+            Assert.DoesNotContain("cdce1fc2", body.KnownDx11Hashes ?? []);
+            Assert.Contains("cdce1fc2", body.KnownDx11VbHashes ?? []);
+            Assert.Contains("11223344", body.KnownDx11TextureHashes?["ps-t3"] ?? []);
+
+            // User's custom skin and custom character must remain completely untouched.
+            var customSkin = ellen.Skins.Single(s => s.SkinId == "my-custom-skin");
+            Assert.Equal("deadbeef", customSkin.Parts.Single().Dx12IbHash);
+            Assert.Contains(profiles, p => p.Id == "custom-char");
+
+            // Verify marker prevents re-overwriting on subsequent loads (simulating user learning a new hash later).
+            Assert.True(File.Exists(Path.Combine(userDir, ".bundled-sync-rev")));
+            Assert.Equal(0, svc.SyncBundledSkinsToUserProfiles());
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }
