@@ -1103,10 +1103,11 @@ public sealed class Dx11ConverterPipelineStageTests
             var portIni = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"));
 
             Assert.Contains("[TextureOverride_Body_BodyA_1PureTex]", portIni);
-            Assert.Contains("ps-t3 = ResourceDiffuse", portIni);
-            Assert.Contains("ps-t5 = ResourceLight", portIni);
-            Assert.Contains("ps-t6 = ResourceMat", portIni);
-            Assert.Single(System.Text.RegularExpressions.Regex.Matches(portIni, @"ps-t4 = ResourceNormal"));
+            Assert.Contains(@"Resource\PB\Diffuse = ref ResourceDiffuse", portIni);
+            Assert.Contains(@"Resource\PB\LightMap = ref ResourceLight", portIni);
+            Assert.Contains(@"Resource\PB\MaterialMap = ref ResourceMat", portIni);
+            Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(portIni, @"Resource\\PB\\NormalMap = ref ResourceNormal"));
         }
         finally
         {
@@ -1958,8 +1959,9 @@ public sealed class Dx11ConverterPipelineStageTests
             is3dDrawSection: true,
             useSharedCoreFallbackResources: true);
 
-        Assert.Contains(@"ps-t4 = Resource\PB\FlatNormalMap", sharedOut);
-        Assert.Contains(@"ps-t7 = Resource\PB\EmptyGlowMap", sharedOut);
+        Assert.Contains(@"Resource\PB\NormalMap = ref Resource\PB\FlatNormalMap", sharedOut);
+        Assert.Contains(@"Resource\PB\GlowMap = ref Resource\PB\EmptyGlowMap", sharedOut);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", sharedOut);
 
         var localRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var localOut = V3ScheduleEmitter.TranslateDrawBody(
@@ -1980,6 +1982,7 @@ public sealed class Dx11ConverterPipelineStageTests
             File.WriteAllText(tempIni, "[TextureOverrideTest]\nhash = deadbeef\n" + sharedOut);
             var findings = PortIniValidator.Validate(tempIni);
             Assert.DoesNotContain(findings, f => f.Code == "v3-dangling-resource-ref");
+            Assert.DoesNotContain(findings, f => f.Code == "v3-dangling-run-target");
         }
         finally
         {

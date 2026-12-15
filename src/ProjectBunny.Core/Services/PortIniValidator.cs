@@ -184,6 +184,10 @@ public static class PortIniValidator
             foreach (Match runM in RunTargetRegex.Matches(stripped))
             {
                 var targetSec = runM.Groups[1].Value.Trim();
+                if (targetSec.Equals(Dx12ModService.SharedSetTexturesCommandListName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 if ((targetSec.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
                      || targetSec.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
                     && !definedSections.Contains(targetSec))
@@ -425,6 +429,11 @@ public static class PortIniValidator
         || token.Equals("this", StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedFlatNormalResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedEmptyGlowResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedDiffuseResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedNormalMapResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedLightMapResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedMaterialMapResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedGlowMapResourceName, StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("ps-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("vs-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("cs-", StringComparison.OrdinalIgnoreCase)

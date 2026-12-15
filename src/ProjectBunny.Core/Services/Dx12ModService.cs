@@ -14,6 +14,12 @@ public sealed class Dx12ModService
     public const string CoreIniRelativePath = @"DX12ModManager\core\pb_core.ini";
     public const string SharedFlatNormalResourceName = @"Resource\PB\FlatNormalMap";
     public const string SharedEmptyGlowResourceName = @"Resource\PB\EmptyGlowMap";
+    public const string SharedDiffuseResourceName = @"Resource\PB\Diffuse";
+    public const string SharedNormalMapResourceName = @"Resource\PB\NormalMap";
+    public const string SharedLightMapResourceName = @"Resource\PB\LightMap";
+    public const string SharedMaterialMapResourceName = @"Resource\PB\MaterialMap";
+    public const string SharedGlowMapResourceName = @"Resource\PB\GlowMap";
+    public const string SharedSetTexturesCommandListName = @"CommandList\PB\SetTextures";
     public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
     public const string ProbeSkipRelativePath = @"DX12ModManager\probe-skip.ini";
     public const string LegacyIni = "port.ini";
@@ -116,14 +122,67 @@ public sealed class Dx12ModService
             Converter.V3ScheduleEmitter.BuildEmptyGlowMapDdsBytes());
 
         const string coreIniContent =
-            "; Project Bunny DX12 Shared Core Resources (auto-managed by ProjectBunny Mod Manager)\r\n" +
+            "; Project Bunny DX12 Shared Core Resources & Dynamic Texture Slot Router (auto-managed by ProjectBunny Mod Manager)\r\n" +
             "namespace = PB\r\n" +
             "\r\n" +
             "[ResourceFlatNormalMap]\r\n" +
             "filename = FlatNormalMap.dds\r\n" +
             "\r\n" +
             "[ResourceEmptyGlowMap]\r\n" +
-            "filename = EmptyGlowMap.dds\r\n";
+            "filename = EmptyGlowMap.dds\r\n" +
+            "\r\n" +
+            "[ResourceDiffuse]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceNormalMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceLightMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceMaterialMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceGlowMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[CommandListSetTextures]\r\n" +
+            "if ps != 2\r\n" +
+            "    if ps == 4\r\n" +
+            "        if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        endif\r\n" +
+            "    else\r\n" +
+            "        local $pb_censor = 0\r\n" +
+            "        if ps-t5->format == 29 && ps-t5->height == 4\r\n" +
+            "            $pb_censor = 1\r\n" +
+            "        elif ps-t5->format == 99\r\n" +
+            "            $pb_censor = 1\r\n" +
+            "        endif\r\n" +
+            "\r\n" +
+            "        ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        if Resource\\PB\\NormalMap->width > 0\r\n" +
+            "            ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "        elif Resource\\PB\\Diffuse->width > 0 && ps-t4->format == 28\r\n" +
+            "            ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
+            "        endif\r\n" +
+            "\r\n" +
+            "        if $pb_censor == 1\r\n" +
+            "            ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "            ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "        else\r\n" +
+            "            ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "            ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "            ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "endif\r\n" +
+            "Resource\\PB\\Diffuse = null\r\n" +
+            "Resource\\PB\\NormalMap = null\r\n" +
+            "Resource\\PB\\LightMap = null\r\n" +
+            "Resource\\PB\\MaterialMap = null\r\n" +
+            "Resource\\PB\\GlowMap = null\r\n";
 
         WriteIfDifferent(
             Path.Combine(coreDir, "pb_core.ini"),
