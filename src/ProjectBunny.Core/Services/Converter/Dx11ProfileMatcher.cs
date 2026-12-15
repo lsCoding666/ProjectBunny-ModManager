@@ -228,6 +228,56 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        // Phase 2.4: Deterministic MaterialGroup sibling-texture inheritance for multi-material IBs.
+        // When a CharacterPartProfile annotates PartDrawRange.MaterialGroup (e.g. YiXuan BodyB & BodyC both
+        // sharing vanilla ps-t3 under "BodyB"), propagate sibling textures strictly within each MaterialGroup
+        // so subparts without explicit texture overrides inherit their exact shared material instead of
+        // blindly guessing BodyA or falling back to an arbitrary KnownDx11TextureHashes entry.
+        foreach (var matGrp in bestMatches
+                     .Where(m => !m.Draw.IsNullIb && !string.IsNullOrWhiteSpace(m.Range.MaterialGroup))
+                     .GroupBy(m => (
+                         m.Draw.SourceIni,
+                         PartIb: m.Part.Dx12IbHash.ToLowerInvariant(),
+                         Group: m.Range.MaterialGroup!.Trim().ToLowerInvariant())))
+        {
+            var groupDraws = matGrp.ToList();
+            if (groupDraws.Count < 2) continue;
+
+            var slotKinds = groupDraws
+                .Where(m => m.Draw.SiblingTextures is { Count: > 0 })
+                .SelectMany(m => m.Draw.SiblingTextures!.Select(t => t.SlotKind))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var slotKind in slotKinds)
+            {
+                var provider = groupDraws.FirstOrDefault(m =>
+                    m.Draw.SiblingTextures is not null
+                    && m.Draw.SiblingTextures.Any(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)));
+                if (provider.Draw?.SiblingTextures is null) continue;
+
+                var entries = provider.Draw.SiblingTextures
+                    .Where(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                foreach (var target in groupDraws)
+                {
+                    if (ReferenceEquals(target.Draw, provider.Draw) || target.Draw.SiblingTextures is null) continue;
+                    var normTargetSlots = Dx11IniSyntax.CollectBoundPsSlots(target.Draw.Body, target.Part.TextureSlotMap);
+                    var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotKind, target.Part.TextureSlotMap);
+                    if (normTargetSlots.Contains(normSlot)
+                        || target.Draw.SiblingTextures.Any(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                    foreach (var entry in entries)
+                    {
+                        target.Draw.SiblingTextures.Add(entry);
+                    }
+                }
+            }
+        }
+
         // Auto-distribute shared DX11 texture-hash overrides (`this = Resource...`) onto every matched 3D mesh part
         // whose live-probed `KnownDx11TextureHashes` uses that exact DX11 texture hash (e.g. Legs sharing Body's `be85f061`!).
         if (allClassicTexByHash.Count > 0)

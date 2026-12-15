@@ -1979,4 +1979,184 @@ public sealed class Dx11ConverterPipelineStageTests
             try { File.Delete(tempIni); } catch { }
         }
     }
+
+    [Fact]
+    public void AttachSiblingTextures_MultiMaterialIb_DoesNotBlindlyCopyFirstSubpartDiffuseButPropagatesUniqueNormalMap()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-matgrp-fe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string ini = """
+                [TextureOverrideYixuanBodyA]
+                hash = aabbccdd
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyB]
+                hash = aabbccdd
+                match_first_index = 1000
+                ib = ResourceBodyBIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyC]
+                hash = aabbccdd
+                match_first_index = 2000
+                ib = ResourceBodyCIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyADiffuse]
+                hash = 11111111
+                this = ResourceBodyADiff
+
+                [TextureOverrideYixuanBodyBDiffuse]
+                hash = 22222222
+                this = ResourceBodyBDiff
+
+                [TextureOverrideYixuanBodyANormalMap]
+                hash = 33333333
+                this = ResourceBodyNorm
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+
+                [ResourceBodyBIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyB.ib
+
+                [ResourceBodyCIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyC.ib
+
+                [ResourceBodyADiff]
+                filename = BodyADiff.dds
+
+                [ResourceBodyBDiff]
+                filename = BodyBDiff.dds
+
+                [ResourceBodyNorm]
+                filename = BodyNorm.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new System.Text.UTF8Encoding(false));
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var fe = Dx11ModFrontend.Parse(vfs);
+
+            var drawA = Assert.Single(fe.IbDraws, d => d.SectionName == "TextureOverrideYixuanBodyA");
+            var drawB = Assert.Single(fe.IbDraws, d => d.SectionName == "TextureOverrideYixuanBodyB");
+            var drawC = Assert.Single(fe.IbDraws, d => d.SectionName == "TextureOverrideYixuanBodyC");
+
+            Assert.Contains(drawA.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyADiff"));
+            Assert.Contains(drawA.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+
+            Assert.Contains(drawB.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyBDiff"));
+            Assert.Contains(drawB.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+
+            // BodyC must inherit the single unambiguous NormalMap, but must NOT blindly copy BodyA's Diffuse.
+            Assert.Contains(drawC.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+            Assert.DoesNotContain(drawC.SiblingTextures!, t => t.SlotKind == "Diffuse");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ProfileMatcher_MaterialGroup_DeterministicallyInheritsSharedMaterialToUnannotatedSubpart()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-matgrp-pm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string ini = """
+                [TextureOverrideYixuanBodyA]
+                hash = aabbccdd
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyB]
+                hash = aabbccdd
+                match_first_index = 1000
+                ib = ResourceBodyBIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyC]
+                hash = aabbccdd
+                match_first_index = 2000
+                ib = ResourceBodyCIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyADiffuse]
+                hash = 11111111
+                this = ResourceBodyADiff
+
+                [TextureOverrideYixuanBodyBDiffuse]
+                hash = 22222222
+                this = ResourceBodyBDiff
+
+                [TextureOverrideYixuanBodyANormalMap]
+                hash = 33333333
+                this = ResourceBodyNorm
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+
+                [ResourceBodyBIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyB.ib
+
+                [ResourceBodyCIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyC.ib
+
+                [ResourceBodyADiff]
+                filename = BodyADiff.dds
+
+                [ResourceBodyBDiff]
+                filename = BodyBDiff.dds
+
+                [ResourceBodyNorm]
+                filename = BodyNorm.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new System.Text.UTF8Encoding(false));
+
+            var bodyPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Body",
+                "身体",
+                "deadbeef",
+                [
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyA", 0, 1000, MaterialGroup: "BodyA"),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyB", 1000, 1000, MaterialGroup: "BodyB"),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyC", 2000, 500, MaterialGroup: "BodyB")
+                ],
+                KnownDx11Hashes: ["aabbccdd"]);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile(
+                "ink_shadow", "墨形影踪", [], "3.4.0", [bodyPart]);
+            var profile = new ProjectBunny.Core.Models.CharacterProfile("yixuan", "仪玄", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var fe = Dx11ModFrontend.Parse(vfs);
+            var matched = Dx11ProfileMatcher.Match(vfs, fe, tmpDir, [profile], "yixuan", "ink_shadow");
+
+            var matchC = Assert.Single(matched.MatchedDraws, m => m.Range.SubpartName == "BodyC");
+            Assert.Contains(matchC.Draw.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyBDiff"));
+            Assert.DoesNotContain(matchC.Draw.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyADiff"));
+            Assert.Contains(matchC.Draw.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
 }

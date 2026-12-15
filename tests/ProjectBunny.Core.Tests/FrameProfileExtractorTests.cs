@@ -329,6 +329,45 @@ public sealed class FrameProfileExtractorTests : IDisposable
         Assert.Contains(result.Notes, n => n.Contains("cafe1234567890ab", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void ExtractFromSkinProbeJson_AutoDerivesMaterialGroupFromVanillaPsT3Hashes()
+    {
+        var probeJson = """
+        {
+          "preskins": [
+            {
+              "id": 0,
+              "cs": "0e413398e86f7c2d",
+              "uav": { "slot": 0, "hash": "uavbody1", "bytes": 40000, "stride": 40, "elements": 1000 },
+              "srvs": [
+                { "slot": 0, "hash": "aa112233", "bytes": 40000, "stride": 40, "elements": 1000 },
+                { "slot": 1, "hash": "bb445566", "bytes": 32000, "stride": 32, "elements": 1000 },
+                { "slot": 2, "hash": "cc778899", "bytes": 6400, "stride": 64, "elements": 100 }
+              ],
+              "inferred": { "position_slot": 0, "blend_slot": 1, "blend_stride": 32, "palette_slot": 2 }
+            }
+          ],
+          "draws": [
+            { "ib": { "hash": "99887766" }, "first": 0, "count": 1000, "instances": 1, "ps": "36b2c3c37e57ca47", "preskin_id": 0, "dx11_textures": [ { "slot": 3, "hashes": ["aaaa1111"] } ] },
+            { "ib": { "hash": "99887766" }, "first": 1000, "count": 2000, "instances": 1, "ps": "36b2c3c37e57ca47", "preskin_id": 0, "dx11_textures": [ { "slot": 3, "hashes": ["bbbb2222"] } ] },
+            { "ib": { "hash": "99887766" }, "first": 3000, "count": 500, "instances": 1, "ps": "36b2c3c37e57ca47", "preskin_id": 0, "dx11_textures": [ { "slot": 3, "hashes": ["bbbb2222"] } ] }
+          ],
+          "shader_layouts": {
+            "36b2c3c37e57ca47": { "source": "psv0", "srv_texture2d_slots": [0, 2, 3, 4, 5, 6] }
+          }
+        }
+        """;
+
+        var extractor = new FrameProfileExtractorService(new CharacterProfileService(userProfilesDirectory: Path.Combine(_tempRoot, "profiles-matgrp")));
+        var result = extractor.ExtractFromSkinProbeJson(probeJson, "matgrp-probe.json");
+
+        var body = Assert.Single(result.Parts);
+        Assert.Equal(3, body.Ranges.Count);
+        Assert.Equal("BodyA", body.Ranges[0].MaterialGroup);
+        Assert.Equal("BodyB", body.Ranges[1].MaterialGroup);
+        Assert.Equal("BodyB", body.Ranges[2].MaterialGroup);
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_tempRoot, recursive: true); } catch { }
