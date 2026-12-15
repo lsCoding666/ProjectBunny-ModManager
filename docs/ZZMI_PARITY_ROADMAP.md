@@ -178,7 +178,7 @@
 1. **核心回归 Mod 样本集（每次改动必跑）**
    - **`691493`（铃 / 极星澄明 · 兔女郎）**：验证非默认皮肤匹配、`Part7` 主发与切换菜单快捷键门控。
    - **`724707`（露西 / 铁腕淑女 · 泳装）**：验证超大顶点数（`2,109,374 verts` / `84MB PreSkin`）与非默认皮肤别名识别。
-   - **`748899`（星见雅 / 默认皮肤 · 女神使徒）**：验证 `copy so0` 跨部件借用 Draw 重定向（`41ce04eb`）与重复 IB 冲突隔离。
+   - **`748899`（星见雅 / 默认皮肤 · 女神使徒）**：验证 `copy so0` 跨部件借道绘制（`d3d12.dll` 按 draw 拆分 IA + 持久 `Resource_Hair_SkinnedOut` UAV 在不透明 `73147da4` pass 内渲染，同时 `41ce04eb` 保留 PreSkin 与 `handling = skip`）。
    - **`astra-yao-877d90-v3`（耀佳音 · 女学生）**：验证 `Body` 保留原法线、`Legs` 缺法线自动补绑 `FlatNormalMap` 后大腿无蕾丝压痕。
    - **`599161`（仪玄 / 墨形影踪 · DECENSORED + Bottom Heavy）**：验证多材质 `Body` IB 下 `BodyC` 精确继承 `BodyB` 贴图（胸口零异常贴图）且 `BodyA / BodyB / BodyC` 共用 `YixuanBodyNormalMap`。
 2. **自动化构建与测试门禁**

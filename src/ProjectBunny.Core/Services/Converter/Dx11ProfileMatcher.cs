@@ -992,8 +992,25 @@ internal static class Dx11ProfileMatcher
             });
 
             if (producerPart is null) continue;
-            if (producerPart.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)) continue;
-            if (occupiedPartIbs.Contains(producerPart.Dx12IbHash)) continue;
+
+            // Check whether another primary draw already occupies the same consumer IB + first_index
+            // (even if MatchDrawToSkin preliminarily placed this borrowed draw onto producerPart due to
+            // a polluted KnownDx11Hashes entry or strong VB-hash score).
+            var consumerRange = curMatches[i].Range;
+            var primaryIdx = curMatches.FindIndex(m =>
+                !ReferenceEquals(m.Draw, draw)
+                && !m.Draw.IsNullIb
+                && !m.Draw.IsSkipOnlyPreSkinProducer
+                && !m.Part.Dx12IbHash.Equals(producerPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                && ((m.Part.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                     && m.Range.FirstIndex == consumerRange.FirstIndex)
+                    || (!string.IsNullOrEmpty(draw.Dx11Hash)
+                        && m.Draw.Dx11Hash.Equals(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase)
+                        && m.Draw.FirstIndex == draw.FirstIndex)));
+
+            var alreadyOnProducer = producerPart.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase);
+            if (alreadyOnProducer && primaryIdx < 0) continue;
+            if (!alreadyOnProducer && occupiedPartIbs.Contains(producerPart.Dx12IbHash)) continue;
 
             var resolvedProducerVg = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash) ?? producerVg;
             var producerRange = producerPart.Ranges.FirstOrDefault(r => r.FirstIndex == 0) ?? producerPart.Ranges[0];
@@ -1020,14 +1037,6 @@ internal static class Dx11ProfileMatcher
             // when a primary draw already occupies that (Dx12IbHash, FirstIndex), while leaving the producer
             // part (e.g. translucent Hair 41ce04eb) as a skip-only PreSkin producer so its SkinnedOut UAV is
             // computed and bound mid-section via per-draw IA override.
-            var consumerRange = curMatches[i].Range;
-            var primaryIdx = curMatches.FindIndex(m =>
-                !ReferenceEquals(m.Draw, draw)
-                && !m.Draw.IsNullIb
-                && !m.Draw.IsSkipOnlyPreSkinProducer
-                && m.Part.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
-                && m.Range.FirstIndex == consumerRange.FirstIndex);
-
             if (primaryIdx >= 0)
             {
                 var primary = curMatches[primaryIdx];
