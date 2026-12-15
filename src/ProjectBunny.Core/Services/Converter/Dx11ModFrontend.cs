@@ -1208,37 +1208,72 @@ internal static class Dx11ModFrontend
         if (ibDraws.Count == 0 || pureTexOverrides.Count == 0) return 0;
 
         var siblingRegex = new Regex(
-            @"^(TextureOverride.+?)(Diffuse|NormalMap|LightMap|MaterialMap)(\.LOD\d+)?$",
+            @"^(TextureOverride.+?)\.?(Diffuse|NormalMap|LightMap|MaterialMap)(\.LOD\d+)?(?:\.\d{3,4})?$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        var dbmtCommentRegex = new Regex(
+            @"^[ \t]*;[ \t]*([0-9a-f]{8})-(\d+)-(\d+)-(Diffuse(?:Map)?|NormalMap|LightMap|MaterialMap)\b",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
 
         var consumed = new HashSet<PureTexOverrideInfo>();
         foreach (var pt in pureTexOverrides)
         {
             if (pt.IsSkipOnly) continue;
+
+            IbDrawInfo? target = null;
+            string? slotKind = null;
+
             var m = siblingRegex.Match(pt.SectionName);
-            if (!m.Success) continue;
-
-            var parentName = m.Groups[1].Value + m.Groups[3].Value;
-            var slotKind = m.Groups[2].Value;
-
-            var target = ibDraws.FirstOrDefault(d =>
-                d.SourceIni == pt.SourceIni
-                && !d.IsNullIb
-                && d.SectionName.Equals(parentName, StringComparison.OrdinalIgnoreCase));
-
-            if (target is null)
+            if (m.Success)
             {
-                var stem = Dx11IniSyntax.ExtractMeshStem(parentName);
-                if (!string.IsNullOrEmpty(stem))
+                var parentName = m.Groups[1].Value.TrimEnd('.') + m.Groups[3].Value;
+                var parentCompact = parentName.Replace(".", string.Empty);
+                slotKind = m.Groups[2].Value;
+
+                target = ibDraws.FirstOrDefault(d =>
+                    d.SourceIni == pt.SourceIni
+                    && !d.IsNullIb
+                    && (d.SectionName.Equals(parentName, StringComparison.OrdinalIgnoreCase)
+                        || d.SectionName.Replace(".", string.Empty).Equals(parentCompact, StringComparison.OrdinalIgnoreCase)));
+
+                if (target is null)
                 {
-                    target = ibDraws.FirstOrDefault(d =>
-                        d.SourceIni == pt.SourceIni
-                        && !d.IsNullIb
-                        && Dx11IniSyntax.ExtractMeshStem(d.SectionName).Equals(stem, StringComparison.OrdinalIgnoreCase));
+                    var stem = Dx11IniSyntax.ExtractMeshStem(parentCompact);
+                    if (!string.IsNullOrEmpty(stem))
+                    {
+                        target = ibDraws.FirstOrDefault(d =>
+                            d.SourceIni == pt.SourceIni
+                            && !d.IsNullIb
+                            && Dx11IniSyntax.ExtractMeshStem(d.SectionName.Replace(".", string.Empty)).Equals(stem, StringComparison.OrdinalIgnoreCase));
+                    }
                 }
             }
 
-            if (target is null) continue;
+            if (target is null)
+            {
+                // DBMT-exported texture overrides annotate their target IB draw in a comment:
+                //   ; <dx11IbHash>-<indexCount>-<firstIndex>-<SlotKind>.dds
+                var cm = dbmtCommentRegex.Match(pt.Body);
+                if (cm.Success && int.TryParse(cm.Groups[3].Value, out var firstIdx))
+                {
+                    var ibHash = cm.Groups[1].Value;
+                    var rawSlot = cm.Groups[4].Value;
+                    slotKind = rawSlot.Equals("DiffuseMap", StringComparison.OrdinalIgnoreCase)
+                        ? "Diffuse"
+                        : rawSlot;
+
+                    target = ibDraws.FirstOrDefault(d =>
+                        d.SourceIni == pt.SourceIni
+                        && !d.IsNullIb
+                        && d.Dx11Hash.Equals(ibHash, StringComparison.OrdinalIgnoreCase)
+                        && d.FirstIndex == firstIdx)
+                        ?? ibDraws.FirstOrDefault(d =>
+                            d.SourceIni == pt.SourceIni
+                            && !d.IsNullIb
+                            && d.Dx11Hash.Equals(ibHash, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+
+            if (target is null || slotKind is null) continue;
 
             target.SiblingTextures?.Add((slotKind, pt.Body, pt.Dx11Hash));
             consumed.Add(pt);

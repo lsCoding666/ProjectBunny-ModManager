@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -26,8 +27,26 @@ public sealed class CharacterProfileService
     private static readonly Regex IdCleanRegex = new(@"[^\p{L}\p{Nd}_-]+", RegexOptions.Compiled);
     private static readonly Regex AsciiModIdCleanRegex = new(@"[^a-z0-9_-]+", RegexOptions.Compiled);
 
-    public const string BundledProfileSyncRevision = "2026-12-14-v1";
+    public static string BundledProfileSyncRevision { get; } = ResolveBundledProfileSyncRevision();
     private const string SyncRevisionMarkerFileName = ".bundled-sync-rev";
+
+    private static string ResolveBundledProfileSyncRevision()
+    {
+        var asm = typeof(CharacterProfileService).Assembly;
+        var infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+        {
+            var plusIdx = infoVer.IndexOf('+');
+            var clean = (plusIdx > 0 ? infoVer[..plusIdx] : infoVer).Trim();
+            if (!string.IsNullOrWhiteSpace(clean))
+            {
+                return $"v{clean}";
+            }
+        }
+
+        var ver = asm.GetName().Version;
+        return ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v0.0.0";
+    }
 
     private readonly IReadOnlyList<string> _searchDirectories;
     private readonly string _userProfilesDirectory;
@@ -434,8 +453,10 @@ public sealed class CharacterProfileService
                 foreach (var part in skin.Parts)
                 {
                     var matched = false;
-                    if (!string.IsNullOrWhiteSpace(part.Dx12IbHash)
+                    if ((!string.IsNullOrWhiteSpace(part.Dx12IbHash)
                         && targetHashes.Contains(part.Dx12IbHash.ToLowerInvariant()))
+                        || (!string.IsNullOrWhiteSpace(part.Dx12Vb1Hash)
+                        && targetHashes.Contains(part.Dx12Vb1Hash.ToLowerInvariant())))
                     {
                         matched = true;
                         score += 3;
@@ -691,18 +712,20 @@ public sealed class CharacterProfileService
         if (skinIdx < 0) return 0;
 
         var skin = existing.Skins[skinIdx];
+        var byPartId = new Dictionary<string, (HashSet<string> Ib, HashSet<string> Vb, Dictionary<string, HashSet<string>> Tex)>(StringComparer.OrdinalIgnoreCase);
         var byDx12Ib = new Dictionary<string, (HashSet<string> Ib, HashSet<string> Vb, Dictionary<string, HashSet<string>> Tex)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var m in mappings)
+        static void MergeIntoBucket(
+            Dictionary<string, (HashSet<string> Ib, HashSet<string> Vb, Dictionary<string, HashSet<string>> Tex)> map,
+            string key,
+            LearnedPartDx11Mapping m)
         {
-            if (string.IsNullOrWhiteSpace(m.Dx12IbHash)) continue;
-            var key = m.Dx12IbHash.Trim().ToLowerInvariant();
-            if (!byDx12Ib.TryGetValue(key, out var bucket))
+            if (!map.TryGetValue(key, out var bucket))
             {
                 bucket = (
                     new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                     new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                     new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase));
-                byDx12Ib[key] = bucket;
+                map[key] = bucket;
             }
             foreach (var h in m.Dx11IbHashes ?? [])
             {
@@ -733,15 +756,39 @@ public sealed class CharacterProfileService
             }
         }
 
+        foreach (var m in mappings)
+        {
+            if (!string.IsNullOrWhiteSpace(m.PartId))
+            {
+                MergeIntoBucket(byPartId, m.PartId.Trim(), m);
+            }
+            else if (!string.IsNullOrWhiteSpace(m.Dx12IbHash))
+            {
+                MergeIntoBucket(byDx12Ib, m.Dx12IbHash.Trim().ToLowerInvariant(), m);
+            }
+        }
+
         var newlyAdded = 0;
         var updatedSkins = new List<CharacterSkinProfile>(existing.Skins.Count);
         for (var i = 0; i < existing.Skins.Count; i++)
         {
             var curSkin = existing.Skins[i];
+            var sharedIbSet = curSkin.Parts
+                .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
+                .GroupBy(p => p.Dx12IbHash.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Select(p => p.PartId).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+                .Select(g => g.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var updatedParts = new List<CharacterPartProfile>(curSkin.Parts.Count);
             foreach (var part in curSkin.Parts)
             {
-                if (!byDx12Ib.TryGetValue(part.Dx12IbHash, out var learned))
+                (HashSet<string> Ib, HashSet<string> Vb, Dictionary<string, HashSet<string>> Tex) learned;
+                var found = byPartId.TryGetValue(part.PartId, out learned);
+                if (!found && !sharedIbSet.Contains(part.Dx12IbHash.ToLowerInvariant()))
+                {
+                    found = byDx12Ib.TryGetValue(part.Dx12IbHash, out learned);
+                }
+                if (!found)
                 {
                     updatedParts.Add(part);
                     continue;
@@ -1013,7 +1060,8 @@ public sealed class CharacterProfileService
             KnownDx11TextureHashes = mergedTex,
             KnownDx12IbHashes = dx12Ibs.Count > 0 ? dx12Ibs : null,
             KnownDx12T0Hashes = dx12T0s.Count > 0 ? dx12T0s : null,
-            KnownDx12T1Hashes = dx12T1s.Count > 0 ? dx12T1s : null
+            KnownDx12T1Hashes = dx12T1s.Count > 0 ? dx12T1s : null,
+            Dx12Vb1Hash = !string.IsNullOrWhiteSpace(updated.Dx12Vb1Hash) ? updated.Dx12Vb1Hash : existing.Dx12Vb1Hash
         };
     }
 
@@ -1022,8 +1070,9 @@ public sealed class CharacterProfileService
     /// profiles directory that already exist in bundled profiles (purging stale/polluted hashes and updating
     /// official texture hashes), while leaving user-created characters and custom skins completely untouched.
     /// </summary>
-    public int SyncBundledSkinsToUserProfiles(string revision = BundledProfileSyncRevision)
+    public int SyncBundledSkinsToUserProfiles(string? revision = null)
     {
+        var effectiveRevision = string.IsNullOrWhiteSpace(revision) ? BundledProfileSyncRevision : revision;
         if (!Directory.Exists(_userProfilesDirectory))
         {
             return 0;
@@ -1035,7 +1084,7 @@ public sealed class CharacterProfileService
             try
             {
                 var currentRev = File.ReadAllText(markerPath, Encoding.UTF8).Trim();
-                if (string.Equals(currentRev, revision, StringComparison.Ordinal))
+                if (string.Equals(currentRev, effectiveRevision, StringComparison.Ordinal))
                 {
                     return 0;
                 }
@@ -1126,7 +1175,7 @@ public sealed class CharacterProfileService
 
         try
         {
-            File.WriteAllText(markerPath, revision, new UTF8Encoding(false));
+            File.WriteAllText(markerPath, effectiveRevision, new UTF8Encoding(false));
         }
         catch
         {

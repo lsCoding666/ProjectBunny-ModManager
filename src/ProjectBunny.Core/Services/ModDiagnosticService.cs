@@ -289,7 +289,9 @@ public sealed class ModDiagnosticService
             string? partId = null;
             if (skinProfile is not null && !string.IsNullOrWhiteSpace(targetHash))
             {
-                partId = skinProfile.Parts.FirstOrDefault(p => p.Dx12IbHash.Equals(targetHash, StringComparison.OrdinalIgnoreCase))?.PartId;
+                partId = skinProfile.Parts.FirstOrDefault(p =>
+                    p.Dx12IbHash.Equals(targetHash, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(p.Dx12Vb1Hash) && p.Dx12Vb1Hash.Equals(targetHash, StringComparison.OrdinalIgnoreCase)))?.PartId;
             }
 
             var activeDraws = new List<ExplainedDrawCall>();

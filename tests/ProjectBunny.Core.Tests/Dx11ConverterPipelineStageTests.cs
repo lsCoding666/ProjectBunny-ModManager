@@ -1285,4 +1285,284 @@ public sealed class Dx11ConverterPipelineStageTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void LegacyFirstIndexMismatch_UsesSubpartLetterTieBreakerInsteadOfCollidingOnRangeZero()
+    {
+        var skin = new ProjectBunny.Core.Models.CharacterSkinProfile(
+            "default", "默认皮肤", ["OG"], "3.4.0",
+            [
+                new ProjectBunny.Core.Models.CharacterPartProfile(
+                    "Hair", "头发", "e38bb4cb",
+                    [
+                        new("HairA", 0, 16986),
+                        new("HairB", 16986, 1572)
+                    ],
+                    KnownDx11Hashes: ["9268a5af"],
+                    KnownDx11VbHashes: ["f739a6d7"])
+            ]);
+
+        var drawA = new IbDrawInfo(
+            "Jane.ini", "TextureOverrideJaneHairA", "ib = ResourceJaneHairA",
+            "9268a5af", 0, null, "ResourceJaneHairA", null);
+        var drawB = new IbDrawInfo(
+            "Jane.ini", "TextureOverrideJaneHairB", "ib = ResourceJaneHairB",
+            "9268a5af", 33780, null, "ResourceJaneHairB", null);
+
+        var siblings = new HashSet<int> { 0, 33780 };
+        var vbHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "f739a6d7" };
+
+        var matchA = Dx11ProfileMatcher.MatchDrawToSkin(drawA, skin, isCharacterHinted: true, siblings, vbHashes);
+        var matchB = Dx11ProfileMatcher.MatchDrawToSkin(drawB, skin, isCharacterHinted: true, siblings, vbHashes);
+
+        Assert.NotNull(matchA);
+        Assert.NotNull(matchB);
+        Assert.Equal("HairA", matchA!.Value.Range.SubpartName);
+        Assert.Equal("HairB", matchB!.Value.Range.SubpartName);
+    }
+
+    [Fact]
+    public void DbmtCommentSiblingTextures_AttachToMatchingIbFirstIndexDraw()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm_dbmt_tex_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var iniPath = Path.Combine(tmpDir, "Velina.ini");
+            var iniContent = """
+                [TextureOverride_IB_37d090d7_Body_1]
+                hash = 37d090d7
+                match_first_index = 0
+                ib = Resource_IB_Body1
+                drawindexed = auto
+
+                [TextureOverride_IB_37d090d7_Body_2]
+                hash = 37d090d7
+                match_first_index = 12000
+                ib = Resource_IB_Body2
+                drawindexed = auto
+
+                [TextureOverride_Tex_Diffuse1]
+                hash = 1111aaaa
+                ; 37d090d7-12000-0-DiffuseMap
+                this = Resource_Diff1
+
+                [TextureOverride_Tex_Diffuse2]
+                hash = 2222bbbb
+                ; 37d090d7-6000-12000-DiffuseMap
+                this = Resource_Diff2
+
+                [Resource_IB_Body1]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body1.ib
+
+                [Resource_IB_Body2]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body2.ib
+
+                [Resource_Diff1]
+                filename = diff1.dds
+
+                [Resource_Diff2]
+                filename = diff2.dds
+                """;
+            File.WriteAllText(iniPath, iniContent);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var parsed = Dx11ModFrontend.Parse(vfs);
+            var draw1 = parsed.IbDraws.Single(d => d.FirstIndex == 0);
+            var draw2 = parsed.IbDraws.Single(d => d.FirstIndex == 12000);
+
+            Assert.NotNull(draw1.SiblingTextures);
+            Assert.Contains(draw1.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("Resource_Diff1", StringComparison.Ordinal));
+            Assert.NotNull(draw2.SiblingTextures);
+            Assert.Contains(draw2.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("Resource_Diff2", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void UpgradeCompactBlendTo32_OneBoneRigidZeroWeight_ForcesUnitWeightOnBoneZero()
+    {
+        var raw = new byte[16];
+        // 2 vertices of 8-byte [0.0f, 1u] rigid blend exported by legacy DX11 plugin
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(0, 4), 0.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(4, 4), 1u);
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(8, 4), 0.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(12, 4), 1u);
+
+        var upgraded = Dx11AssetUpgrader.UpgradeCompactBlendTo32(raw, 8, liveBoneCount: 1);
+        Assert.Equal(64, upgraded.Length);
+        for (var i = 0; i < 2; i++)
+        {
+            var off = i * 32;
+            Assert.Equal(1.0f, BinaryPrimitives.ReadSingleLittleEndian(upgraded.AsSpan(off, 4)));
+            Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(upgraded.AsSpan(off + 16, 4)));
+        }
+    }
+
+    [Fact]
+    public void SanitizeBlend32OutOfBounds_ClearsDirtyOobSlots_WhilePreservingValidUnitWeights()
+    {
+        var raw = new byte[64];
+        // Vertex 0: valid bone 14 (w=1.0) + dirty OOB bone 120 (w=0.8988) + zero-weight bone 3 + dirty OOB bone 119 (w=0.0)
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(0, 4), 1.0f);
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(4, 4), 0.8988f);
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(8, 4), 0.0f);
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(12, 4), 0.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(16, 4), 14u);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(20, 4), 120u);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(24, 4), 3u);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(28, 4), 119u);
+
+        // Vertex 1: valid bone 5 (w=0.6) + OOB bone 120 (w=0.4) -> should renormalize bone 5 to 1.0
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(32, 4), 0.6f);
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(36, 4), 0.4f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(48, 4), 5u);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(52, 4), 120u);
+
+        var (sanitized, count) = Dx11AssetUpgrader.SanitizeBlend32OutOfBounds(raw, liveBoneCount: 116);
+        Assert.Equal(2, count);
+
+        // Vertex 0
+        Assert.Equal(1.0f, BinaryPrimitives.ReadSingleLittleEndian(sanitized.AsSpan(0, 4)));
+        Assert.Equal(0.0f, BinaryPrimitives.ReadSingleLittleEndian(sanitized.AsSpan(4, 4)));
+        Assert.Equal(14u, BinaryPrimitives.ReadUInt32LittleEndian(sanitized.AsSpan(16, 4)));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(sanitized.AsSpan(20, 4)));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(sanitized.AsSpan(28, 4)));
+
+        // Vertex 1
+        Assert.Equal(1.0f, BinaryPrimitives.ReadSingleLittleEndian(sanitized.AsSpan(32, 4)), precision: 5);
+        Assert.Equal(0.0f, BinaryPrimitives.ReadSingleLittleEndian(sanitized.AsSpan(36, 4)));
+        Assert.Equal(5u, BinaryPrimitives.ReadUInt32LittleEndian(sanitized.AsSpan(48, 4)));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(sanitized.AsSpan(52, 4)));
+    }
+
+    [Fact]
+    public void InspectBlendOutOfBoundsStats_DistinguishesSevereOobFromDirtyExtraWeights()
+    {
+        var raw = new byte[96];
+        // Vertex 0: healthy in-bounds
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(0, 4), 1.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(16, 4), 10u);
+
+        // Vertex 1: dirty extra OOB weight alongside valid unit in-bounds weight (anyOob only, not dominant/pure)
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(32, 4), 1.0f);
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(36, 4), 0.7f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(48, 4), 14u);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(52, 4), 95u);
+
+        // Vertex 2: pure OOB vertex (legacy skeleton)
+        BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(64, 4), 1.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(80, 4), 102u);
+
+        var (total, anyOob, domOob, pureOob) = Dx11AssetUpgrader.InspectBlendOutOfBoundsStats(raw, 32, liveBoneCount: 69);
+        Assert.Equal(3, total);
+        Assert.Equal(2, anyOob);
+        Assert.Equal(1, domOob);
+        Assert.Equal(1, pureOob);
+    }
+
+    [Fact]
+    public void AttachClassicXxmiSiblingTextures_DottedResolutionSuffix_MatchesParentDraw()
+    {
+        var draw = new IbDrawInfo(
+            SourceIni: "ZhuYuan.ini",
+            SectionName: "TextureOverrideZhuYuanExtrasB",
+            Body: "ib = ResourceZhuYuanExtrasBIB\ndrawindexed = 1800, 0, 0",
+            Dx11Hash: "fcac8411",
+            FirstIndex: 204,
+            IndexCount: 4113,
+            IndexResource: "ResourceZhuYuanExtrasBIB",
+            InlineVb1Texcoord: null,
+            IsNullIb: false,
+            SiblingTextures: []);
+
+        var pureTex = new List<PureTexOverrideInfo>
+        {
+            new("ZhuYuan.ini", "TextureOverrideZhuYuan.ExtrasB.Diffuse.1024", "this = ResourceZhuYuanShoulderAmmoADiffuse", "222ae5ee", false),
+            new("ZhuYuan.ini", "TextureOverrideZhuYuan.ExtrasB.LightMap.1024", "this = ResourceZhuYuanShoulderAmmoALightMap", "790183b4", false),
+            new("ZhuYuan.ini", "TextureOverrideZhuYuan.ExtrasB.MaterialMap.1024", "this = ResourceZhuYuanShoulderAmmoAMaterialMap", "84842409", false)
+        };
+
+        var attached = Dx11ModFrontend.AttachClassicXxmiSiblingTextures([draw], pureTex);
+        Assert.Equal(3, attached);
+        Assert.Empty(pureTex);
+        Assert.Contains(draw.SiblingTextures!, t => t.SlotKind == "Diffuse");
+        Assert.Contains(draw.SiblingTextures!, t => t.SlotKind == "LightMap");
+        Assert.Contains(draw.SiblingTextures!, t => t.SlotKind == "MaterialMap");
+    }
+
+    [Fact]
+    public void LearnDx11HashesFromMatches_SharedDx12IbWithPartId_DoesNotCrossContaminate()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"pb_shared_ib_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var svc = new ProjectBunny.Core.Services.CharacterProfileService([tmpDir], tmpDir);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile(
+                SkinId: "default",
+                DisplayName: "Default",
+                Aliases: ["default"],
+                GameVersion: "3.4.0",
+                Parts:
+                [
+                    new ProjectBunny.Core.Models.CharacterPartProfile("Part6", "ShoulderAmmo", "eeb384da", [new ProjectBunny.Core.Models.PartDrawRange("Part6A", 0, 2250)], KnownDx11Hashes: ["5e717358"], Dx12Vb1Hash: "62d29930"),
+                    new ProjectBunny.Core.Models.CharacterPartProfile("HipAmmo", "HipAmmo", "eeb384da", [new ProjectBunny.Core.Models.PartDrawRange("HipAmmoA", 0, 2250)], KnownDx11Hashes: ["a63028ae"], Dx12Vb1Hash: "0ba17b5e")
+                ]);
+            svc.SaveExtractedSkin("zhu-yuan", "Zhu Yuan", skin, outputDirectory: tmpDir);
+
+            var added = svc.LearnDx11Mappings(
+                "zhu-yuan",
+                "default",
+                [
+                    new ProjectBunny.Core.Models.LearnedPartDx11Mapping("eeb384da", ["11111111"], PartId: "Part6"),
+                    new ProjectBunny.Core.Models.LearnedPartDx11Mapping("eeb384da", ["22222222"], PartId: "HipAmmo")
+                ],
+                tmpDir);
+
+            Assert.Equal(2, added);
+            var reloaded = svc.GetProfile("zhu-yuan")!;
+            var p6 = reloaded.Skins[0].Parts.Single(p => p.PartId == "Part6");
+            var hip = reloaded.Skins[0].Parts.Single(p => p.PartId == "HipAmmo");
+            Assert.Contains("11111111", p6.KnownDx11Hashes!);
+            Assert.DoesNotContain("22222222", p6.KnownDx11Hashes!);
+            Assert.Contains("22222222", hip.KnownDx11Hashes!);
+            Assert.DoesNotContain("11111111", hip.KnownDx11Hashes!);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void ExtractSemanticPartFromSection_HandlesUnderscoreAndHyphenSubpartSeparators()
+    {
+        var bodyA = ProjectBunny.Core.Services.Converter.Dx11ProfileMatcher.ExtractSemanticPartFromSection("TextureOverrideYixuan_Body_A");
+        Assert.NotNull(bodyA);
+        Assert.Equal("Body", bodyA.Value.CanonicalPart);
+        Assert.Equal(0, bodyA.Value.SubpartIndex);
+
+        var hairB = ProjectBunny.Core.Services.Converter.Dx11ProfileMatcher.ExtractSemanticPartFromSection("TextureOverrideYixuan_Hair_B");
+        Assert.NotNull(hairB);
+        Assert.Equal("Hair", hairB.Value.CanonicalPart);
+        Assert.Equal(1, hairB.Value.SubpartIndex);
+
+        var bodyIb = ProjectBunny.Core.Services.Converter.Dx11ProfileMatcher.ExtractSemanticPartFromSection("TextureOverrideYixuan_Body_IB");
+        Assert.NotNull(bodyIb);
+        Assert.Equal("Body", bodyIb.Value.CanonicalPart);
+        Assert.Equal(0, bodyIb.Value.SubpartIndex);
+
+        var faceC = ProjectBunny.Core.Services.Converter.Dx11ProfileMatcher.ExtractSemanticPartFromSection("TextureOverrideYixuan-Face-C");
+        Assert.NotNull(faceC);
+        Assert.Equal("Face", faceC.Value.CanonicalPart);
+        Assert.Equal(2, faceC.Value.SubpartIndex);
+    }
 }

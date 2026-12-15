@@ -223,10 +223,36 @@ internal static class V3ScheduleEmitter
             sb.AppendLine();
         }
 
+        // Detect parts in this skin that share the exact same DX12 IB hash (e.g. Zhu Yuan ShoulderAmmo & HipAmmo both using eeb384da).
+        // When a shared-IB part provides a unique Dx12Vb1Hash, arm `CheckTextureOverride = vb1` and match by vb1 hash so draws never collide!
+        var sharedIbHashesInSkin = skin.Parts
+            .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
+            .GroupBy(p => p.Dx12IbHash.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Select(p => p.PartId).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        string GetDrawMatchHash(CharacterPartProfile part) =>
+            !string.IsNullOrWhiteSpace(part.Dx12Vb1Hash)
+            && sharedIbHashesInSkin.Contains(part.Dx12IbHash.ToLowerInvariant())
+                ? part.Dx12Vb1Hash!
+                : part.Dx12IbHash;
+
+        var needsVb1CheckTextureOverride = analysis.MatchedDraws.Any(m =>
+                !string.IsNullOrWhiteSpace(m.Part.Dx12Vb1Hash)
+                && sharedIbHashesInSkin.Contains(m.Part.Dx12IbHash.ToLowerInvariant()))
+            || analysis.MatchedPureTextures.Any(p =>
+                !string.IsNullOrWhiteSpace(p.Part.Dx12Vb1Hash)
+                && sharedIbHashesInSkin.Contains(p.Part.Dx12IbHash.ToLowerInvariant()));
+
         // Arm DX12 IB TextureOverride chain (required by Project Bunny DX12 runtime).
         sb.AppendLine("[ShaderRegex_ArmDrawChain]");
         sb.AppendLine("shader_model = ps_6_0");
         sb.AppendLine("CheckTextureOverride = ib");
+        if (needsVb1CheckTextureOverride)
+        {
+            sb.AppendLine("CheckTextureOverride = vb1");
+        }
         sb.AppendLine();
 
         // Always filter Character Outline PS (6ca74992200d35ca -> filter_index = 2) so 3D draws skip ps-t3..6 on Outline Pass
@@ -393,7 +419,7 @@ internal static class V3ScheduleEmitter
                 string blendRel;
                 if (blendStride is 8 or 16)
                 {
-                    var upgradedBlend = Dx11AssetUpgrader.UpgradeCompactBlendTo32(vfs.ReadBytes(blendVfs), blendStride);
+                    var upgradedBlend = Dx11AssetUpgrader.UpgradeCompactBlendTo32(vfs.ReadBytes(blendVfs), blendStride, part.PreSkin.BoneCount);
                     var blendStem = Path.GetFileNameWithoutExtension(Dx11IniSyntax.SanitizeFileName(Path.GetFileName(blendVfs.Replace('/', Path.DirectorySeparatorChar))));
                     var upgradedFileName = $"{blendStem}_32b.buf";
                     var upgradedOutPath = Path.Combine(meshesDir, upgradedFileName);
@@ -406,6 +432,28 @@ internal static class V3ScheduleEmitter
                     File.WriteAllBytes(upgradedOutPath, upgradedBlend);
                     blendRel = $@"PortMeshes\{upgradedFileName}";
                     blendStride = 32;
+                }
+                else if (blendStride == 32 && part.PreSkin.BoneCount is int liveBoneCount && liveBoneCount > 0)
+                {
+                    var (sanitizedBlend, sanitizedVerts) = Dx11AssetUpgrader.SanitizeBlend32OutOfBounds(vfs.ReadBytes(blendVfs), liveBoneCount);
+                    if (sanitizedVerts > 0)
+                    {
+                        var blendStem = Path.GetFileNameWithoutExtension(Dx11IniSyntax.SanitizeFileName(Path.GetFileName(blendVfs.Replace('/', Path.DirectorySeparatorChar))));
+                        var sanitizedFileName = $"{blendStem}_sanitized.buf";
+                        var sanitizedOutPath = Path.Combine(meshesDir, sanitizedFileName);
+                        if (File.Exists(sanitizedOutPath))
+                        {
+                            var shortHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(blendVfs)))[..6].ToLowerInvariant();
+                            sanitizedFileName = $"{blendStem}_{shortHash}_sanitized.buf";
+                            sanitizedOutPath = Path.Combine(meshesDir, sanitizedFileName);
+                        }
+                        File.WriteAllBytes(sanitizedOutPath, sanitizedBlend);
+                        blendRel = $@"PortMeshes\{sanitizedFileName}";
+                    }
+                    else
+                    {
+                        blendRel = CopyAsset(blendVfs, "PortMeshes", meshesDir);
+                    }
                 }
                 else
                 {
@@ -944,7 +992,7 @@ internal static class V3ScheduleEmitter
             if (draw.IsNullIb)
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
-                sb.AppendLine($"hash = {part.Dx12IbHash}");
+                sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
                 sb.AppendLine("match_indexed_draw = 1");
                 sb.AppendLine($"match_first_index = {range.FirstIndex}");
                 if (range.IndexCount > 0)
@@ -1070,7 +1118,7 @@ internal static class V3ScheduleEmitter
             if (isSkipOnlyRangeDraw)
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
-                sb.AppendLine($"hash = {part.Dx12IbHash}");
+                sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
                 sb.AppendLine("match_indexed_draw = 1");
                 sb.AppendLine($"match_first_index = {range.FirstIndex}");
                 if (range.IndexCount > 0)
@@ -1095,7 +1143,7 @@ internal static class V3ScheduleEmitter
                 && (analysis.IbWrapperHasUnconditionalSkipHashes is null || !analysis.IbWrapperHasUnconditionalSkipHashes.Contains(draw.Dx11Hash));
 
             sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
-            sb.AppendLine($"hash = {part.Dx12IbHash}");
+            sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
             sb.AppendLine("match_indexed_draw = 1");
             sb.AppendLine($"match_first_index = {range.FirstIndex}");
             if (range.IndexCount > 0)
@@ -1260,7 +1308,7 @@ internal static class V3ScheduleEmitter
 
         // Emit matched pure texture overrides (e.g., Face / EyeBrows makeup or pure-texture Body/Hair/Legs recolor mods) and standalone skip-only overrides.
         var emittedDrawRangeKeys = analysis.MatchedDraws
-            .Select(m => $"{m.Part.Dx12IbHash.ToLowerInvariant()}:{m.Range.FirstIndex}:{m.Range.IndexCount}")
+            .Select(m => $"{GetDrawMatchHash(m.Part).ToLowerInvariant()}:{m.Range.FirstIndex}:{m.Range.IndexCount}")
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var knownPureResNames = validResNames;
         var ptIdx = 0;
@@ -1270,8 +1318,9 @@ internal static class V3ScheduleEmitter
         {
             ptIdx++;
             var skipBody = BuildCleanSkipBody(pt.Body, analysis.StrippedSectionNames);
+            var drawHash = GetDrawMatchHash(part);
             var skipRanges = part.Ranges
-                .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{part.Dx12IbHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
+                .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
                 .ToList();
 
             if (skipRanges.Count > 0)
@@ -1279,10 +1328,10 @@ internal static class V3ScheduleEmitter
                 for (var rIdx = 0; rIdx < skipRanges.Count; rIdx++)
                 {
                     var rng = skipRanges[rIdx];
-                    emittedDrawRangeKeys.Add($"{part.Dx12IbHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
+                    emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
                     var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
                     sb.AppendLine($"[TextureOverride_{part.PartId}_Skip_{ptIdx}{rangeSuffix}]");
-                    sb.AppendLine($"hash = {part.Dx12IbHash}");
+                    sb.AppendLine($"hash = {drawHash}");
                     sb.AppendLine("match_indexed_draw = 1");
                     sb.AppendLine($"match_first_index = {rng.FirstIndex}");
                     sb.AppendLine($"match_index_count = {rng.IndexCount}");
@@ -1294,19 +1343,19 @@ internal static class V3ScheduleEmitter
             else
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_Skip_{ptIdx}]");
-                sb.AppendLine($"hash = {part.Dx12IbHash}");
+                sb.AppendLine($"hash = {drawHash}");
                 sb.AppendLine("match_indexed_draw = 1");
                 sb.AppendLine(skipBody);
                 sb.AppendLine();
             }
         }
 
-        // Group non-skip pure-texture overrides by target part DX12 IB hash so multi-slot recolor mods
+        // Group non-skip pure-texture overrides by target part draw match hash so multi-slot recolor mods
         // (e.g. separate Diffuse + NormalMap + LightMap + MaterialMap `this =` overrides for Body) combine cleanly
         // into a single `[TextureOverride_{Part}_{Range}_{idx}PureTex]` per draw range instead of colliding!
         foreach (var partGroup in analysis.MatchedPureTextures
                      .Where(x => !x.Override.IsSkipOnly)
-                     .GroupBy(x => x.Part.Dx12IbHash, StringComparer.OrdinalIgnoreCase))
+                     .GroupBy(x => GetDrawMatchHash(x.Part), StringComparer.OrdinalIgnoreCase))
         {
             ptIdx++;
             var part = partGroup.First().Part;
@@ -1390,17 +1439,18 @@ internal static class V3ScheduleEmitter
                 }
             }
 
+            var drawHash = GetDrawMatchHash(part);
             var availableRanges = part.Ranges
-                .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{part.Dx12IbHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
+                .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
                 .ToList();
 
             if (availableRanges.Count > 0)
             {
                 foreach (var rng in availableRanges)
                 {
-                    emittedDrawRangeKeys.Add($"{part.Dx12IbHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
+                    emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
                     sb.AppendLine($"[TextureOverride_{part.PartId}_{rng.SubpartName}_{ptIdx}PureTex]");
-                    sb.AppendLine($"hash = {part.Dx12IbHash}");
+                    sb.AppendLine($"hash = {drawHash}");
                     sb.AppendLine("match_indexed_draw = 1");
                     sb.AppendLine($"match_first_index = {rng.FirstIndex}");
                     sb.AppendLine($"match_index_count = {rng.IndexCount}");
@@ -1418,7 +1468,7 @@ internal static class V3ScheduleEmitter
             else
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_{ptIdx}]");
-                sb.AppendLine($"hash = {part.Dx12IbHash}");
+                sb.AppendLine($"hash = {drawHash}");
                 EmitPureTextureLines(sb);
                 sb.AppendLine();
             }

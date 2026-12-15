@@ -40,8 +40,14 @@
             "boneCount": null,
             "originalVertexCount": null
           },
-          "knownDx11Hashes": null,
-          "knownDx11VbHashes": null,
+          "knownDx11Hashes": [
+            "029c1f5a"
+          ],
+          "knownDx11VbHashes": [
+            "3e629c05",
+            "7af146a0",
+            "f922d854"
+          ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
           "knownDx12IbHashes": [
@@ -52,7 +58,8 @@
           ],
           "knownDx12T1Hashes": [
             "2f02e778"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Hair",
@@ -96,7 +103,8 @@
           ],
           "knownDx12T1Hashes": [
             "f92d5fcd"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part3",
@@ -133,7 +141,8 @@
           ],
           "knownDx12T1Hashes": [
             "4a0adf6a"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Face",
@@ -184,7 +193,8 @@
           ],
           "knownDx12T1Hashes": [
             "97492fda"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part4",
@@ -221,7 +231,8 @@
           ],
           "knownDx12T1Hashes": [
             "846a7107"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "\u9E1F",
@@ -258,7 +269,8 @@
           ],
           "knownDx12T1Hashes": [
             "2436c34c"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "\u5934\u53D1\u9634\u5F71",
@@ -295,7 +307,8 @@
           ],
           "knownDx12T1Hashes": [
             "a1091950"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "\u8EAB\u4F53\u52FE\u7EBF",
@@ -332,7 +345,8 @@
           ],
           "knownDx12T1Hashes": [
             "cef2f183"
-          ]
+          ],
+          "dx12Vb1Hash": null
         }
       ],
       "shaderFilters": [
@@ -409,12 +423,16 @@
             "originalVertexCount": null
           },
           "knownDx11Hashes": [
-            "95de0d39"
+            "95de0d39",
+            "029c1f5a"
           ],
           "knownDx11VbHashes": [
             "b5c70816",
             "6c57cdb1",
-            "4e321bef"
+            "4e321bef",
+            "3e629c05",
+            "7af146a0",
+            "f922d854"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -518,7 +536,8 @@
           ],
           "knownDx12T1Hashes": [
             "a4859719"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Hair",
@@ -562,7 +581,8 @@
           ],
           "knownDx12T1Hashes": [
             "f92d5fcd"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Face",
@@ -613,7 +633,8 @@
           ],
           "knownDx12T1Hashes": [
             "97492fda"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part3",
@@ -650,7 +671,8 @@
           ],
           "knownDx12T1Hashes": [
             "846a7107"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "\u9E1F",
@@ -687,7 +709,8 @@
           ],
           "knownDx12T1Hashes": [
             "2436c34c"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "\u5934\u53D1\u9634\u5F71",
@@ -724,7 +747,8 @@
           ],
           "knownDx12T1Hashes": [
             "a1091950"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "SleevesGlow",
@@ -740,7 +764,8 @@
             "dda74123"
           ],
           "knownDx12T0Hashes": null,
-          "knownDx12T1Hashes": null
+          "knownDx12T1Hashes": null,
+          "dx12Vb1Hash": null
         }
       ],
       "shaderFilters": [

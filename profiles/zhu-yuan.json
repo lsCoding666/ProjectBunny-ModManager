@@ -638,6 +638,84 @@
           ],
           "knownDx12T1Hashes": [
             "e0b718d9"
+          ],
+          "dx12Vb1Hash": "62d29930"
+        },
+        {
+          "partId": "HipAmmo",
+          "displayName": "\u8170\u4FA7\u5F39\u5323 (HipAmmo)",
+          "dx12IbHash": "eeb384da",
+          "dx12Vb1Hash": "0ba17b5e",
+          "ranges": [
+            {
+              "subpartName": "HipAmmoA",
+              "firstIndex": 0,
+              "indexCount": 2250,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "0de52f69",
+            "t1BlendHash": "0225f60c",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64,
+            "boneCount": 5,
+            "originalVertexCount": 884
+          },
+          "knownDx11Hashes": [
+            "a63028ae",
+            "2fd50789",
+            "2a718436"
+          ],
+          "knownDx11VbHashes": [
+            "9a268159",
+            "13c3ae7e",
+            "80ed5941",
+            "82889576",
+            "259ff831",
+            "7d060f1f",
+            "f4e32038",
+            "3d8e9199",
+            "75c5e659",
+            "fc20c97e",
+            "866a8f7c"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t2": [
+              "d9a12c0a",
+              "7bb4a73e"
+            ],
+            "ps-t3": [
+              "3e88f7bf",
+              "7f4f9726"
+            ],
+            "ps-t4": [
+              "7002ca4c",
+              "105ee0d3",
+              "3584cd94",
+              "55d8e70b"
+            ],
+            "ps-t5": [
+              "b7b447ba",
+              "5466ac17"
+            ],
+            "ps-t6": [
+              "0c6e8da1",
+              "efbc660c"
+            ]
+          },
+          "knownDx12IbHashes": [
+            "eeb384da"
+          ],
+          "knownDx12T0Hashes": [
+            "0de52f69"
+          ],
+          "knownDx12T1Hashes": [
+            "0225f60c"
           ]
         },
         {

@@ -98,7 +98,7 @@ internal static class Dx11AssetUpgrader
     /// Upgrades compact 8-byte (1 weight + 1 bone index) or 16-byte (2 weights + 2 bone indices) Blend buffers
     /// into standard 32-byte (float4 weights + uint4 bone indices) layout for generic_lbs_skin_dx12.cso.
     /// </summary>
-    public static byte[] UpgradeCompactBlendTo32(byte[] src, int blendStride)
+    public static byte[] UpgradeCompactBlendTo32(byte[] src, int blendStride, int? liveBoneCount = null)
     {
         if (blendStride is not (8 or 16))
         {
@@ -113,10 +113,123 @@ internal static class Dx11AssetUpgrader
         {
             var srcOff = i * blendStride;
             var dstOff = i * 32;
+            if (blendStride == 8 && liveBoneCount == 1)
+            {
+                // 1-bone rigid accessory (e.g. ZZZ ShoulderAmmo with live blendStride=4, boneCount=1) whose DX11
+                // exporter wrote 8-byte [0.0f, 1] or [0, 0]: force rigid weight 1.0 on bone 0 so vertices never
+                // collapse to origin or read out-of-bounds bone 1.
+                BinaryPrimitives.WriteSingleLittleEndian(dst.AsSpan(dstOff, 4), 1.0f);
+                BinaryPrimitives.WriteUInt32LittleEndian(dst.AsSpan(dstOff + 16, 4), 0u);
+                continue;
+            }
+
             Buffer.BlockCopy(src, srcOff, dst, dstOff, halfBytes);
             Buffer.BlockCopy(src, srcOff + halfBytes, dst, dstOff + 16, halfBytes);
+
+            if (blendStride == 8)
+            {
+                var w0 = BinaryPrimitives.ReadSingleLittleEndian(dst.AsSpan(dstOff, 4));
+                if (w0 <= 1e-6f || float.IsNaN(w0) || float.IsInfinity(w0))
+                {
+                    BinaryPrimitives.WriteSingleLittleEndian(dst.AsSpan(dstOff, 4), 1.0f);
+                    var b0 = BinaryPrimitives.ReadUInt32LittleEndian(dst.AsSpan(dstOff + 16, 4));
+                    if (liveBoneCount is int mb && mb > 0 && b0 >= (uint)mb)
+                    {
+                        BinaryPrimitives.WriteUInt32LittleEndian(dst.AsSpan(dstOff + 16, 4), 0u);
+                    }
+                }
+            }
         }
         return dst;
+    }
+
+    public static (int TotalVertices, int AnyOobVertices, int DominantOobVertices, int PureOobVertices)
+        InspectBlendOutOfBoundsStats(byte[] bytes, int blendStride, int liveBoneCount)
+    {
+        if (blendStride < 32 || liveBoneCount <= 0)
+        {
+            return (0, 0, 0, 0);
+        }
+
+        var verts = bytes.Length / blendStride;
+        int anyOob = 0, domOob = 0, pureOob = 0;
+        for (var i = 0; i < verts; i++)
+        {
+            var off = i * blendStride;
+            float wIn = 0f, wOut = 0f;
+            for (var j = 0; j < 4; j++)
+            {
+                var w = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(off + j * 4, 4));
+                if (w <= 1e-6f || float.IsNaN(w) || float.IsInfinity(w)) continue;
+                var b = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(off + 16 + j * 4, 4));
+                if (b >= (uint)liveBoneCount) wOut += w;
+                else wIn += w;
+            }
+            if (wOut > 1e-6f)
+            {
+                anyOob++;
+                if (wOut >= 0.5f && wOut > wIn) domOob++;
+                if (wOut > 0.05f && wIn < 0.05f) pureOob++;
+            }
+        }
+        return (verts, anyOob, domOob, pureOob);
+    }
+
+    /// <summary>
+    /// Clears dirty out-of-bounds bone slots (bone >= liveBoneCount) in 32-byte Blend buffers when the vertex
+    /// already has valid in-bounds bone weights (e.g., ZhuYuanBodyBlend.buf where valid weights already sum to ~1.0
+    /// alongside stray bone 119/120 weights). Re-normalizes remaining valid weights if their sum is below 0.99.
+    /// </summary>
+    public static (byte[] Bytes, int SanitizedVertices) SanitizeBlend32OutOfBounds(byte[] src, int liveBoneCount)
+    {
+        if (liveBoneCount <= 0 || src.Length < 32)
+        {
+            return (src, 0);
+        }
+
+        var verts = src.Length / 32;
+        byte[]? dst = null;
+        var sanitized = 0;
+
+        Span<float> w = stackalloc float[4];
+        Span<uint> b = stackalloc uint[4];
+
+        for (var i = 0; i < verts; i++)
+        {
+            var off = i * 32;
+            var hasOob = false;
+            var wIn = 0f;
+            for (var j = 0; j < 4; j++)
+            {
+                w[j] = BinaryPrimitives.ReadSingleLittleEndian(src.AsSpan(off + j * 4, 4));
+                b[j] = BinaryPrimitives.ReadUInt32LittleEndian(src.AsSpan(off + 16 + j * 4, 4));
+                if (w[j] > 1e-6f && !float.IsNaN(w[j]) && !float.IsInfinity(w[j]))
+                {
+                    if (b[j] >= (uint)liveBoneCount) hasOob = true;
+                    else wIn += w[j];
+                }
+            }
+
+            if (!hasOob || wIn <= 0.05f) continue;
+
+            dst ??= (byte[])src.Clone();
+            sanitized++;
+            var scale = wIn < 0.99f ? 1.0f / wIn : 1.0f;
+            for (var j = 0; j < 4; j++)
+            {
+                if (b[j] >= (uint)liveBoneCount)
+                {
+                    BinaryPrimitives.WriteSingleLittleEndian(dst.AsSpan(off + j * 4, 4), 0f);
+                    BinaryPrimitives.WriteUInt32LittleEndian(dst.AsSpan(off + 16 + j * 4, 4), 0u);
+                }
+                else if (scale != 1.0f && w[j] > 1e-6f)
+                {
+                    BinaryPrimitives.WriteSingleLittleEndian(dst.AsSpan(off + j * 4, 4), w[j] * scale);
+                }
+            }
+        }
+
+        return (dst ?? src, sanitized);
     }
 
     public static (byte[] OutBytes, string OutFormat, Dictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? Remap)

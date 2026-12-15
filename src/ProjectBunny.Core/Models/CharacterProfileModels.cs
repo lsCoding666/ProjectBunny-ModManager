@@ -32,7 +32,8 @@ public sealed record CharacterPartProfile(
     Dictionary<string, List<string>>? KnownDx11TextureHashes = null,
     IReadOnlyList<string>? KnownDx12IbHashes = null,
     IReadOnlyList<string>? KnownDx12T0Hashes = null,
-    IReadOnlyList<string>? KnownDx12T1Hashes = null);
+    IReadOnlyList<string>? KnownDx12T1Hashes = null,
+    string? Dx12Vb1Hash = null);
 
 public static class Dx11HashCalculator
 {
@@ -157,4 +158,5 @@ public sealed record LearnedPartDx11Mapping(
     string Dx12IbHash,
     IReadOnlyList<string> Dx11IbHashes,
     IReadOnlyList<string>? Dx11VbHashes = null,
-    Dictionary<string, List<string>>? Dx11TextureHashes = null);
+    Dictionary<string, List<string>>? Dx11TextureHashes = null,
+    string? PartId = null);

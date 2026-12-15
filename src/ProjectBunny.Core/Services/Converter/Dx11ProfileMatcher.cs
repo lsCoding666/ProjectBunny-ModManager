@@ -262,6 +262,51 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        // Pre-scan for parts with severe unrecoverable bone OOB (old-skeleton meshes where >=5% vertices are
+        // purely OOB or >=10% are majority-OOB). When other healthy parts exist in the same mod, skip the broken
+        // part so the character falls back to vanilla for that part instead of collapsing/stretching in DX12.
+        var severeOobIbHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var severeOobDetails = new Dictionary<string, (string PartId, string SectionName, int MaxBone, int LiveBoneCount, int DomOob, int TotalVerts)>(StringComparer.OrdinalIgnoreCase);
+        var preCheckedBoneParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (draw, part, _, vg) in bestMatches)
+        {
+            if (part.PreSkin?.BoneCount is not int liveBoneCount || liveBoneCount <= 0 || draw.IsNullIb || vg?.BlendResource is null)
+            {
+                continue;
+            }
+            if (!resourcesByKey.TryGetValue((vg.SourceIni, vg.BlendResource.ToLowerInvariant()), out var bKv)
+                || !bKv.TryGetValue("filename", out var bRawFile)
+                || !preCheckedBoneParts.Add(part.Dx12IbHash))
+            {
+                continue;
+            }
+            var bStride = bKv.TryGetValue("stride", out var bStr) && int.TryParse(bStr, out var bp) ? bp : part.PreSkin.BlendStride;
+            if (bStride < 32) continue;
+
+            var bVfs = vfs.ResolvePath(Dx11IniSyntax.GetPosixParent(vg.SourceIni), bRawFile);
+            if (bVfs is null || !vfs.HasBytes(bVfs)) continue;
+
+            var bBytes = vfs.ReadBytes(bVfs);
+            var (maxB, _) = Dx11AssetUpgrader.InspectBlendBoneRange(bBytes, bStride);
+            if (maxB < liveBoneCount) continue;
+
+            var (totalV, _, domOob, pureOob) = Dx11AssetUpgrader.InspectBlendOutOfBoundsStats(bBytes, bStride, liveBoneCount);
+            if (totalV > 0 && (pureOob >= Math.Max(16, (int)(totalV * 0.05)) || domOob >= Math.Max(32, (int)(totalV * 0.10))))
+            {
+                severeOobIbHashes.Add(part.Dx12IbHash);
+                severeOobDetails[part.Dx12IbHash] = (part.PartId, draw.SectionName, maxB, liveBoneCount, domOob, totalV);
+            }
+        }
+
+        if (severeOobIbHashes.Count > 0 && bestMatches.Any(m => !severeOobIbHashes.Contains(m.Part.Dx12IbHash)))
+        {
+            bestMatches = bestMatches.Where(m => !severeOobIbHashes.Contains(m.Part.Dx12IbHash)).ToList();
+            foreach (var info in severeOobDetails.Values)
+            {
+                warnings.Add($"【旧版骨架越界保护】部位 {info.PartId} ({info.SectionName}) 有 {info.DomOob}/{info.TotalVerts} 个顶点主权重超出当前游戏 {info.LiveBoneCount} 根骨骼上限（最大骨骼 {info.MaxBone}），已自动跳过该部位并保留原版模型以防拉丝/塌缩；其余部位正常转换。");
+            }
+        }
+
         var plans = new List<MatchedMeshPlan>();
         var checkedBoneParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (draw, part, range, vg) in bestMatches)
@@ -293,10 +338,19 @@ internal static class Dx11ProfileMatcher
                 var blendVfs = vfs.ResolvePath(Dx11IniSyntax.GetPosixParent(vg.SourceIni), blendRawFile);
                 if (blendVfs is not null && vfs.HasBytes(blendVfs))
                 {
-                    var (maxBone, distinctBones) = Dx11AssetUpgrader.InspectBlendBoneRange(vfs.ReadBytes(blendVfs), blendStride);
+                    var blendBytes = vfs.ReadBytes(blendVfs);
+                    var (maxBone, distinctBones) = Dx11AssetUpgrader.InspectBlendBoneRange(blendBytes, blendStride);
                     if (maxBone >= liveBoneCount)
                     {
-                        warnings.Add($"【早期/旧版 Mod 骨骼预警】部位 {part.PartId} ({draw.SectionName}) 含有越界骨骼索引（最大 {maxBone} >= 当前游戏 {liveBoneCount} 根），进游戏极易爆模；建议寻找适配当前版本的修复版 Mod。");
+                        var (totalV, anyOob, domOob, pureOob) = Dx11AssetUpgrader.InspectBlendOutOfBoundsStats(blendBytes, blendStride, liveBoneCount);
+                        if (blendStride == 32 && totalV > 0 && pureOob == 0 && domOob < Math.Max(32, (int)(totalV * 0.10)))
+                        {
+                            warnings.Add($"【越界脏权重已自动清理】部位 {part.PartId} ({draw.SectionName}) 检测到 {anyOob}/{totalV} 个顶点附带越界骨骼权重（最大 {maxBone} >= 当前游戏 {liveBoneCount} 根），但有效骨骼权重完整，转换时已自动清零越界槽位。");
+                        }
+                        else
+                        {
+                            warnings.Add($"【早期/旧版 Mod 骨骼预警】部位 {part.PartId} ({draw.SectionName}) 含有越界骨骼索引（最大 {maxBone} >= 当前游戏 {liveBoneCount} 根），进游戏极易爆模；建议寻找适配当前版本的修复版 Mod。");
+                        }
                     }
                     else if (liveBoneCount >= 16
                         && maxBone >= 8
@@ -514,7 +568,7 @@ internal static class Dx11ProfileMatcher
             List<string> ibHashes = canLearnIbHash ? [draw.Dx11Hash] : [];
             if (ibHashes.Count > 0 || vbHashes.Count > 0 || texHashes is { Count: > 0 })
             {
-                list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, ibHashes, vbHashes, texHashes));
+                list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, ibHashes, vbHashes, texHashes, PartId: part.PartId));
             }
         }
 
@@ -537,7 +591,7 @@ internal static class Dx11ProfileMatcher
 
             if (pt.IsSkipOnly || !Regex.IsMatch(pt.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             {
-                list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [pt.Dx11Hash]));
+                list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [pt.Dx11Hash], PartId: part.PartId));
             }
             else if (!string.IsNullOrWhiteSpace(matchedSlot))
             {
@@ -547,7 +601,8 @@ internal static class Dx11ProfileMatcher
                     Dx11TextureHashes: new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
                     {
                         [matchedSlot] = [pt.Dx11Hash]
-                    }));
+                    },
+                    PartId: part.PartId));
             }
         }
 
@@ -648,15 +703,16 @@ internal static class Dx11ProfileMatcher
 
     public static (string CanonicalPart, int SubpartIndex)? ExtractSemanticPartFromSection(string sectionName)
     {
-        var cleaned = Regex.Replace(sectionName, @"^TextureOverride", string.Empty, RegexOptions.IgnoreCase);
-        cleaned = Regex.Replace(cleaned, @"(?:\.(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap)(?:\.([A-D]))?|(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap))$", "$1", RegexOptions.IgnoreCase);
+        var cleaned = Regex.Replace(sectionName, @"^TextureOverride[_\-\.]*", string.Empty, RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"(?:[_\-\.]+(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap)(?:[_\-\.]+([A-D]))?|(?:IB|Draw|Blend|Position|Texcoord|VertexLimitRaise|Diffuse|NormalMap|LightMap|MaterialMap))$", "$1", RegexOptions.IgnoreCase);
+        cleaned = cleaned.TrimEnd('_', '-', '.');
 
         var subpartIdx = 0;
-        var subM = Regex.Match(cleaned, @"([A-D])$");
-        if (subM.Success && cleaned.Length >= 4)
+        var subM = Regex.Match(cleaned, @"[_\-\.]*([A-D])$");
+        if (subM.Success && subM.Index >= 3)
         {
-            var before = cleaned[..^1];
-            // Only treat trailing A-D as subpart letter if preceded by a known part word (also handles WeaponAA -> WeaponA + subpart A).
+            var before = cleaned[..subM.Index].TrimEnd('_', '-', '.');
+            // Only treat trailing A-D (including _A/-A/.A) as subpart letter if preceded by a known part word (also handles WeaponAA -> WeaponA + subpart A).
             if (Regex.IsMatch(before, @"(?:Body|Hair|Head|Face|Legs?|Wings?|Tail|Cloak|Cape|Horns?|Weapon[A-D]?|Umbrella|Jacket|Coat|Dress|Skirt|EyeBrows?|Hat|Shoes?|Accessory|Tanuki|Kama|Lans|Backpack|Bag)\d*$", RegexOptions.IgnoreCase))
             {
                 subpartIdx = subM.Groups[1].Value[0] - 'A';
@@ -759,6 +815,15 @@ internal static class Dx11ProfileMatcher
                 var firstOnlyHit = !draw.IndexCount.HasValue && anyExactHashHit && rng.FirstIndex == draw.FirstIndex;
                 var semanticRangeHit = semanticPartHit
                     && (rng.FirstIndex == draw.FirstIndex || (draw.FirstIndex == 0 && rIdx == semantic!.Value.SubpartIndex));
+                // Legacy DX11 mods (e.g. ZZZ 1.x JaneHairB with match_first_index = 33780 vs 3.x HairB = 16986)
+                // can hit the exact IB/VB hash while their historical match_first_index no longer matches any
+                // current-version range. Use the section's subpart letter (A=0, B=1, ...) to disambiguate instead
+                // of colliding onto ranges[0].
+                var legacySubpartHit = anyExactHashHit
+                    && !draw.IndexCount.HasValue
+                    && !firstOnlyHit
+                    && semantic is not null
+                    && rIdx == semantic.Value.SubpartIndex;
                 // Geometric proof: when a character is hinted and the DX11 IB declares non-zero subpart first_index
                 // values that ALL match this profile part's ranges, match it even if auto-labeled Part3/Part4!
                 var geometricSiblingHit = isCharacterHinted
@@ -769,6 +834,7 @@ internal static class Dx11ProfileMatcher
                     + (vbHashHit ? 10 : 0)
                     + (rangeHit ? 6 : 0)
                     + (firstOnlyHit ? 3 : 0)
+                    + (legacySubpartHit ? 2 : 0)
                     + (geometricSiblingHit ? 12 : 0)
                     + (semanticRangeHit ? 4 : 0);
                 if (score <= 0) continue;
