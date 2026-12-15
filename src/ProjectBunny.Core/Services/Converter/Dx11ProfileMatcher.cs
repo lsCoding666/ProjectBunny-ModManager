@@ -305,8 +305,15 @@ internal static class Dx11ProfileMatcher
                 {
                     var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotName, part.TextureSlotMap);
                     if (alreadyBound.Contains(normSlot)) continue;
-                    var hitHash = texHashes.FirstOrDefault(h => allClassicTexByHash.ContainsKey(h));
-                    if (hitHash is null) continue;
+                    // Phase 2.4 safety net: only auto-distribute when a single unambiguous texture hash in this
+                    // part's KnownDx11TextureHashes is overridden by the mod. When 2+ distinct hashes match the same
+                    // slot (multi-material IB like BodyA + BodyB), do NOT blindly pick FirstOrDefault onto BodyC.
+                    var hitHashes = texHashes
+                        .Where(h => allClassicTexByHash.ContainsKey(h))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    if (hitHashes.Count != 1) continue;
+                    var hitHash = hitHashes[0];
                     draw.SiblingTextures?.Add((normSlot, allClassicTexByHash[hitHash], hitHash));
                     alreadyBound.Add(normSlot);
                     attachedClassicXxmiCount++;

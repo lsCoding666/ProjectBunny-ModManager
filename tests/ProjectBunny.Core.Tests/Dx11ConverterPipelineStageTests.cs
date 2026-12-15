@@ -2153,6 +2153,35 @@ public sealed class Dx11ConverterPipelineStageTests
             Assert.Contains(matchC.Draw.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyBDiff"));
             Assert.DoesNotContain(matchC.Draw.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyADiff"));
             Assert.Contains(matchC.Draw.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+
+            // Also verify the unannotated safety net: without MaterialGroup, KnownDx11TextureHashes containing both
+            // BodyA (11111111) and BodyB (22222222) must NOT blindly attach BodyADiffuse onto BodyC.
+            var unannotatedBody = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Body",
+                "身体",
+                "deadbeef",
+                [
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyA", 0, 1000),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyB", 1000, 1000),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyC", 2000, 500)
+                ],
+                KnownDx11Hashes: ["aabbccdd"],
+                KnownDx11TextureHashes: new Dictionary<string, List<string>>
+                {
+                    ["ps-t3"] = ["11111111", "22222222"],
+                    ["ps-t4"] = ["33333333"]
+                });
+            var unannotatedProfile = new ProjectBunny.Core.Models.CharacterProfile(
+                "yixuan", "仪玄", [],
+                [new ProjectBunny.Core.Models.CharacterSkinProfile("ink_shadow", "墨形影踪", [], "3.4.0", [unannotatedBody])]);
+
+            var fe2 = Dx11ModFrontend.Parse(vfs);
+            var matched2 = Dx11ProfileMatcher.Match(vfs, fe2, tmpDir, [unannotatedProfile], "yixuan", "ink_shadow");
+            var matchC2 = Assert.Single(matched2.MatchedDraws, m => m.Range.SubpartName == "BodyC");
+            Assert.DoesNotContain(matchC2.Draw.SiblingTextures!, t =>
+                (t.SlotKind == "Diffuse" || t.SlotKind == "ps-t3") && t.RawBody.Contains("ResourceBodyADiff"));
+            Assert.Contains(matchC2.Draw.SiblingTextures!, t =>
+                (t.SlotKind == "NormalMap" || t.SlotKind == "ps-t4") && t.RawBody.Contains("ResourceBodyNorm"));
         }
         finally
         {

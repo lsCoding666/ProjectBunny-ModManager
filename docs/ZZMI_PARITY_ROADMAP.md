@@ -32,11 +32,11 @@
 
 | ZZMI 机制 | ZZMI 源码位置 | 解决的问题 | Project Bunny 现状 | 演进目标 |
 | --- | --- | --- | --- | --- |
-| `FlatNormalMap` 全局兜底 | `SlotFix/Matches.ini` + `Resources/FlatNormalMap.dds` | Mod 换 Diffuse 却缺 NormalMap 时防止原版凹凸/打底裤痕迹透出 | **Phase 2.1 已落地**（`DX12ModManager/core/pb_core.ini` 共享资源，待全量切换转换器输出） | 全量切到全局共享 `Resource\PB\FlatNormalMap` |
-| `EmptyGlowMap` 全局兜底 | `SlotFix/Resources/EmptyGlowMap.dds` | Mod 换外观却缺自发光贴图时防止原版发光纹路透出 | **Phase 2.1 已实测通过**（游戏内 `Resource\PB\EmptyGlowMap` 绑定生效） | 接入转换器与运行时自动兜底 |
-| 纹理格式特征动态判槽位 | `SlotFix/Matches.ini` (`CommandList.Run`) | 游戏更新换槽位时自动识别 Diffuse(`BC7_SRGB`) / NM(`R8G8B8A8`) / LM(`BC6H`) / MM(`BC7`) | **Phase 2.2 已实测通过**（`ps-tN->format/width/height/mips` + `MipLevels==0` 修复 `2489ab7`） | 转换器按需生成动态属性守卫，运行时自动兜底 |
-| 全局一键开关 (`F6`) + 绘制后清理 | `main.ini` (`KeyToggleMods` `$costume_mods`) + `post SlotFix\CleanUp` | 一键切换原版对比排错；防止贴图跨部位残留 | **Phase 2.3 已实测通过**（`d3d12.dll` 原生 `F6` 总开关 + OSD 提示） | 保持维护，按需扩展自定义快捷键 |
-| 多材质子部位材质归属 | `main.ini` (`checktextureoverride` 按原版贴图哈希命中) | 同 IB 多材质子部位（如仪玄 `BodyA` 衣服 / `BodyB` 皮肤 / `BodyC` 胸口）自动命中对应材质，避免串台 | `Dx11ModFrontend.cs` 曾用 `FirstOrDefault` 盲传 `BodyA` 给 `BodyC`，导致胸口贴图异常 | **Phase 2.4 治本**：抓帧建档自动提取 `materialGroup` + 转换器按组精确继承 & 零盲猜安全网 |
+| `FlatNormalMap` 全局兜底 | `SlotFix/Matches.ini` + `Resources/FlatNormalMap.dds` | Mod 换 Diffuse 却缺 NormalMap 时防止原版凹凸/打底裤痕迹透出 | **Phase 2.1 已完成**（`DX12ModManager/core/pb_core.ini` 共享资源，转换器默认启用 `UseSharedCoreFallbackResources = true`） | 保持维护，支持旧版 DLL 自动回退 |
+| `EmptyGlowMap` 全局兜底 | `SlotFix/Resources/EmptyGlowMap.dds` | Mod 换外观却缺自发光贴图时防止原版发光纹路透出 | **Phase 2.1 已完成**（游戏内 `Resource\PB\EmptyGlowMap` 共享绑定生效） | 保持维护 |
+| 纹理格式特征动态判槽位 | `SlotFix/Matches.ini` (`CommandList.Run`) | 游戏更新换槽位时自动识别 Diffuse(`BC7_SRGB`) / NM(`R8G8B8A8`) / LM(`BC6H`) / MM(`BC7`) | **Phase 2.2 已完成并部署**（`d3d12.dll` `ps-tN->format/width/height/mips` + `MipLevels==0` 修复 `2489ab7`） | 后续可按需接入转换器动态属性守卫 |
+| 全局一键开关 (`F6`) + 绘制后清理 | `main.ini` (`KeyToggleMods` `$costume_mods`) + `post SlotFix\CleanUp` | 一键切换原版对比排错；防止贴图跨部位残留 | **Phase 2.3 已实测通过**（`d3d12.dll` 原生 `F6` 总开关 + OSD 提示 `8933a9e`） | 保持维护，按需扩展自定义快捷键 |
+| 多材质子部位材质归属 | `main.ini` (`checktextureoverride` 按原版贴图哈希命中) | 同 IB 多材质子部位（如仪玄 `BodyA` 衣服 / `BodyB` 皮肤 / `BodyC` 胸口）自动命中对应材质，避免串台 | **Phase 2.4 已完成并回归验证**（`PartDrawRange.MaterialGroup` + 抓帧自动推导 + 前端/匹配器双层唯一性安全网 + 仪玄档案同步） | 其余高概率多材质老皮肤按需重抓补齐 |
 | 统一屏幕文字提示（OSD） | `main.ini` (`CommandListPrintText` + `TextPrinter`) | 皮肤不匹配、热键指南、版本告警直接在画面角落提示 | 无内置 OSD（导致 `691493`/`724707` 穿错皮肤误报“不生效”） | Phase 2 轻量级 DX12 OSD 提示层 |
 | `TTLib` 透明材质管线 | `Libraries/TTLib/TTLib.ini` | 半透明丝袜、薄纱裙的 Alpha 混合与深度剥离合成 | 转换器跳过/降级 `TTL` 调用 | Phase 3 先支持基础 Alpha 混合兼容层，再评估深度剥离 |
 | `Shapekeys` / `HP bar` 公共库 | `Libraries/Shapekeys`、`Libraries/HP bar` | 体型滑块 CS 与血条/战斗状态联动切换形态 | 仅支持部分内置 ShapeKey，未做公共库标准化映射 | Phase 4 建立标准公共库语义映射表 |
@@ -160,14 +160,14 @@
 
 | 阶段 | 核心事项 | 改动层 | 预估工作量 | 收益（ROI） | 建议优先级 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Phase 1.1** | `EmptyGlowMap` 自动兜底 | 仅 C# 转换器 | 0.5 天 | 高（消除残留自发光） | **P0（立即做）** |
-| **Phase 1.2** | 非默认皮肤强提示 + 皮肤别名补全 | 仅 C# + Profile | 0.5 天 | 极高（大幅降低“不生效”误报） | **P0（立即做）** |
-| **Phase 1.3** | 全局 `F6` 开关（INI 侧先行验证） | 管理器 + 转换器 | 0.5–1 天 | 高（秒切对比排错） | **P0（立即做）** |
-| **Phase 2.1** | `core/pb_core.ini` 共享兜底资源库 | 管理器 + 转换器 + DLL | 1–2 天 | 中高（消除单 Mod 冗余） | **P1（下一迭代）** |
-| **Phase 2.2** | 按纹理 Format/Mip 动态判槽位 | `d3d12.dll` + 转换器 | 2–3 天 | 极高（抗 ZZZ 版本更新） | **P1（下一迭代）** |
-| **Phase 2.3** | 运行时原生 `F6` + 轻量 OSD 浮层 | `d3d12.dll` | 2–3 天 | 高（显著提升玩家体验） | **已完成（实测通过）** |
-| **Phase 2.4** | 多材质子部位 `materialGroup` 精确归属 + 零盲猜安全网 | Profile + 抓帧建档 + 转换器 | 0.5–1 天 | 极高（根治多材质 IB 贴图串台，零运行时开销） | **P0（立即做）** |
-| **Phase 3A** | `TTLib` 转换器安全降级与 UI 告警 | 仅 C# 转换器 + UI | 1 天 | 高（避免丝袜 Mod 直接消失） | **P1（可提前插入）** |
+| **Phase 1.1** | `EmptyGlowMap` 自动兜底 | 仅 C# 转换器 | 0.5 天 | 高（消除残留自发光） | **已完成（`8ebd6b5`）** |
+| **Phase 1.2** | 非默认皮肤强提示 + 皮肤别名补全 | 仅 C# + Profile | 0.5 天 | 极高（大幅降低“不生效”误报） | **已完成（`8ebd6b5`）** |
+| **Phase 1.3** | 全局 `F6` 开关（移至 Phase 2.3 原生实现） | 管理器 + 转换器 | 0.5–1 天 | 高（秒切对比排错） | **已并入 Phase 2.3** |
+| **Phase 2.1** | `core/pb_core.ini` 共享兜底资源库 | 管理器 + 转换器 + DLL | 1–2 天 | 中高（消除单 Mod 冗余） | **已完成（`2b267f7`）** |
+| **Phase 2.2** | 按纹理 Format/Mip 动态判槽位 | `d3d12.dll` + 转换器 | 2–3 天 | 极高（抗 ZZZ 版本更新） | **已完成并部署（`94134b4`、`2489ab7`）** |
+| **Phase 2.3** | 运行时原生 `F6` + 轻量 OSD 浮层 | `d3d12.dll` | 2–3 天 | 高（显著提升玩家体验） | **已完成（`8933a9e`）** |
+| **Phase 2.4** | 多材质子部位 `materialGroup` 精确归属 + 零盲猜安全网 | Profile + 抓帧建档 + 转换器 | 0.5–1 天 | 极高（根治多材质 IB 贴图串台，零运行时开销） | **已完成（`9bf381d`）** |
+| **Phase 3A** | `TTLib` 转换器安全降级与 UI 告警 | 仅 C# 转换器 + UI | 1 天 | 高（避免丝袜 Mod 直接消失） | **已完成（`6c2945b`）** |
 | **Phase 3B** | `TTLib` DX12 半透明管线（Lite → Full） | `d3d12.dll` | 5–7 天 | 高（还原高赞透明材质 Mod） | **P2（中期规划）** |
 | **Phase 4** | `Shapekeys` / `HP bar` 降级与按需桥接 | 转换器 → `d3d12.dll` | 1 天（降级）/ 5+ 天（完整） | 中低（覆盖少数进阶 Mod） | **P3（按需推进）** |
 
