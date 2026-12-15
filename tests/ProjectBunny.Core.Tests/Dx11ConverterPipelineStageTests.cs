@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using ProjectBunny.Core.Services;
 using ProjectBunny.Core.Services.Converter;
 using Xunit;
 
@@ -1890,5 +1891,92 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.DoesNotContain(@"$\TTL\", translated, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(@"Resource\TTL\", translated, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(@"CommandList\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SharedCoreResources_MountsPbCoreWithoutCreatingManualModCard()
+    {
+        var tempGame = Path.Combine(Path.GetTempPath(), "pbmm-core-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempGame);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempGame, GameLauncherService.GameExeName), "stub");
+            File.WriteAllText(Path.Combine(tempGame, "d3d12.dll"), "stub");
+            File.WriteAllText(
+                Path.Combine(tempGame, "d3dx.ini"),
+                "[System]\r\nreserve_direct_draw_slots = 1\r\n[DX12Gates]\r\ndescriptor_native_palette_views = 1\r\n[Include]\r\n");
+
+            Dx12ModService.EnsureSharedCoreResources(tempGame, mountInD3dxIni: true);
+
+            var coreIni = Path.Combine(tempGame, Dx12ModService.CoreIniRelativePath);
+            var flatDds = Path.Combine(tempGame, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName, "FlatNormalMap.dds");
+            var glowDds = Path.Combine(tempGame, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName, "EmptyGlowMap.dds");
+            Assert.True(File.Exists(coreIni));
+            Assert.Equal(136, new FileInfo(flatDds).Length);
+            Assert.Equal(136, new FileInfo(glowDds).Length);
+
+            var coreText = File.ReadAllText(coreIni);
+            Assert.Contains("namespace = PB", coreText);
+            Assert.Contains("[ResourceFlatNormalMap]", coreText);
+            Assert.Contains("[ResourceEmptyGlowMap]", coreText);
+
+            var mainText = File.ReadAllText(Path.Combine(tempGame, "d3dx.ini"));
+            Assert.Contains(Dx12ModService.CoreIniRelativePath, mainText, StringComparison.OrdinalIgnoreCase);
+
+            var svc = new Dx12ModService(characterCatalogPath: Path.Combine(tempGame, "no-cat.json"));
+            Assert.Empty(svc.ListMods(tempGame));
+            var health = svc.InspectHealth(tempGame);
+            Assert.Equal(0, health.ActiveModCount);
+        }
+        finally
+        {
+            try { Directory.Delete(tempGame, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TranslateDrawBody_MapsZzmiBuiltinResourcesToSharedCoreNamespaceAndPassesValidator()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\NormalMap = ref Resource\ZZMI\FlatNormalMap",
+            @"Resource\ZZMI\GlowMap = ref Resource\ZZMI\EmptyGlowMap"
+        ]);
+        var sharedRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sharedOut = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: sharedRefs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true);
+
+        Assert.Contains(@"ps-t4 = Resource\PB\FlatNormalMap", sharedOut);
+        Assert.Contains(@"ps-t7 = Resource\PB\EmptyGlowMap", sharedOut);
+
+        var localRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var localOut = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: localRefs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: false);
+
+        Assert.Contains("ps-t4 = Resource_PB_FlatNormalMap", localOut);
+        Assert.Contains("ps-t7 = Resource_PB_EmptyGlowMap", localOut);
+
+        var tempIni = Path.Combine(Path.GetTempPath(), "pbmm-core-val-" + Guid.NewGuid().ToString("N") + ".ini");
+        try
+        {
+            File.WriteAllText(tempIni, "[TextureOverrideTest]\nhash = deadbeef\n" + sharedOut);
+            var findings = PortIniValidator.Validate(tempIni);
+            Assert.DoesNotContain(findings, f => f.Code == "v3-dangling-resource-ref");
+        }
+        finally
+        {
+            try { File.Delete(tempIni); } catch { }
+        }
     }
 }

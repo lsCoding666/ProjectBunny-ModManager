@@ -10,6 +10,10 @@ namespace ProjectBunny.Core.Services;
 public sealed class Dx12ModService
 {
     public const string StoreFolder = "DX12ModManager";
+    public const string CoreFolderName = "core";
+    public const string CoreIniRelativePath = @"DX12ModManager\core\pb_core.ini";
+    public const string SharedFlatNormalResourceName = @"Resource\PB\FlatNormalMap";
+    public const string SharedEmptyGlowResourceName = @"Resource\PB\EmptyGlowMap";
     public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
     public const string ProbeSkipRelativePath = @"DX12ModManager\probe-skip.ini";
     public const string LegacyIni = "port.ini";
@@ -56,6 +60,94 @@ public sealed class Dx12ModService
             ? AppSettings.DefaultCharacterCatalogPath
             : characterCatalogPath;
         _profileService = profileService ?? new CharacterProfileService();
+    }
+
+    public static bool IsSystemManagedInclude(string includePath)
+    {
+        var norm = D3dxIniParser.NormalizeIncludeKey(includePath);
+        return norm == D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath)
+            || norm == D3dxIniParser.NormalizeIncludeKey(CoreIniRelativePath);
+    }
+
+    public static void EnsureSharedCoreResources(string gameDirectory, bool mountInD3dxIni = true)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return;
+        }
+
+        var full = Path.GetFullPath(gameDirectory.Trim());
+        if (!Directory.Exists(full))
+        {
+            return;
+        }
+
+        EnsureSharedCoreFiles(full);
+
+        if (!mountInD3dxIni)
+        {
+            return;
+        }
+
+        var iniPath = Path.Combine(full, "d3dx.ini");
+        if (!File.Exists(iniPath))
+        {
+            return;
+        }
+
+        var previous = File.ReadAllBytes(iniPath);
+        var updated = D3dxIniParser.ChangeIncludeBytes(previous, CoreIniRelativePath, enabled: true);
+        if (!updated.AsSpan().SequenceEqual(previous))
+        {
+            AtomicReplaceFile(iniPath, updated);
+        }
+    }
+
+    internal static void EnsureSharedCoreFiles(string gameDirectory)
+    {
+        var coreDir = Path.Combine(gameDirectory, StoreFolder, CoreFolderName);
+        Directory.CreateDirectory(coreDir);
+
+        WriteIfDifferent(
+            Path.Combine(coreDir, "FlatNormalMap.dds"),
+            Converter.V3ScheduleEmitter.BuildFlatNormalMapDdsBytes());
+        WriteIfDifferent(
+            Path.Combine(coreDir, "EmptyGlowMap.dds"),
+            Converter.V3ScheduleEmitter.BuildEmptyGlowMapDdsBytes());
+
+        const string coreIniContent =
+            "; Project Bunny DX12 Shared Core Resources (auto-managed by ProjectBunny Mod Manager)\r\n" +
+            "namespace = PB\r\n" +
+            "\r\n" +
+            "[ResourceFlatNormalMap]\r\n" +
+            "filename = FlatNormalMap.dds\r\n" +
+            "\r\n" +
+            "[ResourceEmptyGlowMap]\r\n" +
+            "filename = EmptyGlowMap.dds\r\n";
+
+        WriteIfDifferent(
+            Path.Combine(coreDir, "pb_core.ini"),
+            new UTF8Encoding(false).GetBytes(coreIniContent));
+    }
+
+    private static void WriteIfDifferent(string path, byte[] expected)
+    {
+        if (File.Exists(path))
+        {
+            try
+            {
+                if (File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                // Rewrite below.
+            }
+        }
+
+        AtomicReplaceFile(path, expected);
     }
 
     public string ValidateGameDirectory(string gameDirectory)
@@ -161,9 +253,8 @@ public sealed class Dx12ModService
                 hasReserveSlots = D3dxIniParser.HasReserveDirectDrawSlots(iniText);
                 hasForwardSlashes = D3dxIniParser.HasForwardSlashIncludes(iniText);
                 hasHunting = D3dxIniParser.HasHuntingEnabled(iniText);
-                var probeSkipNorm = D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath);
                 activeModCount = D3dxIniParser.GetRawIncludePaths(iniText)
-                    .Count(p => D3dxIniParser.NormalizeIncludeKey(p) != probeSkipNorm);
+                    .Count(p => !IsSystemManagedInclude(p));
 
                 if (!hasNativePalette)
                 {
@@ -361,11 +452,10 @@ public sealed class Dx12ModService
         }
 
         // Scan manually mounted includes in d3dx.ini to prevent hidden dual-mount conflicts.
-        var probeSkipNorm = D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath);
         foreach (var rawInc in D3dxIniParser.GetRawIncludePaths(mainText))
         {
             var normInc = D3dxIniParser.NormalizeIncludeKey(rawInc);
-            if (seenIncludeKeys.Contains(normInc) || normInc == probeSkipNorm)
+            if (seenIncludeKeys.Contains(normInc) || IsSystemManagedInclude(rawInc))
             {
                 continue;
             }
@@ -874,6 +964,10 @@ public sealed class Dx12ModService
                     var seenKeys = suspendedList.Select(D3dxIniParser.NormalizeIncludeKey).ToHashSet(StringComparer.Ordinal);
                     foreach (var rawInc in currentIncludes)
                     {
+                        if (IsSystemManagedInclude(rawInc))
+                        {
+                            continue;
+                        }
                         var winInc = D3dxIniParser.ToWindowsIncludePath(rawInc);
                         var key = D3dxIniParser.NormalizeIncludeKey(winInc);
                         if (seenKeys.Add(key))
@@ -1185,6 +1279,12 @@ public sealed class Dx12ModService
                 updated = D3dxIniParser.ChangeIncludeBytes(updated, conflict.IncludePath, enabled: false);
                 disabledConflicts.Add($"{conflict.Name} ({conflict.IncludePath})");
             }
+        }
+
+        if (enabling)
+        {
+            EnsureSharedCoreFiles(game);
+            updated = D3dxIniParser.ChangeIncludeBytes(updated, CoreIniRelativePath, enabled: true);
         }
 
         updated = D3dxIniParser.ChangeIncludeBytes(updated, mod.IncludePath, enabling);

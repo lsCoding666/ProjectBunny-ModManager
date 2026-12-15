@@ -1270,6 +1270,12 @@ internal static class V3ScheduleEmitter
 
             // ZZMI SlotFix parity: when a 3D mesh draw replaces Diffuse (ps-t3) without supplying a NormalMap (ps-t4),
             // bind a neutral FlatNormalMap on ps-t4 so vanilla shorts/lace/seam normal bumps never bleed through.
+            var flatNormalResName = options.UseSharedCoreFallbackResources
+                ? Dx12ModService.SharedFlatNormalResourceName
+                : "Resource_PB_FlatNormalMap";
+            var emptyGlowResName = options.UseSharedCoreFallbackResources
+                ? Dx12ModService.SharedEmptyGlowResourceName
+                : "Resource_PB_EmptyGlowMap";
             if (!isPureTextureRangeDraw
                 && !draw.IsNullIb
                 && !part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase))
@@ -1282,7 +1288,7 @@ internal static class V3ScheduleEmitter
                 {
                     needsFlatNormalMap = true;
                     boundPsSlots.Add("ps-t4");
-                    extraTexLines.Add("ps-t4 = Resource_PB_FlatNormalMap");
+                    extraTexLines.Add($"ps-t4 = {flatNormalResName}");
                 }
 
                 // ZZMI SlotFix Glow.Disable parity: when a draw explicitly requests disabling glow via
@@ -1298,7 +1304,7 @@ internal static class V3ScheduleEmitter
                 {
                     needsEmptyGlowMap = true;
                     boundPsSlots.Add("ps-t7");
-                    extraTexLines.Add("ps-t7 = Resource_PB_EmptyGlowMap");
+                    extraTexLines.Add($"ps-t7 = {emptyGlowResName}");
                 }
             }
 
@@ -1329,7 +1335,8 @@ internal static class V3ScheduleEmitter
                 conditionalIbPrependLines: conditionalGeomInjectLines,
                 useFaceOutlineRouting: isFaceDrawWithOutline,
                 referencedCustomShaders: referencedBlendCustomShaders,
-                appendDrawAutoAfterConditionalIb: appendDrawAutoAfterConditionalIb);
+                appendDrawAutoAfterConditionalIb: appendDrawAutoAfterConditionalIb,
+                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
             translatedBody = Dx11IniSyntax.SanitizeUnbalancedControlFlow(translatedBody);
             if (!string.IsNullOrWhiteSpace(translatedBody))
             {
@@ -1533,7 +1540,8 @@ internal static class V3ScheduleEmitter
                 copyBlockedResources: nonFileCopyBlockedResources,
                 useFaceOutlineRouting: useFaceRoutingInCmd,
                 referencedCustomShaders: referencedBlendCustomShaders,
-                uiSavedSlotResources: uiSavedSlotResources);
+                uiSavedSlotResources: uiSavedSlotResources,
+                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
             sb.AppendLine($"[{cmdName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -1635,7 +1643,8 @@ internal static class V3ScheduleEmitter
                 knownResourceNames: knownResNames,
                 is3dDrawSection: true,
                 strippedSections: analysis.StrippedSectionNames,
-                copyBlockedResources: nonFileCopyBlockedResources);
+                copyBlockedResources: nonFileCopyBlockedResources,
+                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
             sb.AppendLine($"[{csName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -1706,7 +1715,8 @@ internal static class V3ScheduleEmitter
             sb.AppendLine();
         }
 
-        if ((needsFlatNormalMap || referencedTextureResources.Contains("Resource_PB_FlatNormalMap"))
+        if (!options.UseSharedCoreFallbackResources
+            && (needsFlatNormalMap || referencedTextureResources.Contains("Resource_PB_FlatNormalMap"))
             && emittedResourceNames.Add("Resource_PB_FlatNormalMap"))
         {
             Directory.CreateDirectory(texDir);
@@ -1716,7 +1726,8 @@ internal static class V3ScheduleEmitter
             sb.AppendLine();
         }
 
-        if ((needsEmptyGlowMap || referencedTextureResources.Contains("Resource_PB_EmptyGlowMap"))
+        if (!options.UseSharedCoreFallbackResources
+            && (needsEmptyGlowMap || referencedTextureResources.Contains("Resource_PB_EmptyGlowMap"))
             && emittedResourceNames.Add("Resource_PB_EmptyGlowMap"))
         {
             Directory.CreateDirectory(texDir);
@@ -1806,7 +1817,8 @@ internal static class V3ScheduleEmitter
         bool useFaceOutlineRouting = false,
         HashSet<string>? referencedCustomShaders = null,
         HashSet<string>? uiSavedSlotResources = null,
-        bool appendDrawAutoAfterConditionalIb = false)
+        bool appendDrawAutoAfterConditionalIb = false,
+        bool useSharedCoreFallbackResources = false)
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
@@ -1971,7 +1983,7 @@ internal static class V3ScheduleEmitter
             {
                 var indent = zzmi.Groups[1].Value;
                 var kind = zzmi.Groups[2].Value;
-                var resName = MapZzmiBuiltinResource(zzmi.Groups[3].Value.Trim());
+                var resName = MapZzmiBuiltinResource(zzmi.Groups[3].Value.Trim(), useSharedCoreFallbackResources);
                 if (knownResourceNames is not null
                     && resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
                     && !IsPbBuiltinTextureResource(resName)
@@ -2021,7 +2033,7 @@ internal static class V3ScheduleEmitter
                 }
 
                 var rawResName = psMatch.Groups[3].Value.Trim();
-                var resName = MapZzmiBuiltinResource(rawResName);
+                var resName = MapZzmiBuiltinResource(rawResName, useSharedCoreFallbackResources);
                 var effectiveTrimmed = !resName.Equals(rawResName, StringComparison.Ordinal)
                     ? $"{phasePrefix}ps-t{slotNum} = {resName}"
                     : trimmed;
@@ -3142,18 +3154,20 @@ internal static class V3ScheduleEmitter
         return false;
     }
 
-    private static string MapZzmiBuiltinResource(string resName)
+    private static string MapZzmiBuiltinResource(string resName, bool useSharedCore)
     {
         if (resName.Equals(@"Resource\ZZMI\FlatNormalMap", StringComparison.OrdinalIgnoreCase))
-            return "Resource_PB_FlatNormalMap";
+            return useSharedCore ? Dx12ModService.SharedFlatNormalResourceName : "Resource_PB_FlatNormalMap";
         if (resName.Equals(@"Resource\ZZMI\EmptyGlowMap", StringComparison.OrdinalIgnoreCase))
-            return "Resource_PB_EmptyGlowMap";
+            return useSharedCore ? Dx12ModService.SharedEmptyGlowResourceName : "Resource_PB_EmptyGlowMap";
         return resName;
     }
 
     private static bool IsPbBuiltinTextureResource(string resName) =>
         resName.Equals("Resource_PB_FlatNormalMap", StringComparison.OrdinalIgnoreCase)
-        || resName.Equals("Resource_PB_EmptyGlowMap", StringComparison.OrdinalIgnoreCase);
+        || resName.Equals("Resource_PB_EmptyGlowMap", StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedFlatNormalResourceName, StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedEmptyGlowResourceName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Builds a valid 136-byte 4x4 DXT1 neutral flat normal map DDS (RGB565 0x840F ? (131, 129, 123)),

@@ -423,6 +423,8 @@ public static class PortIniValidator
     private static bool IsBuiltInResourceToken(string token) =>
         token.Equals("null", StringComparison.OrdinalIgnoreCase)
         || token.Equals("this", StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedFlatNormalResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedEmptyGlowResourceName, StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("ps-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("vs-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("cs-", StringComparison.OrdinalIgnoreCase)
