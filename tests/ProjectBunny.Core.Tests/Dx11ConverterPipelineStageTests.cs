@@ -1848,4 +1848,47 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.Contains("公主假日", swimsuit!.Aliases);
         Assert.Contains("Swimsuit", swimsuit.Aliases);
     }
+
+    [Fact]
+    public void TranslateDrawBody_DegradesTtLibTransparentDrawCallsSafelyWithoutLeakingNamespaceVars()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\Diffuse = ref ResourceStockingDiff",
+            @"$\TTL\alpha = 0.45",
+            @"Resource\TTL\TransparencyTex = ref ResourceStockingMask",
+            @"$\TTL\_1 = 12000",
+            @"$\TTL\_2 = 600",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw",
+            @"if $sheer == 1",
+            @"    $\TTL\use_auto_draw = 1",
+            @"    run = CommandList\TTL\D",
+            @"endif"
+        ]);
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceStockingDiff", "ResourceStockingMask" };
+        var remap = new Dictionary<(int, int, int), (int, int, int)>
+        {
+            [(12000, 600, 0)] = (12000, 0, 150)
+        };
+
+        Assert.True(Dx11IniSyntax.HasTransitiveDrawCall(body, new Dictionary<string, string>()));
+        var collected = Dx11IniSyntax.CollectDrawCalls(body, new Dictionary<string, string>());
+        Assert.Contains((12000, 600, 0), collected);
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: remap,
+            referencedResources: referenced,
+            knownResourceNames: known,
+            is3dDrawSection: true);
+
+        Assert.Contains("ps-t3 = ResourceStockingDiff", translated);
+        Assert.Contains("drawindexed = 12000, 0, 150", translated);
+        Assert.Contains("drawindexed = auto", translated);
+        Assert.DoesNotContain(@"$\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"Resource\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"CommandList\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+    }
 }

@@ -1810,11 +1810,61 @@ internal static class V3ScheduleEmitter
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
+        int? ttlArg1 = null;
+        int? ttlArg2 = null;
+        int? ttlArg3 = null;
+        var ttlUseAutoDraw = false;
         for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
         {
             var rawLine = lines[lineIdx];
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+
+            // Phase 3A: ZZMI TTLib safe degradation — capture draw args ($\TTL\_1.._3 / use_auto_draw),
+            // translate `run = CommandList\TTL\Draw|D|Transparency|T|Component|C` to standard `drawindexed`,
+            // and strip remaining TTLib state/resource directives so zero unresolved $\TTL\* vars leak.
+            var ttlArgMatch = Regex.Match(trimmed, @"^\$\\TTL\\(_1|_2|_3|use_auto_draw)[ \t]*=[ \t]*(-?\d+)", RegexOptions.IgnoreCase);
+            if (ttlArgMatch.Success && int.TryParse(ttlArgMatch.Groups[2].Value, out var ttlVal))
+            {
+                switch (ttlArgMatch.Groups[1].Value.ToLowerInvariant())
+                {
+                    case "_1": ttlArg1 = ttlVal; break;
+                    case "_2": ttlArg2 = ttlVal; break;
+                    case "_3": ttlArg3 = ttlVal; break;
+                    case "use_auto_draw": ttlUseAutoDraw = ttlVal != 0; break;
+                }
+                continue;
+            }
+            var ttlDrawMatch = Dx11IniSyntax.TtlDrawRunRegex.Match(rawLine);
+            if (ttlDrawMatch.Success)
+            {
+                var ttlIndent = ttlDrawMatch.Groups[1].Value;
+                if (ttlArg1 is > 0)
+                {
+                    var key = (ttlArg1.Value, ttlArg2 ?? 0, ttlArg3 ?? 0);
+                    if (drawRemap is not null && drawRemap.TryGetValue(key, out var mapped))
+                    {
+                        sb.AppendLine($"{ttlIndent}drawindexed = {mapped.Count}, {mapped.Start}, {mapped.Base}");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{ttlIndent}drawindexed = {key.Item1}, {key.Item2}, {key.Item3}");
+                    }
+                }
+                else if (ttlUseAutoDraw || ttlArg1 is null)
+                {
+                    sb.AppendLine($"{ttlIndent}drawindexed = auto");
+                }
+                ttlArg1 = null;
+                ttlArg2 = null;
+                ttlArg3 = null;
+                ttlUseAutoDraw = false;
+                continue;
+            }
+            if (Dx11IniSyntax.TtlDirectiveRegex.IsMatch(trimmed))
+            {
+                continue;
+            }
 
             // Rewrite `ib = Resource...` in-place when ibRenameMap is supplied (handles single, multi-IB, and conditional geometry sections!).
             var ibMatch = Regex.Match(rawLine, @"^([ \t]*)ib[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);

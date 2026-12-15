@@ -471,6 +471,11 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        if (docs.Any(d => Dx11IniSyntax.TtlUsageRegex.IsMatch(d.RawText)))
+        {
+            warnings.Add("[TTLib 透明材质降级] 检测到此 Mod 使用了 ZZMI TTLib 透明材质库（丝袜/薄纱/半透明效果）；当前 DX12 转换器已安全降级为不透明网格渲染，主体模型与换装开关保持完整可用。");
+        }
+
         var skinMatch = new SkinMatchResult(
             bestProfile.Id,
             bestProfile.DisplayName,

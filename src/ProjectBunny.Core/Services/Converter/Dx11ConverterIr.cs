@@ -177,6 +177,18 @@ internal static class Dx11IniSyntax
         @"^([ \t]*)(?!Resource\\RabbitFX\\GlowMap\b)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)(.*)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    public static readonly Regex TtlDrawRunRegex = new(
+        @"^([ \t]*)(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\TTL\\(?:Draw|D|Transparency|T|Component|C)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex TtlDirectiveRegex = new(
+        @"^[ \t]*(?:\$\\TTL\\|Resource\\TTL\\|(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\TTL\\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static readonly Regex TtlUsageRegex = new(
+        @"(?:\$\\TTL\\|Resource\\TTL\\|CommandList\\TTL\\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static readonly Regex GlobalDeclRegex = new(
         @"^[ \t]*global(?:[ \t]+persist)?[ \t]+(\$[A-Za-z0-9_]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -380,10 +392,34 @@ internal static class Dx11IniSyntax
 
         void Visit(string text)
         {
+            int? ttlArg1 = null;
+            int? ttlArg2 = null;
+            int? ttlArg3 = null;
             foreach (var rawLine in text.Split(['\r', '\n']))
             {
                 var line = rawLine.Split(';')[0].Trim();
                 if (string.IsNullOrEmpty(line)) continue;
+
+                var ttlArgMatch = Regex.Match(line, @"^\$\\TTL\\(_1|_2|_3)[ \t]*=[ \t]*(-?\d+)", RegexOptions.IgnoreCase);
+                if (ttlArgMatch.Success && int.TryParse(ttlArgMatch.Groups[2].Value, out var ttlVal))
+                {
+                    switch (ttlArgMatch.Groups[1].Value.ToLowerInvariant())
+                    {
+                        case "_1": ttlArg1 = ttlVal; break;
+                        case "_2": ttlArg2 = ttlVal; break;
+                        case "_3": ttlArg3 = ttlVal; break;
+                    }
+                    continue;
+                }
+                if (TtlDrawRunRegex.IsMatch(line))
+                {
+                    if (ttlArg1 is > 0)
+                    {
+                        draws.Add((ttlArg1.Value, ttlArg2 ?? 0, ttlArg3 ?? 0));
+                    }
+                    ttlArg1 = ttlArg2 = ttlArg3 = null;
+                    continue;
+                }
 
                 var dm = DrawIndexedRegex.Match(line);
                 if (dm.Success)
@@ -421,7 +457,8 @@ internal static class Dx11IniSyntax
                 var line = rawLine.Split(';')[0].Trim();
                 if (string.IsNullOrEmpty(line)) continue;
 
-                if (Regex.IsMatch(line, @"^(?:drawindexed|draw)\s*=", RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(line, @"^(?:drawindexed|draw)\s*=", RegexOptions.IgnoreCase)
+                    || TtlDrawRunRegex.IsMatch(line))
                 {
                     return true;
                 }
