@@ -41,7 +41,9 @@ internal sealed record IbDrawInfo(
     string? IndexResource,
     string? InlineVb1Texcoord,
     bool IsNullIb = false,
-    List<(string SlotKind, string RawBody, string? Dx11TexHash)>? SiblingTextures = null);
+    List<(string SlotKind, string RawBody, string? Dx11TexHash)>? SiblingTextures = null,
+    bool IsSkipOnlyPreSkinProducer = false,
+    List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, PartDrawRange ProducerRange)>? CrossPartBorrowedDraws = null);
 
 internal sealed record PureTexOverrideInfo(
     string SourceIni,

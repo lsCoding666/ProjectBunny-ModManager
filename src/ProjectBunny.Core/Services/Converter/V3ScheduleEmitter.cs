@@ -327,6 +327,17 @@ internal static class V3ScheduleEmitter
         }
 
         var persistentSkinnedOutKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (draw, _, _, _) in analysis.MatchedDraws)
+        {
+            if (draw.CrossPartBorrowedDraws is not { Count: > 0 }) continue;
+            foreach (var (_, prodPart, _) in draw.CrossPartBorrowedDraws)
+            {
+                if (prodPart.PreSkin is not null)
+                {
+                    persistentSkinnedOutKeys.Add(prodPart.PreSkin.T0PositionHash.ToLowerInvariant());
+                }
+            }
+        }
         if (so0ProducerKeyByAlias.Count > 0)
         {
             foreach (var (draw, part, _, _) in analysis.MatchedDraws)
@@ -370,7 +381,7 @@ internal static class V3ScheduleEmitter
             }
             var drawHasIb = !string.IsNullOrEmpty(draw.IndexResource)
                 || Regex.IsMatch(draw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            if (!drawHasIb)
+            if (!drawHasIb && !draw.IsSkipOnlyPreSkinProducer)
             {
                 continue;
             }
@@ -997,8 +1008,9 @@ internal static class V3ScheduleEmitter
         {
             drawIdx++;
 
-            // Cleanly hide subparts declared as `ib = null` (e.g. [TextureOverrideYZbodyB] match_first_index = 17364 / ib = null).
-            if (draw.IsNullIb)
+            // Cleanly hide subparts declared as `ib = null` (e.g. [TextureOverrideYZbodyB] match_first_index = 17364 / ib = null)
+            // or skip-only PreSkin producer parts whose borrowed draws render inside the consumer's shader pass.
+            if (draw.IsNullIb || draw.IsSkipOnlyPreSkinProducer)
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
                 sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
@@ -1010,6 +1022,22 @@ internal static class V3ScheduleEmitter
                 }
                 sb.AppendLine($"match_instance_count = {Math.Max(1, range.Instances)}");
                 sb.AppendLine("handling = skip");
+                if (draw.IsSkipOnlyPreSkinProducer)
+                {
+                    var skipFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (vg is not null)
+                    {
+                        foreach (var assignment in vg.ActiveFlags)
+                        {
+                            var varName = assignment.Split('=')[0].Trim();
+                            if (skipFlags.Add(varName)) sb.AppendLine(assignment);
+                        }
+                    }
+                    foreach (var flag in analysis.ActiveFlagsToInject)
+                    {
+                        if (skipFlags.Add(flag)) sb.AppendLine($"{flag} = 1");
+                    }
+                }
                 sb.AppendLine();
                 continue;
             }
@@ -1150,6 +1178,69 @@ internal static class V3ScheduleEmitter
                 && !Dx11IniSyntax.HasTopLevelAssignment(draw.Body, "ib")
                 && !Dx11IniSyntax.HasTopLevelHandlingSkip(draw.Body)
                 && (analysis.IbWrapperHasUnconditionalSkipHashes is null || !analysis.IbWrapperHasUnconditionalSkipHashes.Contains(draw.Dx11Hash));
+
+            // Materialize index buffer resources for any cross-part borrowed `copy so0` draws that will render
+            // mid-section inside this consumer shader pass via per-draw IA override.
+            var preparedBorrowedDraws = new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, EmittedPreSkinInfo ProdPs, Dictionary<string, string> IbRenameMap, Dictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? DrawRemap)>();
+            if (draw.CrossPartBorrowedDraws is { Count: > 0 })
+            {
+                for (var bi = 0; bi < draw.CrossPartBorrowedDraws.Count; bi++)
+                {
+                    var (bDraw, bProdPart, bProdRange) = draw.CrossPartBorrowedDraws[bi];
+                    if (bProdPart.PreSkin is null
+                        || !emittedPreSkins.TryGetValue(bProdPart.PreSkin.T0PositionHash.ToLowerInvariant(), out var prodPs))
+                    {
+                        continue;
+                    }
+
+                    var bIbRenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    Dictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? bDrawRemap = null;
+                    var bDistinctIbs = Regex.Matches(bDraw.Body, @"^[ \t]*ib[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                        .Select(m => m.Groups[1].Value.Trim())
+                        .Where(r => !r.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    if (bDistinctIbs.Count == 0 && !string.IsNullOrEmpty(bDraw.IndexResource))
+                    {
+                        bDistinctIbs.Add(bDraw.IndexResource);
+                    }
+
+                    var bSectionDraws = Dx11IniSyntax.CollectDrawCalls(bDraw.Body, callableBodiesForDraws);
+                    for (var ibi = 0; ibi < bDistinctIbs.Count; ibi++)
+                    {
+                        var srcIbRes = bDistinctIbs[ibi];
+                        if (!allResources.TryGetValue(srcIbRes, out var ibResInfo)
+                            || !ibResInfo.Kv.TryGetValue("filename", out var ibRawFile))
+                        {
+                            continue;
+                        }
+                        var ibVfs = vfs.ResolvePath(ibResInfo.BaseDir, ibRawFile);
+                        if (ibVfs is null) continue;
+
+                        var srcFmt = (ibResInfo.Kv.TryGetValue("format", out var fmt) ? fmt : "dxgi_format_r32_uint")
+                            .ToLowerInvariant()
+                            .Replace("dxgi_format_", string.Empty);
+                        var rawIbBytes = vfs.ReadBytes(ibVfs);
+                        var drawsForConvert = bDistinctIbs.Count > 1 ? new List<(int, int, int)>() : bSectionDraws;
+                        var (outIbBytes, outFmt, remap) = Dx11AssetUpgrader.ConvertIndexBuffer(rawIbBytes, srcFmt, drawsForConvert);
+                        if (bDistinctIbs.Count == 1) bDrawRemap = remap;
+
+                        var bSuffix = bDistinctIbs.Count == 1 ? string.Empty : $"_v{ibi + 1}";
+                        var ibFileName = $"{bProdPart.PartId}_{bProdRange.SubpartName}_{drawIdx}_borrowed{bi + 1}{bSuffix}.ib";
+                        File.WriteAllBytes(Path.Combine(meshesDir, ibFileName), outIbBytes);
+                        var ibOutResName = $"Resource_{bProdPart.PartId}_{bProdRange.SubpartName}_{drawIdx}_Borrowed{bi + 1}{bSuffix}_Index";
+                        bIbRenameMap[srcIbRes] = ibOutResName;
+
+                        sb.AppendLine($"[{ibOutResName}]");
+                        sb.AppendLine("type = Buffer");
+                        sb.AppendLine($"format = {outFmt}");
+                        sb.AppendLine($@"filename = PortMeshes\{ibFileName}");
+                        sb.AppendLine();
+                    }
+
+                    preparedBorrowedDraws.Add((bDraw, bProdPart, prodPs, bIbRenameMap, bDrawRemap));
+                }
+            }
 
             sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
             sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
@@ -1352,6 +1443,45 @@ internal static class V3ScheduleEmitter
             else if (!hasExplicitDraw && !isPureTextureRangeDraw && !isConditionalGeometryDraw && (distinctIbResources.Count > 0 || so0MergePlan is not null))
             {
                 sb.AppendLine("drawindexed = auto");
+            }
+
+            foreach (var (bDraw, bProdPart, prodPs, bIbRenameMap, bDrawRemap) in preparedBorrowedDraws)
+            {
+                sb.AppendLine($"vb0 = {prodPs.SkinnedOutRes}");
+                if (!string.IsNullOrEmpty(prodPs.TexcoordBlock))
+                {
+                    sb.AppendLine(prodPs.TexcoordBlock);
+                }
+                if (!string.IsNullOrEmpty(prodPs.BlendBlock))
+                {
+                    sb.AppendLine(prodPs.BlendBlock);
+                }
+                if (bIbRenameMap.Count == 1 && !Regex.IsMatch(bDraw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    sb.AppendLine($"ib = {bIbRenameMap.Values.First()}");
+                }
+                var bTranslated = TranslateDrawBody(
+                    bDraw.Body,
+                    part.TextureSlotMap,
+                    bDrawRemap,
+                    referencedTextureResources,
+                    bIbRenameMap,
+                    knownResNames,
+                    is3dDrawSection: true,
+                    strippedSections: analysis.StrippedSectionNames,
+                    copyBlockedResources: nonFileCopyBlockedResources,
+                    useFaceOutlineRouting: isFaceDrawWithOutline,
+                    referencedCustomShaders: referencedBlendCustomShaders,
+                    useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
+                bTranslated = Dx11IniSyntax.SanitizeUnbalancedControlFlow(bTranslated);
+                if (!string.IsNullOrWhiteSpace(bTranslated))
+                {
+                    sb.AppendLine(bTranslated);
+                }
+                if (!Dx11IniSyntax.HasTransitiveDrawCall(bTranslated, callableBodiesForDraws) && bIbRenameMap.Count > 0)
+                {
+                    sb.AppendLine("drawindexed = auto");
+                }
             }
             sb.AppendLine();
         }

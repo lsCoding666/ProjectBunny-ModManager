@@ -1769,13 +1769,20 @@ public sealed class Dx11ConverterPipelineStageTests
         Dx11ProfileMatcher.RedirectPureSo0BorrowedDrawsToProducerPart(matches, [legsVg, bodyVg], tcMap, skin);
 
         Assert.Equal("73147da4", matches[0].Part.Dx12IbHash);
+        Assert.NotNull(matches[0].Draw.CrossPartBorrowedDraws);
+        Assert.Single(matches[0].Draw.CrossPartBorrowedDraws!);
+        var borrowed = matches[0].Draw.CrossPartBorrowedDraws![0];
+        Assert.Equal("41ce04eb", borrowed.ProducerPart.Dx12IbHash);
+        Assert.Equal(26925, borrowed.ProducerRange.IndexCount);
+        Assert.DoesNotContain("vb0 =", borrowed.Draw.Body);
+        Assert.DoesNotContain("vb3 =", borrowed.Draw.Body);
+        Assert.Contains("drawindexed = 200, 0, 0", borrowed.Draw.Body);
+
         Assert.Equal("41ce04eb", matches[1].Part.Dx12IbHash);
+        Assert.True(matches[1].Draw.IsSkipOnlyPreSkinProducer);
         Assert.Equal(26925, matches[1].Range.IndexCount);
         Assert.Equal("ResBodyPos", matches[1].VbGroup?.PositionResource);
         Assert.Equal("ResBodyTc", matches[1].VbGroup?.TexcoordResource);
-        Assert.DoesNotContain("vb0 =", matches[1].Draw.Body);
-        Assert.DoesNotContain("vb3 =", matches[1].Draw.Body);
-        Assert.Contains("drawindexed = 200, 0, 0", matches[1].Draw.Body);
     }
 
     [Fact]

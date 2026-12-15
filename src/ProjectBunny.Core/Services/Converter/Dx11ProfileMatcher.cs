@@ -1015,8 +1015,46 @@ internal static class Dx11ProfileMatcher
             }
 
             var cleanedDraw = draw with { Body = string.Join("\n", cleanedLines) };
-            curMatches[i] = (cleanedDraw, producerPart, producerRange, resolvedProducerVg);
-            occupiedPartIbs.Add(producerPart.Dx12IbHash);
+
+            // Prefer keeping the borrowed draw inside the consumer's shader pass (e.g. opaque Body 73147da4)
+            // when a primary draw already occupies that (Dx12IbHash, FirstIndex), while leaving the producer
+            // part (e.g. translucent Hair 41ce04eb) as a skip-only PreSkin producer so its SkinnedOut UAV is
+            // computed and bound mid-section via per-draw IA override.
+            var consumerRange = curMatches[i].Range;
+            var primaryIdx = curMatches.FindIndex(m =>
+                !ReferenceEquals(m.Draw, draw)
+                && !m.Draw.IsNullIb
+                && !m.Draw.IsSkipOnlyPreSkinProducer
+                && m.Part.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                && m.Range.FirstIndex == consumerRange.FirstIndex);
+
+            if (primaryIdx >= 0)
+            {
+                var primary = curMatches[primaryIdx];
+                var borrowedList = primary.Draw.CrossPartBorrowedDraws is not null
+                    ? new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, PartDrawRange ProducerRange)>(primary.Draw.CrossPartBorrowedDraws)
+                    : new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, PartDrawRange ProducerRange)>();
+                borrowedList.Add((cleanedDraw, producerPart, producerRange));
+                curMatches[primaryIdx] = (primary.Draw with { CrossPartBorrowedDraws = borrowedList }, primary.Part, primary.Range, primary.VbGroup);
+
+                var producerSkipDraw = new IbDrawInfo(
+                    draw.SourceIni,
+                    draw.SectionName,
+                    string.Empty,
+                    producerPart.Dx12IbHash,
+                    producerRange.FirstIndex,
+                    producerRange.IndexCount,
+                    null,
+                    null,
+                    IsSkipOnlyPreSkinProducer: true);
+                curMatches[i] = (producerSkipDraw, producerPart, producerRange, resolvedProducerVg);
+                occupiedPartIbs.Add(producerPart.Dx12IbHash);
+            }
+            else
+            {
+                curMatches[i] = (cleanedDraw, producerPart, producerRange, resolvedProducerVg);
+                occupiedPartIbs.Add(producerPart.Dx12IbHash);
+            }
         }
     }
 
