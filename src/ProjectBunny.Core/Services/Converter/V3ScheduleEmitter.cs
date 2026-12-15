@@ -351,6 +351,7 @@ internal static class V3ScheduleEmitter
         var neededShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var referencedTextureResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var needsOriginalT7 = false;
+        var needsFlatNormalMap = false;
         var deferredComputeAttached = false;
 
         // Order PreSkin emission so primary unconditional Body/Legs/Hair PreSkin receives any deferred `[Present]` texture-bake dispatches.
@@ -1266,6 +1267,24 @@ internal static class V3ScheduleEmitter
                 }
             }
 
+            // ZZMI SlotFix parity: when a 3D mesh draw replaces Diffuse (ps-t3) without supplying a NormalMap (ps-t4),
+            // bind a neutral FlatNormalMap on ps-t4 so vanilla shorts/lace/seam normal bumps never bleed through.
+            if (!isPureTextureRangeDraw
+                && !draw.IsNullIb
+                && !part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase))
+            {
+                var hasDiffuse = boundPsSlots.Contains("ps-t3")
+                    || HasTransitivePsSlotBinding(draw.Body, "ps-t3", callableBodiesForDraws, part.TextureSlotMap);
+                var hasNormal = boundPsSlots.Contains("ps-t4")
+                    || HasTransitivePsSlotBinding(draw.Body, "ps-t4", callableBodiesForDraws, part.TextureSlotMap);
+                if (hasDiffuse && !hasNormal)
+                {
+                    needsFlatNormalMap = true;
+                    boundPsSlots.Add("ps-t4");
+                    extraTexLines.Add("ps-t4 = Resource_PB_FlatNormalMap");
+                }
+            }
+
             if (extraTexLines.Count > 0)
             {
                 sb.AppendLine("if ps != 2");
@@ -1667,6 +1686,15 @@ internal static class V3ScheduleEmitter
                 sb.AppendLine($"{k} = {v}");
             }
             sb.AppendLine($"filename = {relWin}");
+            sb.AppendLine();
+        }
+
+        if (needsFlatNormalMap && emittedResourceNames.Add("Resource_PB_FlatNormalMap"))
+        {
+            Directory.CreateDirectory(texDir);
+            File.WriteAllBytes(Path.Combine(texDir, "FlatNormalMap.dds"), BuildFlatNormalMapDdsBytes());
+            sb.AppendLine("[Resource_PB_FlatNormalMap]");
+            sb.AppendLine(@"filename = PortTextures\FlatNormalMap.dds");
             sb.AppendLine();
         }
 
@@ -3001,5 +3029,52 @@ internal static class V3ScheduleEmitter
         }
 
         return string.Join(newline, sections.SelectMany(s => s.Lines));
+    }
+
+    internal static bool HasTransitivePsSlotBinding(
+        string body,
+        string targetSlot,
+        Dictionary<string, string> callableBodies,
+        Dictionary<string, string>? slotMap,
+        HashSet<string>? visited = null)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        if (Dx11IniSyntax.CollectBoundPsSlots(body, slotMap).Contains(targetSlot)) return true;
+
+        visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            var callee = m.Groups[1].Value.Trim();
+            if (!visited.Add(callee)) continue;
+            if (callableBodies.TryGetValue(callee, out var calleeBody)
+                && HasTransitivePsSlotBinding(calleeBody, targetSlot, callableBodies, slotMap, visited))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Builds a valid 136-byte 4x4 DXT1 neutral flat normal map DDS (RGB565 0x840F ? (131, 129, 123)),
+    /// matching ZZZ's flat normal baseline so vanilla normal bumps do not bleed onto modded meshes.
+    /// </summary>
+    internal static byte[] BuildFlatNormalMapDdsBytes()
+    {
+        var buf = new byte[136];
+        buf[0] = (byte)'D'; buf[1] = (byte)'D'; buf[2] = (byte)'S'; buf[3] = (byte)' ';
+        BitConverter.TryWriteBytes(buf.AsSpan(4, 4), 124u);           // dwSize
+        BitConverter.TryWriteBytes(buf.AsSpan(8, 4), 0x81007u);       // CAPS|HEIGHT|WIDTH|PIXELFORMAT|LINEARSIZE
+        BitConverter.TryWriteBytes(buf.AsSpan(12, 4), 4u);            // dwHeight
+        BitConverter.TryWriteBytes(buf.AsSpan(16, 4), 4u);            // dwWidth
+        BitConverter.TryWriteBytes(buf.AsSpan(20, 4), 8u);            // dwPitchOrLinearSize
+        BitConverter.TryWriteBytes(buf.AsSpan(28, 4), 1u);            // dwMipMapCount
+        BitConverter.TryWriteBytes(buf.AsSpan(76, 4), 32u);           // ddspf.dwSize
+        BitConverter.TryWriteBytes(buf.AsSpan(80, 4), 0x4u);          // DDPF_FOURCC
+        buf[84] = (byte)'D'; buf[85] = (byte)'X'; buf[86] = (byte)'T'; buf[87] = (byte)'1';
+        BitConverter.TryWriteBytes(buf.AsSpan(108, 4), 0x1000u);      // DDSCAPS_TEXTURE
+        BitConverter.TryWriteBytes(buf.AsSpan(128, 2), (ushort)0x840F); // color0
+        BitConverter.TryWriteBytes(buf.AsSpan(130, 2), (ushort)0x840F); // color1
+        return buf;
     }
 }

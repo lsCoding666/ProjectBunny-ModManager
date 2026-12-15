@@ -1776,4 +1776,20 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.DoesNotContain("vb3 =", matches[1].Draw.Body);
         Assert.Contains("drawindexed = 200, 0, 0", matches[1].Draw.Body);
     }
+
+    [Fact]
+    public void BuildFlatNormalMapDdsBytes_ProducesValid4x4Dxt1AndTransitiveSlotCheckWorks()
+    {
+        var dds = V3ScheduleEmitter.BuildFlatNormalMapDdsBytes();
+        Assert.Equal(136, dds.Length);
+        Assert.Equal("DDS ", System.Text.Encoding.ASCII.GetString(dds, 0, 4));
+        Assert.Equal("DXT1", System.Text.Encoding.ASCII.GetString(dds, 84, 4));
+
+        var callables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["CommandListBodyTex"] = "ps-t3 = ResDiff\nps-t4 = ResNorm"
+        };
+        Assert.True(V3ScheduleEmitter.HasTransitivePsSlotBinding("run = CommandListBodyTex", "ps-t4", callables, null));
+        Assert.False(V3ScheduleEmitter.HasTransitivePsSlotBinding("ps-t3 = ResDiff", "ps-t4", callables, null));
+    }
 }
