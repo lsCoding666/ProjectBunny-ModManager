@@ -841,6 +841,7 @@ internal static class Dx11ModFrontend
         {
             var varOwners = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
             var keyOwners = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+            var resOwners = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < rawDocs.Count; i++)
             {
                 if (!string.IsNullOrEmpty(docNamespaces[i])) continue;
@@ -849,6 +850,11 @@ internal static class Dx11ModFrontend
                     if (secName.StartsWith("Key", StringComparison.OrdinalIgnoreCase))
                     {
                         if (!keyOwners.TryGetValue(secName, out var list)) keyOwners[secName] = list = [];
+                        if (!list.Contains(i)) list.Add(i);
+                    }
+                    else if (secName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !secName.Contains('\\'))
+                    {
+                        if (!resOwners.TryGetValue(secName, out var list)) resOwners[secName] = list = [];
                         if (!list.Contains(i)) list.Add(i);
                     }
                     else if (secName.Equals("Constants", StringComparison.OrdinalIgnoreCase))
@@ -868,7 +874,7 @@ internal static class Dx11ModFrontend
                 }
             }
 
-            var collidingDocs = varOwners.Values.Concat(keyOwners.Values)
+            var collidingDocs = varOwners.Values.Concat(keyOwners.Values).Concat(resOwners.Values)
                 .Where(owners => owners.Count > 1)
                 .SelectMany(owners => owners)
                 .Distinct()

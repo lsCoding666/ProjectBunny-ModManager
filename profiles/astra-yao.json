@@ -1,26 +1,26 @@
 {
   "id": "astra-yao",
-  "displayName": "\u8000\u5609\u97F3",
+  "displayName": "\u8000\u5609\u97f3",
   "aliases": [
-    "\u8000\u5609\u97F3",
+    "\u8000\u5609\u97f3",
     "Astra Yao",
-    "\u5609\u97F3",
+    "\u5609\u97f3",
     "Astra",
     "astra-yao"
   ],
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "\u9ed8\u8ba4\u76ae\u80a4",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "\u9ed8\u8ba4\u76ae\u80a4"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53/\u4E0A\u88C5 (Body)",
+          "displayName": "\u4e3b\u4f53/\u4e0a\u88c5 (Body)",
           "dx12IbHash": "270f5050",
           "ranges": [
             {
@@ -75,7 +75,7 @@
         },
         {
           "partId": "Legs",
-          "displayName": "\u817F\u90E8/\u4E0B\u88C5 (Legs)",
+          "displayName": "\u817f\u90e8/\u4e0b\u88c5 (Legs)",
           "dx12IbHash": "a89447af",
           "ranges": [
             {
@@ -130,7 +130,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "\u5934\u53d1 (Hair)",
           "dx12IbHash": "db75a5fb",
           "ranges": [
             {
@@ -195,7 +195,7 @@
         },
         {
           "partId": "Weapon",
-          "displayName": "\u9EA6\u514B\u98CE\u624B\u6756 (Weapon)",
+          "displayName": "\u9ea6\u514b\u98ce\u624b\u6756 (Weapon)",
           "dx12IbHash": "07b50b79",
           "ranges": [
             {
@@ -256,7 +256,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "displayName": "\u9762\u90e8/\u5986\u5bb9 (Face)",
           "dx12IbHash": "4b2c2dae",
           "ranges": [
             {
@@ -324,7 +324,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "displayName": "\u5218\u6d77\u9634\u5f71 (FaceShadow)",
           "dx12IbHash": "9e862f3d",
           "ranges": [
             {
@@ -378,7 +378,7 @@
         },
         {
           "partId": "Accessory",
-          "displayName": "1-bone \u914D\u4EF6 (Accessory)",
+          "displayName": "1-bone \u914d\u4ef6 (Accessory)",
           "dx12IbHash": "cac2acb6",
           "ranges": [
             {
@@ -436,39 +436,39 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u8f6e\u5ed3/\u9634\u5f71\u901a\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u9762\u90e8\u4e3b\u8272\u901a\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u8f6e\u5ed3/\u9634\u5f71\u901a\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u9762\u90e8\u4e3b\u8272\u901a\u9053 (ps-t3)"
         }
       ]
     },
     {
-      "skinId": "\u6C34\u6676\u706F\u4E0B",
-      "displayName": "\u6C34\u6676\u706F\u4E0B",
+      "skinId": "\u6c34\u6676\u706f\u4e0b",
+      "displayName": "\u6c34\u6676\u706f\u4e0b",
       "aliases": [
-        "\u6C34\u6676\u706F\u4E0B"
+        "\u6c34\u6676\u706f\u4e0b"
       ],
       "gameVersion": "3.4.0",
       "parts": [
         {
           "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
+          "displayName": "\u4e3b\u4f53 (Body)",
           "dx12IbHash": "7f6b45d6",
           "ranges": [
             {
@@ -559,7 +559,7 @@
         },
         {
           "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "displayName": "\u5934\u53d1 (Hair)",
           "dx12IbHash": "db75a5fb",
           "ranges": [
             {
@@ -621,7 +621,7 @@
         },
         {
           "partId": "Weapon",
-          "displayName": "\u9EA6\u514B\u98CE\u624B\u6756 (Weapon)",
+          "displayName": "\u9ea6\u514b\u98ce\u624b\u6756 (Weapon)",
           "dx12IbHash": "07b50b79",
           "ranges": [
             {
@@ -705,7 +705,7 @@
         },
         {
           "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
+          "displayName": "\u9762\u90e8/\u5986\u5bb9 (Face)",
           "dx12IbHash": "4b2c2dae",
           "ranges": [
             {
@@ -786,7 +786,7 @@
         },
         {
           "partId": "FaceShadow",
-          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "displayName": "\u5218\u6d77\u9634\u5f71 (FaceShadow)",
           "dx12IbHash": "9e862f3d",
           "ranges": [
             {
@@ -840,7 +840,7 @@
         },
         {
           "partId": "Part3",
-          "displayName": "1-bone \u914D\u4EF6 (Part3)",
+          "displayName": "1-bone \u914d\u4ef6 (Part3)",
           "dx12IbHash": "cac2acb6",
           "ranges": [
             {
@@ -917,7 +917,7 @@
         },
         {
           "partId": "Part4",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
+          "displayName": "\u914d\u4ef6/\u90e8\u4ef6 (Part4)",
           "dx12IbHash": "a354e7dd",
           "ranges": [
             {
@@ -975,25 +975,25 @@
           "name": "ShaderOverride_PS_CharOutline",
           "shaderHash": "6ca74992200d35ca",
           "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u8f6e\u5ed3/\u9634\u5f71\u901a\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_2be893",
           "shaderHash": "2be89314d8642787",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u9762\u90e8\u4e3b\u8272\u901a\u9053 (ps-t3)"
         },
         {
           "name": "ShaderOverride_PS_FaceOutline",
           "shaderHash": "cad3db915e063bfa",
           "filterIndex": 4,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u8f6e\u5ed3/\u9634\u5f71\u901a\u9053"
         },
         {
           "name": "ShaderOverride_PS_Face_6edb45",
           "shaderHash": "6edb4566066ba8fb",
           "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
+          "notes": "\u9759\u6001 DXIL \u53cd\u5c04 + \u9762\u90e8\u4e3b\u8272\u901a\u9053 (ps-t3)"
         }
       ]
     }

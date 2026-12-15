@@ -1565,4 +1565,215 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.Equal("Face", faceC.Value.CanonicalPart);
         Assert.Equal(2, faceC.Value.SubpartIndex);
     }
+
+    [Fact]
+    public void FlattenModNamespaces_IsolatesCollidingResourceSectionsAcrossUnnamespacedInis()
+    {
+        var docs = new List<(string IniPath, string BaseDir, string Text)>
+        {
+            ("body/Jian_C1.ini", "body", "[TextureOverrideBody]\nps-t3 = Resource_A1\n[Resource_A1]\nfilename = Texture/A1.dds\n"),
+            ("hair/Jian25.ini", "hair", "[TextureOverrideHair]\nps-t3 = Resource_A1\n[Resource_A1]\nfilename = Texture/A1.dds\n")
+        };
+
+        var flattened = ProjectBunny.Core.Services.Converter.Dx11ModFrontend.FlattenModNamespaces(docs);
+        Assert.Equal(2, flattened.Count);
+        Assert.Contains("[Resource_ns_ini0_Jian_C1__A1]", flattened[0].Text);
+        Assert.Contains("ps-t3 = Resource_ns_ini0_Jian_C1__A1", flattened[0].Text);
+        Assert.Contains("[Resource_ns_ini1_Jian25__A1]", flattened[1].Text);
+        Assert.Contains("ps-t3 = Resource_ns_ini1_Jian25__A1", flattened[1].Text);
+    }
+
+    [Fact]
+    public void ExpandCompoundBooleanIfBlocks_ExpandsParenthesizedMixedBooleanConditionsToDnf()
+    {
+        var input = """
+            if ($socks == 1 || $socks == 2) && ($legs != 3) || ($socks == 1 || $socks == 2) && ($legs == 3 && $top == 5)
+            drawindexed = 12159, 117222, 0
+            endif
+            if $legs != 3 || $legs == 3 && $top == 5
+            drawindexed = 4020, 113202, 0
+            endif
+            """;
+
+        var expanded = ProjectBunny.Core.Services.Converter.V3ScheduleEmitter.ExpandCompoundBooleanIfBlocks(input);
+        Assert.DoesNotContain("(", expanded);
+        Assert.DoesNotContain(")", expanded);
+        Assert.DoesNotContain("||", expanded);
+        Assert.Contains("if $socks == 1 && $legs != 3", expanded);
+        Assert.Contains("elif $socks == 2 && $legs != 3", expanded);
+        Assert.Contains("elif $socks == 1 && $legs == 3 && $top == 5", expanded);
+        Assert.Contains("elif $socks == 2 && $legs == 3 && $top == 5", expanded);
+        Assert.Contains("if $legs != 3", expanded);
+        Assert.Contains("elif $legs == 3 && $top == 5", expanded);
+    }
+
+    [Fact]
+    public void RelocateCrossPartVsCb1BorrowedDraws_MovesBorrowedDrawsToProducerPart()
+    {
+        var bodyRange = new ProjectBunny.Core.Models.PartDrawRange("BodyA", 0, 41160);
+        var hairRange = new ProjectBunny.Core.Models.PartDrawRange("HairA", 0, 24321);
+        var bodyPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            "Body", "Body", "ea9ad6ca", [bodyRange],
+            new ProjectBunny.Core.Models.PreSkinSignature("0e413398e86f7c2d", "34ffca3c", "e330b06f"));
+        var hairPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            "Hair", "Hair", "bc7bfcba", [hairRange],
+            new ProjectBunny.Core.Models.PreSkinSignature("0e413398e86f7c2d", "87e7dae6", "863a9c74"));
+
+        var bodyDraw = new IbDrawInfo(
+            "Ellen.ini", "TextureOverrideEllenBodyA",
+            """
+            ib = ResourceEllenBodyAIB
+            drawindexed = 26280, 282414, 0
+            ib = ResourceEllenHairAIB
+            vb0 = ResourceEllenLegsVB
+            vb1 = ResourceEllenHairTexcoord
+            vb2 = ResourceEllenHairBlend
+            vb3 = ResourceEllenLegsVB
+            ResourceEllenBodyCB1 = ref vs-cb1
+            vs-cb1 = ResourceEllenLegsCB1
+            if $legs == 1
+            drawindexed = 29718, 160677, 0
+            endif
+            vs-cb1 = ResourceEllenBodyCB1
+            """,
+            "e30fae03", 0, null, "ResourceEllenBodyAIB", null);
+        var hairDraw = new IbDrawInfo(
+            "Ellen.ini", "TextureOverrideEllenHairA",
+            """
+            ResourceEllenLegsVB = copy vb0
+            ResourceEllenLegsCB1 = copy vs-cb1 unless_null
+            ib = ResourceEllenHairAIB
+            drawindexed = 10011, 7224, 0
+            """,
+            "d44a8015", 0, null, "ResourceEllenHairAIB", null);
+
+        var matched = new List<(IbDrawInfo Draw, ProjectBunny.Core.Models.CharacterPartProfile Part, ProjectBunny.Core.Models.PartDrawRange Range, VbGroupInfo? VbGroup)>
+        {
+            (bodyDraw, bodyPart, bodyRange, null),
+            (hairDraw, hairPart, hairRange, null)
+        };
+
+        V3ScheduleEmitter.RelocateCrossPartVsCb1BorrowedDraws(matched);
+
+        Assert.Contains("drawindexed = 26280, 282414, 0", matched[0].Draw.Body);
+        Assert.DoesNotContain("29718, 160677", matched[0].Draw.Body);
+        Assert.DoesNotContain("ResourceEllenHairAIB", matched[0].Draw.Body);
+        Assert.DoesNotContain("ResourceEllenLegsVB", matched[0].Draw.Body);
+        Assert.Contains("drawindexed = 10011, 7224, 0", matched[1].Draw.Body);
+        Assert.Contains("drawindexed = 29718, 160677, 0", matched[1].Draw.Body);
+        Assert.DoesNotContain("vs-cb1 = ResourceEllenLegsCB1", matched[1].Draw.Body);
+    }
+
+    [Fact]
+    public void EnforceCharacterActiveKeyGating_ReusesExistingLiveActiveVarForUngatedKeys()
+    {
+        const string ini = """
+            [Constants]
+            global $ns_lind_active = 0
+            global $gui_open = 0
+
+            [Present]
+            post $ns_lind_active = 0
+
+            [KeyGuiToggle]
+            key = no_ctrl no_shift alt H
+            type = cycle
+            $gui_open = 0,1
+
+            [KeyGuiLMB]
+            condition = $gui_open == 1
+            key = no_ctrl no_shift no_alt VK_LBUTTON
+            type = hold
+            $down = 1
+
+            [CommandList_PreSkin_Body]
+            $ns_lind_active = 2
+            run = CustomShader_Body_Skin
+            """;
+
+        var gated = V3ScheduleEmitter.EnforceCharacterActiveKeyGating(ini);
+        Assert.DoesNotContain("$pb_active", gated);
+        Assert.Contains("[KeyGuiToggle]\ncondition = $ns_lind_active > 0\nkey = no_ctrl no_shift alt H", gated.Replace("\r\n", "\n"));
+        Assert.Contains("[KeyGuiLMB]\ncondition = $ns_lind_active > 0 && $gui_open == 1", gated.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void EnforceCharacterActiveKeyGating_InjectsPbActiveAndFixesDeadActiveZeroCondition()
+    {
+        const string ini = """
+            [Constants]
+            global persist $legs = 1
+            global $active
+
+            [Present]
+            post $active = 0
+
+            [KeySwapLegs]
+            condition = $active == 0
+            key = f
+            type = cycle
+            $legs = 1,3
+
+            [CommandList_PreSkin_Body]
+            run = CustomShader_Body_Skin
+
+            [TextureOverride_Body_BodyA_1Draw]
+            hash = ea9ad6ca
+            handling = skip
+            drawindexed = 100, 0, 0
+            """;
+
+        var gated = V3ScheduleEmitter.EnforceCharacterActiveKeyGating(ini).Replace("\r\n", "\n");
+        Assert.Contains("global $pb_active = 0", gated);
+        Assert.Contains("post $pb_active = 0", gated);
+        Assert.Contains("[KeySwapLegs]\ncondition = $pb_active > 0", gated);
+        Assert.Contains("[CommandList_PreSkin_Body]\n$pb_active = 1", gated);
+        Assert.Contains("handling = skip\n$pb_active = 1", gated);
+    }
+
+    [Fact]
+    public void RedirectPureSo0BorrowedDrawsToProducerPart_RedirectsMiyabiStyleCopySo0BodyDrawToProducerPart()
+    {
+        var legsRange = new ProjectBunny.Core.Models.PartDrawRange("BodyA", 0, 36957);
+        var bodyRange = new ProjectBunny.Core.Models.PartDrawRange("HairA", 0, 26925);
+        var legsPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            "Body", "Legs", "73147da4", [legsRange],
+            new ProjectBunny.Core.Models.PreSkinSignature("0e413398e86f7c2d", "535e7f7e", "c393b21a"),
+            KnownDx11Hashes: ["d8003df3"],
+            KnownDx11VbHashes: ["bc586fd9", "fb94d66c"]);
+        var bodyPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+            "Hair", "Body", "41ce04eb", [bodyRange],
+            new ProjectBunny.Core.Models.PreSkinSignature("0e413398e86f7c2d", "f320b4df", "793e73b2"),
+            KnownDx11Hashes: ["981c1a1e"],
+            KnownDx11VbHashes: ["9a4227c8", "303fb1b6"]);
+        var skin = new ProjectBunny.Core.Models.CharacterSkinProfile("default", "default", [], "3.4.0", [legsPart, bodyPart]);
+
+        var legsVg = new VbGroupInfo("Miyabi.ini", "TextureOverrideMiyabiLegsBlend", "", "bc586fd9", "ResLegsPos", "ResLegsBlend", "ResLegsTc", null, [], []);
+        var bodyVg = new VbGroupInfo("Miyabi.ini", "TextureOverrideMiyabiBodyBlend", "", "9a4227c8", "ResBodyPos", "ResBodyBlend", null, null, [], [], So0AliasResources: ["ResourceBodyVB"]);
+        var legsDraw = new IbDrawInfo("Miyabi.ini", "TextureOverrideMiyabiLegsA", "ib = ResLegsIB\ndrawindexed = 100, 0, 0", "d8003df3", 0, null, "ResLegsIB", null);
+        var borrowedBodyDraw = new IbDrawInfo("Miyabi.ini", "TextureOverrideMiyabiLegsA2",
+            "ib = ResBodyIB\nvb0 = ResourceBodyVB\nvb1 = ResBodyTc\nvb2 = ResBodyBlend\nvb3 = ResourceBodyVB\ndrawindexed = 200, 0, 0",
+            "d8003df3", 0, null, "ResBodyIB", null);
+
+        var matches = new List<(IbDrawInfo Draw, ProjectBunny.Core.Models.CharacterPartProfile Part, ProjectBunny.Core.Models.PartDrawRange Range, VbGroupInfo? VbGroup)>
+        {
+            (legsDraw, legsPart, legsRange, legsVg),
+            (borrowedBodyDraw, legsPart, legsRange, legsVg)
+        };
+        var tcMap = new Dictionary<string, (string Ini, string Res, string Body)>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["303fb1b6"] = ("Miyabi.ini", "ResBodyTc", "vb1 = ResBodyTc")
+        };
+
+        Dx11ProfileMatcher.RedirectPureSo0BorrowedDrawsToProducerPart(matches, [legsVg, bodyVg], tcMap, skin);
+
+        Assert.Equal("73147da4", matches[0].Part.Dx12IbHash);
+        Assert.Equal("41ce04eb", matches[1].Part.Dx12IbHash);
+        Assert.Equal(26925, matches[1].Range.IndexCount);
+        Assert.Equal("ResBodyPos", matches[1].VbGroup?.PositionResource);
+        Assert.Equal("ResBodyTc", matches[1].VbGroup?.TexcoordResource);
+        Assert.DoesNotContain("vb0 =", matches[1].Draw.Body);
+        Assert.DoesNotContain("vb3 =", matches[1].Draw.Body);
+        Assert.Contains("drawindexed = 200, 0, 0", matches[1].Draw.Body);
+    }
 }

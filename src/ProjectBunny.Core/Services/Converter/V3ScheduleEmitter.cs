@@ -296,6 +296,13 @@ internal static class V3ScheduleEmitter
             }
         }
 
+        // Relocate cross-part borrowed sub-draws that explicitly swap `vs-cb1` to another matched part's captured
+        // `vs-cb1` (e.g. Ellen BodyA borrowing HairA's `ResourceEllenLegsVB` + `ResourceEllenLegsCB1` to draw bare legs).
+        // DX12 cannot swap `vs-cb1` mid-draw, so keeping those draws in the consumer part transforms them with the wrong
+        // SkinnedMeshRenderer root-bone matrix (causing hip/thigh clipping). Moving them into the producer part's draw
+        // section lets them render with the producer's native `vs-cb1`, `vb0`, `vb1`, `vb2`, and `ib`.
+        RelocateCrossPartVsCb1BorrowedDraws(analysis.MatchedDraws);
+
         // Detect cross-part `ResourceX = ref so0` (VB stage) and `ResourceX = copy/ref vb0` (IB draw stage) borrows
         // (e.g. HairA capturing `ResourceEllenLegsVB = copy vb0` so BodyA can draw legs with Body's shader).
         var so0ProducerKeyByAlias = new Dictionary<string, (string PreSkinKey, string PartId)>(StringComparer.OrdinalIgnoreCase);
@@ -1684,6 +1691,10 @@ internal static class V3ScheduleEmitter
         }
         var finalIniText = NormalizeIdentifierCasing(
             sb.ToString().Replace(";;__PB_CONSTANTS_PLACEHOLDER__", constantsSb.ToString().TrimEnd()));
+        if (analysis.MatchedDraws.Count > 0 || analysis.MatchedPureTextures.Count > 0)
+        {
+            finalIniText = EnforceCharacterActiveKeyGating(finalIniText);
+        }
         var entryIniPath = Path.Combine(pkgRoot, "port_v2.ini");
         File.WriteAllText(entryIniPath, finalIniText, new UTF8Encoding(false));
 
@@ -1976,7 +1987,229 @@ internal static class V3ScheduleEmitter
 
             sb.AppendLine(rawLine.TrimEnd());
         }
-        return sb.ToString().TrimEnd();
+        return ExpandCompoundBooleanIfBlocks(sb.ToString().TrimEnd());
+    }
+
+    /// <summary>
+    /// Expands standalone <c>if &lt;cond&gt; ... endif</c> blocks whose boolean condition contains parentheses
+    /// or mixed <c>&amp;&amp;</c> / <c>||</c> operators into parenthesis-free, pure-conjunction <c>if / elif / endif</c>
+    /// branches in Disjunctive Normal Form (DNF). This guarantees identical evaluation semantics between DX11 3DMigoto
+    /// and DX12 runtime evaluators regardless of operator precedence or parenthesized-grouping quirks, while executing
+    /// the body at most once.
+    /// </summary>
+    internal static string ExpandCompoundBooleanIfBlocks(string body)
+    {
+        if (string.IsNullOrEmpty(body)
+            || (!body.Contains("&&", StringComparison.Ordinal) && !body.Contains("||", StringComparison.Ordinal)))
+        {
+            return body;
+        }
+
+        var lines = body.Split(["\r\n", "\n"], StringSplitOptions.None);
+        var output = new List<string>(lines.Length);
+
+        var i = 0;
+        while (i < lines.Length)
+        {
+            var rawLine = lines[i];
+            var m = Regex.Match(rawLine, @"^([ \t]*)if[ \t]+(.+?)[ \t]*$", RegexOptions.IgnoreCase);
+            if (!m.Success)
+            {
+                output.Add(rawLine);
+                i++;
+                continue;
+            }
+
+            var indent = m.Groups[1].Value;
+            var cond = m.Groups[2].Value.Trim();
+            var hasParen = cond.Contains('(') && cond.Contains(')');
+            var hasMixed = cond.Contains("&&", StringComparison.Ordinal) && cond.Contains("||", StringComparison.Ordinal);
+
+            if (!hasParen && !hasMixed)
+            {
+                output.Add(rawLine);
+                i++;
+                continue;
+            }
+
+            // Find matching endif at depth 0; bail out if this if-block has top-level elif/else.
+            var depth = 0;
+            var endIdx = -1;
+            var hasTopLevelBranch = false;
+            for (var j = i + 1; j < lines.Length; j++)
+            {
+                var t = lines[j].Trim();
+                if (Regex.IsMatch(t, @"^if\b", RegexOptions.IgnoreCase))
+                {
+                    depth++;
+                }
+                else if (Regex.IsMatch(t, @"^endif\b", RegexOptions.IgnoreCase))
+                {
+                    if (depth == 0)
+                    {
+                        endIdx = j;
+                        break;
+                    }
+                    depth--;
+                }
+                else if (depth == 0 && Regex.IsMatch(t, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+                {
+                    hasTopLevelBranch = true;
+                }
+            }
+
+            if (endIdx < 0 || hasTopLevelBranch)
+            {
+                output.Add(rawLine);
+                i++;
+                continue;
+            }
+
+            var dnf = TryParseBooleanConditionToDnf(cond);
+            if (dnf is null || dnf.Count == 0 || dnf.Count > 16)
+            {
+                output.Add(rawLine);
+                i++;
+                continue;
+            }
+
+            var innerBody = string.Join("\n", lines[(i + 1)..endIdx]);
+            var expandedInner = ExpandCompoundBooleanIfBlocks(innerBody);
+            var innerLines = expandedInner.Split(["\r\n", "\n"], StringSplitOptions.None);
+
+            for (var ci = 0; ci < dnf.Count; ci++)
+            {
+                var kw = ci == 0 ? "if" : "elif";
+                output.Add($"{indent}{kw} {string.Join(" && ", dnf[ci])}");
+                output.AddRange(innerLines);
+            }
+            output.Add($"{indent}endif");
+            i = endIdx + 1;
+        }
+
+        return string.Join("\n", output);
+    }
+
+    private static List<List<string>>? TryParseBooleanConditionToDnf(string expr)
+    {
+        var tokens = new List<string>();
+        var i = 0;
+        while (i < expr.Length)
+        {
+            if (char.IsWhiteSpace(expr[i])) { i++; continue; }
+            if (i + 1 < expr.Length && ((expr[i] == '&' && expr[i + 1] == '&') || (expr[i] == '|' && expr[i + 1] == '|')))
+            {
+                tokens.Add(expr.Substring(i, 2));
+                i += 2;
+                continue;
+            }
+            if (expr[i] is '(' or ')')
+            {
+                tokens.Add(expr[i].ToString());
+                i++;
+                continue;
+            }
+            var start = i;
+            while (i < expr.Length)
+            {
+                if (expr[i] is '(' or ')') break;
+                if (i + 1 < expr.Length && ((expr[i] == '&' && expr[i + 1] == '&') || (expr[i] == '|' && expr[i + 1] == '|'))) break;
+                i++;
+            }
+            var atom = expr[start..i].Trim();
+            if (atom.Length > 0)
+            {
+                // Bail out on unary negation `!(...)` or function calls `foo(...)`
+                if (atom.EndsWith('!') || (i < expr.Length && expr[i] == '(' && Regex.IsMatch(atom, @"[A-Za-z0-9_]$")))
+                {
+                    return null;
+                }
+                tokens.Add(atom);
+            }
+        }
+
+        if (tokens.Count == 0) return null;
+
+        var pos = 0;
+
+        List<List<string>>? ParseOr()
+        {
+            var left = ParseAnd();
+            if (left is null) return null;
+            while (pos < tokens.Count && tokens[pos] == "||")
+            {
+                pos++;
+                var right = ParseAnd();
+                if (right is null) return null;
+                left.AddRange(right);
+                if (left.Count > 32) return null;
+            }
+            return left;
+        }
+
+        List<List<string>>? ParseAnd()
+        {
+            var left = ParsePrimary();
+            if (left is null) return null;
+            while (pos < tokens.Count && tokens[pos] == "&&")
+            {
+                pos++;
+                var right = ParsePrimary();
+                if (right is null) return null;
+                var combined = new List<List<string>>(left.Count * right.Count);
+                foreach (var lc in left)
+                {
+                    foreach (var rc in right)
+                    {
+                        var merged = new List<string>(lc.Count + rc.Count);
+                        merged.AddRange(lc);
+                        foreach (var rAtom in rc)
+                        {
+                            if (!merged.Contains(rAtom, StringComparer.OrdinalIgnoreCase))
+                            {
+                                merged.Add(rAtom);
+                            }
+                        }
+                        combined.Add(merged);
+                        if (combined.Count > 32) return null;
+                    }
+                }
+                left = combined;
+            }
+            return left;
+        }
+
+        List<List<string>>? ParsePrimary()
+        {
+            if (pos >= tokens.Count) return null;
+            if (tokens[pos] == "(")
+            {
+                pos++;
+                var inner = ParseOr();
+                if (inner is null || pos >= tokens.Count || tokens[pos] != ")") return null;
+                pos++;
+                return inner;
+            }
+            if (tokens[pos] is ")" or "&&" or "||") return null;
+            var atom = tokens[pos++];
+            return [[atom]];
+        }
+
+        var result = ParseOr();
+        if (result is null || pos != tokens.Count) return null;
+
+        // Deduplicate identical conjunction clauses while preserving order.
+        var deduped = new List<List<string>>(result.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var clause in result)
+        {
+            var key = string.Join(" && ", clause);
+            if (seen.Add(key))
+            {
+                deduped.Add(clause);
+            }
+        }
+        return deduped;
     }
 
     public static string TranslateSiblingTextureBody(
@@ -2380,5 +2613,393 @@ internal static class V3ScheduleEmitter
 
             return code + comment;
         }, RegexOptions.Multiline);
+    }
+
+    internal static void RelocateCrossPartVsCb1BorrowedDraws(
+        List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)> matchedDraws)
+    {
+        if (matchedDraws.Count < 2) return;
+
+        // Find producer draw sections that capture `ResourceX = copy vs-cb1` (their own SkinnedMeshRenderer UnityPerDraw CB1).
+        var cb1ProducerByAlias = new Dictionary<string, (int DrawIndex, string PartId)>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < matchedDraws.Count; i++)
+        {
+            var (draw, part, _, _) = matchedDraws[i];
+            if (draw.IsNullIb || part.PreSkin is null) continue;
+            foreach (Match m in Regex.Matches(draw.Body, @"^[ \t]*(Resource[A-Za-z0-9_.-]+)[ \t]*=[ \t]*copy[ \t]+vs-cb1\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                cb1ProducerByAlias.TryAdd(m.Groups[1].Value.Trim(), (i, part.PartId));
+            }
+        }
+
+        if (cb1ProducerByAlias.Count == 0) return;
+
+        var appendedByProducer = new Dictionary<int, List<string>>();
+        var cb1AssignRx = new Regex(@"^[ \t]*vs-cb1[ \t]*=[ \t]*(?:ref[ \t]+)?(Resource[A-Za-z0-9_.-]+)\b", RegexOptions.IgnoreCase);
+        var preambleLineRx = new Regex(@"^[ \t]*(?:(?:ib|vb0|vb1|vb2|vb3)[ \t]*=|Resource[A-Za-z0-9_.-]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+vs-cb1\b)", RegexOptions.IgnoreCase);
+        var stripRelocatedLineRx = new Regex(@"^[ \t]*(?:(?:ib|vb0|vb1|vb2|vb3|vs-cb1)[ \t]*=|Resource[A-Za-z0-9_.-]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+vs-cb1\b)", RegexOptions.IgnoreCase);
+        var ibAssignRx = new Regex(@"^[ \t]*ib[ \t]*=", RegexOptions.IgnoreCase);
+
+        for (var cIdx = 0; cIdx < matchedDraws.Count; cIdx++)
+        {
+            var (cDraw, cPart, cRange, cVg) = matchedDraws[cIdx];
+            if (cDraw.IsNullIb || cPart.PreSkin is null) continue;
+
+            var lines = cDraw.Body.Replace("\r\n", "\n").Split('\n');
+            var removed = new bool[lines.Length];
+            var anyRelocated = false;
+
+            // Track if/endif nesting depth per line.
+            var depthAt = new int[lines.Length];
+            var depth = 0;
+            for (var li = 0; li < lines.Length; li++)
+            {
+                var tr = lines[li].TrimStart();
+                if (Regex.IsMatch(tr, @"^endif\b", RegexOptions.IgnoreCase))
+                {
+                    depth = Math.Max(0, depth - 1);
+                    depthAt[li] = depth;
+                }
+                else
+                {
+                    depthAt[li] = depth;
+                    if (Regex.IsMatch(tr, @"^if\b", RegexOptions.IgnoreCase))
+                    {
+                        depth++;
+                    }
+                }
+            }
+
+            for (var li = 0; li < lines.Length; li++)
+            {
+                if (removed[li] || depthAt[li] != 0) continue;
+                var m = cb1AssignRx.Match(lines[li]);
+                if (!m.Success) continue;
+
+                var alias = m.Groups[1].Value.Trim();
+                if (!cb1ProducerByAlias.TryGetValue(alias, out var prod)
+                    || prod.DrawIndex == cIdx
+                    || prod.PartId.Equals(cPart.PartId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                // Walk backward across the contiguous borrowed preamble (`ib =`, `vb0..3 =`, `ResourceBodyCB1 = ref vs-cb1`).
+                var blockStart = li;
+                var back = li - 1;
+                while (back >= 0 && !removed[back] && depthAt[back] == 0)
+                {
+                    var tr = lines[back].Trim();
+                    if (preambleLineRx.IsMatch(lines[back]) || string.IsNullOrEmpty(tr) || tr.StartsWith(';'))
+                    {
+                        if (preambleLineRx.IsMatch(lines[back]))
+                        {
+                            blockStart = back;
+                        }
+                        back--;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                // Walk forward until `vs-cb1` is restored at depth 0, a new `ib =` starts at depth 0, or end of section.
+                var blockEnd = li;
+                var hasDrawCall = false;
+                for (var fwd = li + 1; fwd < lines.Length; fwd++)
+                {
+                    if (depthAt[fwd] == 0)
+                    {
+                        var restoreMatch = cb1AssignRx.Match(lines[fwd]);
+                        if (restoreMatch.Success)
+                        {
+                            blockEnd = fwd; // include restore line in removal from consumer
+                            break;
+                        }
+                        if (ibAssignRx.IsMatch(lines[fwd]))
+                        {
+                            break;
+                        }
+                    }
+                    if (Regex.IsMatch(lines[fwd], @"^[ \t]*draw(?:indexed)?\b", RegexOptions.IgnoreCase))
+                    {
+                        hasDrawCall = true;
+                    }
+                    blockEnd = fwd;
+                }
+
+                if (!hasDrawCall) continue;
+
+                var relocatedLines = new List<string>();
+                for (var k = blockStart; k <= blockEnd; k++)
+                {
+                    removed[k] = true;
+                    if (!stripRelocatedLineRx.IsMatch(lines[k]))
+                    {
+                        relocatedLines.Add(lines[k]);
+                    }
+                }
+
+                if (!appendedByProducer.TryGetValue(prod.DrawIndex, out var prodList))
+                {
+                    prodList = [];
+                    appendedByProducer[prod.DrawIndex] = prodList;
+                }
+                prodList.AddRange(relocatedLines);
+                anyRelocated = true;
+                li = blockEnd;
+            }
+
+            if (anyRelocated)
+            {
+                var remaining = new List<string>(lines.Length);
+                for (var li = 0; li < lines.Length; li++)
+                {
+                    if (!removed[li]) remaining.Add(lines[li]);
+                }
+                matchedDraws[cIdx] = (cDraw with { Body = string.Join("\n", remaining) }, cPart, cRange, cVg);
+            }
+        }
+
+        foreach (var (pIdx, extraLines) in appendedByProducer)
+        {
+            var (pDraw, pPart, pRange, pVg) = matchedDraws[pIdx];
+            var combined = pDraw.Body.TrimEnd() + "\n" + string.Join("\n", extraLines);
+            matchedDraws[pIdx] = (pDraw with { Body = combined }, pPart, pRange, pVg);
+        }
+    }
+
+    internal static string EnforceCharacterActiveKeyGating(string iniText)
+    {
+        var newline = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var rawLines = iniText.Replace("\r\n", "\n").Split('\n');
+
+        // Split INI into (headerName, lines) blocks preserving preamble (headerName == null).
+        var sections = new List<(string? Name, List<string> Lines)>();
+        string? curName = null;
+        var curLines = new List<string>();
+        foreach (var line in rawLines)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith('[') && trimmed.EndsWith(']') && trimmed.Length > 2)
+            {
+                sections.Add((curName, curLines));
+                curName = trimmed[1..^1].Trim();
+                curLines = [line];
+            }
+            else
+            {
+                curLines.Add(line);
+            }
+        }
+        sections.Add((curName, curLines));
+
+        bool IsKeySection(string? name) => name is not null && name.StartsWith("Key", StringComparison.OrdinalIgnoreCase);
+        bool IsPreSkinCmd(string? name) => name is not null && name.StartsWith("CommandList_PreSkin_", StringComparison.OrdinalIgnoreCase);
+        bool IsCharDrawOrTex(string? name) =>
+            name is not null
+            && name.StartsWith("TextureOverride_", StringComparison.OrdinalIgnoreCase)
+            && !name.StartsWith("TextureOverride_PreSkin_", StringComparison.OrdinalIgnoreCase);
+
+        if (!sections.Any(s => IsKeySection(s.Name))
+            || !sections.Any(s => IsPreSkinCmd(s.Name) || IsCharDrawOrTex(s.Name)))
+        {
+            return iniText;
+        }
+
+        // 1. Discover any active-like global variables that are set non-zero in PreSkin/Draw AND reset in [Present].
+        var activeAssignRx = new Regex(@"^[ \t]*(\$[A-Za-z0-9_]*active[A-Za-z0-9_]*)[ \t]*=[ \t]*([1-9]\d*)(?:[ \t]*(?:;.*)?)$", RegexOptions.IgnoreCase);
+        var presentResetRx = new Regex(@"^[ \t]*post[ \t]+(\$[A-Za-z0-9_]*active[A-Za-z0-9_]*)[ \t]*=", RegexOptions.IgnoreCase);
+
+        var assignedNonZeroVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assignedOrder = new List<string>();
+        var presentResetVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (sName, sLines) in sections)
+        {
+            if (IsPreSkinCmd(sName) || IsCharDrawOrTex(sName))
+            {
+                foreach (var l in sLines)
+                {
+                    var m = activeAssignRx.Match(l);
+                    if (m.Success)
+                    {
+                        var v = m.Groups[1].Value;
+                        if (assignedNonZeroVars.Add(v)) assignedOrder.Add(v);
+                    }
+                }
+            }
+            else if (sName is not null && sName.Equals("Present", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var l in sLines)
+                {
+                    var m = presentResetRx.Match(l);
+                    if (m.Success) presentResetVars.Add(m.Groups[1].Value);
+                }
+            }
+        }
+
+        var liveActiveVars = new HashSet<string>(
+            assignedOrder.Where(v => presentResetVars.Contains(v)),
+            StringComparer.OrdinalIgnoreCase);
+        var primaryActiveVar = assignedOrder.FirstOrDefault(v => liveActiveVars.Contains(v));
+
+        // 2. Check which [Key*] sections need character-presence gating.
+        var condLineRx = new Regex(@"^([ \t]*condition[ \t]*=[ \t]*)(.+?)([ \t]*(?:;.*)?)$", RegexOptions.IgnoreCase);
+        var activeVarTokenRx = new Regex(@"\$[A-Za-z0-9_]*active[A-Za-z0-9_]*", RegexOptions.IgnoreCase);
+        var deadZeroCheckRx = new Regex(@"(\$[A-Za-z0-9_]*active[A-Za-z0-9_]*)[ \t]*(?:==|<=)[ \t]*0\b", RegexOptions.IgnoreCase);
+
+        bool IsConditionAlreadyGated(string expr)
+        {
+            foreach (Match tm in activeVarTokenRx.Matches(expr))
+            {
+                var tok = tm.Value;
+                if (!assignedNonZeroVars.Contains(tok)) continue;
+                // Ensure it is not negated (`$active == 0` / `$active <= 0`).
+                var after = expr[(tm.Index + tm.Length)..];
+                if (Regex.IsMatch(after, @"^[ \t]*(?:==|<=)[ \t]*0\b")) continue;
+                return true;
+            }
+            return false;
+        }
+
+        var needsGatingIndices = new List<int>();
+        for (var i = 0; i < sections.Count; i++)
+        {
+            if (!IsKeySection(sections[i].Name)) continue;
+            var condLine = sections[i].Lines.Skip(1).FirstOrDefault(l => condLineRx.IsMatch(l));
+            if (condLine is null)
+            {
+                needsGatingIndices.Add(i);
+            }
+            else
+            {
+                var expr = condLineRx.Match(condLine).Groups[2].Value.Trim();
+                if (!IsConditionAlreadyGated(expr))
+                {
+                    needsGatingIndices.Add(i);
+                }
+            }
+        }
+
+        if (needsGatingIndices.Count == 0)
+        {
+            return iniText;
+        }
+
+        var gateVar = primaryActiveVar ?? "$pb_active";
+        var gateExpr = $"{gateVar} > 0";
+
+        // 3. Apply gating to each ungated [Key*] section.
+        foreach (var idx in needsGatingIndices)
+        {
+            var sLines = sections[idx].Lines;
+            var condIdx = -1;
+            for (var li = 1; li < sLines.Count; li++)
+            {
+                if (condLineRx.IsMatch(sLines[li]))
+                {
+                    condIdx = li;
+                    break;
+                }
+            }
+
+            if (condIdx < 0)
+            {
+                sLines.Insert(1, $"condition = {gateExpr}");
+            }
+            else
+            {
+                var cm = condLineRx.Match(sLines[condIdx]);
+                var prefix = cm.Groups[1].Value;
+                var expr = cm.Groups[2].Value.Trim();
+                var suffix = cm.Groups[3].Value;
+
+                // Replace dead `$active == 0` (when that var is never assigned non-zero anywhere) directly with `$gateVar > 0`.
+                var replacedDead = false;
+                var rewritten = deadZeroCheckRx.Replace(expr, dm =>
+                {
+                    var v = dm.Groups[1].Value;
+                    if (!assignedNonZeroVars.Contains(v))
+                    {
+                        replacedDead = true;
+                        return gateExpr;
+                    }
+                    return dm.Value;
+                });
+
+                if (replacedDead)
+                {
+                    sLines[condIdx] = $"{prefix}{rewritten}{suffix}";
+                }
+                else if (rewritten.Contains("||", StringComparison.Ordinal))
+                {
+                    var terms = rewritten.Split("||").Select(t => $"{gateExpr} && {t.Trim()}");
+                    sLines[condIdx] = $"{prefix}{string.Join(" || ", terms)}{suffix}";
+                }
+                else
+                {
+                    sLines[condIdx] = $"{prefix}{gateExpr} && {rewritten}{suffix}";
+                }
+            }
+        }
+
+        // 4. If we synthesized `$pb_active`, wire it into [Constants], [Present], and character PreSkin/Draw sections.
+        if (primaryActiveVar is null)
+        {
+            var constIdx = sections.FindIndex(s => s.Name is not null && s.Name.Equals("Constants", StringComparison.OrdinalIgnoreCase));
+            if (constIdx >= 0)
+            {
+                if (!sections[constIdx].Lines.Any(l => Regex.IsMatch(l, @"^[ \t]*global\b[^;]*\$pb_active\b", RegexOptions.IgnoreCase)))
+                {
+                    sections[constIdx].Lines.Insert(1, "global $pb_active = 0");
+                }
+            }
+            else
+            {
+                sections.Insert(1, ("Constants", ["[Constants]", "global $pb_active = 0", ""]));
+                constIdx = 1;
+            }
+
+            var presentIdx = sections.FindIndex(s => s.Name is not null && s.Name.Equals("Present", StringComparison.OrdinalIgnoreCase));
+            if (presentIdx >= 0)
+            {
+                if (!sections[presentIdx].Lines.Any(l => Regex.IsMatch(l, @"^[ \t]*post[ \t]+\$pb_active\b", RegexOptions.IgnoreCase)))
+                {
+                    sections[presentIdx].Lines.Insert(1, "post $pb_active = 0");
+                }
+            }
+            else
+            {
+                sections.Insert(constIdx + 1, ("Present", ["[Present]", "post $pb_active = 0", ""]));
+            }
+
+            var metaLineRx = new Regex(@"^[ \t]*(?:hash|match_[a-z0-9_]+|handling|filter_index)[ \t]*=", RegexOptions.IgnoreCase);
+            foreach (var (sName, sLines) in sections)
+            {
+                if (IsPreSkinCmd(sName))
+                {
+                    if (!sLines.Any(l => Regex.IsMatch(l, @"^[ \t]*\$pb_active[ \t]*=", RegexOptions.IgnoreCase)))
+                    {
+                        sLines.Insert(1, "$pb_active = 1");
+                    }
+                }
+                else if (IsCharDrawOrTex(sName))
+                {
+                    if (!sLines.Any(l => Regex.IsMatch(l, @"^[ \t]*\$pb_active[ \t]*=", RegexOptions.IgnoreCase)))
+                    {
+                        var insertAt = 1;
+                        while (insertAt < sLines.Count && (string.IsNullOrWhiteSpace(sLines[insertAt]) || metaLineRx.IsMatch(sLines[insertAt])))
+                        {
+                            insertAt++;
+                        }
+                        sLines.Insert(insertAt, "$pb_active = 1");
+                    }
+                }
+            }
+        }
+
+        return string.Join(newline, sections.SelectMany(s => s.Lines));
     }
 }

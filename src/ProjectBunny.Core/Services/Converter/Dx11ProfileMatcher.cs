@@ -111,6 +111,8 @@ internal static class Dx11ProfileMatcher
                     curMatches.Add((draw, match.Value.Part, match.Value.Range, vg));
                 }
 
+                RedirectPureSo0BorrowedDrawsToProducerPart(curMatches, vbGroups, texcoordByHash, skin);
+
                 var replacedPartIbs = curMatches
                     .Where(m => !m.Draw.IsNullIb && !string.IsNullOrEmpty(m.Draw.IndexResource))
                     .Select(m => m.Part.Dx12IbHash)
@@ -448,7 +450,7 @@ internal static class Dx11ProfileMatcher
         if (unmatchedCount > 0)
         {
             var unmatchedNames = ibDraws
-                .Where(d => !bestMatches.Any(m => ReferenceEquals(m.Draw, d)))
+                .Where(d => !bestMatches.Any(m => ReferenceEquals(m.Draw, d) || (m.Draw.SourceIni.Equals(d.SourceIni, StringComparison.OrdinalIgnoreCase) && m.Draw.SectionName.Equals(d.SectionName, StringComparison.OrdinalIgnoreCase))))
                 .Select(d => $"{d.SectionName}({d.Dx11Hash})")
                 .Take(6);
             warnings.Add($"有 {unmatchedCount} 个附加网格未在当前皮肤指纹中登记，转换时将跳过：{string.Join(", ", unmatchedNames)}（如该部位已抓帧为 Part3/Part4，可在「抓帧建档」用「隐藏看部位」确认并改名为对应部位名如 Tail/Wings 后覆盖入库）");
@@ -856,6 +858,104 @@ internal static class Dx11ProfileMatcher
             }
         }
         return best;
+    }
+
+
+    /// <summary>
+    /// Redirects IB draw sections that unconditionally borrow another part's stream-out VB (`vb0 = ResourceX`
+    /// where `ResourceX = copy/ref so0` was produced by a VB-only group whose target part has no IB draw of its own,
+    /// e.g. Miyabi Apostles drawing MiyabiBody via `ResourceBodyVB = copy so0` inside `TextureOverrideMiyabiLegsA2`)
+    /// directly onto the producer part's DX12 IB + PreSkin. This avoids duplicate-IB draw collisions on the consumer
+    /// part and ensures the producer part's PreSkin runs and skips the vanilla producer mesh cleanly.
+    /// </summary>
+    internal static void RedirectPureSo0BorrowedDrawsToProducerPart(
+        List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)> curMatches,
+        List<VbGroupInfo> vbGroups,
+        Dictionary<string, (string Ini, string Res, string Body)> texcoordByHash,
+        CharacterSkinProfile skin)
+    {
+        if (curMatches.Count == 0 || vbGroups.Count == 0) return;
+
+        var so0ProducerByAlias = new Dictionary<string, VbGroupInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var vg in vbGroups)
+        {
+            if (vg.So0AliasResources is not { Count: > 0 }) continue;
+            foreach (var alias in vg.So0AliasResources)
+            {
+                so0ProducerByAlias.TryAdd(alias, vg);
+            }
+        }
+        if (so0ProducerByAlias.Count == 0) return;
+
+        var occupiedPartIbs = curMatches
+            .Where(m => !m.Draw.IsNullIb)
+            .Select(m => m.Part.Dx12IbHash)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < curMatches.Count; i++)
+        {
+            var (draw, part, _, _) = curMatches[i];
+            if (draw.IsNullIb || string.IsNullOrWhiteSpace(draw.Body)) continue;
+
+            // Find all vb0 assignments and ensure there is exactly one unconditional top-level `vb0 = <so0Alias>`.
+            string? topLevelVb0 = null;
+            var allVb0Targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var depth = 0;
+            foreach (var rawLine in draw.Body.Replace("\r\n", "\n").Split('\n'))
+            {
+                var st = rawLine.Trim();
+                if (st.StartsWith("if ", StringComparison.OrdinalIgnoreCase)) depth++;
+                else if (st.Equals("endif", StringComparison.OrdinalIgnoreCase)) depth = Math.Max(0, depth - 1);
+
+                var m = Regex.Match(st, @"^vb0[ 	]*=[ 	]*(?:ref[ 	]+)?([^\s;]+)", RegexOptions.IgnoreCase);
+                if (m.Success)
+                {
+                    var tgt = m.Groups[1].Value.Trim();
+                    allVb0Targets.Add(tgt);
+                    if (depth == 0) topLevelVb0 = tgt;
+                }
+            }
+
+            if (string.IsNullOrEmpty(topLevelVb0) || allVb0Targets.Count != 1) continue;
+            if (!so0ProducerByAlias.TryGetValue(topLevelVb0, out var producerVg)) continue;
+
+            // Locate the skin part matching producerVg via KnownDx11VbHashes.
+            var producerPart = skin.Parts.FirstOrDefault(p =>
+            {
+                if (p.PreSkin is null || p.Ranges is not { Count: > 0 }) return false;
+                var known = GetEffectiveDx11VbHashes(p);
+                return known.Contains(producerVg.Dx11Hash)
+                    || (!string.IsNullOrEmpty(producerVg.TexcoordDx11Hash) && known.Contains(producerVg.TexcoordDx11Hash))
+                    || (!string.IsNullOrEmpty(producerVg.VlrDx11Hash) && known.Contains(producerVg.VlrDx11Hash));
+            });
+
+            if (producerPart is null) continue;
+            if (producerPart.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)) continue;
+            if (occupiedPartIbs.Contains(producerPart.Dx12IbHash)) continue;
+
+            var resolvedProducerVg = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash) ?? producerVg;
+            var producerRange = producerPart.Ranges.FirstOrDefault(r => r.FirstIndex == 0) ?? producerPart.Ranges[0];
+
+            // Strip top-level vb0/vb1/vb2/vb3 bindings from the borrowed draw; V3ScheduleEmitter emits native PreSkin + vb1/vb2.
+            var cleanedLines = new List<string>();
+            depth = 0;
+            foreach (var rawLine in draw.Body.Replace("\r\n", "\n").Split('\n'))
+            {
+                var st = rawLine.Trim();
+                if (st.StartsWith("if ", StringComparison.OrdinalIgnoreCase)) depth++;
+                else if (st.Equals("endif", StringComparison.OrdinalIgnoreCase)) depth = Math.Max(0, depth - 1);
+
+                if (depth == 0 && Regex.IsMatch(st, @"^vb[0-3][ 	]*=", RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
+                cleanedLines.Add(rawLine);
+            }
+
+            var cleanedDraw = draw with { Body = string.Join("\n", cleanedLines) };
+            curMatches[i] = (cleanedDraw, producerPart, producerRange, resolvedProducerVg);
+            occupiedPartIbs.Add(producerPart.Dx12IbHash);
+        }
     }
 
     public static VbGroupInfo? ResolveVbGroup(
