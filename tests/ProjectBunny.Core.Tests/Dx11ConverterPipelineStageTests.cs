@@ -1792,4 +1792,60 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.True(V3ScheduleEmitter.HasTransitivePsSlotBinding("run = CommandListBodyTex", "ps-t4", callables, null));
         Assert.False(V3ScheduleEmitter.HasTransitivePsSlotBinding("ps-t3 = ResDiff", "ps-t4", callables, null));
     }
+
+    [Fact]
+    public void BuildEmptyGlowMapDdsBytes_ProducesValidPureBlack4x4Dxt1()
+    {
+        var dds = V3ScheduleEmitter.BuildEmptyGlowMapDdsBytes();
+        Assert.Equal(136, dds.Length);
+        Assert.Equal("DDS ", System.Text.Encoding.ASCII.GetString(dds, 0, 4));
+        Assert.Equal("DXT1", System.Text.Encoding.ASCII.GetString(dds, 84, 4));
+        Assert.Equal((ushort)0x0000, BitConverter.ToUInt16(dds, 128));
+        Assert.Equal((ushort)0x0000, BitConverter.ToUInt16(dds, 130));
+    }
+
+    [Fact]
+    public void TranslateDrawBody_MapsZzmiEmptyGlowMapAndFlatNormalMapBuiltins()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\Diffuse = ref ResourceCustomDiff",
+            @"Resource\ZZMI\NormalMap = ref Resource\ZZMI\FlatNormalMap",
+            @"Resource\ZZMI\GlowMap = ref Resource\ZZMI\EmptyGlowMap",
+            "drawindexed = auto"
+        ]);
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceCustomDiff" };
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: referenced,
+            knownResourceNames: known,
+            is3dDrawSection: true);
+
+        Assert.Contains("ps-t3 = ResourceCustomDiff", translated);
+        Assert.Contains("ps-t4 = Resource_PB_FlatNormalMap", translated);
+        Assert.Contains("ps-t7 = Resource_PB_EmptyGlowMap", translated);
+        Assert.Contains("Resource_PB_FlatNormalMap", referenced);
+        Assert.Contains("Resource_PB_EmptyGlowMap", referenced);
+    }
+
+    [Fact]
+    public void ProfileSkinAliases_ResolveCommunityAndEnglishNames()
+    {
+        var repoProfiles = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "profiles"));
+        var lucyPath = Path.Combine(repoProfiles, "luciana-de-montefio.json");
+        Assert.True(File.Exists(lucyPath), $"Expected profile at {lucyPath}");
+
+        var profile = System.Text.Json.JsonSerializer.Deserialize<ProjectBunny.Core.Models.CharacterProfile>(
+            File.ReadAllText(lucyPath),
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        Assert.NotNull(profile);
+
+        var swimsuit = profile!.Skins.FirstOrDefault(s => s.SkinId == "铁腕淑女");
+        Assert.NotNull(swimsuit);
+        Assert.Contains("公主假日", swimsuit!.Aliases);
+        Assert.Contains("Swimsuit", swimsuit.Aliases);
+    }
 }

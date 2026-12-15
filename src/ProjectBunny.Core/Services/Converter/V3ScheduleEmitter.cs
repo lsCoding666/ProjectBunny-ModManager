@@ -352,6 +352,7 @@ internal static class V3ScheduleEmitter
         var referencedTextureResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var needsOriginalT7 = false;
         var needsFlatNormalMap = false;
+        var needsEmptyGlowMap = false;
         var deferredComputeAttached = false;
 
         // Order PreSkin emission so primary unconditional Body/Legs/Hair PreSkin receives any deferred `[Present]` texture-bake dispatches.
@@ -1283,6 +1284,22 @@ internal static class V3ScheduleEmitter
                     boundPsSlots.Add("ps-t4");
                     extraTexLines.Add("ps-t4 = Resource_PB_FlatNormalMap");
                 }
+
+                // ZZMI SlotFix Glow.Disable parity: when a draw explicitly requests disabling glow via
+                // EmptyGlowMap (GlowGradient/WengineFx) or `$is_disable_glow = 1` without binding ps-t7,
+                // bind an all-black EmptyGlowMap on ps-t7 so vanilla emissive glow does not bleed through.
+                var requestsDisableGlow = Regex.IsMatch(
+                    draw.Body,
+                    @"(?:is_disable_glow[ \t]*=[ \t]*1\b|Resource\\ZZMI\\(?:GlowGradient|WengineFx\d*)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?Resource\\ZZMI\\EmptyGlowMap\b)",
+                    RegexOptions.IgnoreCase);
+                if (requestsDisableGlow
+                    && !boundPsSlots.Contains("ps-t7")
+                    && !HasTransitivePsSlotBinding(draw.Body, "ps-t7", callableBodiesForDraws, part.TextureSlotMap))
+                {
+                    needsEmptyGlowMap = true;
+                    boundPsSlots.Add("ps-t7");
+                    extraTexLines.Add("ps-t7 = Resource_PB_EmptyGlowMap");
+                }
             }
 
             if (extraTexLines.Count > 0)
@@ -1689,12 +1706,23 @@ internal static class V3ScheduleEmitter
             sb.AppendLine();
         }
 
-        if (needsFlatNormalMap && emittedResourceNames.Add("Resource_PB_FlatNormalMap"))
+        if ((needsFlatNormalMap || referencedTextureResources.Contains("Resource_PB_FlatNormalMap"))
+            && emittedResourceNames.Add("Resource_PB_FlatNormalMap"))
         {
             Directory.CreateDirectory(texDir);
             File.WriteAllBytes(Path.Combine(texDir, "FlatNormalMap.dds"), BuildFlatNormalMapDdsBytes());
             sb.AppendLine("[Resource_PB_FlatNormalMap]");
             sb.AppendLine(@"filename = PortTextures\FlatNormalMap.dds");
+            sb.AppendLine();
+        }
+
+        if ((needsEmptyGlowMap || referencedTextureResources.Contains("Resource_PB_EmptyGlowMap"))
+            && emittedResourceNames.Add("Resource_PB_EmptyGlowMap"))
+        {
+            Directory.CreateDirectory(texDir);
+            File.WriteAllBytes(Path.Combine(texDir, "EmptyGlowMap.dds"), BuildEmptyGlowMapDdsBytes());
+            sb.AppendLine("[Resource_PB_EmptyGlowMap]");
+            sb.AppendLine(@"filename = PortTextures\EmptyGlowMap.dds");
             sb.AppendLine();
         }
 
@@ -1887,15 +1915,16 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
-            // Translate Resource\ZZMI\Diffuse|NormalMap|LightMap|MaterialMap = ref/copy X -> ps-t3/4/5/6 = X (skipping Outline Pass ps == 2!).
+            // Translate Resource\ZZMI\Diffuse|NormalMap|LightMap|MaterialMap|GlowMap = ref/copy X -> ps-t3/4/5/6/7 = X (skipping Outline Pass ps == 2!).
             var zzmi = Dx11IniSyntax.ZzmiSlotRegex.Match(rawLine);
             if (zzmi.Success)
             {
                 var indent = zzmi.Groups[1].Value;
                 var kind = zzmi.Groups[2].Value;
-                var resName = zzmi.Groups[3].Value.Trim();
+                var resName = MapZzmiBuiltinResource(zzmi.Groups[3].Value.Trim());
                 if (knownResourceNames is not null
                     && resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && !IsPbBuiltinTextureResource(resName)
                     && !knownResourceNames.Contains(resName))
                 {
                     continue;
@@ -1941,7 +1970,11 @@ internal static class V3ScheduleEmitter
                     continue;
                 }
 
-                var resName = psMatch.Groups[3].Value.Trim();
+                var rawResName = psMatch.Groups[3].Value.Trim();
+                var resName = MapZzmiBuiltinResource(rawResName);
+                var effectiveTrimmed = !resName.Equals(rawResName, StringComparison.Ordinal)
+                    ? $"{phasePrefix}ps-t{slotNum} = {resName}"
+                    : trimmed;
                 if (slotNum >= 50 && uiSavedSlotResources is not null && uiSavedSlotResources.Contains(resName))
                 {
                     var uiIndent = Regex.Match(rawLine, @"^[ \t]*").Value;
@@ -1951,7 +1984,9 @@ internal static class V3ScheduleEmitter
 
                 if (resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (knownResourceNames is not null && !knownResourceNames.Contains(resName))
+                    if (knownResourceNames is not null
+                        && !IsPbBuiltinTextureResource(resName)
+                        && !knownResourceNames.Contains(resName))
                     {
                         continue;
                     }
@@ -1962,12 +1997,14 @@ internal static class V3ScheduleEmitter
                 {
                     var indent = rawLine[..rawLine.IndexOf("ps-t", StringComparison.OrdinalIgnoreCase)];
                     sb.AppendLine($"{indent}if ps != 2");
-                    sb.AppendLine($"{indent}    {trimmed}");
+                    sb.AppendLine($"{indent}    {effectiveTrimmed}");
                     sb.AppendLine($"{indent}endif");
                 }
                 else
                 {
-                    sb.AppendLine(rawLine.TrimEnd());
+                    sb.AppendLine(!resName.Equals(rawResName, StringComparison.Ordinal)
+                        ? $"{Regex.Match(rawLine, @"^[ \t]*").Value}{effectiveTrimmed}"
+                        : rawLine.TrimEnd());
                 }
                 continue;
             }
@@ -3055,11 +3092,32 @@ internal static class V3ScheduleEmitter
         return false;
     }
 
+    private static string MapZzmiBuiltinResource(string resName)
+    {
+        if (resName.Equals(@"Resource\ZZMI\FlatNormalMap", StringComparison.OrdinalIgnoreCase))
+            return "Resource_PB_FlatNormalMap";
+        if (resName.Equals(@"Resource\ZZMI\EmptyGlowMap", StringComparison.OrdinalIgnoreCase))
+            return "Resource_PB_EmptyGlowMap";
+        return resName;
+    }
+
+    private static bool IsPbBuiltinTextureResource(string resName) =>
+        resName.Equals("Resource_PB_FlatNormalMap", StringComparison.OrdinalIgnoreCase)
+        || resName.Equals("Resource_PB_EmptyGlowMap", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Builds a valid 136-byte 4x4 DXT1 neutral flat normal map DDS (RGB565 0x840F ? (131, 129, 123)),
     /// matching ZZZ's flat normal baseline so vanilla normal bumps do not bleed onto modded meshes.
     /// </summary>
-    internal static byte[] BuildFlatNormalMapDdsBytes()
+    internal static byte[] BuildFlatNormalMapDdsBytes() => BuildSolidDxt1DdsBytes(0x840F);
+
+    /// <summary>
+    /// Builds a valid 136-byte 4x4 DXT1 pure-black glow map DDS (RGB565 0x0000 = (0, 0, 0)),
+    /// matching ZZMI's EmptyGlowMap fallback so disabled emissive slots stay completely dark.
+    /// </summary>
+    internal static byte[] BuildEmptyGlowMapDdsBytes() => BuildSolidDxt1DdsBytes(0x0000);
+
+    private static byte[] BuildSolidDxt1DdsBytes(ushort rgb565)
     {
         var buf = new byte[136];
         buf[0] = (byte)'D'; buf[1] = (byte)'D'; buf[2] = (byte)'S'; buf[3] = (byte)' ';
@@ -3073,8 +3131,8 @@ internal static class V3ScheduleEmitter
         BitConverter.TryWriteBytes(buf.AsSpan(80, 4), 0x4u);          // DDPF_FOURCC
         buf[84] = (byte)'D'; buf[85] = (byte)'X'; buf[86] = (byte)'T'; buf[87] = (byte)'1';
         BitConverter.TryWriteBytes(buf.AsSpan(108, 4), 0x1000u);      // DDSCAPS_TEXTURE
-        BitConverter.TryWriteBytes(buf.AsSpan(128, 2), (ushort)0x840F); // color0
-        BitConverter.TryWriteBytes(buf.AsSpan(130, 2), (ushort)0x840F); // color1
+        BitConverter.TryWriteBytes(buf.AsSpan(128, 2), rgb565);       // color0
+        BitConverter.TryWriteBytes(buf.AsSpan(130, 2), rgb565);       // color1
         return buf;
     }
 }

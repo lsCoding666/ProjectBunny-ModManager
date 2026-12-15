@@ -175,6 +175,18 @@
                                                             <Border Style="{StaticResource PillBadgeStyle}" Margin="8,0,0,0" VerticalAlignment="Center">
                                                                 <TextBlock Text="{Binding BadgeText}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                                                             </Border>
+                                                            <Border
+                                                                Margin="6,0,0,0"
+                                                                Padding="7,2"
+                                                                CornerRadius="10"
+                                                                VerticalAlignment="Center"
+                                                                Background="#33FFB900"
+                                                                BorderBrush="#99FFB900"
+                                                                BorderThickness="1"
+                                                                ToolTip="{Binding SkinBadgeTooltip}"
+                                                                Visibility="{Binding IsNonDefaultSkin, Converter={StaticResource BoolToVis}}">
+                                                                <TextBlock Text="{Binding SkinBadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="#FFD86B" />
+                                                            </Border>
                                                         </StackPanel>
 
                                                         <TextBlock

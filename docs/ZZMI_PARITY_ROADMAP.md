@@ -51,19 +51,8 @@
 1. **补齐 `EmptyGlowMap` 自动兜底（与 `FlatNormalMap` 同构）**
    - **改动文件**：`src/ProjectBunny.Core/Services/Converter/V3ScheduleEmitter.cs`、`tests/ProjectBunny.Core.Tests/Dx11ConverterPipelineStageTests.cs`
    - **方案**：参照 `BuildFlatNormalMapDdsBytes()`，新增 `BuildEmptyGlowMapDdsBytes()`（4×4 全黑零值 DDS，136B）。当 Mod 替换了角色主体或武器外观、且原 INI 存在自发光/RabbitFX 剥离或显式禁用发光标记时，自动绑定全黑兜底贴图，消除原版残留自发光。
-2. **全局一键开关 `F6`（对标 ZZMI `$costume_mods`）**
-   - **改动文件**：`src/ProjectBunny.Core/Services/ModInstallService.cs`（或 `d3dx.ini` 顶层生成模块）、`V3ScheduleEmitter.cs`
-   - **方案**：在 `DX12ModManager/core/pb_global.ini`（由管理器自动维护并在 `d3dx.ini` 顶部 `include`）定义：
-     ```ini
-     [Constants]
-     global $pb_mods_enabled = 1
-
-     [Key_PB_ToggleAllMods]
-     key = no_modifiers F6
-     type = cycle
-     $pb_mods_enabled = 0, 1
-     ```
-     转换器在 `PreSkin` 与 `Draw` 顶层条件兼容读取全局开关（若运行时支持跨文件全局变量；若不支持，先在 `d3d12.dll` 运行时侧加一个原生 `F6` 开关标志位，见 Phase 2）。
+2. **全局一键开关 `F6`（经实测验证：移至 Phase 2 `d3d12.dll` 原生实现）**
+   - **实测边界**：在 Project Bunny v3 中，`[TextureOverride_PreSkin_*]` 会由 `d3d12.dll` 跨 CommandList 自动将 `vb0` 重定向到 `cs_preskin_output_resource`；若仅在 INI 侧用 `$pb_mods_enabled` 跳过 Draw 而不由运行时同步关闭 PreSkin 的 `vb0` 重定向，会导致原版 IB 与 Mod `vb0` 错配炸模。因此 `F6` 总开关统一由 Phase 2.3 在 `d3d12.dll` 原生实现，确保零炸模风险。
 3. **非默认皮肤强提示（管理器 UI + CLI 预检）**
    - **改动文件**：`src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs`、`src/ProjectBunny.App` 安装/详情页、`profiles/luciana-de-montefio.json`
    - **方案**：

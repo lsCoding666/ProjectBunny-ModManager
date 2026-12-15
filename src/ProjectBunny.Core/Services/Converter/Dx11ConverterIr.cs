@@ -174,7 +174,7 @@ internal static class Dx11IniSyntax
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex ZzmiSlotRegex = new(
-        @"^([ \t]*)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)(.*)$",
+        @"^([ \t]*)(?!Resource\\RabbitFX\\GlowMap\b)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)(.*)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex GlobalDeclRegex = new(
@@ -262,6 +262,7 @@ internal static class Dx11IniSyntax
             "normalmap" => "ps-t4",
             "lightmap" => "ps-t5",
             "materialmap" => "ps-t6",
+            "glowmap" => "ps-t7",
             _ => "ps-t3"
         };
     }
@@ -273,9 +274,10 @@ internal static class Dx11IniSyntax
         {
             slots.Add(m.Groups[1].Value.Trim());
         }
-        foreach (Match m in Regex.Matches(body, @"^[ \t]*Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap)[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*(?:Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)|Resource\\RabbitFX\\(Diffuse|NormalMap|LightMap|MaterialMap))[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
         {
-            slots.Add(ResolveTextureSlot(m.Groups[1].Value.Trim(), slotMap));
+            var kind = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+            slots.Add(ResolveTextureSlot(kind.Trim(), slotMap));
         }
         return slots;
     }
