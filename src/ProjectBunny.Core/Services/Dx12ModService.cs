@@ -325,6 +325,90 @@ public sealed class Dx12ModService
             "    return float4(glowRgb * a, a * interp);\r\n" +
             "}\r\n";
 
+        const string ttlDepthSolidPs =
+            "Texture2D<float4> MaskTex : register(t3);\r\n" +
+            "\r\n" +
+            "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    MaskTex.GetDimensions(w, h);\r\n" +
+            "    float2 uv = frac(uv0.xy);\r\n" +
+            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
+            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
+            "    int x1 = (x0 + 1) % iw;\r\n" +
+            "    int y1 = (y0 + 1) % ih;\r\n" +
+            "    float4 c00 = MaskTex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = MaskTex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
+            "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            "    if (c.a < 0.85)\r\n" +
+            "        discard;\r\n" +
+            "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
+            "}\r\n";
+
+        const string ttlDepthMidPs =
+            "Texture2D<float4> MaskTex : register(t3);\r\n" +
+            "\r\n" +
+            "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    MaskTex.GetDimensions(w, h);\r\n" +
+            "    float2 uv = frac(uv0.xy);\r\n" +
+            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
+            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
+            "    int x1 = (x0 + 1) % iw;\r\n" +
+            "    int y1 = (y0 + 1) % ih;\r\n" +
+            "    float4 c00 = MaskTex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = MaskTex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
+            "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            "    if (c.a < 0.40 || c.a >= 0.85)\r\n" +
+            "        discard;\r\n" +
+            "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
+            "}\r\n";
+
+        const string ttlDepthLightPs =
+            "Texture2D<float4> MaskTex : register(t3);\r\n" +
+            "\r\n" +
+            "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    MaskTex.GetDimensions(w, h);\r\n" +
+            "    float2 uv = frac(uv0.xy);\r\n" +
+            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
+            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
+            "    int x1 = (x0 + 1) % iw;\r\n" +
+            "    int y1 = (y0 + 1) % ih;\r\n" +
+            "    float4 c00 = MaskTex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = MaskTex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
+            "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            "    if (c.a < 0.05 || c.a >= 0.40)\r\n" +
+            "        discard;\r\n" +
+            "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
+            "}\r\n";
+
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_depth_solid.hlsl"), utf8NoBom.GetBytes(ttlDepthSolidPs));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_depth_mid.hlsl"), utf8NoBom.GetBytes(ttlDepthMidPs));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_depth_light.hlsl"), utf8NoBom.GetBytes(ttlDepthLightPs));
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_cutout_depth.hlsl"), utf8NoBom.GetBytes(rfxCutoutDepthPs));
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_capture.hlsl"), utf8NoBom.GetBytes(rfxGlowCapturePs));
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_composite_ps.hlsl"), utf8NoBom.GetBytes(rfxGlowCompositePs));
@@ -346,6 +430,8 @@ public sealed class Dx12ModService
             "global $ttl_mask_invert = 0\r\n" +
             "global $ttl_v = 1.0\r\n" +
             "global $ttl_threshold = 0.999\r\n" +
+            "global $ttl_mid_alpha = 0.65\r\n" +
+            "global $ttl_light_alpha = 0.30\r\n" +
             "global $rfx_pending_has_fx = 0\r\n" +
             "global $rfx_pending_has_glow = 0\r\n" +
             "global $rfx_pending_brightness = 1.0\r\n" +
@@ -660,40 +746,176 @@ public sealed class Dx12ModService
             "ps-t1 = ref Resource\\PB\\TTLMask\r\n" +
             "draw = 3, 0\r\n" +
             "\r\n" +
+            "[CustomShaderTTLDepthSolid]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_depth_solid.hlsl\r\n" +
+            "depth_write_mask = all\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = 0\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLCutoutColor]\r\n" +
+            "scope = caller\r\n" +
+            "depth_func = equal\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLDepthMid]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_depth_mid.hlsl\r\n" +
+            "depth_write_mask = all\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = 0\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLBlendMid]\r\n" +
+            "scope = caller\r\n" +
+            "depth_func = equal\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[0] = add blend_factor inv_blend_factor\r\n" +
+            "blend[1] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[1] = add blend_factor inv_blend_factor\r\n" +
+            "blend_factor[0] = $ttl_mid_alpha\r\n" +
+            "blend_factor[1] = $ttl_mid_alpha\r\n" +
+            "blend_factor[2] = $ttl_mid_alpha\r\n" +
+            "blend_factor[3] = $ttl_mid_alpha\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLDepthLight]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_depth_light.hlsl\r\n" +
+            "depth_write_mask = all\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = 0\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLBlendLight]\r\n" +
+            "scope = caller\r\n" +
+            "depth_func = equal\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[0] = add blend_factor inv_blend_factor\r\n" +
+            "blend[1] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[1] = add blend_factor inv_blend_factor\r\n" +
+            "blend_factor[0] = $ttl_light_alpha\r\n" +
+            "blend_factor[1] = $ttl_light_alpha\r\n" +
+            "blend_factor[2] = $ttl_light_alpha\r\n" +
+            "blend_factor[3] = $ttl_light_alpha\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
             "[CommandListTTLDraw]\r\n" +
             "if ps != 2 && $ttl_enabled != 0\r\n" +
             "    if $ttl_has_mask == 1 && Resource\\PB\\TTLMaskTex->width > 0\r\n" +
             "        if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
-            "            if Resource\\PB\\TTLColor->width != o0->width || Resource\\PB\\TTLColor->height != o0->height || Resource\\PB\\TTLColor->format != o0->format\r\n" +
-            "                Resource\\PB\\TTLColor = copy_desc o0\r\n" +
-            "            endif\r\n" +
-            "            if Resource\\PB\\TTLMask->width != o0->width || Resource\\PB\\TTLMask->height != o0->height\r\n" +
-            "                Resource\\PB\\TTLMask = copy_desc o0\r\n" +
-            "            endif\r\n" +
-            "            if Resource\\PB\\TTLColor->width > 0 && Resource\\PB\\TTLMask->width > 0\r\n" +
-            "                run = CustomShader\\PB\\TTLCaptureColor\r\n" +
-            "                if Resource\\PB\\CurrentDiffuse->width == 0\r\n" +
-            "                    Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
-            "                endif\r\n" +
-            "                ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "                if $ttl_mask_channel == 0\r\n" +
-            "                    run = CustomShader\\PB\\TTLCaptureMask0\r\n" +
-            "                elif $ttl_mask_channel == 1\r\n" +
-            "                    run = CustomShader\\PB\\TTLCaptureMask1\r\n" +
-            "                elif $ttl_mask_channel == 2\r\n" +
-            "                    run = CustomShader\\PB\\TTLCaptureMask2\r\n" +
-            "                else\r\n" +
-            "                    run = CustomShader\\PB\\TTLCaptureMask3\r\n" +
-            "                endif\r\n" +
+            "            if $ttl_mask_channel == 3 && $ttl_mask_invert == 1\r\n" +
+            "                $ttl_mid_alpha = 0.65 * $ttl_alpha\r\n" +
+            "                $ttl_light_alpha = 0.30 * $ttl_alpha\r\n" +
             "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\TTLDepthSolid\r\n" +
             "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                    run = CustomShader\\PB\\TTLCutoutColor\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\TTLDepthMid\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                    run = CustomShader\\PB\\TTLBlendMid\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\TTLDepthLight\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                    run = CustomShader\\PB\\TTLBlendLight\r\n" +
             "                else\r\n" +
+            "                    Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\TTLDepthSolid\r\n" +
             "                    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
+            "                    run = CustomShader\\PB\\TTLCutoutColor\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\TTLDepthMid\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
+            "                    run = CustomShader\\PB\\TTLBlendMid\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\TTLDepthLight\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
+            "                    run = CustomShader\\PB\\TTLBlendLight\r\n" +
             "                endif\r\n" +
-            "                run = CustomShader\\PB\\TTLComposite\r\n" +
             "            else\r\n" +
-            "                $ttl_alpha = 0.45\r\n" +
-            "                run = CustomShader\\PB\\TTLBlend\r\n" +
+            "                if Resource\\PB\\TTLColor->width != o0->width || Resource\\PB\\TTLColor->height != o0->height || Resource\\PB\\TTLColor->format != o0->format\r\n" +
+            "                    Resource\\PB\\TTLColor = copy_desc o0\r\n" +
+            "                endif\r\n" +
+            "                if Resource\\PB\\TTLMask->width != o0->width || Resource\\PB\\TTLMask->height != o0->height\r\n" +
+            "                    Resource\\PB\\TTLMask = copy_desc o0\r\n" +
+            "                endif\r\n" +
+            "                if Resource\\PB\\TTLColor->width > 0 && Resource\\PB\\TTLMask->width > 0\r\n" +
+            "                    run = CustomShader\\PB\\TTLCaptureColor\r\n" +
+            "                    if Resource\\PB\\CurrentDiffuse->width == 0\r\n" +
+            "                        Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
+            "                    endif\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                    if $ttl_mask_channel == 0\r\n" +
+            "                        run = CustomShader\\PB\\TTLCaptureMask0\r\n" +
+            "                    elif $ttl_mask_channel == 1\r\n" +
+            "                        run = CustomShader\\PB\\TTLCaptureMask1\r\n" +
+            "                    elif $ttl_mask_channel == 2\r\n" +
+            "                        run = CustomShader\\PB\\TTLCaptureMask2\r\n" +
+            "                    else\r\n" +
+            "                        run = CustomShader\\PB\\TTLCaptureMask3\r\n" +
+            "                    endif\r\n" +
+            "                    if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                    else\r\n" +
+            "                        ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
+            "                    endif\r\n" +
+            "                    run = CustomShader\\PB\\TTLComposite\r\n" +
+            "                else\r\n" +
+            "                    $ttl_alpha = 0.45\r\n" +
+            "                    run = CustomShader\\PB\\TTLBlend\r\n" +
+            "                endif\r\n" +
             "            endif\r\n" +
             "        else\r\n" +
             "            if $ttl_auto == 1\r\n" +
