@@ -29,6 +29,7 @@ public sealed class CharacterProfileService
 
     public static string BundledProfileSyncRevision { get; } = ResolveBundledProfileSyncRevision();
     private const string SyncRevisionMarkerFileName = ".bundled-sync-rev";
+    private const string BundledProfileDataEpoch = "r2";
 
     private static string ResolveBundledProfileSyncRevision()
     {
@@ -40,12 +41,12 @@ public sealed class CharacterProfileService
             var clean = (plusIdx > 0 ? infoVer[..plusIdx] : infoVer).Trim();
             if (!string.IsNullOrWhiteSpace(clean))
             {
-                return $"v{clean}";
+                return $"v{clean}-{BundledProfileDataEpoch}";
             }
         }
 
         var ver = asm.GetName().Version;
-        return ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v0.0.0";
+        return ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}-{BundledProfileDataEpoch}" : $"v0.0.0-{BundledProfileDataEpoch}";
     }
 
     private readonly IReadOnlyList<string> _searchDirectories;
@@ -351,9 +352,37 @@ public sealed class CharacterProfileService
                     return;
                 }
 
-                var id = NormalizeId(parsed.Id);
+                var remoteCanon = CanonicalizeProfile(parsed);
+                var id = remoteCanon.Id;
                 var dest = Path.Combine(_userProfilesDirectory, $"{id}.json");
-                File.WriteAllText(dest, JsonSerializer.Serialize(parsed with { Id = id }, JsonOptions), new UTF8Encoding(false));
+                var toWrite = remoteCanon with
+                {
+                    Skins = remoteCanon.Skins.Select(EnsureSkinDx12History).ToList()
+                };
+                if (File.Exists(dest))
+                {
+                    try
+                    {
+                        var existingRaw = TryParseCharacterProfile(File.ReadAllText(dest, Encoding.UTF8));
+                        if (existingRaw is not null)
+                        {
+                            var existingCanon = CanonicalizeProfile(existingRaw);
+                            toWrite = MergeAuthoritativeProfileIntoUserProfile(
+                                existingCanon,
+                                remoteCanon,
+                                addMissingAuthoritativeSkins: true,
+                                out _);
+                        }
+                    }
+                    catch
+                    {
+                        // Fall back to fresh remote profile if local file is unreadable.
+                    }
+                }
+
+                var tmpDest = $"{dest}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmpDest, JsonSerializer.Serialize(toWrite, JsonOptions), new UTF8Encoding(false));
+                File.Move(tmpDest, dest, overwrite: true);
                 lock (lockObj)
                 {
                     updatedIds.Add(id);
@@ -756,15 +785,26 @@ public sealed class CharacterProfileService
             }
         }
 
+        var targetSharedIbSet = skin.Parts
+            .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
+            .GroupBy(p => p.Dx12IbHash.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Select(p => p.PartId).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var m in mappings)
         {
             if (!string.IsNullOrWhiteSpace(m.PartId))
             {
                 MergeIntoBucket(byPartId, m.PartId.Trim(), m);
             }
-            else if (!string.IsNullOrWhiteSpace(m.Dx12IbHash))
+            if (!string.IsNullOrWhiteSpace(m.Dx12IbHash))
             {
-                MergeIntoBucket(byDx12Ib, m.Dx12IbHash.Trim().ToLowerInvariant(), m);
+                var normIb = m.Dx12IbHash.Trim().ToLowerInvariant();
+                if (string.IsNullOrWhiteSpace(m.PartId) || !targetSharedIbSet.Contains(normIb))
+                {
+                    MergeIntoBucket(byDx12Ib, normIb, m);
+                }
             }
         }
 
@@ -773,6 +813,7 @@ public sealed class CharacterProfileService
         for (var i = 0; i < existing.Skins.Count; i++)
         {
             var curSkin = existing.Skins[i];
+            var isTargetSkin = i == skinIdx;
             var sharedIbSet = curSkin.Parts
                 .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
                 .GroupBy(p => p.Dx12IbHash.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
@@ -783,12 +824,17 @@ public sealed class CharacterProfileService
             foreach (var part in curSkin.Parts)
             {
                 (HashSet<string> Ib, HashSet<string> Vb, Dictionary<string, HashSet<string>> Tex) learned;
-                var found = byPartId.TryGetValue(part.PartId, out learned);
-                if (!found && !sharedIbSet.Contains(part.Dx12IbHash.ToLowerInvariant()))
+                // Only match by PartId within the active target skin; across other skins of the same character,
+                // propagate ONLY when the exact non-shared Dx12IbHash matches (e.g. shared Hair/Face, never distinct Body).
+                if (isTargetSkin && byPartId.TryGetValue(part.PartId, out learned))
                 {
-                    found = byDx12Ib.TryGetValue(part.Dx12IbHash, out learned);
                 }
-                if (!found)
+                else if (!string.IsNullOrWhiteSpace(part.Dx12IbHash)
+                         && !sharedIbSet.Contains(part.Dx12IbHash.ToLowerInvariant())
+                         && byDx12Ib.TryGetValue(part.Dx12IbHash, out learned))
+                {
+                }
+                else
                 {
                     updatedParts.Add(part);
                     continue;
@@ -982,19 +1028,148 @@ public sealed class CharacterProfileService
         };
     }
 
+    private static readonly Regex GenericAutoPartIdRegex = new(@"^Part\d+$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static CharacterSkinProfile MergeSkinPreservingHistory(CharacterSkinProfile existing, CharacterSkinProfile updated)
     {
-        var existingByPartId = existing.Parts.ToDictionary(p => p.PartId, StringComparer.OrdinalIgnoreCase);
-        var mergedParts = new List<CharacterPartProfile>(updated.Parts.Count);
+        var existingIbCounts = existing.Parts
+            .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
+            .GroupBy(p => p.Dx12IbHash.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var updatedIbCounts = updated.Parts
+            .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
+            .GroupBy(p => p.Dx12IbHash.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+        var sameGameVersion = !string.IsNullOrWhiteSpace(existing.GameVersion)
+            && !string.IsNullOrWhiteSpace(updated.GameVersion)
+            && existing.GameVersion.Trim().Equals(updated.GameVersion.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        var consumedExisting = new HashSet<int>();
+        var mergedParts = new List<CharacterPartProfile>(updated.Parts.Count + existing.Parts.Count);
+
         foreach (var part in updated.Parts)
         {
-            if (existingByPartId.TryGetValue(part.PartId, out var prev))
+            var matchIdx = -1;
+            if (!string.IsNullOrWhiteSpace(part.Dx12IbHash))
             {
-                mergedParts.Add(MergePartPreservingHistory(prev, part));
+                // 1) Exact (PartId, Dx12IbHash) match.
+                for (var i = 0; i < existing.Parts.Count; i++)
+                {
+                    if (consumedExisting.Contains(i)) continue;
+                    var cand = existing.Parts[i];
+                    if (cand.PartId.Equals(part.PartId, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(cand.Dx12IbHash, part.Dx12IbHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchIdx = i;
+                        break;
+                    }
+                }
+
+                // 2) Unique Dx12IbHash match (e.g. user probe auto-named `Part7` vs bundled `Part3` for the same IB).
+                if (matchIdx < 0
+                    && updatedIbCounts.TryGetValue(part.Dx12IbHash.Trim(), out var uCnt) && uCnt == 1
+                    && existingIbCounts.TryGetValue(part.Dx12IbHash.Trim(), out var eCnt) && eCnt == 1)
+                {
+                    for (var i = 0; i < existing.Parts.Count; i++)
+                    {
+                        if (consumedExisting.Contains(i)) continue;
+                        if (string.Equals(existing.Parts[i].Dx12IbHash, part.Dx12IbHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchIdx = i;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 3) PartId match across game version updates (skip merging two different IBs that merely collided on auto-numbered PartN within the same GameVersion).
+            if (matchIdx < 0)
+            {
+                for (var i = 0; i < existing.Parts.Count; i++)
+                {
+                    if (consumedExisting.Contains(i)) continue;
+                    var cand = existing.Parts[i];
+                    if (!cand.PartId.Equals(part.PartId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (sameGameVersion
+                        && GenericAutoPartIdRegex.IsMatch(part.PartId)
+                        && !string.IsNullOrWhiteSpace(cand.Dx12IbHash)
+                        && !string.IsNullOrWhiteSpace(part.Dx12IbHash)
+                        && !cand.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    matchIdx = i;
+                    break;
+                }
+            }
+
+            if (matchIdx >= 0)
+            {
+                consumedExisting.Add(matchIdx);
+                mergedParts.Add(MergePartPreservingHistory(existing.Parts[matchIdx], part));
             }
             else
             {
                 mergedParts.Add(EnsurePartDx12History(part));
+            }
+        }
+
+        // 4) Preserve extra user-probed parts from the same game version (or unspecified version) whose Dx12IbHash is absent from updated.Parts.
+        var canRetainExtraParts = string.IsNullOrWhiteSpace(existing.GameVersion)
+            || string.IsNullOrWhiteSpace(updated.GameVersion)
+            || sameGameVersion;
+        if (canRetainExtraParts)
+        {
+            var coveredIbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var usedPartIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var mp in mergedParts)
+            {
+                usedPartIds.Add(mp.PartId);
+                if (!string.IsNullOrWhiteSpace(mp.Dx12IbHash)) coveredIbs.Add(mp.Dx12IbHash.Trim());
+                if (mp.KnownDx12IbHashes is not null)
+                {
+                    foreach (var h in mp.KnownDx12IbHashes)
+                    {
+                        if (!string.IsNullOrWhiteSpace(h)) coveredIbs.Add(h.Trim());
+                    }
+                }
+            }
+
+            for (var i = 0; i < existing.Parts.Count; i++)
+            {
+                if (consumedExisting.Contains(i)) continue;
+                var rem = existing.Parts[i];
+                if (string.IsNullOrWhiteSpace(rem.Dx12IbHash) || coveredIbs.Contains(rem.Dx12IbHash.Trim()))
+                {
+                    continue;
+                }
+
+                var targetPart = rem;
+                if (!usedPartIds.Add(targetPart.PartId))
+                {
+                    var nextNum = 3;
+                    while (!usedPartIds.Add($"Part{nextNum}")) nextNum++;
+                    var newPartId = $"Part{nextNum}";
+                    var oldPrefix = targetPart.PartId;
+                    var renamedRanges = targetPart.Ranges
+                        .Select((r, idx) => r.SubpartName.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase)
+                            ? r with { SubpartName = newPartId + r.SubpartName[oldPrefix.Length..] }
+                            : (string.IsNullOrWhiteSpace(r.SubpartName) ? r with { SubpartName = $"{newPartId}{(char)('A' + idx)}" } : r))
+                        .ToList();
+                    var renamedDisplay = targetPart.DisplayName.Contains(oldPrefix, StringComparison.OrdinalIgnoreCase)
+                        ? targetPart.DisplayName.Replace(oldPrefix, newPartId, StringComparison.OrdinalIgnoreCase)
+                        : $"{newPartId}";
+                    targetPart = targetPart with
+                    {
+                        PartId = newPartId,
+                        DisplayName = renamedDisplay,
+                        Ranges = renamedRanges
+                    };
+                }
+
+                coveredIbs.Add(targetPart.Dx12IbHash.Trim());
+                mergedParts.Add(EnsurePartDx12History(targetPart));
             }
         }
 
@@ -1053,11 +1228,24 @@ public sealed class CharacterProfileService
             dx11Ibs.RemoveAll(texLookup.Contains);
         }
 
+        var mergedPreSkin = updated.PreSkin;
+        if (mergedPreSkin is not null
+            && existing.PreSkin is not null
+            && string.Equals(mergedPreSkin.T0PositionHash, existing.PreSkin.T0PositionHash, StringComparison.OrdinalIgnoreCase))
+        {
+            mergedPreSkin = mergedPreSkin with
+            {
+                BoneCount = mergedPreSkin.BoneCount ?? existing.PreSkin.BoneCount,
+                OriginalVertexCount = mergedPreSkin.OriginalVertexCount ?? existing.PreSkin.OriginalVertexCount
+            };
+        }
+
         return updated with
         {
+            PreSkin = mergedPreSkin,
             KnownDx11Hashes = dx11Ibs.Count > 0 ? dx11Ibs : null,
             KnownDx11VbHashes = dx11Vbs.Count > 0 ? dx11Vbs : null,
-            KnownDx11TextureHashes = mergedTex,
+            KnownDx11TextureHashes = mergedTex is { Count: > 0 } ? mergedTex : null,
             KnownDx12IbHashes = dx12Ibs.Count > 0 ? dx12Ibs : null,
             KnownDx12T0Hashes = dx12T0s.Count > 0 ? dx12T0s : null,
             KnownDx12T1Hashes = dx12T1s.Count > 0 ? dx12T1s : null,
@@ -1065,10 +1253,148 @@ public sealed class CharacterProfileService
         };
     }
 
+    internal static CharacterProfile MergeAuthoritativeProfileIntoUserProfile(
+        CharacterProfile userProfile,
+        CharacterProfile authoritativeProfile,
+        bool addMissingAuthoritativeSkins,
+        out int syncedSkinsCount)
+    {
+        syncedSkinsCount = 0;
+
+        // Build authoritative DX11 hash -> owning Dx12IbHash set so cross-skin/cross-part polluted hashes
+        // (e.g. skin B's Body hash accidentally learned onto skin A's Body) are deterministically purged,
+        // while genuine user-probed extra parts and valid learned hashes are preserved!
+        var authHashOwners = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var authVbAndTexHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void RecordOwner(string? dx11Hash, string dx12Ib, bool isVbOrTex)
+        {
+            var clean = dx11Hash?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(clean)) return;
+            if (isVbOrTex) authVbAndTexHashes.Add(clean);
+            if (!authHashOwners.TryGetValue(clean, out var owners))
+            {
+                owners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                authHashOwners[clean] = owners;
+            }
+            owners.Add(dx12Ib);
+        }
+
+        foreach (var authSkin in authoritativeProfile.Skins)
+        {
+            foreach (var authPart in authSkin.Parts)
+            {
+                if (string.IsNullOrWhiteSpace(authPart.Dx12IbHash)) continue;
+                var ib = authPart.Dx12IbHash.Trim().ToLowerInvariant();
+                foreach (var h in authPart.KnownDx11Hashes ?? []) RecordOwner(h, ib, isVbOrTex: false);
+                foreach (var h in authPart.KnownDx11VbHashes ?? []) RecordOwner(h, ib, isVbOrTex: true);
+                if (authPart.KnownDx11TextureHashes is not null)
+                {
+                    foreach (var list in authPart.KnownDx11TextureHashes.Values)
+                    {
+                        foreach (var h in list) RecordOwner(h, ib, isVbOrTex: true);
+                    }
+                }
+            }
+        }
+
+        bool IsForeignPollutedHash(string hash, string? partDx12Ib)
+        {
+            if (string.IsNullOrWhiteSpace(partDx12Ib)) return false;
+            return authHashOwners.TryGetValue(hash.Trim(), out var owners)
+                && owners.Count > 0
+                && !owners.Contains(partDx12Ib.Trim());
+        }
+
+        CharacterSkinProfile SanitizeUserSkin(CharacterSkinProfile skin)
+        {
+            var cleanedParts = new List<CharacterPartProfile>(skin.Parts.Count);
+            foreach (var p in skin.Parts)
+            {
+                var cleanIbs = p.KnownDx11Hashes?
+                    .Where(h => !string.IsNullOrWhiteSpace(h)
+                                && !authVbAndTexHashes.Contains(h.Trim())
+                                && !IsForeignPollutedHash(h, p.Dx12IbHash))
+                    .ToList();
+                var cleanVbs = p.KnownDx11VbHashes?
+                    .Where(h => !string.IsNullOrWhiteSpace(h)
+                                && !IsForeignPollutedHash(h, p.Dx12IbHash))
+                    .ToList();
+                Dictionary<string, List<string>>? cleanTex = null;
+                if (p.KnownDx11TextureHashes is not null)
+                {
+                    cleanTex = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (slot, list) in p.KnownDx11TextureHashes)
+                    {
+                        var kept = list
+                            .Where(h => !string.IsNullOrWhiteSpace(h) && !IsForeignPollutedHash(h, p.Dx12IbHash))
+                            .ToList();
+                        if (kept.Count > 0) cleanTex[slot] = kept;
+                    }
+                }
+
+                cleanedParts.Add(p with
+                {
+                    KnownDx11Hashes = cleanIbs is { Count: > 0 } ? cleanIbs : null,
+                    KnownDx11VbHashes = cleanVbs is { Count: > 0 } ? cleanVbs : null,
+                    KnownDx11TextureHashes = cleanTex is { Count: > 0 } ? cleanTex : null
+                });
+            }
+            return skin with { Parts = cleanedParts };
+        }
+
+        var authSkinsById = authoritativeProfile.Skins.ToDictionary(s => s.SkinId, StringComparer.OrdinalIgnoreCase);
+        var updatedSkins = new List<CharacterSkinProfile>(userProfile.Skins.Count + authoritativeProfile.Skins.Count);
+        var seenSkinIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var userSkin in userProfile.Skins)
+        {
+            seenSkinIds.Add(userSkin.SkinId);
+            if (authSkinsById.TryGetValue(userSkin.SkinId, out var freshSkin))
+            {
+                var sanitized = SanitizeUserSkin(userSkin);
+                updatedSkins.Add(MergeSkinPreservingHistory(sanitized, freshSkin));
+                syncedSkinsCount++;
+            }
+            else
+            {
+                updatedSkins.Add(userSkin);
+            }
+        }
+
+        if (addMissingAuthoritativeSkins)
+        {
+            foreach (var authSkin in authoritativeProfile.Skins)
+            {
+                if (seenSkinIds.Add(authSkin.SkinId))
+                {
+                    updatedSkins.Add(EnsureSkinDx12History(authSkin));
+                    syncedSkinsCount++;
+                }
+            }
+        }
+
+        var mergedAliases = userProfile.Aliases
+            .Concat(authoritativeProfile.Aliases)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return CanonicalizeProfile(userProfile with
+        {
+            DisplayName = string.IsNullOrWhiteSpace(authoritativeProfile.DisplayName) ? userProfile.DisplayName : authoritativeProfile.DisplayName,
+            DisplayNameEn = string.IsNullOrWhiteSpace(authoritativeProfile.DisplayNameEn) ? userProfile.DisplayNameEn : authoritativeProfile.DisplayNameEn,
+            Aliases = mergedAliases,
+            Skins = updatedSkins,
+            SharedShaderFilters = authoritativeProfile.SharedShaderFilters ?? userProfile.SharedShaderFilters
+        });
+    }
+
     /// <summary>
-    /// One-time per-revision migration: replaces ONLY `(characterId, skinId)` entries in the user's local
-    /// profiles directory that already exist in bundled profiles (purging stale/polluted hashes and updating
-    /// official texture hashes), while leaving user-created characters and custom skins completely untouched.
+    /// One-time per-revision migration: syncs `(characterId, skinId)` entries in the user's local
+    /// profiles directory against bundled profiles—purging cross-skin/VB/texture hash pollution and
+    /// merging official updates while preserving user-probed extra parts, valid learned hashes,
+    /// user-created characters, and custom skins.
     /// </summary>
     public int SyncBundledSkinsToUserProfiles(string? revision = null)
     {
@@ -1142,26 +1468,15 @@ public sealed class CharacterProfileService
                     continue;
                 }
 
-                var bundledSkinsById = bundledProfile.Skins.ToDictionary(s => s.SkinId, StringComparer.OrdinalIgnoreCase);
-                var updatedSkins = new List<CharacterSkinProfile>(userProfile.Skins.Count);
-                var changed = false;
-                foreach (var userSkin in userProfile.Skins)
-                {
-                    if (bundledSkinsById.TryGetValue(userSkin.SkinId, out var freshSkin))
-                    {
-                        updatedSkins.Add(EnsureSkinDx12History(freshSkin));
-                        replacedSkinsCount++;
-                        changed = true;
-                    }
-                    else
-                    {
-                        updatedSkins.Add(userSkin);
-                    }
-                }
+                var updatedProfile = MergeAuthoritativeProfileIntoUserProfile(
+                    userProfile,
+                    bundledProfile,
+                    addMissingAuthoritativeSkins: false,
+                    out var syncedForChar);
 
-                if (changed)
+                if (syncedForChar > 0)
                 {
-                    var updatedProfile = userProfile with { Skins = updatedSkins };
+                    replacedSkinsCount += syncedForChar;
                     var tmpPath = userFile + ".tmp";
                     File.WriteAllText(tmpPath, JsonSerializer.Serialize(updatedProfile, JsonOptions), new UTF8Encoding(false));
                     File.Move(tmpPath, userFile, overwrite: true);

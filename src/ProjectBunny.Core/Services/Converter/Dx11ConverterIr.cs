@@ -191,6 +191,10 @@ internal static class Dx11IniSyntax
         @"(?:\$\\TTL\\|Resource\\TTL\\|CommandList\\TTL\\)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    public static readonly Regex RabbitFxRunRegex = new(
+        @"^([ \t]*)(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\RabbitFX\\Run\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static readonly Regex GlobalDeclRegex = new(
         @"^[ \t]*global(?:[ \t]+persist)?[ \t]+(\$[A-Za-z0-9_]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -257,6 +261,60 @@ internal static class Dx11IniSyntax
 
     public static bool ContainsTextureBinding(string body) =>
         Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|Resource\\ZZMI\\[A-Za-z0-9_]+|Resource\\RabbitFX\\(?:Diffuse|NormalMap|LightMap|MaterialMap))[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Detects a DX11 TextureOverride body whose sole rendering action is hiding a texture/effect via `this = null`
+    /// (optionally inside `if/elif/else/endif` blocks or alongside `CommandListSkinTexture` / `$var = ...`),
+    /// with no non-null texture/buffer bindings or draw calls.
+    /// </summary>
+    public static bool IsPureNullTextureHideBody(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+
+        var sawThisNull = false;
+        foreach (var raw in body.Split(['\r', '\n']))
+        {
+            var t = raw.Split(';')[0].Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+
+            if (Regex.IsMatch(t, @"^this[ \t]*=[ \t]*(?:ref[ \t]+)?null$", RegexOptions.IgnoreCase))
+            {
+                sawThisNull = true;
+                continue;
+            }
+
+            if (Regex.IsMatch(t, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index|checktextureoverride)[ \t]*=", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+
+            if (Regex.IsMatch(t, @"^(?:if\b|elif\b|else[ \t]+if\b|else$|endif$)", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+
+            if (Regex.IsMatch(t, @"^(?:(?:local|pre|post)[ \t]+)?\$[A-Za-z0-9_]+[ \t]*=", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+
+            if (Regex.IsMatch(t, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*CommandListSkinTexture$", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+
+            return false;
+        }
+
+        return sawThisNull;
+    }
+
+    public static string RewritePureNullTextureHideToHandlingSkip(string body) =>
+        Regex.Replace(
+            body,
+            @"^([ \t]*)this[ \t]*=[ \t]*(?:ref[ \t]+)?null(?=[ \t]*(?:;|$))",
+            "$1handling = skip",
+            RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
     public static string ResolveTextureSlot(string kind, Dictionary<string, string>? slotMap)
     {
@@ -461,7 +519,7 @@ internal static class Dx11IniSyntax
 
                 if (Regex.IsMatch(line, @"^(?:drawindexed|draw)\s*=", RegexOptions.IgnoreCase)
                     || TtlDrawRunRegex.IsMatch(line)
-                    || Regex.IsMatch(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*CommandList\\PB\\TTLDraw\b", RegexOptions.IgnoreCase))
+                    || Regex.IsMatch(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*CommandList\\PB\\(?:TTLDraw|RFXDraw)\b", RegexOptions.IgnoreCase))
                 {
                     return true;
                 }

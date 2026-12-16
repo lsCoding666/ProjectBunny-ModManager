@@ -85,7 +85,7 @@ internal static class ExternalLibraryAdapter
             RunTargetPattern: new Regex(@"^CommandList\\RabbitFX\\", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             StatementLinePattern: new Regex(@"^(?:(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             PreflightDetectPattern: new Regex(@"(?:CommandList\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
-            PreflightWarningMessage: "[外部库降级 · RabbitFX] 检测到 DX11 RabbitFX 特效/发光调用；已保留标准 PBR 贴图槽并安全跳过 RabbitFX 专属特效段。"),
+            PreflightWarningMessage: "[外部库转译 · RabbitFX] 检测到 DX11 RabbitFX 特效/发光调用；已自动转译 FXMap 透明镂空与 GlowMap 发光为 DX12 原生延迟合成管线。"),
 
         new(
             LibraryId: "texfx",

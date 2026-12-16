@@ -535,7 +535,9 @@ internal static class Dx11ModFrontend
         // Snapshot all `this =` texture-hash sections BEFORE AttachClassicXxmiSiblingTextures consumes named siblings,
         // so shared DX11 texture hashes (e.g. Body & Legs sharing `be85f061`) can be distributed via KnownDx11TextureHashes!
         var allClassicTexByHash = pureTexOverrides
-            .Where(p => !p.IsSkipOnly && Regex.IsMatch(p.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            .Where(p => !p.IsSkipOnly
+                        && !Dx11IniSyntax.IsPureNullTextureHideBody(p.Body)
+                        && Regex.IsMatch(p.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             .GroupBy(p => p.Dx11Hash, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First().Body, StringComparer.OrdinalIgnoreCase);
 

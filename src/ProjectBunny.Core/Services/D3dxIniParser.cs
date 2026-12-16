@@ -441,6 +441,11 @@ public static partial class D3dxIniParser
         var targets = new HashSet<string>(StringComparer.Ordinal);
         foreach (Match section in OverrideSectionRegex.Matches(iniText))
         {
+            if (section.Groups[1].Value.Trim().EndsWith("_UncoveredSkip", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             var body = section.Groups[2].Value;
             foreach (Match hashMatch in TargetHashRegex.Matches(body))
             {

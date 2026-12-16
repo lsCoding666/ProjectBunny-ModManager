@@ -34,6 +34,22 @@ public sealed class Dx12ModService
     public const string SharedTtlMaskInvertVarName = @"$\PB\ttl_mask_invert";
     public const string SharedTtlVVarName = @"$\PB\ttl_v";
     public const string SharedTtlThresholdVarName = @"$\PB\ttl_threshold";
+    public const string SharedRfxRunCommandListName = @"CommandList\PB\RFXRun";
+    public const string SharedRfxDrawCommandListName = @"CommandList\PB\RFXDraw";
+    public const string SharedRfxResetCommandListName = @"CommandList\PB\RFXReset";
+    public const string SharedRfxPendingMaskResourceName = @"Resource\PB\RFXPendingMask";
+    public const string SharedRfxPendingGlowResourceName = @"Resource\PB\RFXPendingGlow";
+    public const string SharedRfxPendingHasFxVarName = @"$\PB\rfx_pending_has_fx";
+    public const string SharedRfxPendingHasGlowVarName = @"$\PB\rfx_pending_has_glow";
+    public const string SharedRfxPendingBrightnessVarName = @"$\PB\rfx_pending_brightness";
+    public const string SharedRfxPendingInterpolateVarName = @"$\PB\rfx_pending_interpolate";
+    public const string SharedRfxPendingHVarName = @"$\PB\rfx_pending_h";
+    public const string SharedRfxPendingSVarName = @"$\PB\rfx_pending_s";
+    public const string SharedRfxPendingVVarName = @"$\PB\rfx_pending_v";
+    public const string SharedRfxCountVarName = @"$\PB\rfx_count";
+    public const string SharedRfxStartVarName = @"$\PB\rfx_start";
+    public const string SharedRfxBaseVarName = @"$\PB\rfx_base";
+    public const string SharedRfxAutoVarName = @"$\PB\rfx_auto";
     public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
     public const string ProbeSkipRelativePath = @"DX12ModManager\probe-skip.ini";
     public const string LegacyIni = "port.ini";
@@ -210,12 +226,116 @@ public sealed class Dx12ModService
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_composite_vs.hlsl"), utf8NoBom.GetBytes(ttlCompositeVs));
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_composite_ps.hlsl"), utf8NoBom.GetBytes(ttlCompositePs));
 
+        const string rfxCutoutDepthPs =
+            "Texture2D<float4> MaskTex : register(t3);\r\n" +
+            "\r\n" +
+            "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    MaskTex.GetDimensions(w, h);\r\n" +
+            "    float2 uv = frac(uv0.xy);\r\n" +
+            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
+            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
+            "    int x1 = (x0 + 1) % iw;\r\n" +
+            "    int y1 = (y0 + 1) % ih;\r\n" +
+            "    float4 c00 = MaskTex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = MaskTex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
+            "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            "    if (c.a < 0.5)\r\n" +
+            "        discard;\r\n" +
+            "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
+            "}\r\n";
+
+        const string rfxGlowCapturePs =
+            "Texture2D<float4> GlowTex : register(t3);\r\n" +
+            "\r\n" +
+            "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    GlowTex.GetDimensions(w, h);\r\n" +
+            "    float2 uv = frac(uv0.xy);\r\n" +
+            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
+            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
+            "    int x1 = (x0 + 1) % iw;\r\n" +
+            "    int y1 = (y0 + 1) % ih;\r\n" +
+            "    float4 c00 = GlowTex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = GlowTex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = GlowTex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = GlowTex.Load(int3(x1, y1, 0));\r\n" +
+            "    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            "}\r\n";
+
+        const string rfxGlowCompositePs =
+            "Texture2D<float4> GlowTex : register(t0);\r\n" +
+            "\r\n" +
+            "cbuffer Params : register(b0)\r\n" +
+            "{\r\n" +
+            "    float4 P; // x = eff_brightness, y = interpolate, z = hue_deg, w = sat_shift_pct\r\n" +
+            "};\r\n" +
+            "\r\n" +
+            "float3 RgbToHsv(float3 c)\r\n" +
+            "{\r\n" +
+            "    float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);\r\n" +
+            "    float4 p = (c.g < c.b) ? float4(c.bg, K.wz) : float4(c.gb, K.xy);\r\n" +
+            "    float4 q = (c.r < p.x) ? float4(p.xyw, c.r) : float4(c.r, p.yzx);\r\n" +
+            "    float d = q.x - min(q.w, q.y);\r\n" +
+            "    float e = 1.0e-7;\r\n" +
+            "    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);\r\n" +
+            "}\r\n" +
+            "\r\n" +
+            "float3 HsvToRgb(float3 c)\r\n" +
+            "{\r\n" +
+            "    float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);\r\n" +
+            "    float3 p = abs(frac(c.xxx + K.xyz) * 6.0 - K.www);\r\n" +
+            "    return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);\r\n" +
+            "}\r\n" +
+            "\r\n" +
+            "float4 main(float4 pos : SV_POSITION) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    int3 tc = int3(int2(pos.xy), 0);\r\n" +
+            "    float4 g = GlowTex.Load(tc);\r\n" +
+            "    float a = saturate(g.a);\r\n" +
+            "    if (a <= 0.001)\r\n" +
+            "        discard;\r\n" +
+            "    float3 rgb = max(g.rgb, 0.0);\r\n" +
+            "    if (abs(P.z) > 0.01 || abs(P.w) > 0.01)\r\n" +
+            "    {\r\n" +
+            "        float3 hsv = RgbToHsv(rgb);\r\n" +
+            "        hsv.x = frac(hsv.x + P.z / 360.0);\r\n" +
+            "        hsv.y = saturate(hsv.y + P.w * 0.01);\r\n" +
+            "        rgb = HsvToRgb(hsv);\r\n" +
+            "    }\r\n" +
+            "    float bright = max(P.x, 0.0);\r\n" +
+            "    float interp = saturate(P.y);\r\n" +
+            "    float3 glowRgb = rgb * bright;\r\n" +
+            "    if (dot(glowRgb, glowRgb) <= 1.0e-7 && interp <= 0.001)\r\n" +
+            "        discard;\r\n" +
+            "    return float4(glowRgb * a, a * interp);\r\n" +
+            "}\r\n";
+
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_cutout_depth.hlsl"), utf8NoBom.GetBytes(rfxCutoutDepthPs));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_capture.hlsl"), utf8NoBom.GetBytes(rfxGlowCapturePs));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_composite_ps.hlsl"), utf8NoBom.GetBytes(rfxGlowCompositePs));
+
         const string coreIniContent =
             "; Project Bunny DX12 Shared Core Resources & Dynamic Texture Slot Router (auto-managed by ProjectBunny Mod Manager)\r\n" +
             "namespace = PB\r\n" +
             "\r\n" +
             "[Constants]\r\n" +
             "global $ttl_enabled = 1\r\n" +
+            "global $pb_is_color_pass = 0\r\n" +
             "global $ttl_alpha = 0.5\r\n" +
             "global $ttl_count = 0\r\n" +
             "global $ttl_start = 0\r\n" +
@@ -226,6 +346,25 @@ public sealed class Dx12ModService
             "global $ttl_mask_invert = 0\r\n" +
             "global $ttl_v = 1.0\r\n" +
             "global $ttl_threshold = 0.999\r\n" +
+            "global $rfx_pending_has_fx = 0\r\n" +
+            "global $rfx_pending_has_glow = 0\r\n" +
+            "global $rfx_pending_brightness = 1.0\r\n" +
+            "global $rfx_pending_interpolate = 0.0\r\n" +
+            "global $rfx_pending_h = 0.0\r\n" +
+            "global $rfx_pending_s = 0.0\r\n" +
+            "global $rfx_pending_v = 0.0\r\n" +
+            "global $rfx_active = 0\r\n" +
+            "global $rfx_drawn_since_run = 0\r\n" +
+            "global $rfx_has_fx = 0\r\n" +
+            "global $rfx_has_glow = 0\r\n" +
+            "global $rfx_eff_brightness = 1.0\r\n" +
+            "global $rfx_interpolate = 0.0\r\n" +
+            "global $rfx_h = 0.0\r\n" +
+            "global $rfx_s = 0.0\r\n" +
+            "global $rfx_count = 0\r\n" +
+            "global $rfx_start = 0\r\n" +
+            "global $rfx_base = 0\r\n" +
+            "global $rfx_auto = 0\r\n" +
             "\r\n" +
             "[ResourceFlatNormalMap]\r\n" +
             "filename = FlatNormalMap.dds\r\n" +
@@ -234,6 +373,9 @@ public sealed class Dx12ModService
             "filename = EmptyGlowMap.dds\r\n" +
             "\r\n" +
             "[ResourceDiffuse]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceCurrentDiffuse]\r\n" +
             "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceNormalMap]\r\n" +
@@ -262,35 +404,64 @@ public sealed class Dx12ModService
             "bind_flags = render_target\r\n" +
             "format = DXGI_FORMAT_R8G8B8A8_UNORM\r\n" +
             "\r\n" +
+            "[ResourceRFXPendingMask]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceRFXPendingGlow]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceRFXMaskTex]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceRFXGlowTex]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceRFXSavedT3]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceRFXGlow]\r\n" +
+            "bind_flags = render_target\r\n" +
+            "format = DXGI_FORMAT_R16G16B16A16_FLOAT\r\n" +
+            "\r\n" +
             "[CommandListSetTextures]\r\n" +
+            "if $rfx_active == 1 && $rfx_drawn_since_run == 1\r\n" +
+            "    run = CommandList\\PB\\RFXReset\r\n" +
+            "endif\r\n" +
+            "$pb_is_color_pass = 0\r\n" +
             "if ps != 2\r\n" +
             "    if ps == 4\r\n" +
             "        if Resource\\PB\\Diffuse->width > 0\r\n" +
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
             "    else\r\n" +
-            "        local $pb_censor = 0\r\n" +
-            "        if ps-t5->format == 29 && ps-t5->height == 4\r\n" +
-            "            $pb_censor = 1\r\n" +
-            "        elif ps-t5->format == 99\r\n" +
-            "            $pb_censor = 1\r\n" +
-            "        endif\r\n" +
+            "        if ps-t3->width > 0 && ps-t4->width > 0\r\n" +
+            "            $pb_is_color_pass = 1\r\n" +
+            "            local $pb_censor = 0\r\n" +
+            "            if ps-t5->format == 29 && ps-t5->height == 4\r\n" +
+            "                $pb_censor = 1\r\n" +
+            "            elif ps-t5->format == 99\r\n" +
+            "                $pb_censor = 1\r\n" +
+            "            endif\r\n" +
             "\r\n" +
-            "        ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
-            "        if Resource\\PB\\NormalMap->width > 0\r\n" +
-            "            ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
-            "        elif Resource\\PB\\Diffuse->width > 0 && ps-t4->format == 28\r\n" +
-            "            ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
-            "        endif\r\n" +
+            "            ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "            if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "                Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "            endif\r\n" +
+            "            if Resource\\PB\\NormalMap->width > 0\r\n" +
+            "                ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "            elif Resource\\PB\\Diffuse->width > 0 && ps-t4->format == 28\r\n" +
+            "                ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
+            "            endif\r\n" +
             "\r\n" +
-            "        if $pb_censor == 1\r\n" +
-            "            ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "            ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "        else\r\n" +
-            "            ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "            ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "            ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "            if $pb_censor == 1\r\n" +
+            "                ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "            else\r\n" +
+            "                ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "            endif\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
             "endif\r\n" +
@@ -313,7 +484,6 @@ public sealed class Dx12ModService
             "blend_factor[2] = $ttl_alpha\r\n" +
             "blend_factor[3] = $ttl_alpha\r\n" +
             "depth_write_mask = zero\r\n" +
-            "defer = end_render_pass\r\n" +
             "if $ttl_auto == 1\r\n" +
             "    drawindexed = auto\r\n" +
             "elif $ttl_count > 0\r\n" +
@@ -322,7 +492,6 @@ public sealed class Dx12ModService
             "\r\n" +
             "[CustomShaderTTLCaptureColor]\r\n" +
             "scope = caller\r\n" +
-            "defer = end_render_pass\r\n" +
             "depth_write_mask = zero\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = all\r\n" +
@@ -352,7 +521,6 @@ public sealed class Dx12ModService
             "[CustomShaderTTLCaptureMask0]\r\n" +
             "scope = caller\r\n" +
             "ps = shaders\\pb_ttl_mask_r.hlsl\r\n" +
-            "defer = end_render_pass\r\n" +
             "depth_write_mask = zero\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = all\r\n" +
@@ -382,7 +550,6 @@ public sealed class Dx12ModService
             "[CustomShaderTTLCaptureMask1]\r\n" +
             "scope = caller\r\n" +
             "ps = shaders\\pb_ttl_mask_g.hlsl\r\n" +
-            "defer = end_render_pass\r\n" +
             "depth_write_mask = zero\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = all\r\n" +
@@ -412,7 +579,6 @@ public sealed class Dx12ModService
             "[CustomShaderTTLCaptureMask2]\r\n" +
             "scope = caller\r\n" +
             "ps = shaders\\pb_ttl_mask_b.hlsl\r\n" +
-            "defer = end_render_pass\r\n" +
             "depth_write_mask = zero\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = all\r\n" +
@@ -442,7 +608,6 @@ public sealed class Dx12ModService
             "[CustomShaderTTLCaptureMask3]\r\n" +
             "scope = caller\r\n" +
             "ps = shaders\\pb_ttl_mask_a.hlsl\r\n" +
-            "defer = end_render_pass\r\n" +
             "depth_write_mask = zero\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = all\r\n" +
@@ -471,11 +636,17 @@ public sealed class Dx12ModService
             "\r\n" +
             "[CustomShaderTTLComposite]\r\n" +
             "scope = inline\r\n" +
-            "defer = end_render_pass\r\n" +
             "vs = shaders\\pb_ttl_composite_vs.hlsl\r\n" +
             "ps = shaders\\pb_ttl_composite_ps.hlsl\r\n" +
             "blend[0] = add src_alpha inv_src_alpha\r\n" +
-            "alpha[0] = add one inv_src_alpha\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
             "depth_enable = false\r\n" +
             "depth_write_mask = zero\r\n" +
             "stencil_enable = false\r\n" +
@@ -492,33 +663,44 @@ public sealed class Dx12ModService
             "[CommandListTTLDraw]\r\n" +
             "if ps != 2 && $ttl_enabled != 0\r\n" +
             "    if $ttl_has_mask == 1 && Resource\\PB\\TTLMaskTex->width > 0\r\n" +
-            "        if o0->width > 0 && o0->height > 0\r\n" +
-            "            if Resource\\PB\\TTLColor->width != o0->width || Resource\\PB\\TTLColor->height != o0->height\r\n" +
+            "        if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "            if Resource\\PB\\TTLColor->width != o0->width || Resource\\PB\\TTLColor->height != o0->height || Resource\\PB\\TTLColor->format != o0->format\r\n" +
             "                Resource\\PB\\TTLColor = copy_desc o0\r\n" +
             "            endif\r\n" +
             "            if Resource\\PB\\TTLMask->width != o0->width || Resource\\PB\\TTLMask->height != o0->height\r\n" +
             "                Resource\\PB\\TTLMask = copy_desc o0\r\n" +
             "            endif\r\n" +
-            "        endif\r\n" +
-            "        if Resource\\PB\\TTLColor->width > 0 && Resource\\PB\\TTLMask->width > 0\r\n" +
-            "            run = CustomShader\\PB\\TTLCaptureColor\r\n" +
-            "            Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
-            "            ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "            if $ttl_mask_channel == 0\r\n" +
-            "                run = CustomShader\\PB\\TTLCaptureMask0\r\n" +
-            "            elif $ttl_mask_channel == 1\r\n" +
-            "                run = CustomShader\\PB\\TTLCaptureMask1\r\n" +
-            "            elif $ttl_mask_channel == 2\r\n" +
-            "                run = CustomShader\\PB\\TTLCaptureMask2\r\n" +
+            "            if Resource\\PB\\TTLColor->width > 0 && Resource\\PB\\TTLMask->width > 0\r\n" +
+            "                run = CustomShader\\PB\\TTLCaptureColor\r\n" +
+            "                if Resource\\PB\\CurrentDiffuse->width == 0\r\n" +
+            "                    Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
+            "                endif\r\n" +
+            "                ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "                if $ttl_mask_channel == 0\r\n" +
+            "                    run = CustomShader\\PB\\TTLCaptureMask0\r\n" +
+            "                elif $ttl_mask_channel == 1\r\n" +
+            "                    run = CustomShader\\PB\\TTLCaptureMask1\r\n" +
+            "                elif $ttl_mask_channel == 2\r\n" +
+            "                    run = CustomShader\\PB\\TTLCaptureMask2\r\n" +
+            "                else\r\n" +
+            "                    run = CustomShader\\PB\\TTLCaptureMask3\r\n" +
+            "                endif\r\n" +
+            "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                else\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
+            "                endif\r\n" +
+            "                run = CustomShader\\PB\\TTLComposite\r\n" +
             "            else\r\n" +
-            "                run = CustomShader\\PB\\TTLCaptureMask3\r\n" +
+            "                $ttl_alpha = 0.45\r\n" +
+            "                run = CustomShader\\PB\\TTLBlend\r\n" +
             "            endif\r\n" +
-            "            ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
-            "            Resource\\PB\\TTLSavedT3 = null\r\n" +
-            "            run = CustomShader\\PB\\TTLComposite\r\n" +
             "        else\r\n" +
-            "            $ttl_alpha = 0.45\r\n" +
-            "            run = CustomShader\\PB\\TTLBlend\r\n" +
+            "            if $ttl_auto == 1\r\n" +
+            "                drawindexed = auto\r\n" +
+            "            elif $ttl_count > 0\r\n" +
+            "                drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "            endif\r\n" +
             "        endif\r\n" +
             "    elif $ttl_alpha >= 0.995\r\n" +
             "        if $ttl_auto == 1\r\n" +
@@ -541,7 +723,304 @@ public sealed class Dx12ModService
             "$ttl_mask_invert = 0\r\n" +
             "$ttl_v = 1.0\r\n" +
             "$ttl_threshold = 0.999\r\n" +
-            "Resource\\PB\\TTLMaskTex = null\r\n";
+            "Resource\\PB\\TTLMaskTex = null\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXCutoutDepth]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_rfx_cutout_depth.hlsl\r\n" +
+            "depth_write_mask = all\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = 0\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "if $rfx_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $rfx_count > 0\r\n" +
+            "    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXCutoutColor]\r\n" +
+            "scope = caller\r\n" +
+            "depth_func = equal\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "if $rfx_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $rfx_count > 0\r\n" +
+            "    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXCaptureColor]\r\n" +
+            "scope = caller\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\TTLColor\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\TTLColor 0 0 0 0\r\n" +
+            "if $rfx_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $rfx_count > 0\r\n" +
+            "    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXCaptureMask]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_mask_a.hlsl\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\TTLMask\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\TTLMask 0 0 0 0\r\n" +
+            "if $rfx_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $rfx_count > 0\r\n" +
+            "    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXComposite]\r\n" +
+            "scope = inline\r\n" +
+            "vs = shaders\\pb_ttl_composite_vs.hlsl\r\n" +
+            "ps = shaders\\pb_ttl_composite_ps.hlsl\r\n" +
+            "blend[0] = add src_alpha inv_src_alpha\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "depth_enable = false\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "stencil_enable = false\r\n" +
+            "cull = none\r\n" +
+            "topology = triangle_list\r\n" +
+            "root_const[0] = 1.0\r\n" +
+            "root_const[1] = 1.0\r\n" +
+            "root_const[2] = 1.0\r\n" +
+            "root_const[3] = 0.995\r\n" +
+            "ps-t0 = ref Resource\\PB\\TTLColor\r\n" +
+            "ps-t1 = ref Resource\\PB\\TTLMask\r\n" +
+            "draw = 3, 0\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXCaptureGlow]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_rfx_glow_capture.hlsl\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\RFXGlow\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\RFXGlow 0 0 0 0\r\n" +
+            "if $rfx_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $rfx_count > 0\r\n" +
+            "    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXGlowComposite]\r\n" +
+            "scope = inline\r\n" +
+            "vs = shaders\\pb_ttl_composite_vs.hlsl\r\n" +
+            "ps = shaders\\pb_rfx_glow_composite_ps.hlsl\r\n" +
+            "blend[0] = add one inv_src_alpha\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "depth_enable = false\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "stencil_enable = false\r\n" +
+            "cull = none\r\n" +
+            "topology = triangle_list\r\n" +
+            "root_const[0] = $rfx_eff_brightness\r\n" +
+            "root_const[1] = $rfx_interpolate\r\n" +
+            "root_const[2] = $rfx_h\r\n" +
+            "root_const[3] = $rfx_s\r\n" +
+            "ps-t0 = ref Resource\\PB\\RFXGlow\r\n" +
+            "draw = 3, 0\r\n" +
+            "\r\n" +
+            "[CommandListRFXReset]\r\n" +
+            "$rfx_pending_has_fx = 0\r\n" +
+            "$rfx_pending_has_glow = 0\r\n" +
+            "$rfx_pending_brightness = 1.0\r\n" +
+            "$rfx_pending_interpolate = 0.0\r\n" +
+            "$rfx_pending_h = 0.0\r\n" +
+            "$rfx_pending_s = 0.0\r\n" +
+            "$rfx_pending_v = 0.0\r\n" +
+            "$rfx_active = 0\r\n" +
+            "$rfx_drawn_since_run = 0\r\n" +
+            "$rfx_has_fx = 0\r\n" +
+            "$rfx_has_glow = 0\r\n" +
+            "$rfx_eff_brightness = 1.0\r\n" +
+            "$rfx_interpolate = 0.0\r\n" +
+            "$rfx_h = 0.0\r\n" +
+            "$rfx_s = 0.0\r\n" +
+            "Resource\\PB\\RFXPendingMask = null\r\n" +
+            "Resource\\PB\\RFXPendingGlow = null\r\n" +
+            "Resource\\PB\\RFXMaskTex = null\r\n" +
+            "Resource\\PB\\RFXGlowTex = null\r\n" +
+            "Resource\\PB\\CurrentDiffuse = null\r\n" +
+            "\r\n" +
+            "[CommandListRFXRun]\r\n" +
+            "Resource\\PB\\RFXMaskTex = ref Resource\\PB\\RFXPendingMask\r\n" +
+            "Resource\\PB\\RFXGlowTex = ref Resource\\PB\\RFXPendingGlow\r\n" +
+            "$rfx_has_fx = $rfx_pending_has_fx\r\n" +
+            "$rfx_has_glow = $rfx_pending_has_glow\r\n" +
+            "$rfx_eff_brightness = $rfx_pending_brightness * (1.0 + $rfx_pending_v * 0.01)\r\n" +
+            "if $rfx_eff_brightness < 0.0\r\n" +
+            "    $rfx_eff_brightness = 0.0\r\n" +
+            "endif\r\n" +
+            "$rfx_interpolate = $rfx_pending_interpolate\r\n" +
+            "$rfx_h = $rfx_pending_h\r\n" +
+            "$rfx_s = $rfx_pending_s\r\n" +
+            "if $rfx_has_fx == 1 || $rfx_has_glow == 1\r\n" +
+            "    $rfx_active = 1\r\n" +
+            "else\r\n" +
+            "    $rfx_active = 0\r\n" +
+            "endif\r\n" +
+            "$rfx_drawn_since_run = 0\r\n" +
+            "$rfx_pending_has_fx = 0\r\n" +
+            "$rfx_pending_has_glow = 0\r\n" +
+            "$rfx_pending_brightness = 1.0\r\n" +
+            "$rfx_pending_interpolate = 0.0\r\n" +
+            "$rfx_pending_h = 0.0\r\n" +
+            "$rfx_pending_s = 0.0\r\n" +
+            "$rfx_pending_v = 0.0\r\n" +
+            "Resource\\PB\\RFXPendingMask = null\r\n" +
+            "Resource\\PB\\RFXPendingGlow = null\r\n" +
+            "\r\n" +
+            "[CommandListRFXDraw]\r\n" +
+            "if $rfx_active == 0\r\n" +
+            "    if $rfx_auto == 1\r\n" +
+            "        drawindexed = auto\r\n" +
+            "    elif $rfx_count > 0\r\n" +
+            "        drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "    endif\r\n" +
+            "else\r\n" +
+            "    $rfx_drawn_since_run = 1\r\n" +
+            "    if $rfx_has_fx == 1 && Resource\\PB\\RFXMaskTex->width > 0\r\n" +
+            "        if ps != 2\r\n" +
+            "            if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                    run = CustomShader\\PB\\RFXCutoutColor\r\n" +
+            "                else\r\n" +
+            "                    Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "                    run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "                    run = CustomShader\\PB\\RFXCutoutColor\r\n" +
+            "                endif\r\n" +
+            "                if $rfx_has_glow == 1 && Resource\\PB\\RFXGlowTex->width > 0\r\n" +
+            "                    if Resource\\PB\\RFXGlow->width != o0->width || Resource\\PB\\RFXGlow->height != o0->height\r\n" +
+            "                        Resource\\PB\\RFXGlow = copy_desc o0\r\n" +
+            "                    endif\r\n" +
+            "                    if Resource\\PB\\RFXGlow->width > 0\r\n" +
+            "                        if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                            ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "                            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "                            ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                        else\r\n" +
+            "                            Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "                            ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "                            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "                            ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "                        endif\r\n" +
+            "                        run = CustomShader\\PB\\RFXGlowComposite\r\n" +
+            "                    endif\r\n" +
+            "                endif\r\n" +
+            "            else\r\n" +
+            "                if $rfx_auto == 1\r\n" +
+            "                    drawindexed = auto\r\n" +
+            "                elif $rfx_count > 0\r\n" +
+            "                    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "                endif\r\n" +
+            "            endif\r\n" +
+            "        endif\r\n" +
+            "    else\r\n" +
+            "        if $rfx_auto == 1\r\n" +
+            "            drawindexed = auto\r\n" +
+            "        elif $rfx_count > 0\r\n" +
+            "            drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "        endif\r\n" +
+            "        if $rfx_has_glow == 1 && Resource\\PB\\RFXGlowTex->width > 0 && $pb_is_color_pass == 1 && ps != 2 && ps != 4 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "            if Resource\\PB\\RFXGlow->width != o0->width || Resource\\PB\\RFXGlow->height != o0->height\r\n" +
+            "                Resource\\PB\\RFXGlow = copy_desc o0\r\n" +
+            "            endif\r\n" +
+            "            if Resource\\PB\\RFXGlow->width > 0\r\n" +
+            "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "                    run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                else\r\n" +
+            "                    Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "                    run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "                endif\r\n" +
+            "                run = CustomShader\\PB\\RFXGlowComposite\r\n" +
+            "            endif\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "endif\r\n" +
+            "$rfx_count = 0\r\n" +
+            "$rfx_start = 0\r\n" +
+            "$rfx_base = 0\r\n" +
+            "$rfx_auto = 0\r\n";
 
         WriteIfDifferent(
             Path.Combine(coreDir, "pb_core.ini"),

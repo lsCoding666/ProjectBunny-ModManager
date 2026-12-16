@@ -127,6 +127,7 @@ internal static class Dx11ProfileMatcher
                     var part = skin.Parts.FirstOrDefault(p =>
                         p.KnownDx11Hashes is not null
                         && p.KnownDx11Hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
+                    var matchedViaIbHash = part is not null;
 
                     if (part is null && !pt.IsSkipOnly)
                     {
@@ -149,10 +150,25 @@ internal static class Dx11ProfileMatcher
 
                     if (part is not null)
                     {
-                        targetSlot ??= InferTextureSlotFromSectionName(pt.SectionName, part.TextureSlotMap);
+                        var effectivePt = pt;
+                        if (matchedViaIbHash && !pt.IsSkipOnly && Dx11IniSyntax.IsPureNullTextureHideBody(pt.Body))
+                        {
+                            // Pure `this = null` effect/mesh hide section matched to a DX12 IB/VFX part (e.g. SleevesGlow dda74123):
+                            // emit native DX12 draw skip (`handling = skip`) rather than `Resource\PB\Diffuse = ref null`.
+                            effectivePt = pt with
+                            {
+                                Body = Dx11IniSyntax.RewritePureNullTextureHideToHandlingSkip(pt.Body),
+                                IsSkipOnly = true
+                            };
+                        }
+                        else
+                        {
+                            targetSlot ??= InferTextureSlotFromSectionName(pt.SectionName, part.TextureSlotMap);
+                        }
+
                         exactMatchedPurePartIbs.Add(part.Dx12IbHash);
                         score += 3;
-                        curPureTex.Add((pt, part, targetSlot));
+                        curPureTex.Add((effectivePt, part, targetSlot));
                     }
                     else
                     {
@@ -164,6 +180,8 @@ internal static class Dx11ProfileMatcher
                 {
                     foreach (var pt in unmatchedPureTex)
                     {
+                        // Never let an unverified 0-hash semantic fallback skip an entire mesh or bind `this = null` onto a character part.
+                        if (pt.IsSkipOnly || Dx11IniSyntax.IsPureNullTextureHideBody(pt.Body)) continue;
                         var sem = ExtractSemanticPartFromSection(pt.SectionName);
                         if (sem is null) continue;
                         var part = skin.Parts.FirstOrDefault(p =>
@@ -516,6 +534,22 @@ internal static class Dx11ProfileMatcher
                 .Select(d => $"{d.SectionName}({d.Dx11Hash})")
                 .Take(6);
             warnings.Add($"有 {unmatchedCount} 个附加网格未在当前皮肤指纹中登记，转换时将跳过：{string.Join(", ", unmatchedNames)}（如该部位已抓帧为 Part3/Part4，可在「抓帧建档」用「隐藏看部位」确认并改名为对应部位名如 Tail/Wings 后覆盖入库）");
+        }
+
+        var matchedSkipHashes = bestPureTex
+            .Where(p => p.Override.IsSkipOnly)
+            .Select(p => p.Override.Dx11Hash)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var unmatchedSkipOverrides = pureTexOverrides
+            .Where(p => p.IsSkipOnly && !matchedSkipHashes.Contains(p.Dx11Hash))
+            .ToList();
+        if (unmatchedSkipOverrides.Count > 0)
+        {
+            var unmatchedSkipLabels = unmatchedSkipOverrides
+                .Select(p => $"{p.SectionName}({p.Dx11Hash})")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(6);
+            warnings.Add($"有 {unmatchedSkipOverrides.Count} 个原版部件隐藏段（handling = skip）未在当前皮肤指纹中命中，转换时已略过：{string.Join(", ", unmatchedSkipLabels)}（若进游戏有原版衣饰重叠，请在对应角色站场时用 skin-probe 补齐缺失部位指纹）");
         }
 
         // Warn when two distinct DX11 IB hashes collapse onto the exact same DX12 (PartId, SubpartName) range.

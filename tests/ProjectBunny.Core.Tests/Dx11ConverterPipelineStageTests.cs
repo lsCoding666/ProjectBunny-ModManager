@@ -1996,8 +1996,10 @@ public sealed class Dx11ConverterPipelineStageTests
             Assert.Contains("[CustomShaderTTLBlend]", coreText);
             Assert.Contains("[CustomShaderTTLCaptureColor]", coreText);
             Assert.Contains("[CustomShaderTTLComposite]", coreText);
-            Assert.Contains("defer = end_render_pass", coreText);
-            Assert.Contains("alpha[0] = add one inv_src_alpha", coreText);
+            Assert.DoesNotContain("defer = end_render_pass", coreText);
+            Assert.Contains("alpha[0] = add zero one", coreText);
+            Assert.Contains("write_mask[1] = 0", coreText);
+            Assert.Contains("[ResourceCurrentDiffuse]", coreText);
             Assert.Contains("blend[0] = add blend_factor inv_blend_factor", coreText);
             Assert.Contains("blend_factor[0] = $ttl_alpha", coreText);
             Assert.Contains("[CommandListTTLDraw]", coreText);
@@ -2314,6 +2316,79 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.Contains(@"$\PB\ttl_threshold = 0.98", translated);
         Assert.Contains(@"$\PB\ttl_enabled = 1", translated);
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(translated, System.Text.RegularExpressions.Regex.Escape(@"$\PB\ttl_mask_channel = 3")).Count);
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(translated, System.Text.RegularExpressions.Regex.Escape(@"$\PB\ttl_mask_invert = 1")).Count);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Escape(@"$\PB\ttl_mask_invert = 1") is var p ? System.Text.RegularExpressions.Regex.Matches(translated, p).Count : 0);
+    }
+
+    [Fact]
+    public void V3ScheduleEmitter_RoutesRabbitFxNewAndLegacySlotsAndEmitsSharedCoreShaders()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\Diffuse = ref ResourceClothDiff",
+            @"run = CommandList\ZZMI\SetTextures",
+            @"Resource\RabbitFX\FXMap = ref ResourceLaceMask",
+            @"Resource\RabbitFX\Glowmap = ref ResourceSwordGlow",
+            @"$\RabbitFX\brightness = 2.5",
+            @"$\RabbitFX\interpolate = 1",
+            @"$\RabbitFX\H = -90",
+            @"$\RabbitFX\S = 20",
+            @"$\RabbitFX\V = 50",
+            @"run = CommandList\RabbitFX\Run",
+            @"drawindexed = 1200, 0, 0",
+            @"ps-t17 = ResourceLegacyGlow",
+            @"ps-t18 = ResourceLegacyMask",
+            @"run = CommandList\RabbitFX\Run",
+            @"drawindexed = auto"
+        ]);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "ResourceClothDiff", "ResourceLaceMask", "ResourceSwordGlow", "ResourceLegacyGlow", "ResourceLegacyMask"
+            },
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true,
+            enableRabbitFxRouting: true);
+
+        Assert.Contains("ResourceLaceMask", refs);
+        Assert.Contains("ResourceSwordGlow", refs);
+        Assert.Contains("ResourceLegacyGlow", refs);
+        Assert.Contains("ResourceLegacyMask", refs);
+        Assert.Contains(@"Resource\PB\RFXPendingMask = ref ResourceLaceMask", translated);
+        Assert.Contains(@"Resource\PB\RFXPendingGlow = ref ResourceSwordGlow", translated);
+        Assert.Contains(@"Resource\PB\RFXPendingGlow = ref ResourceLegacyGlow", translated);
+        Assert.Contains(@"Resource\PB\RFXPendingMask = ref ResourceLegacyMask", translated);
+        Assert.Contains(@"$\PB\rfx_pending_brightness = 2.5", translated);
+        Assert.Contains(@"$\PB\rfx_pending_interpolate = 1", translated);
+        Assert.Contains(@"$\PB\rfx_pending_h = -90", translated);
+        Assert.Contains(@"$\PB\rfx_pending_s = 20", translated);
+        Assert.Contains(@"$\PB\rfx_pending_v = 50", translated);
+        Assert.Contains(@"run = CommandList\PB\RFXRun", translated);
+        Assert.Contains(@"run = CommandList\PB\RFXDraw", translated);
+        Assert.DoesNotContain("RabbitFX", translated);
+
+        var tempGameDir = Path.Combine(Path.GetTempPath(), "pb-rfx-core-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempGameDir);
+        try
+        {
+            Dx12ModService.EnsureSharedCoreResources(tempGameDir, mountInD3dxIni: false);
+            var coreDir = Path.Combine(tempGameDir, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName);
+            var coreText = File.ReadAllText(Path.Combine(coreDir, "pb_core.ini"));
+            Assert.Contains("[CommandListRFXRun]", coreText);
+            Assert.Contains("[CommandListRFXDraw]", coreText);
+            Assert.Contains("[CommandListRFXReset]", coreText);
+            Assert.Contains("[CustomShaderRFXCutoutDepth]", coreText);
+            Assert.Contains("[CustomShaderRFXGlowComposite]", coreText);
+            Assert.True(File.Exists(Path.Combine(coreDir, "shaders", "pb_rfx_cutout_depth.hlsl")));
+            Assert.True(File.Exists(Path.Combine(coreDir, "shaders", "pb_rfx_glow_capture.hlsl")));
+            Assert.True(File.Exists(Path.Combine(coreDir, "shaders", "pb_rfx_glow_composite_ps.hlsl")));
+        }
+        finally
+        {
+            Directory.Delete(tempGameDir, recursive: true);
+        }
     }
 }
