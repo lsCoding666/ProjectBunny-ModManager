@@ -92,21 +92,38 @@ internal sealed class ModSourceVfs : IDisposable
                 }
             }
 
-            // Pass 2: Single sequential streaming pass via IReader (O(N) instead of O(N^2) on solid .7z/.rar blocks).
+            // Pass 2: For solid archives and .7z, use a single sequential streaming pass via IReader (O(N) instead of O(N^2)).
+            // For non-solid .rar, SharpCompress rejects ExtractAllEntries(), so extract only needed entries directly via OpenEntryStream().
             if (neededKeys.Count > 0)
             {
-                var remaining = neededKeys.Count;
-                using var reader = archive.ExtractAllEntries();
-                while (remaining > 0 && reader.MoveToNextEntry())
+                if (archive.IsSolid || archive.Type == SharpCompress.Common.ArchiveType.SevenZip)
                 {
-                    var entry = reader.Entry;
-                    if (entry.IsDirectory || string.IsNullOrWhiteSpace(entry.Key)) continue;
-                    var key = entry.Key.Replace('\\', '/').TrimStart('/');
-                    if (!neededKeys.Contains(key)) continue;
-                    using var ms = new MemoryStream();
-                    reader.WriteEntryTo(ms);
-                    vfs._memoryEntries[key] = ms.ToArray();
-                    remaining--;
+                    var remaining = neededKeys.Count;
+                    using var reader = archive.ExtractAllEntries();
+                    while (remaining > 0 && reader.MoveToNextEntry())
+                    {
+                        var entry = reader.Entry;
+                        if (entry.IsDirectory || string.IsNullOrWhiteSpace(entry.Key)) continue;
+                        var key = entry.Key.Replace('\\', '/').TrimStart('/');
+                        if (!neededKeys.Contains(key)) continue;
+                        using var ms = new MemoryStream();
+                        reader.WriteEntryTo(ms);
+                        vfs._memoryEntries[key] = ms.ToArray();
+                        remaining--;
+                    }
+                }
+                else
+                {
+                    foreach (var entry in archive.Entries)
+                    {
+                        if (entry.IsDirectory || string.IsNullOrWhiteSpace(entry.Key)) continue;
+                        var key = entry.Key.Replace('\\', '/').TrimStart('/');
+                        if (!neededKeys.Contains(key)) continue;
+                        using var s = entry.OpenEntryStream();
+                        using var ms = new MemoryStream();
+                        s.CopyTo(ms);
+                        vfs._memoryEntries[key] = ms.ToArray();
+                    }
                 }
             }
 

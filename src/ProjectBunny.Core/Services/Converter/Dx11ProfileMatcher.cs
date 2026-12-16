@@ -503,6 +503,11 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        foreach (var extWarning in ExternalLibraryAdapter.CollectPreflightWarnings(docs))
+        {
+            warnings.Add(extWarning);
+        }
+
         var unmatchedCount = ibDraws.Count - bestMatches.Count;
         if (unmatchedCount > 0)
         {

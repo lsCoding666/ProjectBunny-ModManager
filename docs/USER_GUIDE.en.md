@@ -130,6 +130,7 @@ When the game is not running, the bottom-left control panel offers both **Launch
 - **Auto Mutual Exclusion**: Enabling a mod automatically detects and disables any other active mod for the same character, directory, or shared `TextureOverride` hash, preventing broken double-mounted models.
 - **Backslash Normalization**: Forces Windows backslashes `\` inside `d3dx.ini` `[Include]` entries and auto-fixes legacy forward slashes `/` to prevent `failed to read resource`.
 - **F10 Hot Reload**: In normal v3 mode, toggling mods while the game is running triggers an automatic hot reload over the Project Bunny Named Pipe; you can also click **Hot Reload (F10)** anytime.
+- **F6 Global Mod Toggle & OSD Toast**: Press **`F6`** in-game to toggle between vanilla and all enabled mods instantly (gating PreSkin buffers simultaneously to prevent mesh corruption), with a lightweight corner OSD status toast.
 
 ### 3.3 Mod Details, Original Links & Hotkey Cheat Sheet
 Click a mod card's **cover thumbnail** or the **Hotkeys / Info** button to open the details dialog:

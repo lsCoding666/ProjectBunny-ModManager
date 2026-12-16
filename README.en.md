@@ -40,6 +40,11 @@ Desktop Mod Manager, CLI tool (`pbmm.exe`), and bundled AI porting skill (`port-
 
 ## Key Features
 
+- **Native ZZMI Rendering Parity on DX12 (v1.7.0)**
+  - **TTLib Per-Pixel Translucency**: Paired with `d3d12.dll` pass-end draw deferral (`defer = end_render_pass`) and shared mask capture/composite shaders in `DX12ModManager\core\pb_core.ini` to faithfully render sheer veils, lace, and translucent fabrics;
+  - **Dynamic Texture Slot Routing & Shared Fallback Core**: Routes Diffuse/NormalMap/LightMap/MaterialMap dynamically via `CommandList\PB\SetTextures` using native texture format/dimensions/mips, shares global `FlatNormalMap` / `EmptyGlowMap` fallbacks, and uses `MaterialGroup` inheritance to prevent multi-material IB texture bleed;
+  - **Native `F6` Global Mod Toggle & OSD Toast**: Press **`F6`** in-game to toggle all enabled mods on/off cleanly (gating PreSkin buffers simultaneously to prevent mesh corruption) with a lightweight corner OSD toast;
+  - **Unified External Library Adapter (`ExternalLibraryAdapter`)**: Centralizes classification, translation, safe degradation, and preflight warnings for `ZZMI\SetTextures`, `TTL`, `RabbitFX`, and legacy `Shapekeys` references.
 - **66 Characters / 86 Official Skin Profiles & Zero-AI One-Click Auto-Conversion (v1.4.0+)**
   - Ships with built-in character skin fingerprints and native `DX12 ↔ DX11` CRC32 hash bridging, with one-click **Online Profile Update**;
   - Modular 4-stage DX11 → DX12 compiler pipeline converts standard character meshes, materials, hotkey menus, and 2D HSL recolor shaders in one click (**no manual capture, no AI needed**);

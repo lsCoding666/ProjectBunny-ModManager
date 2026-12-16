@@ -40,6 +40,11 @@
 
 ## 核心特性
 
+- **ZZMI 核心渲染机制 DX12 原生对齐（v1.7.0）**
+  - **TTLib 逐像素半透明材质支持**：配套 `d3d12.dll` 通用 Pass 末尾延迟绘制（`defer = end_render_pass`）与 `DX12ModManager\core\pb_core.ini` 共享遮罩捕获/合成着色器，原生还原薄纱、蕾丝、丝袜等半透明材质；
+  - **动态贴图槽位路由与共享兜底库**：通过 `CommandList\PB\SetTextures` 按纹理格式/尺寸/Mip 实时识别 Diffuse/NormalMap/LightMap/MaterialMap 槽位，自动补绑全局共享 `FlatNormalMap` / `EmptyGlowMap`，并支持多材质 IB `MaterialGroup` 精确继承防串台；
+  - **原生 `F6` 全局总开关 + 轻量 OSD 提示**：游戏内按 **`F6`** 可一键无闪烁切换原版与全部已启用 Mod（同步门控 PreSkin 杜绝炸模），并在画面角落弹出简短状态提示；
+  - **统一外部库适配器（`ExternalLibraryAdapter`）**：对 `ZZMI\SetTextures`、`TTL`、`RabbitFX`、旧版 `Shapekeys` 残留等外部库调用执行统一分级路由、安全降级与预检告警。
 - **内置 66 角色 / 86 官方皮肤指纹库 & 一键免 AI 自动移植（v1.4.0+）**
   - 内置全量角色皮肤指纹库与原生 `DX12 ↔ DX11` 哈希桥接，支持随时点击 **「在线更新指纹库」**；
   - 四阶段模块化 DX11 → DX12 自动转换管线，常规模型、材质、热键菜单与 2D HSL 换色 Mod 在待转换队列中点一下 **「一键自动转换并导入」** 即可实机生效，**免抓帧、免 AI**；

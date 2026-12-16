@@ -1369,7 +1369,7 @@ internal static class Dx11ModFrontend
                 foreach (Match m in Regex.Matches(sBody, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
                     var target = m.Groups[1].Value.Trim();
-                    if (Regex.IsMatch(target, @"^(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|BuiltInCommandList)", RegexOptions.IgnoreCase))
+                    if (ExternalLibraryAdapter.IsHandledExternalRunTarget(target))
                     {
                         continue;
                     }

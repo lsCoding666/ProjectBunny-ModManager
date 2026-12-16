@@ -1,7 +1,7 @@
 # Project Bunny DX12 借鉴 ZZMI 核心机制演进规划（ZZMI Parity Roadmap）
 
 > 文档路径：`docs/ZZMI_PARITY_ROADMAP.md`  
-> 基准版本：`ModManager` `main` (`c8855bd`) / 绝区零 DX12 v3.4.0 / 对照源：`ZZMI 1.5.3`（`Core/ZZMI`）
+> 当前版本：`ModManager` `v1.7.0` / 绝区零 DX12 v3.4.0 / 对照源：`ZZMI 1.5.3`（`Core/ZZMI`）
 
 ---
 
@@ -37,9 +37,9 @@
 | 纹理格式特征动态判槽位 | `SlotFix/Matches.ini` (`CommandList.Run`) | 游戏更新换槽位时自动识别 Diffuse(`BC7_SRGB`) / NM(`R8G8B8A8`) / LM(`BC6H`) / MM(`BC7`) | **Phase 2.2 已完成并部署**（`d3d12.dll` `ps-tN->format/width/height/mips` + `MipLevels==0` 修复 `2489ab7`） | 后续可按需接入转换器动态属性守卫 |
 | 全局一键开关 (`F6`) + 绘制后清理 | `main.ini` (`KeyToggleMods` `$costume_mods`) + `post SlotFix\CleanUp` | 一键切换原版对比排错；防止贴图跨部位残留 | **Phase 2.3 已实测通过**（`d3d12.dll` 原生 `F6` 总开关 + OSD 提示 `8933a9e`） | 保持维护，按需扩展自定义快捷键 |
 | 多材质子部位材质归属 | `main.ini` (`checktextureoverride` 按原版贴图哈希命中) | 同 IB 多材质子部位（如仪玄 `BodyA` 衣服 / `BodyB` 皮肤 / `BodyC` 胸口）自动命中对应材质，避免串台 | **Phase 2.4 已完成并回归验证**（`PartDrawRange.MaterialGroup` + 抓帧自动推导 + 前端/匹配器双层唯一性安全网 + 仪玄档案同步） | 其余高概率多材质老皮肤按需重抓补齐 |
-| 统一屏幕文字提示（OSD） | `main.ini` (`CommandListPrintText` + `TextPrinter`) | 皮肤不匹配、热键指南、版本告警直接在画面角落提示 | 无内置 OSD（导致 `691493`/`724707` 穿错皮肤误报“不生效”） | Phase 2 轻量级 DX12 OSD 提示层 |
-| `TTLib` 透明材质管线 | `Libraries/TTLib/TTLib.ini` | 半透明丝袜、薄纱裙的 Alpha 混合与深度剥离合成 | 转换器跳过/降级 `TTL` 调用 | Phase 3 先支持基础 Alpha 混合兼容层，再评估深度剥离 |
-| `Shapekeys` / `HP bar` 公共库 | `Libraries/Shapekeys`、`Libraries/HP bar` | 体型滑块 CS 与血条/战斗状态联动切换形态 | 仅支持部分内置 ShapeKey，未做公共库标准化映射 | Phase 4 建立标准公共库语义映射表 |
+| 统一屏幕文字提示（OSD） | `main.ini` (`CommandListPrintText` + `TextPrinter`) | 皮肤不匹配、热键指南、版本告警直接在画面角落提示 | **Phase 2.3 已落地基础 Toast**（`d3d12.dll` 原生 `F6` 总开关 OSD 浮层 `8933a9e`） | 按需扩展角色变体热键切换提示 |
+| `TTLib` 透明材质管线 | `Libraries/TTLib/TTLib.ini` | 半透明丝袜、薄纱裙的 Alpha 混合与深度剥离合成 | **Phase 3B 已完成并实机验证**（`d3d12.dll` `defer = end_render_pass` + `pb_core.ini` 逐像素遮罩延迟捕获/Porter-Duff 合成 + 转换器原生转译 `9cb866d` / `da2f28d`） | 保持维护，按需扩展更多多层排序场景 |
+| `Shapekeys` / `HP bar` 公共库 | `Libraries/Shapekeys`、`Libraries/HP bar` | 体型滑块 CS 与血条/战斗状态联动切换形态 | 独立 `ShapeKey.hlsl` / `LiveMorph` 已支持；`ExternalLibraryAdapter` 对老库残留统一分级告警；`HP bar` 暂缓 | P3 按需推进 |
 
 ---
 
@@ -182,6 +182,6 @@
    - **`astra-yao-877d90-v3`（耀佳音 · 女学生）**：验证 `Body` 保留原法线、`Legs` 缺法线自动补绑 `FlatNormalMap` 后大腿无蕾丝压痕。
    - **`599161`（仪玄 / 墨形影踪 · DECENSORED + Bottom Heavy）**：验证多材质 `Body` IB 下 `BodyC` 精确继承 `BodyB` 贴图（胸口零异常贴图）且 `BodyA / BodyB / BodyC` 共用 `YixuanBodyNormalMap`。
 2. **自动化构建与测试门禁**
-   - 每次提交前必须通过 `dotnet test -c Release` 全量单测（当前基线 **186/186 通过**，每个新特性至少补 2 条正反单测）与 `dotnet build -c Release` 零警告/零错误。
+   - 每次提交前必须通过 `dotnet test -c Release` 全量单测（当前基线 **197+ 通过**，每个新特性至少补 2 条正反单测）与 `dotnet build -c Release` 零警告/零错误。
 3. **版本兼容性兜底**
    - Phase 2 涉及 `d3d12.dll` 新能力（跨文件共享资源、动态槽位识别、原生 `F6`/OSD）时，管理器需校验运行时版本号，遇到旧版 `d3d12.dll` 自动回退到 Phase 1 的单 Mod 自包含输出，确保用户升级管理器不炸旧存档。

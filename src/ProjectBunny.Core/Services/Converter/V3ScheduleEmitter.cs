@@ -2261,22 +2261,16 @@ internal static class V3ScheduleEmitter
             {
                 continue;
             }
-            var zzmiSetTexMatch = Regex.Match(rawLine, @"^([ \t]*(?:pre[ \t]+|post[ \t]+)?)run[ \t]*=[ \t]*CommandList\\ZZMI\\SetTextures\b", RegexOptions.IgnoreCase);
-            if (zzmiSetTexMatch.Success)
+            if (ExternalLibraryAdapter.TryRewriteZzmiSetTexturesRun(rawLine, useSharedCoreFallbackResources, out var rewrittenSetTex))
             {
-                if (useSharedCoreFallbackResources)
+                if (rewrittenSetTex is not null)
                 {
-                    sb.AppendLine($"{zzmiSetTexMatch.Groups[1].Value}run = {Dx12ModService.SharedSetTexturesCommandListName}");
+                    sb.AppendLine(rewrittenSetTex);
                     hasPendingPbSlots = false;
                 }
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|\$\\RabbitFX\\)", RegexOptions.IgnoreCase))
-            {
-                continue;
-            }
-            if (Regex.IsMatch(trimmed, @"^Resource\\RabbitFX\\", RegexOptions.IgnoreCase)
-                && !Dx11IniSyntax.ZzmiSlotRegex.IsMatch(rawLine))
+            if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(trimmed, rawLine, preserveStandardRabbitFxPbrSlots: true))
             {
                 continue;
             }
@@ -2810,8 +2804,7 @@ internal static class V3ScheduleEmitter
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
             if (Regex.IsMatch(trimmed, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index|checktextureoverride)\s*=", RegexOptions.IgnoreCase)) continue;
-            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|\$\\RabbitFX\\)", RegexOptions.IgnoreCase)) continue;
-            if (Regex.IsMatch(trimmed, @"^Resource\\RabbitFX\\", RegexOptions.IgnoreCase) && !Dx11IniSyntax.ZzmiSlotRegex.IsMatch(rawLine)) continue;
+            if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(trimmed, rawLine, preserveStandardRabbitFxPbrSlots: true)) continue;
 
             var runMatch = Regex.Match(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
             if (runMatch.Success && strippedSections is not null && strippedSections.Contains(runMatch.Groups[1].Value.Trim()))
@@ -3109,7 +3102,7 @@ internal static class V3ScheduleEmitter
             var t = raw.Trim();
             if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
             if (Regex.IsMatch(t, @"^(?:hash|match_priority|match_first_index|match_index_count|filter_index|checktextureoverride)\s*=", RegexOptions.IgnoreCase)) continue;
-            if (Regex.IsMatch(t, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|Resource\\RabbitFX\\|\$\\RabbitFX\\)", RegexOptions.IgnoreCase)) continue;
+            if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(t, raw, preserveStandardRabbitFxPbrSlots: false)) continue;
 
             var runMatch = Regex.Match(t, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
             if (runMatch.Success && strippedSections is not null && strippedSections.Contains(runMatch.Groups[1].Value.Trim()))
