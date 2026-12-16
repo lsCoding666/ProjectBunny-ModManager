@@ -778,6 +778,7 @@ public sealed class Dx12ModService
             "[CustomShaderTTLDepthMid]\r\n" +
             "scope = caller\r\n" +
             "ps = shaders\\pb_ttl_depth_mid.hlsl\r\n" +
+            "defer = end_render_pass\r\n" +
             "depth_write_mask = all\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = 0\r\n" +
@@ -796,6 +797,7 @@ public sealed class Dx12ModService
             "\r\n" +
             "[CustomShaderTTLBlendMid]\r\n" +
             "scope = caller\r\n" +
+            "defer = end_render_pass\r\n" +
             "depth_func = equal\r\n" +
             "depth_write_mask = zero\r\n" +
             "blend[0] = add blend_factor inv_blend_factor\r\n" +
@@ -815,6 +817,7 @@ public sealed class Dx12ModService
             "[CustomShaderTTLDepthLight]\r\n" +
             "scope = caller\r\n" +
             "ps = shaders\\pb_ttl_depth_light.hlsl\r\n" +
+            "defer = end_render_pass\r\n" +
             "depth_write_mask = all\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = 0\r\n" +
@@ -833,6 +836,7 @@ public sealed class Dx12ModService
             "\r\n" +
             "[CustomShaderTTLBlendLight]\r\n" +
             "scope = caller\r\n" +
+            "defer = end_render_pass\r\n" +
             "depth_func = equal\r\n" +
             "depth_write_mask = zero\r\n" +
             "blend[0] = add blend_factor inv_blend_factor\r\n" +

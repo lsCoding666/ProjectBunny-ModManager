@@ -1996,7 +1996,8 @@ public sealed class Dx11ConverterPipelineStageTests
             Assert.Contains("[CustomShaderTTLBlend]", coreText);
             Assert.Contains("[CustomShaderTTLCaptureColor]", coreText);
             Assert.Contains("[CustomShaderTTLComposite]", coreText);
-            Assert.DoesNotContain("defer = end_render_pass", coreText);
+            Assert.Contains("[CustomShaderTTLDepthMid]", coreText);
+            Assert.Contains("defer = end_render_pass", coreText);
             Assert.Contains("alpha[0] = add zero one", coreText);
             Assert.Contains("write_mask[1] = 0", coreText);
             Assert.Contains("[ResourceCurrentDiffuse]", coreText);
