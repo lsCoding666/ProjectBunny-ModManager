@@ -228,6 +228,56 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        // Phase 2.4: Deterministic MaterialGroup sibling-texture inheritance for multi-material IBs.
+        // When a CharacterPartProfile annotates PartDrawRange.MaterialGroup (e.g. YiXuan BodyB & BodyC both
+        // sharing vanilla ps-t3 under "BodyB"), propagate sibling textures strictly within each MaterialGroup
+        // so subparts without explicit texture overrides inherit their exact shared material instead of
+        // blindly guessing BodyA or falling back to an arbitrary KnownDx11TextureHashes entry.
+        foreach (var matGrp in bestMatches
+                     .Where(m => !m.Draw.IsNullIb && !string.IsNullOrWhiteSpace(m.Range.MaterialGroup))
+                     .GroupBy(m => (
+                         m.Draw.SourceIni,
+                         PartIb: m.Part.Dx12IbHash.ToLowerInvariant(),
+                         Group: m.Range.MaterialGroup!.Trim().ToLowerInvariant())))
+        {
+            var groupDraws = matGrp.ToList();
+            if (groupDraws.Count < 2) continue;
+
+            var slotKinds = groupDraws
+                .Where(m => m.Draw.SiblingTextures is { Count: > 0 })
+                .SelectMany(m => m.Draw.SiblingTextures!.Select(t => t.SlotKind))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var slotKind in slotKinds)
+            {
+                var provider = groupDraws.FirstOrDefault(m =>
+                    m.Draw.SiblingTextures is not null
+                    && m.Draw.SiblingTextures.Any(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)));
+                if (provider.Draw?.SiblingTextures is null) continue;
+
+                var entries = provider.Draw.SiblingTextures
+                    .Where(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                foreach (var target in groupDraws)
+                {
+                    if (ReferenceEquals(target.Draw, provider.Draw) || target.Draw.SiblingTextures is null) continue;
+                    var normTargetSlots = Dx11IniSyntax.CollectBoundPsSlots(target.Draw.Body, target.Part.TextureSlotMap);
+                    var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotKind, target.Part.TextureSlotMap);
+                    if (normTargetSlots.Contains(normSlot)
+                        || target.Draw.SiblingTextures.Any(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                    foreach (var entry in entries)
+                    {
+                        target.Draw.SiblingTextures.Add(entry);
+                    }
+                }
+            }
+        }
+
         // Auto-distribute shared DX11 texture-hash overrides (`this = Resource...`) onto every matched 3D mesh part
         // whose live-probed `KnownDx11TextureHashes` uses that exact DX11 texture hash (e.g. Legs sharing Body's `be85f061`!).
         if (allClassicTexByHash.Count > 0)
@@ -255,8 +305,15 @@ internal static class Dx11ProfileMatcher
                 {
                     var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotName, part.TextureSlotMap);
                     if (alreadyBound.Contains(normSlot)) continue;
-                    var hitHash = texHashes.FirstOrDefault(h => allClassicTexByHash.ContainsKey(h));
-                    if (hitHash is null) continue;
+                    // Phase 2.4 safety net: only auto-distribute when a single unambiguous texture hash in this
+                    // part's KnownDx11TextureHashes is overridden by the mod. When 2+ distinct hashes match the same
+                    // slot (multi-material IB like BodyA + BodyB), do NOT blindly pick FirstOrDefault onto BodyC.
+                    var hitHashes = texHashes
+                        .Where(h => allClassicTexByHash.ContainsKey(h))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    if (hitHashes.Count != 1) continue;
+                    var hitHash = hitHashes[0];
                     draw.SiblingTextures?.Add((normSlot, allClassicTexByHash[hitHash], hitHash));
                     alreadyBound.Add(normSlot);
                     attachedClassicXxmiCount++;
@@ -469,6 +526,11 @@ internal static class Dx11ProfileMatcher
             {
                 warnings.Add($"【同部位双哈希碰撞】多个不同 DX11 IB 哈希（{string.Join(", ", distinctHashes)}）同时映射到 {grp.Key.PartId}/{grp.Key.Subpart}，如游戏内出现部件重叠或缺失，请核查指纹库是否需要拆分独立部位。");
             }
+        }
+
+        if (docs.Any(d => Dx11IniSyntax.TtlUsageRegex.IsMatch(d.RawText)))
+        {
+            warnings.Add("[TTLib 半透明管线] 检测到此 Mod 使用了 ZZMI TTLib 透明材质库（丝袜/薄纱/半透明效果）；DX12 转换器已自动映射为原生 RT0 动态半透明混合管线（CommandList\\PB\\TTLDraw，支持全局与快捷键动态透明度）。");
         }
 
         var skinMatch = new SkinMatchResult(
@@ -930,8 +992,25 @@ internal static class Dx11ProfileMatcher
             });
 
             if (producerPart is null) continue;
-            if (producerPart.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)) continue;
-            if (occupiedPartIbs.Contains(producerPart.Dx12IbHash)) continue;
+
+            // Check whether another primary draw already occupies the same consumer IB + first_index
+            // (even if MatchDrawToSkin preliminarily placed this borrowed draw onto producerPart due to
+            // a polluted KnownDx11Hashes entry or strong VB-hash score).
+            var consumerRange = curMatches[i].Range;
+            var primaryIdx = curMatches.FindIndex(m =>
+                !ReferenceEquals(m.Draw, draw)
+                && !m.Draw.IsNullIb
+                && !m.Draw.IsSkipOnlyPreSkinProducer
+                && !m.Part.Dx12IbHash.Equals(producerPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                && ((m.Part.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                     && m.Range.FirstIndex == consumerRange.FirstIndex)
+                    || (!string.IsNullOrEmpty(draw.Dx11Hash)
+                        && m.Draw.Dx11Hash.Equals(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase)
+                        && m.Draw.FirstIndex == draw.FirstIndex)));
+
+            var alreadyOnProducer = producerPart.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase);
+            if (alreadyOnProducer && primaryIdx < 0) continue;
+            if (!alreadyOnProducer && occupiedPartIbs.Contains(producerPart.Dx12IbHash)) continue;
 
             var resolvedProducerVg = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash) ?? producerVg;
             var producerRange = producerPart.Ranges.FirstOrDefault(r => r.FirstIndex == 0) ?? producerPart.Ranges[0];
@@ -953,8 +1032,38 @@ internal static class Dx11ProfileMatcher
             }
 
             var cleanedDraw = draw with { Body = string.Join("\n", cleanedLines) };
-            curMatches[i] = (cleanedDraw, producerPart, producerRange, resolvedProducerVg);
-            occupiedPartIbs.Add(producerPart.Dx12IbHash);
+
+            // Prefer keeping the borrowed draw inside the consumer's shader pass (e.g. opaque Body 73147da4)
+            // when a primary draw already occupies that (Dx12IbHash, FirstIndex), while leaving the producer
+            // part (e.g. translucent Hair 41ce04eb) as a skip-only PreSkin producer so its SkinnedOut UAV is
+            // computed and bound mid-section via per-draw IA override.
+            if (primaryIdx >= 0)
+            {
+                var primary = curMatches[primaryIdx];
+                var borrowedList = primary.Draw.CrossPartBorrowedDraws is not null
+                    ? new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, PartDrawRange ProducerRange)>(primary.Draw.CrossPartBorrowedDraws)
+                    : new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, PartDrawRange ProducerRange)>();
+                borrowedList.Add((cleanedDraw, producerPart, producerRange));
+                curMatches[primaryIdx] = (primary.Draw with { CrossPartBorrowedDraws = borrowedList }, primary.Part, primary.Range, primary.VbGroup);
+
+                var producerSkipDraw = new IbDrawInfo(
+                    draw.SourceIni,
+                    draw.SectionName,
+                    string.Empty,
+                    producerPart.Dx12IbHash,
+                    producerRange.FirstIndex,
+                    producerRange.IndexCount,
+                    null,
+                    null,
+                    IsSkipOnlyPreSkinProducer: true);
+                curMatches[i] = (producerSkipDraw, producerPart, producerRange, resolvedProducerVg);
+                occupiedPartIbs.Add(producerPart.Dx12IbHash);
+            }
+            else
+            {
+                curMatches[i] = (cleanedDraw, producerPart, producerRange, resolvedProducerVg);
+                occupiedPartIbs.Add(producerPart.Dx12IbHash);
+            }
         }
     }
 

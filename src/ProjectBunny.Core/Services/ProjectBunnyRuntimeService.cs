@@ -424,6 +424,8 @@ public sealed class ProjectBunnyRuntimeService
             }
         }
 
+        Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true);
+
         var shortSha = newSha[..12];
         var parts = new List<string>
         {
@@ -478,6 +480,7 @@ public sealed class ProjectBunnyRuntimeService
             && IdentifyDllFile(targetDllPath) == RuntimeDllKind.ProjectBunnyV3
             && File.Exists(iniPath))
         {
+            Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true);
             return new ModOperationResult(true, "Project Bunny d3d12.dll 已就绪，可直接启动 Mod 版本。");
         }
 

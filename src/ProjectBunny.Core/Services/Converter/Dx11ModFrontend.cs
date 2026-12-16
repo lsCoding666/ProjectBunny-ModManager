@@ -1288,25 +1288,42 @@ internal static class Dx11ModFrontend
         if (consumed.Count == 0) return 0;
         pureTexOverrides.RemoveAll(consumed.Contains);
 
-        // Propagate sibling textures across non-null subparts sharing the same DX11 IB hash (e.g. HairA -> HairB),
-        // because DX11 texture-hash overrides apply to every subpart of that mesh using the shared material.
+        // Propagate sibling textures across non-null subparts sharing the same DX11 IB hash (e.g. HairA -> HairB,
+        // or shared BodyNormalMap across BodyA/BodyB/BodyC), ONLY for slotKinds that have a single unambiguous
+        // provider in the IB group. Multi-material slots (2+ distinct subparts defining different Diffuse/LightMap/
+        // MaterialMap) must NOT blindly copy the first subpart (e.g. BodyA) onto unrelated subparts (e.g. BodyC);
+        // those are resolved deterministically by PartDrawRange.MaterialGroup after profile matching.
         foreach (var grp in ibDraws.Where(d => !d.IsNullIb).GroupBy(d => (d.SourceIni, Hash: d.Dx11Hash.ToLowerInvariant())))
         {
             var draws = grp.ToList();
             if (draws.Count < 2) continue;
-            var sourceDraw = draws.FirstOrDefault(d => d.SiblingTextures is { Count: > 0 });
-            if (sourceDraw?.SiblingTextures is not { Count: > 0 }) continue;
 
-            foreach (var other in draws)
+            var slotKinds = draws
+                .Where(d => d.SiblingTextures is { Count: > 0 })
+                .SelectMany(d => d.SiblingTextures!.Select(t => t.SlotKind))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var slotKind in slotKinds)
             {
-                if (ReferenceEquals(other, sourceDraw) || other.SiblingTextures is null) continue;
-                foreach (var (slotKind, rawBody, dx11TexHash) in sourceDraw.SiblingTextures)
+                var providers = draws
+                    .Where(d => d.SiblingTextures is not null
+                                && d.SiblingTextures.Any(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                if (providers.Count != 1) continue;
+
+                var entriesToPropagate = providers[0].SiblingTextures!
+                    .Where(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                foreach (var other in draws)
                 {
-                    if (other.SiblingTextures.Any(t => t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)))
+                    if (ReferenceEquals(other, providers[0]) || other.SiblingTextures is null) continue;
+                    foreach (var entry in entriesToPropagate)
                     {
-                        continue;
+                        other.SiblingTextures.Add(entry);
                     }
-                    other.SiblingTextures.Add((slotKind, rawBody, dx11TexHash));
                 }
             }
         }

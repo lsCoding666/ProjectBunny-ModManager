@@ -44,7 +44,8 @@ public sealed record AutoConvertOptions(
     string? SourceUrl = null,
     string? PreviewImagePath = null,
     string? Notes = null,
-    bool AllowPartialUnmatchedMeshes = true);
+    bool AllowPartialUnmatchedMeshes = true,
+    bool UseSharedCoreFallbackResources = true);
 
 public sealed record AutoConvertResult(
     bool Success,

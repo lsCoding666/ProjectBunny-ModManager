@@ -8,7 +8,8 @@ public sealed record PartDrawRange(
     int FirstIndex,
     int IndexCount,
     int Instances = 1,
-    string? Notes = null);
+    string? Notes = null,
+    string? MaterialGroup = null);
 
 public sealed record PreSkinSignature(
     string CsHash,

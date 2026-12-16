@@ -327,6 +327,17 @@ internal static class V3ScheduleEmitter
         }
 
         var persistentSkinnedOutKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (draw, _, _, _) in analysis.MatchedDraws)
+        {
+            if (draw.CrossPartBorrowedDraws is not { Count: > 0 }) continue;
+            foreach (var (_, prodPart, _) in draw.CrossPartBorrowedDraws)
+            {
+                if (prodPart.PreSkin is not null)
+                {
+                    persistentSkinnedOutKeys.Add(prodPart.PreSkin.T0PositionHash.ToLowerInvariant());
+                }
+            }
+        }
         if (so0ProducerKeyByAlias.Count > 0)
         {
             foreach (var (draw, part, _, _) in analysis.MatchedDraws)
@@ -352,6 +363,7 @@ internal static class V3ScheduleEmitter
         var referencedTextureResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var needsOriginalT7 = false;
         var needsFlatNormalMap = false;
+        var needsEmptyGlowMap = false;
         var deferredComputeAttached = false;
 
         // Order PreSkin emission so primary unconditional Body/Legs/Hair PreSkin receives any deferred `[Present]` texture-bake dispatches.
@@ -369,7 +381,7 @@ internal static class V3ScheduleEmitter
             }
             var drawHasIb = !string.IsNullOrEmpty(draw.IndexResource)
                 || Regex.IsMatch(draw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            if (!drawHasIb)
+            if (!drawHasIb && !draw.IsSkipOnlyPreSkinProducer)
             {
                 continue;
             }
@@ -996,8 +1008,9 @@ internal static class V3ScheduleEmitter
         {
             drawIdx++;
 
-            // Cleanly hide subparts declared as `ib = null` (e.g. [TextureOverrideYZbodyB] match_first_index = 17364 / ib = null).
-            if (draw.IsNullIb)
+            // Cleanly hide subparts declared as `ib = null` (e.g. [TextureOverrideYZbodyB] match_first_index = 17364 / ib = null)
+            // or skip-only PreSkin producer parts whose borrowed draws render inside the consumer's shader pass.
+            if (draw.IsNullIb || draw.IsSkipOnlyPreSkinProducer)
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
                 sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
@@ -1009,6 +1022,22 @@ internal static class V3ScheduleEmitter
                 }
                 sb.AppendLine($"match_instance_count = {Math.Max(1, range.Instances)}");
                 sb.AppendLine("handling = skip");
+                if (draw.IsSkipOnlyPreSkinProducer)
+                {
+                    var skipFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (vg is not null)
+                    {
+                        foreach (var assignment in vg.ActiveFlags)
+                        {
+                            var varName = assignment.Split('=')[0].Trim();
+                            if (skipFlags.Add(varName)) sb.AppendLine(assignment);
+                        }
+                    }
+                    foreach (var flag in analysis.ActiveFlagsToInject)
+                    {
+                        if (skipFlags.Add(flag)) sb.AppendLine($"{flag} = 1");
+                    }
+                }
                 sb.AppendLine();
                 continue;
             }
@@ -1150,6 +1179,69 @@ internal static class V3ScheduleEmitter
                 && !Dx11IniSyntax.HasTopLevelHandlingSkip(draw.Body)
                 && (analysis.IbWrapperHasUnconditionalSkipHashes is null || !analysis.IbWrapperHasUnconditionalSkipHashes.Contains(draw.Dx11Hash));
 
+            // Materialize index buffer resources for any cross-part borrowed `copy so0` draws that will render
+            // mid-section inside this consumer shader pass via per-draw IA override.
+            var preparedBorrowedDraws = new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, EmittedPreSkinInfo ProdPs, Dictionary<string, string> IbRenameMap, Dictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? DrawRemap)>();
+            if (draw.CrossPartBorrowedDraws is { Count: > 0 })
+            {
+                for (var bi = 0; bi < draw.CrossPartBorrowedDraws.Count; bi++)
+                {
+                    var (bDraw, bProdPart, bProdRange) = draw.CrossPartBorrowedDraws[bi];
+                    if (bProdPart.PreSkin is null
+                        || !emittedPreSkins.TryGetValue(bProdPart.PreSkin.T0PositionHash.ToLowerInvariant(), out var prodPs))
+                    {
+                        continue;
+                    }
+
+                    var bIbRenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    Dictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? bDrawRemap = null;
+                    var bDistinctIbs = Regex.Matches(bDraw.Body, @"^[ \t]*ib[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                        .Select(m => m.Groups[1].Value.Trim())
+                        .Where(r => !r.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    if (bDistinctIbs.Count == 0 && !string.IsNullOrEmpty(bDraw.IndexResource))
+                    {
+                        bDistinctIbs.Add(bDraw.IndexResource);
+                    }
+
+                    var bSectionDraws = Dx11IniSyntax.CollectDrawCalls(bDraw.Body, callableBodiesForDraws);
+                    for (var ibi = 0; ibi < bDistinctIbs.Count; ibi++)
+                    {
+                        var srcIbRes = bDistinctIbs[ibi];
+                        if (!allResources.TryGetValue(srcIbRes, out var ibResInfo)
+                            || !ibResInfo.Kv.TryGetValue("filename", out var ibRawFile))
+                        {
+                            continue;
+                        }
+                        var ibVfs = vfs.ResolvePath(ibResInfo.BaseDir, ibRawFile);
+                        if (ibVfs is null) continue;
+
+                        var srcFmt = (ibResInfo.Kv.TryGetValue("format", out var fmt) ? fmt : "dxgi_format_r32_uint")
+                            .ToLowerInvariant()
+                            .Replace("dxgi_format_", string.Empty);
+                        var rawIbBytes = vfs.ReadBytes(ibVfs);
+                        var drawsForConvert = bDistinctIbs.Count > 1 ? new List<(int, int, int)>() : bSectionDraws;
+                        var (outIbBytes, outFmt, remap) = Dx11AssetUpgrader.ConvertIndexBuffer(rawIbBytes, srcFmt, drawsForConvert);
+                        if (bDistinctIbs.Count == 1) bDrawRemap = remap;
+
+                        var bSuffix = bDistinctIbs.Count == 1 ? string.Empty : $"_v{ibi + 1}";
+                        var ibFileName = $"{bProdPart.PartId}_{bProdRange.SubpartName}_{drawIdx}_borrowed{bi + 1}{bSuffix}.ib";
+                        File.WriteAllBytes(Path.Combine(meshesDir, ibFileName), outIbBytes);
+                        var ibOutResName = $"Resource_{bProdPart.PartId}_{bProdRange.SubpartName}_{drawIdx}_Borrowed{bi + 1}{bSuffix}_Index";
+                        bIbRenameMap[srcIbRes] = ibOutResName;
+
+                        sb.AppendLine($"[{ibOutResName}]");
+                        sb.AppendLine("type = Buffer");
+                        sb.AppendLine($"format = {outFmt}");
+                        sb.AppendLine($@"filename = PortMeshes\{ibFileName}");
+                        sb.AppendLine();
+                    }
+
+                    preparedBorrowedDraws.Add((bDraw, bProdPart, prodPs, bIbRenameMap, bDrawRemap));
+                }
+            }
+
             sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
             sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
             sb.AppendLine("match_indexed_draw = 1");
@@ -1239,17 +1331,33 @@ internal static class V3ScheduleEmitter
             // Emit classic XXMI sibling texture overrides + Blend-section ps-t* overrides BEFORE drawindexed (skipping Outline Pass ps == 2).
             var boundPsSlots = Dx11IniSyntax.CollectBoundPsSlots(draw.Body, part.TextureSlotMap);
             var extraTexLines = new List<string>();
+            var extraPbTexLines = new List<string>();
             if (draw.SiblingTextures is { Count: > 0 })
             {
                 foreach (var (slotKind, rawTexBody, _) in draw.SiblingTextures)
                 {
                     var slotName = Dx11IniSyntax.ResolveTextureSlot(slotKind, part.TextureSlotMap);
                     if (boundPsSlots.Contains(slotName)) continue;
-                    var translatedTex = TranslateSiblingTextureBody(rawTexBody, slotKind, part.TextureSlotMap, referencedTextureResources, knownResNames);
+                    var translatedTex = TranslateSiblingTextureBody(
+                        rawTexBody,
+                        slotKind,
+                        part.TextureSlotMap,
+                        referencedTextureResources,
+                        knownResNames,
+                        options.UseSharedCoreFallbackResources);
                     if (!string.IsNullOrWhiteSpace(translatedTex))
                     {
                         boundPsSlots.Add(slotName);
-                        extraTexLines.AddRange(translatedTex.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+                        var linesToAdd = translatedTex.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+                        if (options.UseSharedCoreFallbackResources
+                            && translatedTex.Contains(@"Resource\PB\", StringComparison.OrdinalIgnoreCase))
+                        {
+                            extraPbTexLines.AddRange(linesToAdd);
+                        }
+                        else
+                        {
+                            extraTexLines.AddRange(linesToAdd);
+                        }
                     }
                 }
             }
@@ -1263,25 +1371,66 @@ internal static class V3ScheduleEmitter
                     if (resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !knownResNames.Contains(resName)) continue;
                     referencedTextureResources.Add(resName);
                     boundPsSlots.Add(slotName);
-                    extraTexLines.Add($"{slotName} = {resName}");
+                    if (options.UseSharedCoreFallbackResources
+                        && TryMapPsSlotNumToPbResource(slotNum, out var pbSlotRes))
+                    {
+                        extraPbTexLines.Add($"{pbSlotRes} = ref {resName}");
+                    }
+                    else
+                    {
+                        extraTexLines.Add($"{slotName} = {resName}");
+                    }
                 }
             }
 
             // ZZMI SlotFix parity: when a 3D mesh draw replaces Diffuse (ps-t3) without supplying a NormalMap (ps-t4),
             // bind a neutral FlatNormalMap on ps-t4 so vanilla shorts/lace/seam normal bumps never bleed through.
+            // (In shared-core dynamic slot mode, CommandList\PB\SetTextures handles body FlatNormalMap automatically at runtime via ps-t4->format == 28.)
+            var flatNormalResName = options.UseSharedCoreFallbackResources
+                ? Dx12ModService.SharedFlatNormalResourceName
+                : "Resource_PB_FlatNormalMap";
+            var emptyGlowResName = options.UseSharedCoreFallbackResources
+                ? Dx12ModService.SharedEmptyGlowResourceName
+                : "Resource_PB_EmptyGlowMap";
             if (!isPureTextureRangeDraw
                 && !draw.IsNullIb
                 && !part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase))
             {
-                var hasDiffuse = boundPsSlots.Contains("ps-t3")
-                    || HasTransitivePsSlotBinding(draw.Body, "ps-t3", callableBodiesForDraws, part.TextureSlotMap);
-                var hasNormal = boundPsSlots.Contains("ps-t4")
-                    || HasTransitivePsSlotBinding(draw.Body, "ps-t4", callableBodiesForDraws, part.TextureSlotMap);
-                if (hasDiffuse && !hasNormal)
+                if (!options.UseSharedCoreFallbackResources)
                 {
-                    needsFlatNormalMap = true;
-                    boundPsSlots.Add("ps-t4");
-                    extraTexLines.Add("ps-t4 = Resource_PB_FlatNormalMap");
+                    var hasDiffuse = boundPsSlots.Contains("ps-t3")
+                        || HasTransitivePsSlotBinding(draw.Body, "ps-t3", callableBodiesForDraws, part.TextureSlotMap);
+                    var hasNormal = boundPsSlots.Contains("ps-t4")
+                        || HasTransitivePsSlotBinding(draw.Body, "ps-t4", callableBodiesForDraws, part.TextureSlotMap);
+                    if (hasDiffuse && !hasNormal)
+                    {
+                        needsFlatNormalMap = true;
+                        boundPsSlots.Add("ps-t4");
+                        extraTexLines.Add($"ps-t4 = {flatNormalResName}");
+                    }
+                }
+
+                // ZZMI SlotFix Glow.Disable parity: when a draw explicitly requests disabling glow via
+                // EmptyGlowMap (GlowGradient/WengineFx) or `$is_disable_glow = 1` without binding ps-t7,
+                // bind an all-black EmptyGlowMap on ps-t7 so vanilla emissive glow does not bleed through.
+                var requestsDisableGlow = Regex.IsMatch(
+                    draw.Body,
+                    @"(?:is_disable_glow[ \t]*=[ \t]*1\b|Resource\\ZZMI\\(?:GlowGradient|WengineFx\d*)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?Resource\\ZZMI\\EmptyGlowMap\b)",
+                    RegexOptions.IgnoreCase);
+                if (requestsDisableGlow
+                    && !boundPsSlots.Contains("ps-t7")
+                    && !HasTransitivePsSlotBinding(draw.Body, "ps-t7", callableBodiesForDraws, part.TextureSlotMap))
+                {
+                    needsEmptyGlowMap = true;
+                    boundPsSlots.Add("ps-t7");
+                    if (options.UseSharedCoreFallbackResources)
+                    {
+                        extraPbTexLines.Add($"{Dx12ModService.SharedGlowMapResourceName} = ref {emptyGlowResName}");
+                    }
+                    else
+                    {
+                        extraTexLines.Add($"ps-t7 = {emptyGlowResName}");
+                    }
                 }
             }
 
@@ -1312,8 +1461,22 @@ internal static class V3ScheduleEmitter
                 conditionalIbPrependLines: conditionalGeomInjectLines,
                 useFaceOutlineRouting: isFaceDrawWithOutline,
                 referencedCustomShaders: referencedBlendCustomShaders,
-                appendDrawAutoAfterConditionalIb: appendDrawAutoAfterConditionalIb);
+                appendDrawAutoAfterConditionalIb: appendDrawAutoAfterConditionalIb,
+                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
             translatedBody = Dx11IniSyntax.SanitizeUnbalancedControlFlow(translatedBody);
+
+            if (extraPbTexLines.Count > 0)
+            {
+                foreach (var tl in extraPbTexLines)
+                {
+                    sb.AppendLine(tl);
+                }
+                if (!Regex.IsMatch(translatedBody, @"^run[ \t]*=[ \t]*CommandList\\PB\\SetTextures\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    sb.AppendLine($"run = {Dx12ModService.SharedSetTexturesCommandListName}");
+                }
+            }
+
             if (!string.IsNullOrWhiteSpace(translatedBody))
             {
                 sb.AppendLine(translatedBody);
@@ -1328,6 +1491,49 @@ internal static class V3ScheduleEmitter
             else if (!hasExplicitDraw && !isPureTextureRangeDraw && !isConditionalGeometryDraw && (distinctIbResources.Count > 0 || so0MergePlan is not null))
             {
                 sb.AppendLine("drawindexed = auto");
+            }
+
+            foreach (var (bDraw, bProdPart, prodPs, bIbRenameMap, bDrawRemap) in preparedBorrowedDraws)
+            {
+                sb.AppendLine($"vb0 = {prodPs.SkinnedOutRes}");
+                if (!string.IsNullOrEmpty(prodPs.TexcoordBlock))
+                {
+                    sb.AppendLine(prodPs.TexcoordBlock);
+                }
+                if (!string.IsNullOrEmpty(prodPs.BlendBlock))
+                {
+                    sb.AppendLine(prodPs.BlendBlock);
+                }
+                // Bind vb3 (ZZZ previous-frame skinned position slot for TAA/MotionVector pass) to the
+                // producer's SkinnedOut buffer too; otherwise vb3 stays bound to the consumer part's
+                // previous-frame VB and produces bogus cross-part velocity vectors (severe overworld/combat smear).
+                sb.AppendLine($"vb3 = {prodPs.SkinnedOutRes}");
+                if (bIbRenameMap.Count == 1 && !Regex.IsMatch(bDraw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    sb.AppendLine($"ib = {bIbRenameMap.Values.First()}");
+                }
+                var bTranslated = TranslateDrawBody(
+                    bDraw.Body,
+                    part.TextureSlotMap,
+                    bDrawRemap,
+                    referencedTextureResources,
+                    bIbRenameMap,
+                    knownResNames,
+                    is3dDrawSection: true,
+                    strippedSections: analysis.StrippedSectionNames,
+                    copyBlockedResources: nonFileCopyBlockedResources,
+                    useFaceOutlineRouting: isFaceDrawWithOutline,
+                    referencedCustomShaders: referencedBlendCustomShaders,
+                    useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
+                bTranslated = Dx11IniSyntax.SanitizeUnbalancedControlFlow(bTranslated);
+                if (!string.IsNullOrWhiteSpace(bTranslated))
+                {
+                    sb.AppendLine(bTranslated);
+                }
+                if (!Dx11IniSyntax.HasTransitiveDrawCall(bTranslated, callableBodiesForDraws) && bIbRenameMap.Count > 0)
+                {
+                    sb.AppendLine("drawindexed = auto");
+                }
             }
             sb.AppendLine();
         }
@@ -1376,6 +1582,41 @@ internal static class V3ScheduleEmitter
             }
         }
 
+        // Auto-skip any uncovered game subpart (including sibling Parts sharing the same PreSkin t0PositionHash)
+        // whose PreSkin vertex buffer was replaced by a custom mod mesh. Otherwise the game draws original IB
+        // triangles against the mod's incompatible SkinnedOut vertex buffer, causing severe vertex explosion.
+        foreach (var skinPart in skin.Parts)
+        {
+            if (skinPart.PreSkin is null || string.IsNullOrWhiteSpace(skinPart.PreSkin.T0PositionHash))
+            {
+                continue;
+            }
+            if (!emittedPreSkins.ContainsKey(skinPart.PreSkin.T0PositionHash.ToLowerInvariant()))
+            {
+                continue;
+            }
+            var drawHash = GetDrawMatchHash(skinPart);
+            if (string.IsNullOrWhiteSpace(drawHash))
+            {
+                continue;
+            }
+            foreach (var rng in skinPart.Ranges)
+            {
+                if (rng.IndexCount <= 0) continue;
+                var rangeKey = $"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}";
+                if (!emittedDrawRangeKeys.Add(rangeKey)) continue;
+                var safeSub = Regex.Replace(rng.SubpartName ?? $"R{rng.FirstIndex}", @"[^A-Za-z0-9_]", "_");
+                sb.AppendLine($"[TextureOverride_{skinPart.PartId}_{safeSub}_UncoveredSkip]");
+                sb.AppendLine($"hash = {drawHash}");
+                sb.AppendLine("match_indexed_draw = 1");
+                sb.AppendLine($"match_first_index = {rng.FirstIndex}");
+                sb.AppendLine($"match_index_count = {rng.IndexCount}");
+                sb.AppendLine($"match_instance_count = {Math.Max(1, rng.Instances)}");
+                sb.AppendLine("handling = skip");
+                sb.AppendLine();
+            }
+        }
+
         // Group non-skip pure-texture overrides by target part draw match hash so multi-slot recolor mods
         // (e.g. separate Diffuse + NormalMap + LightMap + MaterialMap `this =` overrides for Body) combine cleanly
         // into a single `[TextureOverride_{Part}_{Range}_{idx}PureTex]` per draw range instead of colliding!
@@ -1390,7 +1631,14 @@ internal static class V3ScheduleEmitter
             var combinedLines = new List<string>();
             foreach (var (pt, _, targetSlot) in partGroup)
             {
-                var translated = TranslatePureTextureBody(pt.Body, part.TextureSlotMap, referencedTextureResources, knownPureResNames, targetSlot, analysis.StrippedSectionNames);
+                var translated = TranslatePureTextureBody(
+                    pt.Body,
+                    part.TextureSlotMap,
+                    referencedTextureResources,
+                    knownPureResNames,
+                    targetSlot,
+                    analysis.StrippedSectionNames,
+                    options.UseSharedCoreFallbackResources);
                 if (string.IsNullOrWhiteSpace(translated)) continue;
                 var slotKey = targetSlot ?? $"raw:{pt.SectionName}";
                 // Deduplicate identical slot overrides (e.g. 1024 + 2048 Diffuse aliases for the same texture).
@@ -1414,7 +1662,7 @@ internal static class V3ScheduleEmitter
                         combinedLines.Add(line);
                         continue;
                     }
-                    if (depth == 0 && Regex.IsMatch(t, @"^ps-t\d+\s*=", RegexOptions.IgnoreCase))
+                    if (depth == 0 && Regex.IsMatch(t, @"^(?:ps-t\d+|Resource\\PB\\(?:Diffuse|NormalMap|LightMap|MaterialMap|GlowMap))\s*=", RegexOptions.IgnoreCase))
                     {
                         var normalizedLine = Regex.Replace(t, @"\s+", " ");
                         if (!seenTopLevelSlotLines.Add(normalizedLine))
@@ -1432,7 +1680,13 @@ internal static class V3ScheduleEmitter
 
             void EmitPureTextureLines(StringBuilder dst)
             {
-                if (isFacePart && skin.ShaderFilters is { Count: > 0 })
+                if (options.UseSharedCoreFallbackResources
+                    && combinedTranslated.Contains(@"Resource\PB\", StringComparison.OrdinalIgnoreCase))
+                {
+                    dst.AppendLine(combinedTranslated);
+                    dst.AppendLine($"run = {Dx12ModService.SharedSetTexturesCommandListName}");
+                }
+                else if (isFacePart && skin.ShaderFilters is { Count: > 0 })
                 {
                     dst.AppendLine("if ps == 3");
                     foreach (var line in combinedLines)
@@ -1516,7 +1770,8 @@ internal static class V3ScheduleEmitter
                 copyBlockedResources: nonFileCopyBlockedResources,
                 useFaceOutlineRouting: useFaceRoutingInCmd,
                 referencedCustomShaders: referencedBlendCustomShaders,
-                uiSavedSlotResources: uiSavedSlotResources);
+                uiSavedSlotResources: uiSavedSlotResources,
+                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
             sb.AppendLine($"[{cmdName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -1618,7 +1873,8 @@ internal static class V3ScheduleEmitter
                 knownResourceNames: knownResNames,
                 is3dDrawSection: true,
                 strippedSections: analysis.StrippedSectionNames,
-                copyBlockedResources: nonFileCopyBlockedResources);
+                copyBlockedResources: nonFileCopyBlockedResources,
+                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
             sb.AppendLine($"[{csName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -1689,12 +1945,25 @@ internal static class V3ScheduleEmitter
             sb.AppendLine();
         }
 
-        if (needsFlatNormalMap && emittedResourceNames.Add("Resource_PB_FlatNormalMap"))
+        if (!options.UseSharedCoreFallbackResources
+            && (needsFlatNormalMap || referencedTextureResources.Contains("Resource_PB_FlatNormalMap"))
+            && emittedResourceNames.Add("Resource_PB_FlatNormalMap"))
         {
             Directory.CreateDirectory(texDir);
             File.WriteAllBytes(Path.Combine(texDir, "FlatNormalMap.dds"), BuildFlatNormalMapDdsBytes());
             sb.AppendLine("[Resource_PB_FlatNormalMap]");
             sb.AppendLine(@"filename = PortTextures\FlatNormalMap.dds");
+            sb.AppendLine();
+        }
+
+        if (!options.UseSharedCoreFallbackResources
+            && (needsEmptyGlowMap || referencedTextureResources.Contains("Resource_PB_EmptyGlowMap"))
+            && emittedResourceNames.Add("Resource_PB_EmptyGlowMap"))
+        {
+            Directory.CreateDirectory(texDir);
+            File.WriteAllBytes(Path.Combine(texDir, "EmptyGlowMap.dds"), BuildEmptyGlowMapDdsBytes());
+            sb.AppendLine("[Resource_PB_EmptyGlowMap]");
+            sb.AppendLine(@"filename = PortTextures\EmptyGlowMap.dds");
             sb.AppendLine();
         }
 
@@ -1778,15 +2047,186 @@ internal static class V3ScheduleEmitter
         bool useFaceOutlineRouting = false,
         HashSet<string>? referencedCustomShaders = null,
         HashSet<string>? uiSavedSlotResources = null,
-        bool appendDrawAutoAfterConditionalIb = false)
+        bool appendDrawAutoAfterConditionalIb = false,
+        bool useSharedCoreFallbackResources = false)
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
+        int? ttlArg1 = null;
+        int? ttlArg2 = null;
+        int? ttlArg3 = null;
+        var ttlUseAutoDraw = false;
+        string? activeTtlMaskKey = null;
+        string? prevTtlMaskKey = null;
+        string? prevTtlChannelExpr = null;
+        string? prevTtlInvertExpr = null;
+        string? curTtlChannelExpr = null;
+        string? curTtlInvertExpr = null;
+        var hasPendingPbSlots = false;
+
+        void FlushPendingPbSlots(string indent)
+        {
+            if (useSharedCoreFallbackResources && hasPendingPbSlots)
+            {
+                sb.AppendLine($"{indent}run = {Dx12ModService.SharedSetTexturesCommandListName}");
+                hasPendingPbSlots = false;
+            }
+        }
+
         for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
         {
             var rawLine = lines[lineIdx];
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+
+            // Phase 3A/3B: ZZMI TTLib native DX12 per-pixel TransparencyTex + uniform alpha translucency routing
+            // (when shared pb_core.ini is mounted) or safe opaque degradation (when standalone without pb_core.ini).
+            var ttlMaskTexMatch = Regex.Match(rawLine, @"^([ \t]*)Resource\\TTL\\TransparencyTex[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
+            if (ttlMaskTexMatch.Success)
+            {
+                if (useSharedCoreFallbackResources)
+                {
+                    var maskIndent = ttlMaskTexMatch.Groups[1].Value;
+                    var maskExpr = ttlMaskTexMatch.Groups[2].Value.Trim();
+                    if (!string.IsNullOrEmpty(maskExpr))
+                    {
+                        foreach (Match rm in Regex.Matches(maskExpr, @"\b(Resource[A-Za-z0-9_.-]+)\b"))
+                        {
+                            referencedResources.Add(rm.Groups[1].Value);
+                        }
+                        var isNullMask = maskExpr.Equals("null", StringComparison.OrdinalIgnoreCase);
+                        var normalizedMaskExpr = isNullMask
+                            || maskExpr.StartsWith("ref ", StringComparison.OrdinalIgnoreCase)
+                            || maskExpr.StartsWith("copy", StringComparison.OrdinalIgnoreCase)
+                            ? maskExpr
+                            : $"ref {maskExpr}";
+                        activeTtlMaskKey = isNullMask ? null : normalizedMaskExpr;
+                        sb.AppendLine($"{maskIndent}{Dx12ModService.SharedTtlMaskTexResourceName} = {normalizedMaskExpr}");
+                        sb.AppendLine($"{maskIndent}{Dx12ModService.SharedTtlHasMaskVarName} = {(isNullMask ? "0" : "1")}");
+                    }
+                }
+                continue;
+            }
+            var ttlAlphaMatch = Regex.Match(rawLine, @"^([ \t]*)\$\\TTL\\(enabled|alpha|mask_channel|mask_invert|v|mask_discard_threshold)[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
+            if (ttlAlphaMatch.Success)
+            {
+                if (useSharedCoreFallbackResources)
+                {
+                    var paramIndent = ttlAlphaMatch.Groups[1].Value;
+                    var paramName = ttlAlphaMatch.Groups[2].Value.ToLowerInvariant();
+                    var paramExpr = ttlAlphaMatch.Groups[3].Value.Trim();
+                    if (!string.IsNullOrEmpty(paramExpr))
+                    {
+                        if (paramName == "mask_channel" && paramExpr != "-1")
+                        {
+                            curTtlChannelExpr = paramExpr;
+                        }
+                        else if (paramName == "mask_invert" && paramExpr != "-1")
+                        {
+                            curTtlInvertExpr = paramExpr;
+                        }
+
+                        var targetVar = paramName switch
+                        {
+                            "enabled" => Dx12ModService.SharedTtlEnabledVarName,
+                            "alpha" => Dx12ModService.SharedTtlAlphaVarName,
+                            "mask_channel" => paramExpr == "-1" ? null : Dx12ModService.SharedTtlMaskChannelVarName,
+                            "mask_invert" => paramExpr == "-1" ? null : Dx12ModService.SharedTtlMaskInvertVarName,
+                            "v" => Dx12ModService.SharedTtlVVarName,
+                            "mask_discard_threshold" => Dx12ModService.SharedTtlThresholdVarName,
+                            _ => null,
+                        };
+                        if (targetVar is not null)
+                        {
+                            sb.AppendLine($"{paramIndent}{targetVar} = {paramExpr}");
+                        }
+                    }
+                }
+                continue;
+            }
+            var ttlArgMatch = Regex.Match(trimmed, @"^\$\\TTL\\(_1|_2|_3|use_auto_draw)[ \t]*=[ \t]*(-?\d+)", RegexOptions.IgnoreCase);
+            if (ttlArgMatch.Success && int.TryParse(ttlArgMatch.Groups[2].Value, out var ttlVal))
+            {
+                switch (ttlArgMatch.Groups[1].Value.ToLowerInvariant())
+                {
+                    case "_1": ttlArg1 = ttlVal; break;
+                    case "_2": ttlArg2 = ttlVal; break;
+                    case "_3": ttlArg3 = ttlVal; break;
+                    case "use_auto_draw": ttlUseAutoDraw = ttlVal != 0; break;
+                }
+                continue;
+            }
+            var ttlDrawMatch = Dx11IniSyntax.TtlDrawRunRegex.Match(rawLine);
+            if (ttlDrawMatch.Success)
+            {
+                var ttlIndent = ttlDrawMatch.Groups[1].Value;
+                FlushPendingPbSlots(ttlIndent);
+                if (useSharedCoreFallbackResources && activeTtlMaskKey is not null)
+                {
+                    var sameMask = prevTtlMaskKey is not null
+                        && string.Equals(activeTtlMaskKey, prevTtlMaskKey, StringComparison.OrdinalIgnoreCase);
+                    if (curTtlChannelExpr is null && sameMask && prevTtlChannelExpr is not null)
+                    {
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlMaskChannelVarName} = {prevTtlChannelExpr}");
+                    }
+                    if (curTtlInvertExpr is null && sameMask && prevTtlInvertExpr is not null)
+                    {
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlMaskInvertVarName} = {prevTtlInvertExpr}");
+                    }
+                    prevTtlMaskKey = activeTtlMaskKey;
+                    prevTtlChannelExpr = curTtlChannelExpr ?? (sameMask ? prevTtlChannelExpr : "0");
+                    prevTtlInvertExpr = curTtlInvertExpr ?? (sameMask ? prevTtlInvertExpr : "0");
+                }
+                else
+                {
+                    prevTtlMaskKey = null;
+                    prevTtlChannelExpr = null;
+                    prevTtlInvertExpr = null;
+                }
+                if (ttlArg1 is > 0)
+                {
+                    var key = (ttlArg1.Value, ttlArg2 ?? 0, ttlArg3 ?? 0);
+                    var (finalCount, finalStart, finalBase) = drawRemap is not null && drawRemap.TryGetValue(key, out var mapped)
+                        ? mapped
+                        : key;
+                    if (useSharedCoreFallbackResources)
+                    {
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlCountVarName} = {finalCount}");
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlStartVarName} = {finalStart}");
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlBaseVarName} = {finalBase}");
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlAutoVarName} = 0");
+                        sb.AppendLine($"{ttlIndent}run = {Dx12ModService.SharedTtlDrawCommandListName}");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{ttlIndent}drawindexed = {finalCount}, {finalStart}, {finalBase}");
+                    }
+                }
+                else if (ttlUseAutoDraw || ttlArg1 is null)
+                {
+                    if (useSharedCoreFallbackResources)
+                    {
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlAutoVarName} = 1");
+                        sb.AppendLine($"{ttlIndent}run = {Dx12ModService.SharedTtlDrawCommandListName}");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{ttlIndent}drawindexed = auto");
+                    }
+                }
+                ttlArg1 = null;
+                ttlArg2 = null;
+                ttlArg3 = null;
+                ttlUseAutoDraw = false;
+                activeTtlMaskKey = null;
+                curTtlChannelExpr = null;
+                curTtlInvertExpr = null;
+                continue;
+            }
+            if (Dx11IniSyntax.TtlDirectiveRegex.IsMatch(trimmed))
+            {
+                continue;
+            }
 
             // Rewrite `ib = Resource...` in-place when ibRenameMap is supplied (handles single, multi-IB, and conditional geometry sections!).
             var ibMatch = Regex.Match(rawLine, @"^([ \t]*)ib[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
@@ -1809,6 +2249,7 @@ internal static class V3ScheduleEmitter
                     sb.AppendLine($"{ibIndent}ib = {dstIb}");
                     if (appendDrawAutoAfterConditionalIb)
                     {
+                        FlushPendingPbSlots(ibIndent);
                         sb.AppendLine($"{ibIndent}drawindexed = auto");
                     }
                 }
@@ -1820,7 +2261,17 @@ internal static class V3ScheduleEmitter
             {
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\ZZMI\\SetTextures|CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|\$\\RabbitFX\\)", RegexOptions.IgnoreCase))
+            var zzmiSetTexMatch = Regex.Match(rawLine, @"^([ \t]*(?:pre[ \t]+|post[ \t]+)?)run[ \t]*=[ \t]*CommandList\\ZZMI\\SetTextures\b", RegexOptions.IgnoreCase);
+            if (zzmiSetTexMatch.Success)
+            {
+                if (useSharedCoreFallbackResources)
+                {
+                    sb.AppendLine($"{zzmiSetTexMatch.Groups[1].Value}run = {Dx12ModService.SharedSetTexturesCommandListName}");
+                    hasPendingPbSlots = false;
+                }
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^(?:run\s*=\s*(?:CommandList\\RabbitFX\\|CommandListSkinTexture\b|BuiltInCommandList)|\$\\RabbitFX\\)", RegexOptions.IgnoreCase))
             {
                 continue;
             }
@@ -1887,21 +2338,28 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
-            // Translate Resource\ZZMI\Diffuse|NormalMap|LightMap|MaterialMap = ref/copy X -> ps-t3/4/5/6 = X (skipping Outline Pass ps == 2!).
+            // Translate Resource\ZZMI\Diffuse|NormalMap|LightMap|MaterialMap|GlowMap = ref/copy X -> ps-t3/4/5/6/7 = X (skipping Outline Pass ps == 2!).
             var zzmi = Dx11IniSyntax.ZzmiSlotRegex.Match(rawLine);
             if (zzmi.Success)
             {
                 var indent = zzmi.Groups[1].Value;
                 var kind = zzmi.Groups[2].Value;
-                var resName = zzmi.Groups[3].Value.Trim();
+                var resName = MapZzmiBuiltinResource(zzmi.Groups[3].Value.Trim(), useSharedCoreFallbackResources);
                 if (knownResourceNames is not null
                     && resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && !IsPbBuiltinTextureResource(resName)
                     && !knownResourceNames.Contains(resName))
                 {
                     continue;
                 }
                 var slot = Dx11IniSyntax.ResolveTextureSlot(kind, slotMap);
                 referencedResources.Add(resName);
+                if (useSharedCoreFallbackResources && TryMapSemanticToPbSlotResource(kind, out var pbSlotRes))
+                {
+                    sb.AppendLine($"{indent}{pbSlotRes} = ref {resName}");
+                    hasPendingPbSlots = true;
+                    continue;
+                }
                 if (useFaceOutlineRouting && slot.Equals("ps-t3", StringComparison.OrdinalIgnoreCase))
                 {
                     sb.AppendLine($"{indent}if ps == 3");
@@ -1941,7 +2399,11 @@ internal static class V3ScheduleEmitter
                     continue;
                 }
 
-                var resName = psMatch.Groups[3].Value.Trim();
+                var rawResName = psMatch.Groups[3].Value.Trim();
+                var resName = MapZzmiBuiltinResource(rawResName, useSharedCoreFallbackResources);
+                var effectiveTrimmed = !resName.Equals(rawResName, StringComparison.Ordinal)
+                    ? $"{phasePrefix}ps-t{slotNum} = {resName}"
+                    : trimmed;
                 if (slotNum >= 50 && uiSavedSlotResources is not null && uiSavedSlotResources.Contains(resName))
                 {
                     var uiIndent = Regex.Match(rawLine, @"^[ \t]*").Value;
@@ -1951,7 +2413,9 @@ internal static class V3ScheduleEmitter
 
                 if (resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (knownResourceNames is not null && !knownResourceNames.Contains(resName))
+                    if (knownResourceNames is not null
+                        && !IsPbBuiltinTextureResource(resName)
+                        && !knownResourceNames.Contains(resName))
                     {
                         continue;
                     }
@@ -1961,13 +2425,25 @@ internal static class V3ScheduleEmitter
                 if (is3dDrawSection && slotNum is >= 3 and <= 7)
                 {
                     var indent = rawLine[..rawLine.IndexOf("ps-t", StringComparison.OrdinalIgnoreCase)];
-                    sb.AppendLine($"{indent}if ps != 2");
-                    sb.AppendLine($"{indent}    {trimmed}");
-                    sb.AppendLine($"{indent}endif");
+                    if (useSharedCoreFallbackResources
+                        && string.IsNullOrEmpty(phasePrefix)
+                        && TryMapPsSlotNumToPbResource(slotNum, out var pbSlotRes))
+                    {
+                        sb.AppendLine($"{indent}{pbSlotRes} = ref {resName}");
+                        hasPendingPbSlots = true;
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{indent}if ps != 2");
+                        sb.AppendLine($"{indent}    {effectiveTrimmed}");
+                        sb.AppendLine($"{indent}endif");
+                    }
                 }
                 else
                 {
-                    sb.AppendLine(rawLine.TrimEnd());
+                    sb.AppendLine(!resName.Equals(rawResName, StringComparison.Ordinal)
+                        ? $"{Regex.Match(rawLine, @"^[ \t]*").Value}{effectiveTrimmed}"
+                        : rawLine.TrimEnd());
                 }
                 continue;
             }
@@ -1979,20 +2455,30 @@ internal static class V3ScheduleEmitter
                 if (drawPos >= 0)
                 {
                     var indent = rawLine[..drawPos];
+                    FlushPendingPbSlots(indent);
                     sb.AppendLine($"{indent}drawindexed = {directLineMapped.Count}, {directLineMapped.Start}, {directLineMapped.Base}");
                     continue;
                 }
             }
             var dm = Dx11IniSyntax.DrawIndexedRegex.Match(rawLine);
-            if (dm.Success && drawRemap is not null)
+            if (dm.Success)
             {
-                var key = (int.Parse(dm.Groups[1].Value), int.Parse(dm.Groups[2].Value), int.Parse(dm.Groups[3].Value));
-                if (drawRemap.TryGetValue(key, out var mapped))
+                var drawIndent = rawLine[..rawLine.IndexOf("drawindexed", StringComparison.OrdinalIgnoreCase)];
+                FlushPendingPbSlots(drawIndent);
+                if (drawRemap is not null)
                 {
-                    var indent = rawLine[..rawLine.IndexOf("drawindexed", StringComparison.OrdinalIgnoreCase)];
-                    sb.AppendLine($"{indent}drawindexed = {mapped.Count}, {mapped.Start}, {mapped.Base}");
-                    continue;
+                    var key = (int.Parse(dm.Groups[1].Value), int.Parse(dm.Groups[2].Value), int.Parse(dm.Groups[3].Value));
+                    if (drawRemap.TryGetValue(key, out var mapped))
+                    {
+                        sb.AppendLine($"{drawIndent}drawindexed = {mapped.Count}, {mapped.Start}, {mapped.Base}");
+                        continue;
+                    }
                 }
+            }
+            else if (Regex.IsMatch(trimmed, @"^drawindexed\s*=\s*auto\b", RegexOptions.IgnoreCase))
+            {
+                var drawIndent = rawLine[..rawLine.IndexOf("drawindexed", StringComparison.OrdinalIgnoreCase)];
+                FlushPendingPbSlots(drawIndent);
             }
 
             // If a compute SRV binding `cs-tN = ResourceFoo` references a resource whose file was omitted from the archive, bind `cs-tN = null` so D3D12 binds a safe NullView SRV instead of aborting the dispatch.
@@ -2014,6 +2500,10 @@ internal static class V3ScheduleEmitter
             }
 
             sb.AppendLine(rawLine.TrimEnd());
+        }
+        if (is3dDrawSection)
+        {
+            FlushPendingPbSlots(string.Empty);
         }
         return ExpandCompoundBooleanIfBlocks(sb.ToString().TrimEnd());
     }
@@ -2245,9 +2735,12 @@ internal static class V3ScheduleEmitter
         string slotKind,
         Dictionary<string, string>? slotMap,
         HashSet<string> referencedResources,
-        HashSet<string>? knownResourceNames = null)
+        HashSet<string>? knownResourceNames = null,
+        bool useSharedCoreFallbackResources = false)
     {
         var slot = Dx11IniSyntax.ResolveTextureSlot(slotKind, slotMap);
+        var pbSlotRes = string.Empty;
+        var usePbSlot = useSharedCoreFallbackResources && TryMapSemanticToPbSlotResource(slotKind, out pbSlotRes);
         var sb = new StringBuilder();
         foreach (var rawLine in body.Split(['\r', '\n']))
         {
@@ -2266,20 +2759,31 @@ internal static class V3ScheduleEmitter
                     continue;
                 }
                 referencedResources.Add(resName);
-                sb.AppendLine($"{thisMatch.Groups[1].Value}{slot} = {resName}");
+                sb.AppendLine(usePbSlot
+                    ? $"{thisMatch.Groups[1].Value}{pbSlotRes} = ref {resName}"
+                    : $"{thisMatch.Groups[1].Value}{slot} = {resName}");
                 continue;
             }
 
-            var psMatch = Regex.Match(trimmed, @"^ps-t\d+\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            var psMatch = Regex.Match(trimmed, @"^ps-t(\d+)\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
             if (psMatch.Success)
             {
-                var resName = psMatch.Groups[1].Value.Trim();
+                var slotNum = int.Parse(psMatch.Groups[1].Value);
+                var resName = psMatch.Groups[2].Value.Trim();
                 if (resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
                 {
                     if (knownResourceNames is not null && !knownResourceNames.Contains(resName)) continue;
                     referencedResources.Add(resName);
                 }
-                sb.AppendLine(rawLine.TrimEnd());
+                if (useSharedCoreFallbackResources && TryMapPsSlotNumToPbResource(slotNum, out var psPbSlot))
+                {
+                    var indent = rawLine[..rawLine.IndexOf("ps-t", StringComparison.OrdinalIgnoreCase)];
+                    sb.AppendLine($"{indent}{psPbSlot} = ref {resName}");
+                }
+                else
+                {
+                    sb.AppendLine(rawLine.TrimEnd());
+                }
                 continue;
             }
 
@@ -2297,7 +2801,8 @@ internal static class V3ScheduleEmitter
         HashSet<string> referencedResources,
         HashSet<string>? knownResourceNames = null,
         string? targetSlotOverride = null,
-        HashSet<string>? strippedSections = null)
+        HashSet<string>? strippedSections = null,
+        bool useSharedCoreFallbackResources = false)
     {
         var sb = new StringBuilder();
         foreach (var rawLine in body.Split(['\r', '\n']))
@@ -2325,23 +2830,39 @@ internal static class V3ScheduleEmitter
                     continue;
                 }
                 referencedResources.Add(resName);
-                var slot = Dx11IniSyntax.ResolveTextureSlot(string.IsNullOrWhiteSpace(targetSlotOverride) ? "Diffuse" : targetSlotOverride, slotMap);
-                sb.AppendLine($"{thisMatch.Groups[1].Value}{slot} = {resName}");
+                var semanticKind = string.IsNullOrWhiteSpace(targetSlotOverride) ? "Diffuse" : targetSlotOverride;
+                if (useSharedCoreFallbackResources && TryMapSemanticToPbSlotResource(semanticKind, out var pbSlotRes))
+                {
+                    sb.AppendLine($"{thisMatch.Groups[1].Value}{pbSlotRes} = ref {resName}");
+                }
+                else
+                {
+                    var slot = Dx11IniSyntax.ResolveTextureSlot(semanticKind, slotMap);
+                    sb.AppendLine($"{thisMatch.Groups[1].Value}{slot} = {resName}");
+                }
                 continue;
             }
 
             var zzmi = Dx11IniSyntax.ZzmiSlotRegex.Match(rawLine);
             if (zzmi.Success)
             {
-                var resName = zzmi.Groups[3].Value.Trim();
+                var resName = MapZzmiBuiltinResource(zzmi.Groups[3].Value.Trim(), useSharedCoreFallbackResources);
                 if (knownResourceNames is not null
                     && resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && !IsPbBuiltinTextureResource(resName)
                     && !knownResourceNames.Contains(resName))
                 {
                     continue;
                 }
                 referencedResources.Add(resName);
-                sb.AppendLine($"{zzmi.Groups[1].Value}{Dx11IniSyntax.ResolveTextureSlot(zzmi.Groups[2].Value, slotMap)} = {resName}");
+                if (useSharedCoreFallbackResources && TryMapSemanticToPbSlotResource(zzmi.Groups[2].Value, out var pbSlotRes))
+                {
+                    sb.AppendLine($"{zzmi.Groups[1].Value}{pbSlotRes} = ref {resName}");
+                }
+                else
+                {
+                    sb.AppendLine($"{zzmi.Groups[1].Value}{Dx11IniSyntax.ResolveTextureSlot(zzmi.Groups[2].Value, slotMap)} = {resName}");
+                }
                 continue;
             }
 
@@ -2350,12 +2871,27 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
-            var psMatch = Regex.Match(trimmed, @"^ps-t\d+\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
-            if (psMatch.Success && psMatch.Groups[1].Value.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+            var psMatch = Regex.Match(trimmed, @"^ps-t(\d+)\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            if (psMatch.Success)
             {
-                var psRes = psMatch.Groups[1].Value.Trim();
-                if (knownResourceNames is not null && !knownResourceNames.Contains(psRes)) continue;
-                referencedResources.Add(psRes);
+                var slotNum = int.Parse(psMatch.Groups[1].Value);
+                var psRes = MapZzmiBuiltinResource(psMatch.Groups[2].Value.Trim(), useSharedCoreFallbackResources);
+                if (psRes.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (knownResourceNames is not null
+                        && !IsPbBuiltinTextureResource(psRes)
+                        && !knownResourceNames.Contains(psRes))
+                    {
+                        continue;
+                    }
+                    referencedResources.Add(psRes);
+                }
+                if (useSharedCoreFallbackResources && TryMapPsSlotNumToPbResource(slotNum, out var psPbSlot))
+                {
+                    var indent = rawLine[..rawLine.IndexOf("ps-t", StringComparison.OrdinalIgnoreCase)];
+                    sb.AppendLine($"{indent}{psPbSlot} = ref {psRes}");
+                    continue;
+                }
             }
 
             sb.AppendLine(rawLine.TrimEnd());
@@ -3055,11 +3591,94 @@ internal static class V3ScheduleEmitter
         return false;
     }
 
+    private static string MapZzmiBuiltinResource(string resName, bool useSharedCore)
+    {
+        if (resName.Equals(@"Resource\ZZMI\FlatNormalMap", StringComparison.OrdinalIgnoreCase))
+            return useSharedCore ? Dx12ModService.SharedFlatNormalResourceName : "Resource_PB_FlatNormalMap";
+        if (resName.Equals(@"Resource\ZZMI\EmptyGlowMap", StringComparison.OrdinalIgnoreCase))
+            return useSharedCore ? Dx12ModService.SharedEmptyGlowResourceName : "Resource_PB_EmptyGlowMap";
+        return resName;
+    }
+
+    private static bool TryMapSemanticToPbSlotResource(string semanticKind, out string pbResource)
+    {
+        if (semanticKind.Equals("Diffuse", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("ps-t3", StringComparison.OrdinalIgnoreCase))
+        {
+            pbResource = Dx12ModService.SharedDiffuseResourceName;
+            return true;
+        }
+        if (semanticKind.Equals("NormalMap", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("Normal", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("ps-t4", StringComparison.OrdinalIgnoreCase))
+        {
+            pbResource = Dx12ModService.SharedNormalMapResourceName;
+            return true;
+        }
+        if (semanticKind.Equals("LightMap", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("Light", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("ps-t5", StringComparison.OrdinalIgnoreCase))
+        {
+            pbResource = Dx12ModService.SharedLightMapResourceName;
+            return true;
+        }
+        if (semanticKind.Equals("MaterialMap", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("Material", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("ps-t6", StringComparison.OrdinalIgnoreCase))
+        {
+            pbResource = Dx12ModService.SharedMaterialMapResourceName;
+            return true;
+        }
+        if (semanticKind.Equals("GlowMap", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("Glow", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("GlowGradient", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.StartsWith("WengineFx", StringComparison.OrdinalIgnoreCase)
+            || semanticKind.Equals("ps-t7", StringComparison.OrdinalIgnoreCase))
+        {
+            pbResource = Dx12ModService.SharedGlowMapResourceName;
+            return true;
+        }
+        pbResource = string.Empty;
+        return false;
+    }
+
+    private static bool TryMapPsSlotNumToPbResource(int slotNum, out string pbResource)
+    {
+        switch (slotNum)
+        {
+            case 3: pbResource = Dx12ModService.SharedDiffuseResourceName; return true;
+            case 4: pbResource = Dx12ModService.SharedNormalMapResourceName; return true;
+            case 5: pbResource = Dx12ModService.SharedLightMapResourceName; return true;
+            case 6: pbResource = Dx12ModService.SharedMaterialMapResourceName; return true;
+            case 7: pbResource = Dx12ModService.SharedGlowMapResourceName; return true;
+            default: pbResource = string.Empty; return false;
+        }
+    }
+
+    private static bool IsPbBuiltinTextureResource(string resName) =>
+        resName.Equals("Resource_PB_FlatNormalMap", StringComparison.OrdinalIgnoreCase)
+        || resName.Equals("Resource_PB_EmptyGlowMap", StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedFlatNormalResourceName, StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedEmptyGlowResourceName, StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedDiffuseResourceName, StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedNormalMapResourceName, StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedLightMapResourceName, StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedMaterialMapResourceName, StringComparison.OrdinalIgnoreCase)
+        || resName.Equals(Dx12ModService.SharedGlowMapResourceName, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Builds a valid 136-byte 4x4 DXT1 neutral flat normal map DDS (RGB565 0x840F ? (131, 129, 123)),
     /// matching ZZZ's flat normal baseline so vanilla normal bumps do not bleed onto modded meshes.
     /// </summary>
-    internal static byte[] BuildFlatNormalMapDdsBytes()
+    internal static byte[] BuildFlatNormalMapDdsBytes() => BuildSolidDxt1DdsBytes(0x840F);
+
+    /// <summary>
+    /// Builds a valid 136-byte 4x4 DXT1 pure-black glow map DDS (RGB565 0x0000 = (0, 0, 0)),
+    /// matching ZZMI's EmptyGlowMap fallback so disabled emissive slots stay completely dark.
+    /// </summary>
+    internal static byte[] BuildEmptyGlowMapDdsBytes() => BuildSolidDxt1DdsBytes(0x0000);
+
+    private static byte[] BuildSolidDxt1DdsBytes(ushort rgb565)
     {
         var buf = new byte[136];
         buf[0] = (byte)'D'; buf[1] = (byte)'D'; buf[2] = (byte)'S'; buf[3] = (byte)' ';
@@ -3073,8 +3692,8 @@ internal static class V3ScheduleEmitter
         BitConverter.TryWriteBytes(buf.AsSpan(80, 4), 0x4u);          // DDPF_FOURCC
         buf[84] = (byte)'D'; buf[85] = (byte)'X'; buf[86] = (byte)'T'; buf[87] = (byte)'1';
         BitConverter.TryWriteBytes(buf.AsSpan(108, 4), 0x1000u);      // DDSCAPS_TEXTURE
-        BitConverter.TryWriteBytes(buf.AsSpan(128, 2), (ushort)0x840F); // color0
-        BitConverter.TryWriteBytes(buf.AsSpan(130, 2), (ushort)0x840F); // color1
+        BitConverter.TryWriteBytes(buf.AsSpan(128, 2), rgb565);       // color0
+        BitConverter.TryWriteBytes(buf.AsSpan(130, 2), rgb565);       // color1
         return buf;
     }
 }

@@ -10,6 +10,30 @@ namespace ProjectBunny.Core.Services;
 public sealed class Dx12ModService
 {
     public const string StoreFolder = "DX12ModManager";
+    public const string CoreFolderName = "core";
+    public const string CoreIniRelativePath = @"DX12ModManager\core\pb_core.ini";
+    public const string SharedFlatNormalResourceName = @"Resource\PB\FlatNormalMap";
+    public const string SharedEmptyGlowResourceName = @"Resource\PB\EmptyGlowMap";
+    public const string SharedDiffuseResourceName = @"Resource\PB\Diffuse";
+    public const string SharedNormalMapResourceName = @"Resource\PB\NormalMap";
+    public const string SharedLightMapResourceName = @"Resource\PB\LightMap";
+    public const string SharedMaterialMapResourceName = @"Resource\PB\MaterialMap";
+    public const string SharedGlowMapResourceName = @"Resource\PB\GlowMap";
+    public const string SharedSetTexturesCommandListName = @"CommandList\PB\SetTextures";
+    public const string SharedTtlDrawCommandListName = @"CommandList\PB\TTLDraw";
+    public const string SharedTtlBlendCustomShaderName = @"CustomShader\PB\TTLBlend";
+    public const string SharedTtlMaskTexResourceName = @"Resource\PB\TTLMaskTex";
+    public const string SharedTtlEnabledVarName = @"$\PB\ttl_enabled";
+    public const string SharedTtlAlphaVarName = @"$\PB\ttl_alpha";
+    public const string SharedTtlCountVarName = @"$\PB\ttl_count";
+    public const string SharedTtlStartVarName = @"$\PB\ttl_start";
+    public const string SharedTtlBaseVarName = @"$\PB\ttl_base";
+    public const string SharedTtlAutoVarName = @"$\PB\ttl_auto";
+    public const string SharedTtlHasMaskVarName = @"$\PB\ttl_has_mask";
+    public const string SharedTtlMaskChannelVarName = @"$\PB\ttl_mask_channel";
+    public const string SharedTtlMaskInvertVarName = @"$\PB\ttl_mask_invert";
+    public const string SharedTtlVVarName = @"$\PB\ttl_v";
+    public const string SharedTtlThresholdVarName = @"$\PB\ttl_threshold";
     public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
     public const string ProbeSkipRelativePath = @"DX12ModManager\probe-skip.ini";
     public const string LegacyIni = "port.ini";
@@ -56,6 +80,492 @@ public sealed class Dx12ModService
             ? AppSettings.DefaultCharacterCatalogPath
             : characterCatalogPath;
         _profileService = profileService ?? new CharacterProfileService();
+    }
+
+    public static bool IsSystemManagedInclude(string includePath)
+    {
+        var norm = D3dxIniParser.NormalizeIncludeKey(includePath);
+        return norm == D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath)
+            || norm == D3dxIniParser.NormalizeIncludeKey(CoreIniRelativePath);
+    }
+
+    public static void EnsureSharedCoreResources(string gameDirectory, bool mountInD3dxIni = true)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return;
+        }
+
+        var full = Path.GetFullPath(gameDirectory.Trim());
+        if (!Directory.Exists(full))
+        {
+            return;
+        }
+
+        EnsureSharedCoreFiles(full);
+
+        if (!mountInD3dxIni)
+        {
+            return;
+        }
+
+        var iniPath = Path.Combine(full, "d3dx.ini");
+        if (!File.Exists(iniPath))
+        {
+            return;
+        }
+
+        var previous = File.ReadAllBytes(iniPath);
+        var updated = D3dxIniParser.ChangeIncludeBytes(previous, CoreIniRelativePath, enabled: true);
+        if (!updated.AsSpan().SequenceEqual(previous))
+        {
+            AtomicReplaceFile(iniPath, updated);
+        }
+    }
+
+    internal static void EnsureSharedCoreFiles(string gameDirectory)
+    {
+        var coreDir = Path.Combine(gameDirectory, StoreFolder, CoreFolderName);
+        var coreShadersDir = Path.Combine(coreDir, "shaders");
+        Directory.CreateDirectory(coreShadersDir);
+
+        WriteIfDifferent(
+            Path.Combine(coreDir, "FlatNormalMap.dds"),
+            Converter.V3ScheduleEmitter.BuildFlatNormalMapDdsBytes());
+        WriteIfDifferent(
+            Path.Combine(coreDir, "EmptyGlowMap.dds"),
+            Converter.V3ScheduleEmitter.BuildEmptyGlowMapDdsBytes());
+
+        var utf8NoBom = new UTF8Encoding(false);
+        string BuildTtlMaskShader(char channel) =>
+            "Texture2D<float4> MaskTex : register(t3);\r\n" +
+            "\r\n" +
+            "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    MaskTex.GetDimensions(w, h);\r\n" +
+            "    float2 uv = frac(uv0.xy);\r\n" +
+            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
+            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
+            "    int x1 = (x0 + 1) % iw;\r\n" +
+            "    int y1 = (y0 + 1) % ih;\r\n" +
+            "    float4 c00 = MaskTex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = MaskTex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
+            "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            $"    return float4(c.{channel}, 1.0, 0.0, 1.0);\r\n" +
+            "}\r\n";
+
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_r.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('r')));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_g.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('g')));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_b.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('b')));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_a.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('a')));
+
+        const string ttlCompositeVs =
+            "struct VSOut\r\n" +
+            "{\r\n" +
+            "    float4 pos : SV_POSITION;\r\n" +
+            "};\r\n" +
+            "\r\n" +
+            "VSOut main(uint vid : SV_VertexID)\r\n" +
+            "{\r\n" +
+            "    VSOut o;\r\n" +
+            "    float2 p = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);\r\n" +
+            "    o.pos = float4(p, 0.0, 1.0);\r\n" +
+            "    return o;\r\n" +
+            "}\r\n";
+
+        const string ttlCompositePs =
+            "Texture2D<float4> ColorTex : register(t0);\r\n" +
+            "Texture2D<float4> MaskTex  : register(t1);\r\n" +
+            "\r\n" +
+            "cbuffer Params : register(b0)\r\n" +
+            "{\r\n" +
+            "    float4 P; // x = alpha, y = mask_invert, z = V, w = threshold\r\n" +
+            "};\r\n" +
+            "\r\n" +
+            "float4 main(float4 pos : SV_POSITION) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    int3 tc = int3(int2(pos.xy), 0);\r\n" +
+            "    float4 m = MaskTex.Load(tc);\r\n" +
+            "    if (m.g < 0.5)\r\n" +
+            "        discard;\r\n" +
+            "    float rawMask = saturate(m.r);\r\n" +
+            "    float mask = (P.y >= 0.5) ? (1.0 - rawMask) : rawMask;\r\n" +
+            "    float thresh = (P.w > 0.0) ? P.w : 0.999;\r\n" +
+            "    float coverage = (mask >= thresh) ? 0.0 : (1.0 - mask) * saturate(P.x);\r\n" +
+            "    if (coverage <= 0.0001)\r\n" +
+            "        discard;\r\n" +
+            "    float4 c = ColorTex.Load(tc);\r\n" +
+            "    float v = (P.z > 0.0) ? P.z : 1.0;\r\n" +
+            "    return float4(c.rgb * v, coverage);\r\n" +
+            "}\r\n";
+
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_composite_vs.hlsl"), utf8NoBom.GetBytes(ttlCompositeVs));
+        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_composite_ps.hlsl"), utf8NoBom.GetBytes(ttlCompositePs));
+
+        const string coreIniContent =
+            "; Project Bunny DX12 Shared Core Resources & Dynamic Texture Slot Router (auto-managed by ProjectBunny Mod Manager)\r\n" +
+            "namespace = PB\r\n" +
+            "\r\n" +
+            "[Constants]\r\n" +
+            "global $ttl_enabled = 1\r\n" +
+            "global $ttl_alpha = 0.5\r\n" +
+            "global $ttl_count = 0\r\n" +
+            "global $ttl_start = 0\r\n" +
+            "global $ttl_base = 0\r\n" +
+            "global $ttl_auto = 0\r\n" +
+            "global $ttl_has_mask = 0\r\n" +
+            "global $ttl_mask_channel = 0\r\n" +
+            "global $ttl_mask_invert = 0\r\n" +
+            "global $ttl_v = 1.0\r\n" +
+            "global $ttl_threshold = 0.999\r\n" +
+            "\r\n" +
+            "[ResourceFlatNormalMap]\r\n" +
+            "filename = FlatNormalMap.dds\r\n" +
+            "\r\n" +
+            "[ResourceEmptyGlowMap]\r\n" +
+            "filename = EmptyGlowMap.dds\r\n" +
+            "\r\n" +
+            "[ResourceDiffuse]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceNormalMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceLightMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceMaterialMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceGlowMap]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceTTLMaskTex]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceTTLSavedT3]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceTTLColor]\r\n" +
+            "bind_flags = render_target\r\n" +
+            "format = DXGI_FORMAT_R16G16B16A16_FLOAT\r\n" +
+            "\r\n" +
+            "[ResourceTTLMask]\r\n" +
+            "bind_flags = render_target\r\n" +
+            "format = DXGI_FORMAT_R8G8B8A8_UNORM\r\n" +
+            "\r\n" +
+            "[CommandListSetTextures]\r\n" +
+            "if ps != 2\r\n" +
+            "    if ps == 4\r\n" +
+            "        if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        endif\r\n" +
+            "    else\r\n" +
+            "        local $pb_censor = 0\r\n" +
+            "        if ps-t5->format == 29 && ps-t5->height == 4\r\n" +
+            "            $pb_censor = 1\r\n" +
+            "        elif ps-t5->format == 99\r\n" +
+            "            $pb_censor = 1\r\n" +
+            "        endif\r\n" +
+            "\r\n" +
+            "        ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        if Resource\\PB\\NormalMap->width > 0\r\n" +
+            "            ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "        elif Resource\\PB\\Diffuse->width > 0 && ps-t4->format == 28\r\n" +
+            "            ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
+            "        endif\r\n" +
+            "\r\n" +
+            "        if $pb_censor == 1\r\n" +
+            "            ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "            ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "        else\r\n" +
+            "            ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "            ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "            ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "endif\r\n" +
+            "Resource\\PB\\Diffuse = null\r\n" +
+            "Resource\\PB\\NormalMap = null\r\n" +
+            "Resource\\PB\\LightMap = null\r\n" +
+            "Resource\\PB\\MaterialMap = null\r\n" +
+            "Resource\\PB\\GlowMap = null\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLBlend]\r\n" +
+            "scope = caller\r\n" +
+            "blend[0] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[0] = add blend_factor inv_blend_factor\r\n" +
+            "blend[1] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[1] = add blend_factor inv_blend_factor\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "blend_factor[0] = $ttl_alpha\r\n" +
+            "blend_factor[1] = $ttl_alpha\r\n" +
+            "blend_factor[2] = $ttl_alpha\r\n" +
+            "blend_factor[3] = $ttl_alpha\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "defer = end_render_pass\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLCaptureColor]\r\n" +
+            "scope = caller\r\n" +
+            "defer = end_render_pass\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\TTLColor\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\TTLColor 0 0 0 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLCaptureMask0]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_mask_r.hlsl\r\n" +
+            "defer = end_render_pass\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\TTLMask\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\TTLMask 0 0 0 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLCaptureMask1]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_mask_g.hlsl\r\n" +
+            "defer = end_render_pass\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\TTLMask\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\TTLMask 0 0 0 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLCaptureMask2]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_mask_b.hlsl\r\n" +
+            "defer = end_render_pass\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\TTLMask\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\TTLMask 0 0 0 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLCaptureMask3]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_ttl_mask_a.hlsl\r\n" +
+            "defer = end_render_pass\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\TTLMask\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
+            "clear = Resource\\PB\\TTLMask 0 0 0 0\r\n" +
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderTTLComposite]\r\n" +
+            "scope = inline\r\n" +
+            "defer = end_render_pass\r\n" +
+            "vs = shaders\\pb_ttl_composite_vs.hlsl\r\n" +
+            "ps = shaders\\pb_ttl_composite_ps.hlsl\r\n" +
+            "blend[0] = add src_alpha inv_src_alpha\r\n" +
+            "alpha[0] = add one inv_src_alpha\r\n" +
+            "depth_enable = false\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "stencil_enable = false\r\n" +
+            "cull = none\r\n" +
+            "topology = triangle_list\r\n" +
+            "root_const[0] = $ttl_alpha\r\n" +
+            "root_const[1] = $ttl_mask_invert\r\n" +
+            "root_const[2] = $ttl_v\r\n" +
+            "root_const[3] = $ttl_threshold\r\n" +
+            "ps-t0 = ref Resource\\PB\\TTLColor\r\n" +
+            "ps-t1 = ref Resource\\PB\\TTLMask\r\n" +
+            "draw = 3, 0\r\n" +
+            "\r\n" +
+            "[CommandListTTLDraw]\r\n" +
+            "if ps != 2 && $ttl_enabled != 0\r\n" +
+            "    if $ttl_has_mask == 1 && Resource\\PB\\TTLMaskTex->width > 0\r\n" +
+            "        if o0->width > 0 && o0->height > 0\r\n" +
+            "            if Resource\\PB\\TTLColor->width != o0->width || Resource\\PB\\TTLColor->height != o0->height\r\n" +
+            "                Resource\\PB\\TTLColor = copy_desc o0\r\n" +
+            "            endif\r\n" +
+            "            if Resource\\PB\\TTLMask->width != o0->width || Resource\\PB\\TTLMask->height != o0->height\r\n" +
+            "                Resource\\PB\\TTLMask = copy_desc o0\r\n" +
+            "            endif\r\n" +
+            "        endif\r\n" +
+            "        if Resource\\PB\\TTLColor->width > 0 && Resource\\PB\\TTLMask->width > 0\r\n" +
+            "            run = CustomShader\\PB\\TTLCaptureColor\r\n" +
+            "            Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
+            "            ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            "            if $ttl_mask_channel == 0\r\n" +
+            "                run = CustomShader\\PB\\TTLCaptureMask0\r\n" +
+            "            elif $ttl_mask_channel == 1\r\n" +
+            "                run = CustomShader\\PB\\TTLCaptureMask1\r\n" +
+            "            elif $ttl_mask_channel == 2\r\n" +
+            "                run = CustomShader\\PB\\TTLCaptureMask2\r\n" +
+            "            else\r\n" +
+            "                run = CustomShader\\PB\\TTLCaptureMask3\r\n" +
+            "            endif\r\n" +
+            "            ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
+            "            Resource\\PB\\TTLSavedT3 = null\r\n" +
+            "            run = CustomShader\\PB\\TTLComposite\r\n" +
+            "        else\r\n" +
+            "            $ttl_alpha = 0.45\r\n" +
+            "            run = CustomShader\\PB\\TTLBlend\r\n" +
+            "        endif\r\n" +
+            "    elif $ttl_alpha >= 0.995\r\n" +
+            "        if $ttl_auto == 1\r\n" +
+            "            drawindexed = auto\r\n" +
+            "        elif $ttl_count > 0\r\n" +
+            "            drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "        endif\r\n" +
+            "    elif $ttl_alpha > 0.005\r\n" +
+            "        run = CustomShader\\PB\\TTLBlend\r\n" +
+            "    endif\r\n" +
+            "endif\r\n" +
+            "$ttl_enabled = 1\r\n" +
+            "$ttl_alpha = 0.5\r\n" +
+            "$ttl_count = 0\r\n" +
+            "$ttl_start = 0\r\n" +
+            "$ttl_base = 0\r\n" +
+            "$ttl_auto = 0\r\n" +
+            "$ttl_has_mask = 0\r\n" +
+            "$ttl_mask_channel = 0\r\n" +
+            "$ttl_mask_invert = 0\r\n" +
+            "$ttl_v = 1.0\r\n" +
+            "$ttl_threshold = 0.999\r\n" +
+            "Resource\\PB\\TTLMaskTex = null\r\n";
+
+        WriteIfDifferent(
+            Path.Combine(coreDir, "pb_core.ini"),
+            utf8NoBom.GetBytes(coreIniContent));
+    }
+
+    private static void WriteIfDifferent(string path, byte[] expected)
+    {
+        if (File.Exists(path))
+        {
+            try
+            {
+                if (File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                // Rewrite below.
+            }
+        }
+
+        AtomicReplaceFile(path, expected);
     }
 
     public string ValidateGameDirectory(string gameDirectory)
@@ -161,9 +671,8 @@ public sealed class Dx12ModService
                 hasReserveSlots = D3dxIniParser.HasReserveDirectDrawSlots(iniText);
                 hasForwardSlashes = D3dxIniParser.HasForwardSlashIncludes(iniText);
                 hasHunting = D3dxIniParser.HasHuntingEnabled(iniText);
-                var probeSkipNorm = D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath);
                 activeModCount = D3dxIniParser.GetRawIncludePaths(iniText)
-                    .Count(p => D3dxIniParser.NormalizeIncludeKey(p) != probeSkipNorm);
+                    .Count(p => !IsSystemManagedInclude(p));
 
                 if (!hasNativePalette)
                 {
@@ -361,11 +870,10 @@ public sealed class Dx12ModService
         }
 
         // Scan manually mounted includes in d3dx.ini to prevent hidden dual-mount conflicts.
-        var probeSkipNorm = D3dxIniParser.NormalizeIncludeKey(ProbeSkipRelativePath);
         foreach (var rawInc in D3dxIniParser.GetRawIncludePaths(mainText))
         {
             var normInc = D3dxIniParser.NormalizeIncludeKey(rawInc);
-            if (seenIncludeKeys.Contains(normInc) || normInc == probeSkipNorm)
+            if (seenIncludeKeys.Contains(normInc) || IsSystemManagedInclude(rawInc))
             {
                 continue;
             }
@@ -835,6 +1343,7 @@ public sealed class Dx12ModService
         var game = ValidateGameDirectory(gameDirectory);
         return ExecuteWithLock(game, () =>
         {
+            EnsureSharedCoreFiles(game);
             var mainPath = Path.Combine(game, "d3dx.ini");
             var previous = File.ReadAllBytes(mainPath);
             var text = D3dxIniParser.DecodeUtf8(previous);
@@ -874,6 +1383,10 @@ public sealed class Dx12ModService
                     var seenKeys = suspendedList.Select(D3dxIniParser.NormalizeIncludeKey).ToHashSet(StringComparer.Ordinal);
                     foreach (var rawInc in currentIncludes)
                     {
+                        if (IsSystemManagedInclude(rawInc))
+                        {
+                            continue;
+                        }
                         var winInc = D3dxIniParser.ToWindowsIncludePath(rawInc);
                         var key = D3dxIniParser.NormalizeIncludeKey(winInc);
                         if (seenKeys.Add(key))
@@ -1185,6 +1698,12 @@ public sealed class Dx12ModService
                 updated = D3dxIniParser.ChangeIncludeBytes(updated, conflict.IncludePath, enabled: false);
                 disabledConflicts.Add($"{conflict.Name} ({conflict.IncludePath})");
             }
+        }
+
+        if (enabling)
+        {
+            EnsureSharedCoreFiles(game);
+            updated = D3dxIniParser.ChangeIncludeBytes(updated, CoreIniRelativePath, enabled: true);
         }
 
         updated = D3dxIniParser.ChangeIncludeBytes(updated, mod.IncludePath, enabling);

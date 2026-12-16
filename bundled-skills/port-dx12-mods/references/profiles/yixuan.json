@@ -395,21 +395,24 @@
               "firstIndex": 0,
               "indexCount": 48399,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": "BodyA"
             },
             {
               "subpartName": "BodyB",
               "firstIndex": 48399,
               "indexCount": 15021,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": "BodyB"
             },
             {
               "subpartName": "BodyC",
               "firstIndex": 63420,
               "indexCount": 684,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": "BodyB"
             }
           ],
           "preSkin": {

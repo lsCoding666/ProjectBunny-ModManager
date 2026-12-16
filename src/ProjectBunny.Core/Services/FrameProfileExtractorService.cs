@@ -261,6 +261,10 @@ public sealed class FrameProfileExtractorService
                         if (srv.Reg is >= 2 and <= 6 && !string.IsNullOrWhiteSpace(srv.Hash) && srv.Hash != "-")
                         {
                             acc.AddDx11TextureHash($"ps-t{srv.Reg}", srv.Hash);
+                            if (srv.Reg == 3 && ib.IndexCount > 0)
+                            {
+                                acc.RangeDiffuseHashes.TryAdd((ib.StartIndex, ib.IndexCount), srv.Hash.ToLowerInvariant());
+                            }
                         }
                     }
 
@@ -629,6 +633,10 @@ public sealed class FrameProfileExtractorService
                             {
                                 acc.AddDx11TextureHash($"ps-t{slot}", th);
                             }
+                            if (slot == 3 && tmp.Count > 0 && indexCount > 0)
+                            {
+                                acc.RangeDiffuseHashes.TryAdd((firstIndex, indexCount), tmp[0].ToLowerInvariant());
+                            }
                         }
                     }
                 }
@@ -746,13 +754,46 @@ public sealed class FrameProfileExtractorService
                 }
             }
 
-            var ranges = acc.Ranges
+            var orderedEntries = acc.Ranges
                 .OrderBy(kv => kv.Key.First)
-                .Select((kv, idx) => new PartDrawRange(
-                    $"{suggestedId}{(char)('A' + idx)}",
-                    kv.Key.First,
-                    kv.Key.Count,
-                    kv.Value))
+                .Select((kv, idx) => (SubpartName: $"{suggestedId}{(char)('A' + idx)}", kv.Key.First, kv.Key.Count, Instances: kv.Value))
+                .ToList();
+
+            // Phase 2.4: Auto-derive MaterialGroup for multi-range parts when per-draw vanilla ps-t3 hashes are observed.
+            Dictionary<string, string>? groupByDiffuseHash = null;
+            if (orderedEntries.Count >= 2 && acc.RangeDiffuseHashes.Count >= 2)
+            {
+                var distinctHashes = orderedEntries
+                    .Select(e => acc.RangeDiffuseHashes.TryGetValue((e.First, e.Count), out var dh) ? dh : null)
+                    .Where(h => !string.IsNullOrEmpty(h))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Count();
+                if (distinctHashes >= 1)
+                {
+                    groupByDiffuseHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var entry in orderedEntries)
+                    {
+                        if (acc.RangeDiffuseHashes.TryGetValue((entry.First, entry.Count), out var dh)
+                            && !string.IsNullOrEmpty(dh))
+                        {
+                            groupByDiffuseHash.TryAdd(dh, entry.SubpartName);
+                        }
+                    }
+                }
+            }
+
+            var ranges = orderedEntries
+                .Select(e =>
+                {
+                    string? matGroup = null;
+                    if (groupByDiffuseHash is not null
+                        && acc.RangeDiffuseHashes.TryGetValue((e.First, e.Count), out var dh)
+                        && groupByDiffuseHash.TryGetValue(dh, out var grpName))
+                    {
+                        matGroup = grpName;
+                    }
+                    return new PartDrawRange(e.SubpartName, e.First, e.Count, e.Instances, MaterialGroup: matGroup);
+                })
                 .ToList();
 
             extractedParts.Add(new ExtractedCapturePart(
@@ -809,7 +850,7 @@ public sealed class FrameProfileExtractorService
             {
                 var old = mergedParts[existingIdx];
                 // Union existing & incoming DX11 IB/VB/texture hashes while refreshing ranges & PreSkin!
-                var mergedRanges = old.Ranges.Count >= incoming.Ranges.Count ? old.Ranges : incoming.Ranges;
+                var mergedRanges = MergeRangesPreservingAnnotations(old.Ranges, incoming.Ranges);
                 mergedParts[existingIdx] = old with
                 {
                     PartId = string.IsNullOrWhiteSpace(incoming.PartId) ? old.PartId : incoming.PartId,
@@ -837,6 +878,7 @@ public sealed class FrameProfileExtractorService
                 {
                     partToAdd = partToAdd with
                     {
+                        Ranges = MergeRangesPreservingAnnotations(prev.Ranges, incoming.Ranges),
                         KnownDx11Hashes = UnionHashLists(prev.KnownDx11Hashes, incoming.KnownDx11Hashes),
                         KnownDx11VbHashes = UnionHashLists(prev.KnownDx11VbHashes, incoming.KnownDx11VbHashes),
                         TextureSlotMap = incoming.TextureSlotMap ?? prev.TextureSlotMap,
@@ -1050,10 +1092,34 @@ public sealed class FrameProfileExtractorService
         int? OriginalVertexCount = null,
         IReadOnlyList<string>? Dx11VbHashes = null);
 
+    private static IReadOnlyList<PartDrawRange> MergeRangesPreservingAnnotations(
+        IReadOnlyList<PartDrawRange> oldRanges,
+        IReadOnlyList<PartDrawRange> incomingRanges)
+    {
+        var primary = oldRanges.Count >= incomingRanges.Count ? oldRanges : incomingRanges;
+        var secondary = ReferenceEquals(primary, oldRanges) ? incomingRanges : oldRanges;
+        if (secondary.Count == 0) return primary;
+
+        var secByKey = secondary
+            .GroupBy(r => (r.FirstIndex, r.IndexCount))
+            .ToDictionary(g => g.Key, g => g.First());
+
+        return primary.Select(r =>
+        {
+            if (!secByKey.TryGetValue((r.FirstIndex, r.IndexCount), out var other)) return r;
+            var notes = r.Notes ?? other.Notes;
+            var matGroup = r.MaterialGroup ?? other.MaterialGroup;
+            return notes == r.Notes && matGroup == r.MaterialGroup
+                ? r
+                : r with { Notes = notes, MaterialGroup = matGroup };
+        }).ToList();
+    }
+
     private sealed class IbAccumulator(string ibHash)
     {
         public string IbHash { get; } = ibHash;
         public Dictionary<(int First, int Count), int> Ranges { get; } = [];
+        public Dictionary<(int First, int Count), string> RangeDiffuseHashes { get; } = [];
         public PreSkinSignature? PreSkin { get; set; }
         public string MainPs { get; set; } = string.Empty;
         public HashSet<string> ObservedPsHashes { get; } = new(StringComparer.OrdinalIgnoreCase);

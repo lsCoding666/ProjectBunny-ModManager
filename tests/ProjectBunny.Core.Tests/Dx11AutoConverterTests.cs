@@ -133,11 +133,16 @@ public sealed class Dx11AutoConverterTests : IDisposable
 
         var portIni = File.ReadAllText(Path.Combine(gameDir, installedMod.IncludePath));
         Assert.Contains("CheckTextureOverride = ib", portIni);
-        Assert.Contains("ps-t3 = ResourceHairDiffuse", portIni);
-        Assert.Contains("ps-t4 = ResourceHairNormal", portIni);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceHairDiffuse", portIni);
+        Assert.Contains(@"Resource\PB\NormalMap = ref ResourceHairNormal", portIni);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
         Assert.Contains("$activeMiyabi = 1", portIni);
         Assert.Contains(@"shaders\generic_lbs_skin_dx12.cso", portIni);
         Assert.DoesNotContain(@"CommandList\ZZMI\SetTextures", portIni);
+
+        var pbCoreIni = File.ReadAllText(Path.Combine(gameDir, Dx12ModService.CoreIniRelativePath));
+        Assert.Contains("alias_scope = draw", pbCoreIni);
+        Assert.Contains("[CommandListSetTextures]", pbCoreIni);
     }
 
     [Fact]
@@ -364,7 +369,8 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.Contains("match_indexed_draw = 1", portIni);
         Assert.Contains("vb2 = Resource_", portIni);
         Assert.DoesNotContain("vb0 = ref ", portIni);
-        Assert.Contains("ps-t3 = ResourceBodyDiffuse", portIni);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceBodyDiffuse", portIni);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
         Assert.DoesNotContain("ResourceBodyMissingNormalMap", portIni);
     }
 
@@ -520,7 +526,7 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.Contains("$pb_Body_prev_1", portIni);
         Assert.Contains("$AnimFreq = $AnimFreq + $AnimSpeed * $dt", portIni);
         Assert.Contains("[ShaderOverride_PS_CharOutline]", portIni);
-        Assert.Contains("if ps != 2", portIni);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
         Assert.DoesNotContain("CustomShaderComputeShapes", portIni);
         Assert.DoesNotContain("copy_desc", portIni);
         Assert.DoesNotContain(@"Resource\ZZMI\", portIni);
@@ -1266,15 +1272,14 @@ public sealed class Dx11AutoConverterTests : IDisposable
         using var sr = new StreamReader(portEntry.Open());
         var portIni = sr.ReadToEnd();
 
-        // 1. Classic XXMI sibling textures + Blend ps-t4 propagated to HairA, HairB, BodyA; Face gets ps == 3 & elif ps == 4!
-        Assert.Contains("ps-t3 = ResourceYZHairADiffuse", portIni);
-        Assert.Contains("ps-t3 = ResourceYZbodyADiffuse", portIni);
-        Assert.Contains("ps-t4 = ResourceYZNormalMap", portIni);
-        Assert.Contains("ps-t3 = ResourceYZFaceADiffuse", portIni);
-        Assert.Contains("elif ps == 4", portIni);
-        Assert.Contains("ps-t2 = ResourceYZFaceADiffuse", portIni);
+        // 1. Classic XXMI sibling textures + Blend ps-t4 propagated to HairA, HairB, BodyA & Face via dynamic CommandList\PB\SetTextures!
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceYZHairADiffuse", portIni);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceYZbodyADiffuse", portIni);
+        Assert.Contains(@"Resource\PB\NormalMap = ref ResourceYZNormalMap", portIni);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceYZFaceADiffuse", portIni);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
         // HairB inherited HairA's diffuse (appears twice: HairA and HairB).
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(portIni, @"ps-t3 = ResourceYZHairADiffuse").Count);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(portIni, @"Resource\\PB\\Diffuse = ref ResourceYZHairADiffuse").Count);
 
         // 2. `ib = null` on YZbodyB emitted cleanly as pure skip without drawindexed = auto!
         Assert.Contains("match_first_index = 17364", portIni);
@@ -1782,12 +1787,12 @@ public sealed class Dx11AutoConverterTests : IDisposable
         var part2Idx = portIni.IndexOf("[TextureOverride_Part2_Part2A_2Draw]", StringComparison.Ordinal);
         Assert.True(part1Idx >= 0 && part2Idx > part1Idx);
         var part1Section = portIni[part1Idx..part2Idx];
-        Assert.Contains("ps-t3 = ResourceSharedDiffuse", part1Section);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceSharedDiffuse", part1Section);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", part1Section);
 
-        // Obfuscated Face texture `[TextureOverride_Tex_99]` (`cc33dd44`) mapped to Face (`3728223e`) with `if ps == 3` / `elif ps == 4`!
+        // Obfuscated Face texture `[TextureOverride_Tex_99]` (`cc33dd44`) mapped to Face (`3728223e`) via dynamic CommandList\PB\SetTextures!
         Assert.Contains("hash = 3728223e", portIni);
-        Assert.Contains("ps-t3 = ResourceObfFaceDiffuse", portIni);
-        Assert.Contains("ps-t2 = ResourceObfFaceDiffuse", portIni);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceObfFaceDiffuse", portIni);
     }
 
     [Fact]
@@ -2466,10 +2471,10 @@ public sealed class Dx11AutoConverterTests : IDisposable
         using var outArchive = ZipFile.OpenRead(pureOut);
         var portIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
         Assert.Contains("hash = 34a5d864", portIni);
-        Assert.Contains("if ps != 2", portIni);
         Assert.DoesNotContain("if ps == 3", portIni);
-        Assert.Contains("ps-t3 = ResourceWhiteHair", portIni);
-        Assert.Contains("ps-t5 = ResourceHairLightRecolor", portIni);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceWhiteHair", portIni);
+        Assert.Contains(@"Resource\PB\LightMap = ref ResourceHairLightRecolor", portIni);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
         Assert.Contains("drawindexed = 18075, 0, 0", portIni);
         Assert.Contains("drawindexed = 3891, 18075, 0", portIni);
     }

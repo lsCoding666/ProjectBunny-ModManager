@@ -44,6 +44,18 @@ public sealed partial class InstalledModCardVm : ObservableObject
     public bool HasExtraHotkeys => Hotkeys.Count > 4;
     public bool IsV3PreSkin => Model.IsV3PreSkin;
     public bool IsManualOrLegacy => Model.IsManual || Model.IsLegacy;
+    public bool IsNonDefaultSkin =>
+        !string.IsNullOrWhiteSpace(Model.SkinId)
+        && !Model.SkinId.Equals("default", StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(Model.SkinName);
+    public string SkinBadgeText => IsNonDefaultSkin
+        ? Loc.Pick($"仅限皮肤：{Model.SkinName}", $"Skin Only: {Model.SkinName}")
+        : string.Empty;
+    public string SkinBadgeTooltip => IsNonDefaultSkin
+        ? Loc.Pick(
+            $"此 Mod 仅在游戏内穿戴【{Model.SkinName}】皮肤时生效，穿戴默认皮肤不会显示。",
+            $"This mod only applies when wearing the \"{Model.SkinName}\" outfit in-game.")
+        : string.Empty;
     public string BadgeText => Model.IsLegacy
         ? Loc.Pick("旧版 port.ini", "Legacy port.ini")
         : (Model.IsManual ? Loc.Pick("手动挂载", "Manual") : (Model.IsV3PreSkin ? "v3 PreSkin" : "DX12"));
@@ -682,13 +694,20 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
                 if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
                 {
+                    var isNonDefaultSkin = !string.IsNullOrWhiteSpace(preflight.MatchedSkin.SkinId)
+                        && !preflight.MatchedSkin.SkinId.Equals("default", StringComparison.OrdinalIgnoreCase);
+                    var skinNoticeBlock = isNonDefaultSkin
+                        ? Loc.Pick(
+                            $"\n\n⚠ 注意：此 Mod 仅在游戏内穿戴【{preflight.MatchedSkin.SkinName}】皮肤时生效（穿戴默认皮肤不会显示）！",
+                            $"\n\n⚠ Note: This mod ONLY applies when wearing the \"{preflight.MatchedSkin.SkinName}\" outfit in-game!")
+                        : string.Empty;
                     var preflightWarnBlock = preflight.Warnings.Count > 0
                         ? $"\n\n⚠ {string.Join("\n⚠ ", preflight.Warnings)}"
                         : string.Empty;
                     var ask = MessageBox.Show(
                         Loc.Pick(
-                            $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 DX12 v3 并安装？",
-                            $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}{preflightWarnBlock}\n\nAuto-convert to DX12 v3 and install now?"),
+                            $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个{skinNoticeBlock}{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 DX12 v3 并安装？",
+                            $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}{skinNoticeBlock}{preflightWarnBlock}\n\nAuto-convert to DX12 v3 and install now?"),
                         Loc.Pick("免 AI 自动转换 DX12 v3", "Auto-Convert to DX12 v3"),
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Question);

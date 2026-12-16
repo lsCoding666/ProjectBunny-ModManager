@@ -32,10 +32,11 @@
 
 | ZZMI 机制 | ZZMI 源码位置 | 解决的问题 | Project Bunny 现状 | 演进目标 |
 | --- | --- | --- | --- | --- |
-| `FlatNormalMap` 全局兜底 | `SlotFix/Matches.ini` + `Resources/FlatNormalMap.dds` | Mod 换 Diffuse 却缺 NormalMap 时防止原版凹凸/打底裤痕迹透出 | **已于 `c8855bd` 在转换器实现**（逐包写入 136B 4×4 DXT1） | 升级为全局共享 `Core` 资源 + 同步补齐 `EmptyGlowMap` |
-| `EmptyGlowMap` 全局兜底 | `SlotFix/Resources/EmptyGlowMap.dds` | Mod 换外观却缺自发光贴图时防止原版发光纹路透出 | 未实现 | Phase 1 在转换器/Core 层补齐 |
-| 纹理格式特征动态判槽位 | `SlotFix/Matches.ini` (`CommandList.Run`) | 游戏更新换槽位时自动识别 Diffuse(`BC7_SRGB`) / NM(`R8G8B8A8`) / LM(`BC6H`) / MM(`BC7`) | 静态写死 `ps-t3/t4/t5/t6` + `textureSlotMap` | Phase 2 抓帧建档与运行时双侧支持按格式校验/路由 |
-| 全局一键开关 (`F6`) + 绘制后清理 | `main.ini` (`KeyToggleMods` `$costume_mods`) + `post SlotFix\CleanUp` | 一键切换原版对比排错；防止贴图跨部位残留 | 仅支持管理器开关 + F10 重载 | Phase 1/2 在 `d3dx.ini` 总入口或运行时增加 `F6` 全局总开关 |
+| `FlatNormalMap` 全局兜底 | `SlotFix/Matches.ini` + `Resources/FlatNormalMap.dds` | Mod 换 Diffuse 却缺 NormalMap 时防止原版凹凸/打底裤痕迹透出 | **Phase 2.1 已完成**（`DX12ModManager/core/pb_core.ini` 共享资源，转换器默认启用 `UseSharedCoreFallbackResources = true`） | 保持维护，支持旧版 DLL 自动回退 |
+| `EmptyGlowMap` 全局兜底 | `SlotFix/Resources/EmptyGlowMap.dds` | Mod 换外观却缺自发光贴图时防止原版发光纹路透出 | **Phase 2.1 已完成**（游戏内 `Resource\PB\EmptyGlowMap` 共享绑定生效） | 保持维护 |
+| 纹理格式特征动态判槽位 | `SlotFix/Matches.ini` (`CommandList.Run`) | 游戏更新换槽位时自动识别 Diffuse(`BC7_SRGB`) / NM(`R8G8B8A8`) / LM(`BC6H`) / MM(`BC7`) | **Phase 2.2 已完成并部署**（`d3d12.dll` `ps-tN->format/width/height/mips` + `MipLevels==0` 修复 `2489ab7`） | 后续可按需接入转换器动态属性守卫 |
+| 全局一键开关 (`F6`) + 绘制后清理 | `main.ini` (`KeyToggleMods` `$costume_mods`) + `post SlotFix\CleanUp` | 一键切换原版对比排错；防止贴图跨部位残留 | **Phase 2.3 已实测通过**（`d3d12.dll` 原生 `F6` 总开关 + OSD 提示 `8933a9e`） | 保持维护，按需扩展自定义快捷键 |
+| 多材质子部位材质归属 | `main.ini` (`checktextureoverride` 按原版贴图哈希命中) | 同 IB 多材质子部位（如仪玄 `BodyA` 衣服 / `BodyB` 皮肤 / `BodyC` 胸口）自动命中对应材质，避免串台 | **Phase 2.4 已完成并回归验证**（`PartDrawRange.MaterialGroup` + 抓帧自动推导 + 前端/匹配器双层唯一性安全网 + 仪玄档案同步） | 其余高概率多材质老皮肤按需重抓补齐 |
 | 统一屏幕文字提示（OSD） | `main.ini` (`CommandListPrintText` + `TextPrinter`) | 皮肤不匹配、热键指南、版本告警直接在画面角落提示 | 无内置 OSD（导致 `691493`/`724707` 穿错皮肤误报“不生效”） | Phase 2 轻量级 DX12 OSD 提示层 |
 | `TTLib` 透明材质管线 | `Libraries/TTLib/TTLib.ini` | 半透明丝袜、薄纱裙的 Alpha 混合与深度剥离合成 | 转换器跳过/降级 `TTL` 调用 | Phase 3 先支持基础 Alpha 混合兼容层，再评估深度剥离 |
 | `Shapekeys` / `HP bar` 公共库 | `Libraries/Shapekeys`、`Libraries/HP bar` | 体型滑块 CS 与血条/战斗状态联动切换形态 | 仅支持部分内置 ShapeKey，未做公共库标准化映射 | Phase 4 建立标准公共库语义映射表 |
@@ -51,19 +52,8 @@
 1. **补齐 `EmptyGlowMap` 自动兜底（与 `FlatNormalMap` 同构）**
    - **改动文件**：`src/ProjectBunny.Core/Services/Converter/V3ScheduleEmitter.cs`、`tests/ProjectBunny.Core.Tests/Dx11ConverterPipelineStageTests.cs`
    - **方案**：参照 `BuildFlatNormalMapDdsBytes()`，新增 `BuildEmptyGlowMapDdsBytes()`（4×4 全黑零值 DDS，136B）。当 Mod 替换了角色主体或武器外观、且原 INI 存在自发光/RabbitFX 剥离或显式禁用发光标记时，自动绑定全黑兜底贴图，消除原版残留自发光。
-2. **全局一键开关 `F6`（对标 ZZMI `$costume_mods`）**
-   - **改动文件**：`src/ProjectBunny.Core/Services/ModInstallService.cs`（或 `d3dx.ini` 顶层生成模块）、`V3ScheduleEmitter.cs`
-   - **方案**：在 `DX12ModManager/core/pb_global.ini`（由管理器自动维护并在 `d3dx.ini` 顶部 `include`）定义：
-     ```ini
-     [Constants]
-     global $pb_mods_enabled = 1
-
-     [Key_PB_ToggleAllMods]
-     key = no_modifiers F6
-     type = cycle
-     $pb_mods_enabled = 0, 1
-     ```
-     转换器在 `PreSkin` 与 `Draw` 顶层条件兼容读取全局开关（若运行时支持跨文件全局变量；若不支持，先在 `d3d12.dll` 运行时侧加一个原生 `F6` 开关标志位，见 Phase 2）。
+2. **全局一键开关 `F6`（经实测验证：移至 Phase 2 `d3d12.dll` 原生实现）**
+   - **实测边界**：在 Project Bunny v3 中，`[TextureOverride_PreSkin_*]` 会由 `d3d12.dll` 跨 CommandList 自动将 `vb0` 重定向到 `cs_preskin_output_resource`；若仅在 INI 侧用 `$pb_mods_enabled` 跳过 Draw 而不由运行时同步关闭 PreSkin 的 `vb0` 重定向，会导致原版 IB 与 Mod `vb0` 错配炸模。因此 `F6` 总开关统一由 Phase 2.3 在 `d3d12.dll` 原生实现，确保零炸模风险。
 3. **非默认皮肤强提示（管理器 UI + CLI 预检）**
    - **改动文件**：`src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs`、`src/ProjectBunny.App` 安装/详情页、`profiles/luciana-de-montefio.json`
    - **方案**：
@@ -98,9 +88,19 @@
    - **方案**：
      - 在 `d3d12.dll` 内置全局开关状态（默认 `F6` 切换，允许 `d3dx.ini` 自定义键位），一键禁用/恢复所有服装与外观 Mod，便于玩家与开发者秒级对比原版与 Mod 差异（复现排错效率极高）。
      - 增加极简右上角/左下角 OSD 浮层（显示 2–3 秒自动淡出），用于提示：`Mods: ON / OFF`、配置重载成功/失败、以及当前激活角色的快捷键变体切换状态（替代玩家盲按不知是否生效的体验）。
-4. **验收标准**：
+4. **多材质子部位精确材质归属（Phase 2.4：`materialGroup` 治本 + 零盲猜安全网，对标 ZZMI 原版贴图哈希命中）**
+   - **问题根源**：在 DX11 ZZMI 下，像仪玄（墨形影踪）这类多材质 IB（`BodyA` 衣服、`BodyB` 皮肤、`BodyC` 胸口正中 140 顶点）不需要在 `BodyC` 显式写贴图覆盖，`BodyC` 绘制时通过 `checktextureoverride` 按原版贴图哈希自动命中 `BodyB` 材质。当前 DX12 转换器在 `Dx11ModFrontend.cs` 盲目用 `FirstOrDefault` 把同 IB 首个子部位（`BodyA`）的兄弟贴图传播给无贴图段的 `BodyC`，导致衣服贴图串台到胸口。
+   - **改动范围**：`CharacterProfileModels.cs`、`FrameProfileExtractorService.cs`、`Dx11ModFrontend.cs`、`Dx11ProfileMatcher.cs` / `V3ScheduleEmitter.cs`、`profiles/yixuan.json`
+   - **三层协同方案（零运行时开销）**：
+     1. **Profile 模型扩展**：在 `PartDrawRange` 增加可选字段 `string? MaterialGroup = null`（旧 profile 缺省为 `null` 向后兼容）；如 `profiles/yixuan.json`（墨形影踪 `Body`）中 `BodyB` 与 `BodyC` 共用 `materialGroup: "BodyB"`。
+     2. **抓帧建档自动提取**：`FrameProfileExtractorService` 在采集每个 `(firstIndex, indexCount)` 绘制段的原版 `ps-t3`（Diffuse）纹理哈希时，自动将共享同一原版 `ps-t3` 哈希的子部位归入同一 `MaterialGroup`（以组内首个子部位名命名），并在 profile 合并刷新时保留已有标注。
+     3. **转换器安全网 + 按组精确继承**：
+        - **安全网（`Dx11ModFrontend.cs`）**：同 IB 兄弟贴图传播改为**按 `slotKind` 唯一性判断**——仅当某槽位（如 `Hair` 的 `Diffuse`、全局共用 `NormalMap`）在同 IB 组内仅有 1 个来源时才直接传播；若存在 2 个及以上不同来源（多材质槽位），严禁盲选 `FirstOrDefault`。
+        - **精确继承（Profile 匹配阶段）**：若 `PartDrawRange.MaterialGroup` 标明某无贴图子部位（如 `BodyC`）与另一子部位（如 `BodyB`）同属一个材质组，则将其同组来源（`BodyB`）的贴图精确继承给它，在零运行时开销下达到与 ZZMI 运行时哈希命中 100% 等效的准确度。
+5. **验收标准**：
    - 新转换的 Mod 目录中不再生成重复的 `PortTextures\FlatNormalMap.dds`，但 `astra-yao-877d90-v3` 大腿无痕效果保持 100% 一致。
    - 游戏内按 `F6` 可无闪烁秒切原版/Mod，OSD 正常弹出并在 3 秒内淡出；贴图槽位在模拟槽位号偏移测试下仍能正确识别 NormalMap。
+   - 重转 `599161`（仪玄 / 墨形影踪）时 `BodyC` 自动精确继承 `BodyB` 贴图，胸口零异常贴图；无 `MaterialGroup` 的多材质 IB 也不再将 `BodyA` 贴图盲目串台给 `BodyC`。
 
 ---
 
@@ -160,14 +160,15 @@
 
 | 阶段 | 核心事项 | 改动层 | 预估工作量 | 收益（ROI） | 建议优先级 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Phase 1.1** | `EmptyGlowMap` 自动兜底 | 仅 C# 转换器 | 0.5 天 | 高（消除残留自发光） | **P0（立即做）** |
-| **Phase 1.2** | 非默认皮肤强提示 + 皮肤别名补全 | 仅 C# + Profile | 0.5 天 | 极高（大幅降低“不生效”误报） | **P0（立即做）** |
-| **Phase 1.3** | 全局 `F6` 开关（INI 侧先行验证） | 管理器 + 转换器 | 0.5–1 天 | 高（秒切对比排错） | **P0（立即做）** |
-| **Phase 2.1** | `core/pb_core.ini` 共享兜底资源库 | 管理器 + 转换器 + DLL | 1–2 天 | 中高（消除单 Mod 冗余） | **P1（下一迭代）** |
-| **Phase 2.2** | 按纹理 Format/Mip 动态判槽位 | `d3d12.dll` + 转换器 | 2–3 天 | 极高（抗 ZZZ 版本更新） | **P1（下一迭代）** |
-| **Phase 2.3** | 运行时原生 `F6` + 轻量 OSD 浮层 | `d3d12.dll` | 2–3 天 | 高（显著提升玩家体验） | **P1（下一迭代）** |
-| **Phase 3A** | `TTLib` 转换器安全降级与 UI 告警 | 仅 C# 转换器 + UI | 1 天 | 高（避免丝袜 Mod 直接消失） | **P1（可提前插入）** |
-| **Phase 3B** | `TTLib` DX12 半透明管线（Lite → Full） | `d3d12.dll` | 5–7 天 | 高（还原高赞透明材质 Mod） | **P2（中期规划）** |
+| **Phase 1.1** | `EmptyGlowMap` 自动兜底 | 仅 C# 转换器 | 0.5 天 | 高（消除残留自发光） | **已完成（`8ebd6b5`）** |
+| **Phase 1.2** | 非默认皮肤强提示 + 皮肤别名补全 | 仅 C# + Profile | 0.5 天 | 极高（大幅降低“不生效”误报） | **已完成（`8ebd6b5`）** |
+| **Phase 1.3** | 全局 `F6` 开关（移至 Phase 2.3 原生实现） | 管理器 + 转换器 | 0.5–1 天 | 高（秒切对比排错） | **已并入 Phase 2.3** |
+| **Phase 2.1** | `core/pb_core.ini` 共享兜底资源库 | 管理器 + 转换器 + DLL | 1–2 天 | 中高（消除单 Mod 冗余） | **已完成（`2b267f7`）** |
+| **Phase 2.2** | 按纹理 Format/Mip 动态判槽位 | `d3d12.dll` + 转换器 | 2–3 天 | 极高（抗 ZZZ 版本更新） | **已完成并部署（`94134b4`、`2489ab7`）** |
+| **Phase 2.3** | 运行时原生 `F6` + 轻量 OSD 浮层 | `d3d12.dll` | 2–3 天 | 高（显著提升玩家体验） | **已完成（`8933a9e`）** |
+| **Phase 2.4** | 多材质子部位 `materialGroup` 精确归属 + 零盲猜安全网 | Profile + 抓帧建档 + 转换器 | 0.5–1 天 | 极高（根治多材质 IB 贴图串台，零运行时开销） | **已完成（`9bf381d`）** |
+| **Phase 3A** | `TTLib` 转换器安全降级与 UI 告警 | 仅 C# 转换器 + UI | 1 天 | 高（避免丝袜 Mod 直接消失） | **已完成（`6c2945b`）** |
+| **Phase 3B** | `TTLib` DX12 逐像素透明延迟捕获与合成管线（`defer = end_render_pass` + `TTLMap`） | `d3d12.dll` + `pb_core.ini` + 转换器 | 5–7 天 | 高（1:1 还原高赞透明薄纱/蕾丝 Mod） | **已完成并实机验证** |
 | **Phase 4** | `Shapekeys` / `HP bar` 降级与按需桥接 | 转换器 → `d3d12.dll` | 1 天（降级）/ 5+ 天（完整） | 中低（覆盖少数进阶 Mod） | **P3（按需推进）** |
 
 ---
@@ -177,8 +178,9 @@
 1. **核心回归 Mod 样本集（每次改动必跑）**
    - **`691493`（铃 / 极星澄明 · 兔女郎）**：验证非默认皮肤匹配、`Part7` 主发与切换菜单快捷键门控。
    - **`724707`（露西 / 铁腕淑女 · 泳装）**：验证超大顶点数（`2,109,374 verts` / `84MB PreSkin`）与非默认皮肤别名识别。
-   - **`748899`（星见雅 / 默认皮肤 · 女神使徒）**：验证 `copy so0` 跨部件借用 Draw 重定向（`41ce04eb`）与重复 IB 冲突隔离。
+   - **`748899`（星见雅 / 默认皮肤 · 女神使徒）**：验证 `copy so0` 跨部件借道绘制（`d3d12.dll` 按 draw 拆分 IA + 持久 `Resource_Hair_SkinnedOut` UAV 在不透明 `73147da4` pass 内渲染，同时 `41ce04eb` 保留 PreSkin 与 `handling = skip`）。
    - **`astra-yao-877d90-v3`（耀佳音 · 女学生）**：验证 `Body` 保留原法线、`Legs` 缺法线自动补绑 `FlatNormalMap` 后大腿无蕾丝压痕。
+   - **`599161`（仪玄 / 墨形影踪 · DECENSORED + Bottom Heavy）**：验证多材质 `Body` IB 下 `BodyC` 精确继承 `BodyB` 贴图（胸口零异常贴图）且 `BodyA / BodyB / BodyC` 共用 `YixuanBodyNormalMap`。
 2. **自动化构建与测试门禁**
    - 每次提交前必须通过 `dotnet test -c Release` 全量单测（当前基线 **186/186 通过**，每个新特性至少补 2 条正反单测）与 `dotnet build -c Release` 零警告/零错误。
 3. **版本兼容性兜底**

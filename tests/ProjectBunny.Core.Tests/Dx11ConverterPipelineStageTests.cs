@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using ProjectBunny.Core.Services;
 using ProjectBunny.Core.Services.Converter;
 using Xunit;
 
@@ -1102,10 +1103,11 @@ public sealed class Dx11ConverterPipelineStageTests
             var portIni = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"));
 
             Assert.Contains("[TextureOverride_Body_BodyA_1PureTex]", portIni);
-            Assert.Contains("ps-t3 = ResourceDiffuse", portIni);
-            Assert.Contains("ps-t5 = ResourceLight", portIni);
-            Assert.Contains("ps-t6 = ResourceMat", portIni);
-            Assert.Single(System.Text.RegularExpressions.Regex.Matches(portIni, @"ps-t4 = ResourceNormal"));
+            Assert.Contains(@"Resource\PB\Diffuse = ref ResourceDiffuse", portIni);
+            Assert.Contains(@"Resource\PB\LightMap = ref ResourceLight", portIni);
+            Assert.Contains(@"Resource\PB\MaterialMap = ref ResourceMat", portIni);
+            Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(portIni, @"Resource\\PB\\NormalMap = ref ResourceNormal"));
         }
         finally
         {
@@ -1768,13 +1770,20 @@ public sealed class Dx11ConverterPipelineStageTests
         Dx11ProfileMatcher.RedirectPureSo0BorrowedDrawsToProducerPart(matches, [legsVg, bodyVg], tcMap, skin);
 
         Assert.Equal("73147da4", matches[0].Part.Dx12IbHash);
+        Assert.NotNull(matches[0].Draw.CrossPartBorrowedDraws);
+        Assert.Single(matches[0].Draw.CrossPartBorrowedDraws!);
+        var borrowed = matches[0].Draw.CrossPartBorrowedDraws![0];
+        Assert.Equal("41ce04eb", borrowed.ProducerPart.Dx12IbHash);
+        Assert.Equal(26925, borrowed.ProducerRange.IndexCount);
+        Assert.DoesNotContain("vb0 =", borrowed.Draw.Body);
+        Assert.DoesNotContain("vb3 =", borrowed.Draw.Body);
+        Assert.Contains("drawindexed = 200, 0, 0", borrowed.Draw.Body);
+
         Assert.Equal("41ce04eb", matches[1].Part.Dx12IbHash);
+        Assert.True(matches[1].Draw.IsSkipOnlyPreSkinProducer);
         Assert.Equal(26925, matches[1].Range.IndexCount);
         Assert.Equal("ResBodyPos", matches[1].VbGroup?.PositionResource);
         Assert.Equal("ResBodyTc", matches[1].VbGroup?.TexcoordResource);
-        Assert.DoesNotContain("vb0 =", matches[1].Draw.Body);
-        Assert.DoesNotContain("vb3 =", matches[1].Draw.Body);
-        Assert.Contains("drawindexed = 200, 0, 0", matches[1].Draw.Body);
     }
 
     [Fact]
@@ -1791,5 +1800,520 @@ public sealed class Dx11ConverterPipelineStageTests
         };
         Assert.True(V3ScheduleEmitter.HasTransitivePsSlotBinding("run = CommandListBodyTex", "ps-t4", callables, null));
         Assert.False(V3ScheduleEmitter.HasTransitivePsSlotBinding("ps-t3 = ResDiff", "ps-t4", callables, null));
+    }
+
+    [Fact]
+    public void BuildEmptyGlowMapDdsBytes_ProducesValidPureBlack4x4Dxt1()
+    {
+        var dds = V3ScheduleEmitter.BuildEmptyGlowMapDdsBytes();
+        Assert.Equal(136, dds.Length);
+        Assert.Equal("DDS ", System.Text.Encoding.ASCII.GetString(dds, 0, 4));
+        Assert.Equal("DXT1", System.Text.Encoding.ASCII.GetString(dds, 84, 4));
+        Assert.Equal((ushort)0x0000, BitConverter.ToUInt16(dds, 128));
+        Assert.Equal((ushort)0x0000, BitConverter.ToUInt16(dds, 130));
+    }
+
+    [Fact]
+    public void TranslateDrawBody_MapsZzmiEmptyGlowMapAndFlatNormalMapBuiltins()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\Diffuse = ref ResourceCustomDiff",
+            @"Resource\ZZMI\NormalMap = ref Resource\ZZMI\FlatNormalMap",
+            @"Resource\ZZMI\GlowMap = ref Resource\ZZMI\EmptyGlowMap",
+            "drawindexed = auto"
+        ]);
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceCustomDiff" };
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: referenced,
+            knownResourceNames: known,
+            is3dDrawSection: true);
+
+        Assert.Contains("ps-t3 = ResourceCustomDiff", translated);
+        Assert.Contains("ps-t4 = Resource_PB_FlatNormalMap", translated);
+        Assert.Contains("ps-t7 = Resource_PB_EmptyGlowMap", translated);
+        Assert.Contains("Resource_PB_FlatNormalMap", referenced);
+        Assert.Contains("Resource_PB_EmptyGlowMap", referenced);
+    }
+
+    [Fact]
+    public void ProfileSkinAliases_ResolveCommunityAndEnglishNames()
+    {
+        var repoProfiles = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "profiles"));
+        var lucyPath = Path.Combine(repoProfiles, "luciana-de-montefio.json");
+        Assert.True(File.Exists(lucyPath), $"Expected profile at {lucyPath}");
+
+        var profile = System.Text.Json.JsonSerializer.Deserialize<ProjectBunny.Core.Models.CharacterProfile>(
+            File.ReadAllText(lucyPath),
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        Assert.NotNull(profile);
+
+        var swimsuit = profile!.Skins.FirstOrDefault(s => s.SkinId == "铁腕淑女");
+        Assert.NotNull(swimsuit);
+        Assert.Contains("公主假日", swimsuit!.Aliases);
+        Assert.Contains("Swimsuit", swimsuit.Aliases);
+    }
+
+    [Fact]
+    public void TranslateDrawBody_DegradesTtLibTransparentDrawCallsSafelyWithoutLeakingNamespaceVars()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\Diffuse = ref ResourceStockingDiff",
+            @"$\TTL\alpha = 0.45",
+            @"Resource\TTL\TransparencyTex = ref ResourceStockingMask",
+            @"$\TTL\_1 = 12000",
+            @"$\TTL\_2 = 600",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw",
+            @"if $sheer == 1",
+            @"    $\TTL\use_auto_draw = 1",
+            @"    run = CommandList\TTL\D",
+            @"endif"
+        ]);
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceStockingDiff", "ResourceStockingMask" };
+        var remap = new Dictionary<(int, int, int), (int, int, int)>
+        {
+            [(12000, 600, 0)] = (12000, 0, 150)
+        };
+
+        Assert.True(Dx11IniSyntax.HasTransitiveDrawCall(body, new Dictionary<string, string>()));
+        var collected = Dx11IniSyntax.CollectDrawCalls(body, new Dictionary<string, string>());
+        Assert.Contains((12000, 600, 0), collected);
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: remap,
+            referencedResources: referenced,
+            knownResourceNames: known,
+            is3dDrawSection: true);
+
+        Assert.Contains("ps-t3 = ResourceStockingDiff", translated);
+        Assert.Contains("drawindexed = 12000, 0, 150", translated);
+        Assert.Contains("drawindexed = auto", translated);
+        Assert.DoesNotContain(@"$\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"Resource\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"CommandList\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TranslateDrawBody_RoutesTtLibDrawsToSharedPbCoreLitePipeline()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\Diffuse = ref ResourceStockingDiff",
+            @"$\TTL\alpha = 0.45 ; sheer",
+            @"Resource\TTL\TransparencyTex = ref ResourceStockingMask",
+            @"$\TTL\_1 = 12000",
+            @"$\TTL\_2 = 600",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw",
+            @"if $sheer == 1",
+            @"    $\TTL\alpha = $sheer_alpha",
+            @"    $\TTL\use_auto_draw = 1",
+            @"    run = CommandList\TTL\D",
+            @"endif"
+        ]);
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceStockingDiff", "ResourceStockingMask" };
+        var remap = new Dictionary<(int, int, int), (int, int, int)>
+        {
+            [(12000, 600, 0)] = (12000, 0, 150)
+        };
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: remap,
+            referencedResources: referenced,
+            knownResourceNames: known,
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true);
+
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceStockingDiff", translated);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", translated);
+        Assert.Contains(@"$\PB\ttl_alpha = 0.45", translated);
+        Assert.Contains(@"$\PB\ttl_alpha = $sheer_alpha", translated);
+        Assert.Contains(@"$\PB\ttl_count = 12000", translated);
+        Assert.Contains(@"$\PB\ttl_start = 0", translated);
+        Assert.Contains(@"$\PB\ttl_base = 150", translated);
+        Assert.Contains(@"$\PB\ttl_auto = 0", translated);
+        Assert.Contains(@"$\PB\ttl_auto = 1", translated);
+        Assert.Contains(@"run = CommandList\PB\TTLDraw", translated);
+        Assert.DoesNotContain(@"$\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"CommandList\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.True(Dx11IniSyntax.HasTransitiveDrawCall(translated, new Dictionary<string, string>()));
+
+        var fullIni = string.Join("\r\n", [
+            "[Constants]",
+            "global $sheer = 1",
+            "global $sheer_alpha = 0.35",
+            "[ResourceStockingDiff]",
+            "filename = diff.dds",
+            "[ResourceBodyIB]",
+            "filename = body.ib",
+            "[TextureOverrideBody]",
+            "hash = 11223344",
+            "handling = skip",
+            "ib = ResourceBodyIB",
+            translated
+        ]);
+        var validation = PortIniValidator.Validate(fullIni, strictVariables: true);
+        Assert.DoesNotContain(validation, f => f.Severity.Equals("error", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void SharedCoreResources_MountsPbCoreWithoutCreatingManualModCard()
+    {
+        var tempGame = Path.Combine(Path.GetTempPath(), "pbmm-core-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempGame);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempGame, GameLauncherService.GameExeName), "stub");
+            File.WriteAllText(Path.Combine(tempGame, "d3d12.dll"), "stub");
+            File.WriteAllText(
+                Path.Combine(tempGame, "d3dx.ini"),
+                "[System]\r\nreserve_direct_draw_slots = 1\r\n[DX12Gates]\r\ndescriptor_native_palette_views = 1\r\n[Include]\r\n");
+
+            Dx12ModService.EnsureSharedCoreResources(tempGame, mountInD3dxIni: true);
+
+            var coreIni = Path.Combine(tempGame, Dx12ModService.CoreIniRelativePath);
+            var flatDds = Path.Combine(tempGame, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName, "FlatNormalMap.dds");
+            var glowDds = Path.Combine(tempGame, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName, "EmptyGlowMap.dds");
+            Assert.True(File.Exists(coreIni));
+            Assert.Equal(136, new FileInfo(flatDds).Length);
+            Assert.Equal(136, new FileInfo(glowDds).Length);
+
+            var coreText = File.ReadAllText(coreIni);
+            Assert.Contains("namespace = PB", coreText);
+            Assert.Contains("global $ttl_mask_channel = 0", coreText);
+            Assert.Contains("[ResourceFlatNormalMap]", coreText);
+            Assert.Contains("[ResourceEmptyGlowMap]", coreText);
+            Assert.Contains("[CustomShaderTTLBlend]", coreText);
+            Assert.Contains("[CustomShaderTTLCaptureColor]", coreText);
+            Assert.Contains("[CustomShaderTTLComposite]", coreText);
+            Assert.Contains("defer = end_render_pass", coreText);
+            Assert.Contains("alpha[0] = add one inv_src_alpha", coreText);
+            Assert.Contains("blend[0] = add blend_factor inv_blend_factor", coreText);
+            Assert.Contains("blend_factor[0] = $ttl_alpha", coreText);
+            Assert.Contains("[CommandListTTLDraw]", coreText);
+
+            var maskShaderA = File.ReadAllText(Path.Combine(tempGame, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName, "shaders", "pb_ttl_mask_a.hlsl"));
+            Assert.Contains("float4 main(float4 uv0 : TEXCOORD0) : SV_Target0", maskShaderA);
+            Assert.DoesNotContain("SV_POSITION", maskShaderA);
+
+            var mainText = File.ReadAllText(Path.Combine(tempGame, "d3dx.ini"));
+            Assert.Contains(Dx12ModService.CoreIniRelativePath, mainText, StringComparison.OrdinalIgnoreCase);
+
+            var svc = new Dx12ModService(characterCatalogPath: Path.Combine(tempGame, "no-cat.json"));
+            Assert.Empty(svc.ListMods(tempGame));
+            var health = svc.InspectHealth(tempGame);
+            Assert.Equal(0, health.ActiveModCount);
+        }
+        finally
+        {
+            try { Directory.Delete(tempGame, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TranslateDrawBody_MapsZzmiBuiltinResourcesToSharedCoreNamespaceAndPassesValidator()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\NormalMap = ref Resource\ZZMI\FlatNormalMap",
+            @"Resource\ZZMI\GlowMap = ref Resource\ZZMI\EmptyGlowMap"
+        ]);
+        var sharedRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sharedOut = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: sharedRefs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true);
+
+        Assert.Contains(@"Resource\PB\NormalMap = ref Resource\PB\FlatNormalMap", sharedOut);
+        Assert.Contains(@"Resource\PB\GlowMap = ref Resource\PB\EmptyGlowMap", sharedOut);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", sharedOut);
+
+        var localRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var localOut = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: localRefs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: false);
+
+        Assert.Contains("ps-t4 = Resource_PB_FlatNormalMap", localOut);
+        Assert.Contains("ps-t7 = Resource_PB_EmptyGlowMap", localOut);
+
+        var tempIni = Path.Combine(Path.GetTempPath(), "pbmm-core-val-" + Guid.NewGuid().ToString("N") + ".ini");
+        try
+        {
+            File.WriteAllText(tempIni, "[TextureOverrideTest]\nhash = deadbeef\n" + sharedOut);
+            var findings = PortIniValidator.Validate(tempIni);
+            Assert.DoesNotContain(findings, f => f.Code == "v3-dangling-resource-ref");
+            Assert.DoesNotContain(findings, f => f.Code == "v3-dangling-run-target");
+        }
+        finally
+        {
+            try { File.Delete(tempIni); } catch { }
+        }
+    }
+
+    [Fact]
+    public void AttachSiblingTextures_MultiMaterialIb_DoesNotBlindlyCopyFirstSubpartDiffuseButPropagatesUniqueNormalMap()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-matgrp-fe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string ini = """
+                [TextureOverrideYixuanBodyA]
+                hash = aabbccdd
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyB]
+                hash = aabbccdd
+                match_first_index = 1000
+                ib = ResourceBodyBIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyC]
+                hash = aabbccdd
+                match_first_index = 2000
+                ib = ResourceBodyCIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyADiffuse]
+                hash = 11111111
+                this = ResourceBodyADiff
+
+                [TextureOverrideYixuanBodyBDiffuse]
+                hash = 22222222
+                this = ResourceBodyBDiff
+
+                [TextureOverrideYixuanBodyANormalMap]
+                hash = 33333333
+                this = ResourceBodyNorm
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+
+                [ResourceBodyBIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyB.ib
+
+                [ResourceBodyCIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyC.ib
+
+                [ResourceBodyADiff]
+                filename = BodyADiff.dds
+
+                [ResourceBodyBDiff]
+                filename = BodyBDiff.dds
+
+                [ResourceBodyNorm]
+                filename = BodyNorm.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new System.Text.UTF8Encoding(false));
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var fe = Dx11ModFrontend.Parse(vfs);
+
+            var drawA = Assert.Single(fe.IbDraws, d => d.SectionName == "TextureOverrideYixuanBodyA");
+            var drawB = Assert.Single(fe.IbDraws, d => d.SectionName == "TextureOverrideYixuanBodyB");
+            var drawC = Assert.Single(fe.IbDraws, d => d.SectionName == "TextureOverrideYixuanBodyC");
+
+            Assert.Contains(drawA.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyADiff"));
+            Assert.Contains(drawA.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+
+            Assert.Contains(drawB.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyBDiff"));
+            Assert.Contains(drawB.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+
+            // BodyC must inherit the single unambiguous NormalMap, but must NOT blindly copy BodyA's Diffuse.
+            Assert.Contains(drawC.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+            Assert.DoesNotContain(drawC.SiblingTextures!, t => t.SlotKind == "Diffuse");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ProfileMatcher_MaterialGroup_DeterministicallyInheritsSharedMaterialToUnannotatedSubpart()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-matgrp-pm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string ini = """
+                [TextureOverrideYixuanBodyA]
+                hash = aabbccdd
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyB]
+                hash = aabbccdd
+                match_first_index = 1000
+                ib = ResourceBodyBIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyC]
+                hash = aabbccdd
+                match_first_index = 2000
+                ib = ResourceBodyCIB
+                run = CommandListSkinTexture
+
+                [TextureOverrideYixuanBodyADiffuse]
+                hash = 11111111
+                this = ResourceBodyADiff
+
+                [TextureOverrideYixuanBodyBDiffuse]
+                hash = 22222222
+                this = ResourceBodyBDiff
+
+                [TextureOverrideYixuanBodyANormalMap]
+                hash = 33333333
+                this = ResourceBodyNorm
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+
+                [ResourceBodyBIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyB.ib
+
+                [ResourceBodyCIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyC.ib
+
+                [ResourceBodyADiff]
+                filename = BodyADiff.dds
+
+                [ResourceBodyBDiff]
+                filename = BodyBDiff.dds
+
+                [ResourceBodyNorm]
+                filename = BodyNorm.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new System.Text.UTF8Encoding(false));
+
+            var bodyPart = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Body",
+                "身体",
+                "deadbeef",
+                [
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyA", 0, 1000, MaterialGroup: "BodyA"),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyB", 1000, 1000, MaterialGroup: "BodyB"),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyC", 2000, 500, MaterialGroup: "BodyB")
+                ],
+                KnownDx11Hashes: ["aabbccdd"]);
+            var skin = new ProjectBunny.Core.Models.CharacterSkinProfile(
+                "ink_shadow", "墨形影踪", [], "3.4.0", [bodyPart]);
+            var profile = new ProjectBunny.Core.Models.CharacterProfile("yixuan", "仪玄", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var fe = Dx11ModFrontend.Parse(vfs);
+            var matched = Dx11ProfileMatcher.Match(vfs, fe, tmpDir, [profile], "yixuan", "ink_shadow");
+
+            var matchC = Assert.Single(matched.MatchedDraws, m => m.Range.SubpartName == "BodyC");
+            Assert.Contains(matchC.Draw.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyBDiff"));
+            Assert.DoesNotContain(matchC.Draw.SiblingTextures!, t => t.SlotKind == "Diffuse" && t.RawBody.Contains("ResourceBodyADiff"));
+            Assert.Contains(matchC.Draw.SiblingTextures!, t => t.SlotKind == "NormalMap" && t.RawBody.Contains("ResourceBodyNorm"));
+
+            // Also verify the unannotated safety net: without MaterialGroup, KnownDx11TextureHashes containing both
+            // BodyA (11111111) and BodyB (22222222) must NOT blindly attach BodyADiffuse onto BodyC.
+            var unannotatedBody = new ProjectBunny.Core.Models.CharacterPartProfile(
+                "Body",
+                "身体",
+                "deadbeef",
+                [
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyA", 0, 1000),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyB", 1000, 1000),
+                    new ProjectBunny.Core.Models.PartDrawRange("BodyC", 2000, 500)
+                ],
+                KnownDx11Hashes: ["aabbccdd"],
+                KnownDx11TextureHashes: new Dictionary<string, List<string>>
+                {
+                    ["ps-t3"] = ["11111111", "22222222"],
+                    ["ps-t4"] = ["33333333"]
+                });
+            var unannotatedProfile = new ProjectBunny.Core.Models.CharacterProfile(
+                "yixuan", "仪玄", [],
+                [new ProjectBunny.Core.Models.CharacterSkinProfile("ink_shadow", "墨形影踪", [], "3.4.0", [unannotatedBody])]);
+
+            var fe2 = Dx11ModFrontend.Parse(vfs);
+            var matched2 = Dx11ProfileMatcher.Match(vfs, fe2, tmpDir, [unannotatedProfile], "yixuan", "ink_shadow");
+            var matchC2 = Assert.Single(matched2.MatchedDraws, m => m.Range.SubpartName == "BodyC");
+            Assert.DoesNotContain(matchC2.Draw.SiblingTextures!, t =>
+                (t.SlotKind == "Diffuse" || t.SlotKind == "ps-t3") && t.RawBody.Contains("ResourceBodyADiff"));
+            Assert.Contains(matchC2.Draw.SiblingTextures!, t =>
+                (t.SlotKind == "NormalMap" || t.SlotKind == "ps-t4") && t.RawBody.Contains("ResourceBodyNorm"));
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TranslateDrawBody_TtlMaskNormalizationAndCarryOver_MatchesZzmiTtlibSemantics()
+    {
+        var body = string.Join("\n", [
+            @"Resource\TTL\TransparencyTex = Resource_TTLMap_Veil",
+            @"$\TTL\mask_channel = 3",
+            @"$\TTL\mask_invert = 1",
+            @"$\TTL\alpha = 1.0",
+            @"$\TTL\v = 1.5",
+            @"$\TTL\mask_discard_threshold = 0.98",
+            @"$\TTL\enabled = 1",
+            @"$\TTL\_1 = 1200",
+            @"$\TTL\_2 = 0",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw",
+            @"Resource\TTL\TransparencyTex = Resource_TTLMap_Veil",
+            @"$\TTL\mask_channel = -1",
+            @"$\TTL\_1 = 600",
+            @"$\TTL\_2 = 1200",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw"
+        ]);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Resource_TTLMap_Veil" },
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true);
+
+        Assert.Contains("Resource_TTLMap_Veil", refs);
+        Assert.Contains(@"Resource\PB\TTLMaskTex = ref Resource_TTLMap_Veil", translated);
+        Assert.Contains(@"$\PB\ttl_threshold = 0.98", translated);
+        Assert.Contains(@"$\PB\ttl_enabled = 1", translated);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(translated, System.Text.RegularExpressions.Regex.Escape(@"$\PB\ttl_mask_channel = 3")).Count);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(translated, System.Text.RegularExpressions.Regex.Escape(@"$\PB\ttl_mask_invert = 1")).Count);
     }
 }
