@@ -1582,6 +1582,41 @@ internal static class V3ScheduleEmitter
             }
         }
 
+        // Auto-skip any uncovered game subpart (including sibling Parts sharing the same PreSkin t0PositionHash)
+        // whose PreSkin vertex buffer was replaced by a custom mod mesh. Otherwise the game draws original IB
+        // triangles against the mod's incompatible SkinnedOut vertex buffer, causing severe vertex explosion.
+        foreach (var skinPart in skin.Parts)
+        {
+            if (skinPart.PreSkin is null || string.IsNullOrWhiteSpace(skinPart.PreSkin.T0PositionHash))
+            {
+                continue;
+            }
+            if (!emittedPreSkins.ContainsKey(skinPart.PreSkin.T0PositionHash.ToLowerInvariant()))
+            {
+                continue;
+            }
+            var drawHash = GetDrawMatchHash(skinPart);
+            if (string.IsNullOrWhiteSpace(drawHash))
+            {
+                continue;
+            }
+            foreach (var rng in skinPart.Ranges)
+            {
+                if (rng.IndexCount <= 0) continue;
+                var rangeKey = $"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}";
+                if (!emittedDrawRangeKeys.Add(rangeKey)) continue;
+                var safeSub = Regex.Replace(rng.SubpartName ?? $"R{rng.FirstIndex}", @"[^A-Za-z0-9_]", "_");
+                sb.AppendLine($"[TextureOverride_{skinPart.PartId}_{safeSub}_UncoveredSkip]");
+                sb.AppendLine($"hash = {drawHash}");
+                sb.AppendLine("match_indexed_draw = 1");
+                sb.AppendLine($"match_first_index = {rng.FirstIndex}");
+                sb.AppendLine($"match_index_count = {rng.IndexCount}");
+                sb.AppendLine($"match_instance_count = {Math.Max(1, rng.Instances)}");
+                sb.AppendLine("handling = skip");
+                sb.AppendLine();
+            }
+        }
+
         // Group non-skip pure-texture overrides by target part draw match hash so multi-slot recolor mods
         // (e.g. separate Diffuse + NormalMap + LightMap + MaterialMap `this =` overrides for Body) combine cleanly
         // into a single `[TextureOverride_{Part}_{Range}_{idx}PureTex]` per draw range instead of colliding!
@@ -2021,6 +2056,12 @@ internal static class V3ScheduleEmitter
         int? ttlArg2 = null;
         int? ttlArg3 = null;
         var ttlUseAutoDraw = false;
+        string? activeTtlMaskKey = null;
+        string? prevTtlMaskKey = null;
+        string? prevTtlChannelExpr = null;
+        string? prevTtlInvertExpr = null;
+        string? curTtlChannelExpr = null;
+        string? curTtlInvertExpr = null;
         var hasPendingPbSlots = false;
 
         void FlushPendingPbSlots(string indent)
@@ -2038,9 +2079,71 @@ internal static class V3ScheduleEmitter
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
 
-            // Phase 3A: ZZMI TTLib safe degradation — capture draw args ($\TTL\_1.._3 / use_auto_draw),
-            // translate `run = CommandList\TTL\Draw|D|Transparency|T|Component|C` to standard `drawindexed`,
-            // and strip remaining TTLib state/resource directives so zero unresolved $\TTL\* vars leak.
+            // Phase 3A/3B: ZZMI TTLib native DX12 per-pixel TransparencyTex + uniform alpha translucency routing
+            // (when shared pb_core.ini is mounted) or safe opaque degradation (when standalone without pb_core.ini).
+            var ttlMaskTexMatch = Regex.Match(rawLine, @"^([ \t]*)Resource\\TTL\\TransparencyTex[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
+            if (ttlMaskTexMatch.Success)
+            {
+                if (useSharedCoreFallbackResources)
+                {
+                    var maskIndent = ttlMaskTexMatch.Groups[1].Value;
+                    var maskExpr = ttlMaskTexMatch.Groups[2].Value.Trim();
+                    if (!string.IsNullOrEmpty(maskExpr))
+                    {
+                        foreach (Match rm in Regex.Matches(maskExpr, @"\b(Resource[A-Za-z0-9_.-]+)\b"))
+                        {
+                            referencedResources.Add(rm.Groups[1].Value);
+                        }
+                        var isNullMask = maskExpr.Equals("null", StringComparison.OrdinalIgnoreCase);
+                        var normalizedMaskExpr = isNullMask
+                            || maskExpr.StartsWith("ref ", StringComparison.OrdinalIgnoreCase)
+                            || maskExpr.StartsWith("copy", StringComparison.OrdinalIgnoreCase)
+                            ? maskExpr
+                            : $"ref {maskExpr}";
+                        activeTtlMaskKey = isNullMask ? null : normalizedMaskExpr;
+                        sb.AppendLine($"{maskIndent}{Dx12ModService.SharedTtlMaskTexResourceName} = {normalizedMaskExpr}");
+                        sb.AppendLine($"{maskIndent}{Dx12ModService.SharedTtlHasMaskVarName} = {(isNullMask ? "0" : "1")}");
+                    }
+                }
+                continue;
+            }
+            var ttlAlphaMatch = Regex.Match(rawLine, @"^([ \t]*)\$\\TTL\\(enabled|alpha|mask_channel|mask_invert|v|mask_discard_threshold)[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
+            if (ttlAlphaMatch.Success)
+            {
+                if (useSharedCoreFallbackResources)
+                {
+                    var paramIndent = ttlAlphaMatch.Groups[1].Value;
+                    var paramName = ttlAlphaMatch.Groups[2].Value.ToLowerInvariant();
+                    var paramExpr = ttlAlphaMatch.Groups[3].Value.Trim();
+                    if (!string.IsNullOrEmpty(paramExpr))
+                    {
+                        if (paramName == "mask_channel" && paramExpr != "-1")
+                        {
+                            curTtlChannelExpr = paramExpr;
+                        }
+                        else if (paramName == "mask_invert" && paramExpr != "-1")
+                        {
+                            curTtlInvertExpr = paramExpr;
+                        }
+
+                        var targetVar = paramName switch
+                        {
+                            "enabled" => Dx12ModService.SharedTtlEnabledVarName,
+                            "alpha" => Dx12ModService.SharedTtlAlphaVarName,
+                            "mask_channel" => paramExpr == "-1" ? null : Dx12ModService.SharedTtlMaskChannelVarName,
+                            "mask_invert" => paramExpr == "-1" ? null : Dx12ModService.SharedTtlMaskInvertVarName,
+                            "v" => Dx12ModService.SharedTtlVVarName,
+                            "mask_discard_threshold" => Dx12ModService.SharedTtlThresholdVarName,
+                            _ => null,
+                        };
+                        if (targetVar is not null)
+                        {
+                            sb.AppendLine($"{paramIndent}{targetVar} = {paramExpr}");
+                        }
+                    }
+                }
+                continue;
+            }
             var ttlArgMatch = Regex.Match(trimmed, @"^\$\\TTL\\(_1|_2|_3|use_auto_draw)[ \t]*=[ \t]*(-?\d+)", RegexOptions.IgnoreCase);
             if (ttlArgMatch.Success && int.TryParse(ttlArgMatch.Groups[2].Value, out var ttlVal))
             {
@@ -2058,26 +2161,66 @@ internal static class V3ScheduleEmitter
             {
                 var ttlIndent = ttlDrawMatch.Groups[1].Value;
                 FlushPendingPbSlots(ttlIndent);
+                if (useSharedCoreFallbackResources && activeTtlMaskKey is not null)
+                {
+                    var sameMask = prevTtlMaskKey is not null
+                        && string.Equals(activeTtlMaskKey, prevTtlMaskKey, StringComparison.OrdinalIgnoreCase);
+                    if (curTtlChannelExpr is null && sameMask && prevTtlChannelExpr is not null)
+                    {
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlMaskChannelVarName} = {prevTtlChannelExpr}");
+                    }
+                    if (curTtlInvertExpr is null && sameMask && prevTtlInvertExpr is not null)
+                    {
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlMaskInvertVarName} = {prevTtlInvertExpr}");
+                    }
+                    prevTtlMaskKey = activeTtlMaskKey;
+                    prevTtlChannelExpr = curTtlChannelExpr ?? (sameMask ? prevTtlChannelExpr : "0");
+                    prevTtlInvertExpr = curTtlInvertExpr ?? (sameMask ? prevTtlInvertExpr : "0");
+                }
+                else
+                {
+                    prevTtlMaskKey = null;
+                    prevTtlChannelExpr = null;
+                    prevTtlInvertExpr = null;
+                }
                 if (ttlArg1 is > 0)
                 {
                     var key = (ttlArg1.Value, ttlArg2 ?? 0, ttlArg3 ?? 0);
-                    if (drawRemap is not null && drawRemap.TryGetValue(key, out var mapped))
+                    var (finalCount, finalStart, finalBase) = drawRemap is not null && drawRemap.TryGetValue(key, out var mapped)
+                        ? mapped
+                        : key;
+                    if (useSharedCoreFallbackResources)
                     {
-                        sb.AppendLine($"{ttlIndent}drawindexed = {mapped.Count}, {mapped.Start}, {mapped.Base}");
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlCountVarName} = {finalCount}");
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlStartVarName} = {finalStart}");
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlBaseVarName} = {finalBase}");
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlAutoVarName} = 0");
+                        sb.AppendLine($"{ttlIndent}run = {Dx12ModService.SharedTtlDrawCommandListName}");
                     }
                     else
                     {
-                        sb.AppendLine($"{ttlIndent}drawindexed = {key.Item1}, {key.Item2}, {key.Item3}");
+                        sb.AppendLine($"{ttlIndent}drawindexed = {finalCount}, {finalStart}, {finalBase}");
                     }
                 }
                 else if (ttlUseAutoDraw || ttlArg1 is null)
                 {
-                    sb.AppendLine($"{ttlIndent}drawindexed = auto");
+                    if (useSharedCoreFallbackResources)
+                    {
+                        sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlAutoVarName} = 1");
+                        sb.AppendLine($"{ttlIndent}run = {Dx12ModService.SharedTtlDrawCommandListName}");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{ttlIndent}drawindexed = auto");
+                    }
                 }
                 ttlArg1 = null;
                 ttlArg2 = null;
                 ttlArg3 = null;
                 ttlUseAutoDraw = false;
+                activeTtlMaskKey = null;
+                curTtlChannelExpr = null;
+                curTtlInvertExpr = null;
                 continue;
             }
             if (Dx11IniSyntax.TtlDirectiveRegex.IsMatch(trimmed))

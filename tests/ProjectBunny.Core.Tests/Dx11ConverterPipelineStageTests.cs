@@ -1902,6 +1902,71 @@ public sealed class Dx11ConverterPipelineStageTests
     }
 
     [Fact]
+    public void TranslateDrawBody_RoutesTtLibDrawsToSharedPbCoreLitePipeline()
+    {
+        var body = string.Join("\n", [
+            @"Resource\ZZMI\Diffuse = ref ResourceStockingDiff",
+            @"$\TTL\alpha = 0.45 ; sheer",
+            @"Resource\TTL\TransparencyTex = ref ResourceStockingMask",
+            @"$\TTL\_1 = 12000",
+            @"$\TTL\_2 = 600",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw",
+            @"if $sheer == 1",
+            @"    $\TTL\alpha = $sheer_alpha",
+            @"    $\TTL\use_auto_draw = 1",
+            @"    run = CommandList\TTL\D",
+            @"endif"
+        ]);
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceStockingDiff", "ResourceStockingMask" };
+        var remap = new Dictionary<(int, int, int), (int, int, int)>
+        {
+            [(12000, 600, 0)] = (12000, 0, 150)
+        };
+
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: remap,
+            referencedResources: referenced,
+            knownResourceNames: known,
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true);
+
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceStockingDiff", translated);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", translated);
+        Assert.Contains(@"$\PB\ttl_alpha = 0.45", translated);
+        Assert.Contains(@"$\PB\ttl_alpha = $sheer_alpha", translated);
+        Assert.Contains(@"$\PB\ttl_count = 12000", translated);
+        Assert.Contains(@"$\PB\ttl_start = 0", translated);
+        Assert.Contains(@"$\PB\ttl_base = 150", translated);
+        Assert.Contains(@"$\PB\ttl_auto = 0", translated);
+        Assert.Contains(@"$\PB\ttl_auto = 1", translated);
+        Assert.Contains(@"run = CommandList\PB\TTLDraw", translated);
+        Assert.DoesNotContain(@"$\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"CommandList\TTL\", translated, StringComparison.OrdinalIgnoreCase);
+        Assert.True(Dx11IniSyntax.HasTransitiveDrawCall(translated, new Dictionary<string, string>()));
+
+        var fullIni = string.Join("\r\n", [
+            "[Constants]",
+            "global $sheer = 1",
+            "global $sheer_alpha = 0.35",
+            "[ResourceStockingDiff]",
+            "filename = diff.dds",
+            "[ResourceBodyIB]",
+            "filename = body.ib",
+            "[TextureOverrideBody]",
+            "hash = 11223344",
+            "handling = skip",
+            "ib = ResourceBodyIB",
+            translated
+        ]);
+        var validation = PortIniValidator.Validate(fullIni, strictVariables: true);
+        Assert.DoesNotContain(validation, f => f.Severity.Equals("error", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void SharedCoreResources_MountsPbCoreWithoutCreatingManualModCard()
     {
         var tempGame = Path.Combine(Path.GetTempPath(), "pbmm-core-test-" + Guid.NewGuid().ToString("N"));
@@ -1925,8 +1990,21 @@ public sealed class Dx11ConverterPipelineStageTests
 
             var coreText = File.ReadAllText(coreIni);
             Assert.Contains("namespace = PB", coreText);
+            Assert.Contains("global $ttl_mask_channel = 0", coreText);
             Assert.Contains("[ResourceFlatNormalMap]", coreText);
             Assert.Contains("[ResourceEmptyGlowMap]", coreText);
+            Assert.Contains("[CustomShaderTTLBlend]", coreText);
+            Assert.Contains("[CustomShaderTTLCaptureColor]", coreText);
+            Assert.Contains("[CustomShaderTTLComposite]", coreText);
+            Assert.Contains("defer = end_render_pass", coreText);
+            Assert.Contains("alpha[0] = add one inv_src_alpha", coreText);
+            Assert.Contains("blend[0] = add blend_factor inv_blend_factor", coreText);
+            Assert.Contains("blend_factor[0] = $ttl_alpha", coreText);
+            Assert.Contains("[CommandListTTLDraw]", coreText);
+
+            var maskShaderA = File.ReadAllText(Path.Combine(tempGame, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName, "shaders", "pb_ttl_mask_a.hlsl"));
+            Assert.Contains("float4 main(float4 uv0 : TEXCOORD0) : SV_Target0", maskShaderA);
+            Assert.DoesNotContain("SV_POSITION", maskShaderA);
 
             var mainText = File.ReadAllText(Path.Combine(tempGame, "d3dx.ini"));
             Assert.Contains(Dx12ModService.CoreIniRelativePath, mainText, StringComparison.OrdinalIgnoreCase);
@@ -2197,5 +2275,45 @@ public sealed class Dx11ConverterPipelineStageTests
         {
             try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void TranslateDrawBody_TtlMaskNormalizationAndCarryOver_MatchesZzmiTtlibSemantics()
+    {
+        var body = string.Join("\n", [
+            @"Resource\TTL\TransparencyTex = Resource_TTLMap_Veil",
+            @"$\TTL\mask_channel = 3",
+            @"$\TTL\mask_invert = 1",
+            @"$\TTL\alpha = 1.0",
+            @"$\TTL\v = 1.5",
+            @"$\TTL\mask_discard_threshold = 0.98",
+            @"$\TTL\enabled = 1",
+            @"$\TTL\_1 = 1200",
+            @"$\TTL\_2 = 0",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw",
+            @"Resource\TTL\TransparencyTex = Resource_TTLMap_Veil",
+            @"$\TTL\mask_channel = -1",
+            @"$\TTL\_1 = 600",
+            @"$\TTL\_2 = 1200",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw"
+        ]);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Resource_TTLMap_Veil" },
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true);
+
+        Assert.Contains("Resource_TTLMap_Veil", refs);
+        Assert.Contains(@"Resource\PB\TTLMaskTex = ref Resource_TTLMap_Veil", translated);
+        Assert.Contains(@"$\PB\ttl_threshold = 0.98", translated);
+        Assert.Contains(@"$\PB\ttl_enabled = 1", translated);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(translated, System.Text.RegularExpressions.Regex.Escape(@"$\PB\ttl_mask_channel = 3")).Count);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(translated, System.Text.RegularExpressions.Regex.Escape(@"$\PB\ttl_mask_invert = 1")).Count);
     }
 }

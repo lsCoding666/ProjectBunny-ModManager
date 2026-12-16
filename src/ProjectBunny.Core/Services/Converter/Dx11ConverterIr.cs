@@ -460,7 +460,8 @@ internal static class Dx11IniSyntax
                 if (string.IsNullOrEmpty(line)) continue;
 
                 if (Regex.IsMatch(line, @"^(?:drawindexed|draw)\s*=", RegexOptions.IgnoreCase)
-                    || TtlDrawRunRegex.IsMatch(line))
+                    || TtlDrawRunRegex.IsMatch(line)
+                    || Regex.IsMatch(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*CommandList\\PB\\TTLDraw\b", RegexOptions.IgnoreCase))
                 {
                     return true;
                 }

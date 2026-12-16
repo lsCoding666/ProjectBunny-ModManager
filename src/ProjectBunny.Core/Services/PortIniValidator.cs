@@ -184,7 +184,9 @@ public static class PortIniValidator
             foreach (Match runM in RunTargetRegex.Matches(stripped))
             {
                 var targetSec = runM.Groups[1].Value.Trim();
-                if (targetSec.Equals(Dx12ModService.SharedSetTexturesCommandListName, StringComparison.OrdinalIgnoreCase))
+                if (targetSec.Equals(Dx12ModService.SharedSetTexturesCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedTtlDrawCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedTtlBlendCustomShaderName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -231,6 +233,20 @@ public static class PortIniValidator
             foreach (Match cvm in UnresolvedCrossNsVarRegex.Matches(stripped))
             {
                 var rawCrossVar = cvm.Value;
+                if (rawCrossVar.Equals(Dx12ModService.SharedTtlEnabledVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlAlphaVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlCountVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlStartVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlBaseVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlAutoVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlHasMaskVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlMaskChannelVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlMaskInvertVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlVVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlThresholdVarName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 if (reportedCrossNsVars.Add(rawCrossVar))
                 {
                     findings.Add(new DiagnosticFinding(
@@ -403,6 +419,11 @@ public static class PortIniValidator
         {
             var target = queue.Dequeue();
             if (!visited.Add(target)) continue;
+            if (target.Equals(Dx12ModService.SharedTtlDrawCommandListName, StringComparison.OrdinalIgnoreCase)
+                || target.Equals(Dx12ModService.SharedTtlBlendCustomShaderName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
             if (!callableBodies.TryGetValue(target, out var subBody)) continue;
             var stripped = StripIniComments(subBody);
             if (DrawCallRegex.IsMatch(stripped)) return true;
@@ -434,6 +455,7 @@ public static class PortIniValidator
         || token.Equals(Dx12ModService.SharedLightMapResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedMaterialMapResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedGlowMapResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedTtlMaskTexResourceName, StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("ps-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("vs-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("cs-", StringComparison.OrdinalIgnoreCase)
