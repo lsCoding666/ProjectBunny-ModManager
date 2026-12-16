@@ -194,7 +194,11 @@ public sealed class ProjectBunnyRuntimeService
             && string.Equals(dllSha, bundledSha, StringComparison.OrdinalIgnoreCase);
 
         var hasStashed = HasStashedRuntime(full);
-        var needsInstallOrReplace = hasExe && (!hasIni || (!hasDll && !hasStashed) || (hasDll && dllKind != RuntimeDllKind.ProjectBunnyV3));
+        var needsInstallOrReplace = hasExe
+            && (!hasIni
+                || (!hasDll && !hasStashed)
+                || (hasDll && dllKind != RuntimeDllKind.ProjectBunnyV3)
+                || (hasDll && hasBundled && !matchesBundled));
 
         return new RuntimeStatusInfo(
             full,
@@ -475,34 +479,41 @@ public sealed class ProjectBunnyRuntimeService
         var game = ValidateGameExecutableDirectory(gameDirectory);
         var targetDllPath = Path.Combine(game, DllFileName);
         var iniPath = Path.Combine(game, "d3dx.ini");
+        var bundledSource = FindBundledRuntimeSource();
 
-        if (File.Exists(targetDllPath)
-            && IdentifyDllFile(targetDllPath) == RuntimeDllKind.ProjectBunnyV3
-            && File.Exists(iniPath))
+        var isUpToDate = File.Exists(targetDllPath)
+            && File.Exists(iniPath)
+            && IdentifyDllFile(targetDllPath) == RuntimeDllKind.ProjectBunnyV3;
+
+        if (isUpToDate && !string.IsNullOrWhiteSpace(bundledSource) && File.Exists(bundledSource))
+        {
+            var targetSha = ComputeSha256Hex(File.ReadAllBytes(targetDllPath));
+            var bundledSha = ComputeSha256Hex(File.ReadAllBytes(bundledSource));
+            isUpToDate = string.Equals(targetSha, bundledSha, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (isUpToDate)
         {
             Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true);
-            return new ModOperationResult(true, "Project Bunny d3d12.dll 已就绪，可直接启动 Mod 版本。");
+            return new ModOperationResult(true, "Project Bunny d3d12.dll 已是最新版本，可直接启动 Mod 版本。");
         }
 
         if (_isGameRunning())
         {
-            throw new InvalidOperationException("请先完全退出《绝区零》，再切换至 Mod 版本运行时。");
+            throw new InvalidOperationException("请先完全退出《绝区零》，再更新并切换至最新版 Mod 运行时。");
         }
 
+        // Always prefer the latest bundled runtime over any older stashed DLL.
         var stashPath = GetStashedDllPath(game);
-        string? source = null;
-        if (File.Exists(stashPath) && IdentifyDllFile(stashPath) is RuntimeDllKind.ProjectBunnyV3 or RuntimeDllKind.ProjectBunnyLegacy)
-        {
-            source = stashPath;
-        }
-        else
-        {
-            source = FindBundledRuntimeSource();
-        }
+        string? source = !string.IsNullOrWhiteSpace(bundledSource) && File.Exists(bundledSource)
+            ? bundledSource
+            : (File.Exists(stashPath) && IdentifyDllFile(stashPath) is RuntimeDllKind.ProjectBunnyV3 or RuntimeDllKind.ProjectBunnyLegacy
+                ? stashPath
+                : null);
 
         if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
         {
-            throw new InvalidOperationException("未找到可用的 Project Bunny d3d12.dll（暂存区与内置目录均为空），请先在「设置」中安装运行时。");
+            throw new InvalidOperationException("未找到可用的 Project Bunny d3d12.dll（内置目录与暂存区均为空），请先在「设置」中安装运行时。");
         }
 
         return InstallFromLocalSource(game, source);

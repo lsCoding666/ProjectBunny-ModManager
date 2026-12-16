@@ -231,11 +231,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             var alreadyRunning = await Task.Run(() => _state.Launcher.GetRunningGamePids().Count > 0);
             if (!alreadyRunning)
             {
-                var dllPath = Path.Combine(dir, ProjectBunnyRuntimeService.DllFileName);
-                var iniPath = Path.Combine(dir, "d3dx.ini");
-                var needsPrepare = !File.Exists(dllPath)
-                    || !File.Exists(iniPath)
-                    || ProjectBunnyRuntimeService.IdentifyDllFile(dllPath) != RuntimeDllKind.ProjectBunnyV3;
+                var rtStatus = await Task.Run(() => _state.Runtime.InspectStatus(dir));
+                var needsPrepare = rtStatus.NeedsInstallOrReplace
+                    || !rtStatus.IsInstalled
+                    || (rtStatus.HasBundledRuntime && !rtStatus.MatchesBundled);
 
                 if (needsPrepare)
                 {

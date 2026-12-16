@@ -204,6 +204,35 @@ public sealed class ProjectBunnyRuntimeServiceTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => runningSvc.RestoreVanillaRuntime(_gameDir));
     }
 
+    [Fact]
+    public void PrepareModLaunchRuntime_ForcesUpgradeWhenInstalledV3DllDiffersFromBundled()
+    {
+        var oldDllBytes = CreateFakePeDll(0x31);
+        var newDllBytes = CreateFakePeDll(0x99);
+        var bundledDll = Path.Combine(_bundledDir, "d3d12.dll");
+        File.WriteAllBytes(bundledDll, oldDllBytes);
+
+        var svc = new ProjectBunnyRuntimeService(customBundledRuntimeDirectory: _bundledDir, isGameRunning: () => false);
+        svc.InstallFromLocalSource(_gameDir, bundledDll);
+        Assert.True(svc.InspectStatus(_gameDir).MatchesBundled);
+        Assert.False(svc.InspectStatus(_gameDir).NeedsInstallOrReplace);
+
+        // Manager upgrades bundled d3d12.dll to a newer build.
+        File.WriteAllBytes(bundledDll, newDllBytes);
+
+        var outdatedStatus = svc.InspectStatus(_gameDir);
+        Assert.False(outdatedStatus.MatchesBundled);
+        Assert.True(outdatedStatus.NeedsInstallOrReplace);
+
+        // PrepareModLaunchRuntime must force-replace the older v3 DLL with the newer bundled one.
+        var prepRes = svc.PrepareModLaunchRuntime(_gameDir);
+        Assert.True(prepRes.Success);
+        var afterStatus = svc.InspectStatus(_gameDir);
+        Assert.True(afterStatus.MatchesBundled);
+        Assert.False(afterStatus.NeedsInstallOrReplace);
+        Assert.Equal(newDllBytes, File.ReadAllBytes(Path.Combine(_gameDir, "d3d12.dll")));
+    }
+
     public void Dispose()
     {
         try
