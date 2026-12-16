@@ -1754,10 +1754,101 @@ internal static class V3ScheduleEmitter
             }
         }
 
-        // Emit preserved CommandLists, 2D UI Overlay CustomShaderElements, 2D RWTexture2D Compute CustomShaders, and referenced non-HLSL blend CustomShaders.
+        // Compute transitive reachability of CommandLists and non-HLSL blend CustomShaders from all emitted entry points
+        // (Present, Key*, TextureOverride*, UI overlays, compute shaders) so chained CustomShaders (e.g. CustomShaderSocks1 ->
+        // CustomShaderSocks2 -> CustomShaderSocks3) are fully preserved while dead uncalled leftover CommandLists are pruned.
+        var commandListBodiesByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, cn, cb) in allCommandLists)
+        {
+            if (!commandListBodiesByName.ContainsKey(cn))
+            {
+                commandListBodiesByName[cn] = cb;
+            }
+        }
+
+        var reachableCommandLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var callableQueue = new Queue<string>();
+        var runDirectiveRx = new Regex(@"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+        void EnqueueCallableTarget(string target)
+        {
+            if (string.IsNullOrWhiteSpace(target)) return;
+            if (commandListBodiesByName.ContainsKey(target))
+            {
+                if (reachableCommandLists.Add(target))
+                {
+                    callableQueue.Enqueue(target);
+                }
+                return;
+            }
+            if (customShaderBodiesByName.ContainsKey(target))
+            {
+                if (referencedBlendCustomShaders.Add(target))
+                {
+                    callableQueue.Enqueue(target);
+                }
+                return;
+            }
+            // Handle cross-namespace local calls like `CommandList\Ns\Foo` when local section is `CommandListFoo`.
+            if (target.StartsWith(@"CommandList\", StringComparison.OrdinalIgnoreCase))
+            {
+                var lastSlash = target.LastIndexOf('\\');
+                if (lastSlash >= 0 && lastSlash + 1 < target.Length)
+                {
+                    var shortName = "CommandList" + target[(lastSlash + 1)..];
+                    if (commandListBodiesByName.ContainsKey(shortName) && reachableCommandLists.Add(shortName))
+                    {
+                        callableQueue.Enqueue(shortName);
+                    }
+                }
+            }
+        }
+
+        foreach (Match rm in runDirectiveRx.Matches(sb.ToString()))
+        {
+            EnqueueCallableTarget(rm.Groups[1].Value.Trim());
+        }
+        foreach (var (_, _, uiBody) in allUiOverlayShaders)
+        {
+            foreach (Match rm in runDirectiveRx.Matches(uiBody))
+            {
+                EnqueueCallableTarget(rm.Groups[1].Value.Trim());
+            }
+        }
+        if (analysis.TextureComputeShaders is { Count: > 0 })
+        {
+            foreach (var texCs in analysis.TextureComputeShaders.Values)
+            {
+                foreach (Match rm in runDirectiveRx.Matches(texCs.Body))
+                {
+                    EnqueueCallableTarget(rm.Groups[1].Value.Trim());
+                }
+            }
+        }
+        foreach (var cs in referencedBlendCustomShaders.ToList())
+        {
+            callableQueue.Enqueue(cs);
+        }
+
+        while (callableQueue.Count > 0)
+        {
+            var curName = callableQueue.Dequeue();
+            if (!commandListBodiesByName.TryGetValue(curName, out var curBody)
+                && !customShaderBodiesByName.TryGetValue(curName, out curBody))
+            {
+                continue;
+            }
+            foreach (Match rm in runDirectiveRx.Matches(curBody))
+            {
+                EnqueueCallableTarget(rm.Groups[1].Value.Trim());
+            }
+        }
+
+        // Emit preserved reachable CommandLists, 2D UI Overlay CustomShaderElements, 2D RWTexture2D Compute CustomShaders, and referenced non-HLSL blend CustomShaders.
         foreach (var (_, cmdName, cmdBody) in allCommandLists)
         {
             if (cmdName.Contains("ZZMI", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!reachableCommandLists.Contains(cmdName)) continue;
             var useFaceRoutingInCmd = hasFaceOutlineFilter && faceCalledCmdLists.Contains(cmdName);
             var rewritten = TranslateDrawBody(
                 cmdBody,
@@ -2274,6 +2365,9 @@ internal static class V3ScheduleEmitter
             {
                 continue;
             }
+
+            rawLine = ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(rawLine);
+            trimmed = rawLine.Trim();
 
             // Strip calls to stripped sections (e.g. translated ShapeKey/LiveMorph CS, GS text shaders, or missing external helpers),
             // and record referenced non-HLSL CustomShaders.

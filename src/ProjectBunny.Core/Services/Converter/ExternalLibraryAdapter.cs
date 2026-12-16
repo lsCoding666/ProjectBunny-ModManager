@@ -37,6 +37,18 @@ internal static class ExternalLibraryAdapter
         @"^Resource\\RabbitFX\\",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex StrippedExternalShaderEqRegex = new(
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*==[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar)\\[A-Za-z0-9_.-]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex StrippedExternalShaderNeqRegex = new(
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*!=[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar)\\[A-Za-z0-9_.-]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex StrippedExternalVarExprRegex = new(
+        @"\$\\(?:RabbitFX|TexFx|z?Healthbar)\\[A-Za-z0-9_.-]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static IReadOnlyList<ExternalLibraryDescriptor> Registry { get; } =
     [
         new(
@@ -176,6 +188,24 @@ internal static class ExternalLibraryAdapter
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Neutralizes stripped external library cross-namespace variables (e.g. <c>$\RabbitFX\RabbitFXFilter</c>)
+    /// appearing inside conditional or assignment expressions so they safely degrade without leaving unresolved
+    /// cross-namespace references in DX12 v3 INI output.
+    /// </summary>
+    public static string NeutralizeStrippedExternalVarsInExpression(string rawLine)
+    {
+        if (string.IsNullOrEmpty(rawLine) || !rawLine.Contains(@"$\", StringComparison.Ordinal))
+        {
+            return rawLine;
+        }
+
+        var result = StrippedExternalShaderEqRegex.Replace(rawLine, "0");
+        result = StrippedExternalShaderNeqRegex.Replace(result, "1");
+        result = StrippedExternalVarExprRegex.Replace(result, "0");
+        return result;
     }
 
     /// <summary>

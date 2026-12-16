@@ -103,4 +103,13 @@ public sealed class ExternalLibraryAdapterTests
         Assert.Contains(warnings, w => w.Contains("Shapekeys"));
         Assert.Contains(warnings, w => w.Contains("HP bar"));
     }
+
+    [Fact]
+    public void NeutralizeStrippedExternalVarsInExpression_DegradesRabbitFxFilterAndExternalVars()
+    {
+        Assert.Equal("if 0", ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(@"if ps == $\RabbitFX\RabbitFXFilter"));
+        Assert.Equal("if 1", ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(@"if ps != $\RabbitFX\RabbitFXFilter"));
+        Assert.Equal("    if 0 < 0.5", ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(@"    if $\Healthbar\Miyabi < 0.5"));
+        Assert.Equal("if $swap == 1", ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression("if $swap == 1"));
+    }
 }
