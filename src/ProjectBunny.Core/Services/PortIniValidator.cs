@@ -272,6 +272,17 @@ public static class PortIniValidator
                 }
             }
 
+            // 3c. Untranslated XXMI v1.8.8 filter-slot bindings `ps-t[Filter...]` (unsupported by DX12 runtime).
+            if (Regex.IsMatch(stripped, @"^[ \t]*(?:(?:pre|post)[ \t]+)?ps-t\[[^\]]+\][ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                findings.Add(new DiagnosticFinding(
+                    "v3-untranslated-ps-filter-slot",
+                    "error",
+                    $"段 [{name}] 包含未翻译的 XXMI v1.8.8 滤镜贴图槽位语法 ps-t[Filter...]，DX12 运行时无法解析会导致贴图丢失。",
+                    name,
+                    "请将其转换为 Resource\\PB\\Diffuse|NormalMap|LightMap|MaterialMap + run = CommandList\\PB\\SetTextures。"));
+            }
+
             // 4a. [Present] overlay composer cannot execute compute dispatches.
             if (name.Equals("Present", StringComparison.OrdinalIgnoreCase))
             {
@@ -305,6 +316,22 @@ public static class PortIniValidator
                 }
 
                 var hasSkip = Regex.IsMatch(stripped, @"^[ \t]*handling\s*=\s*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                var hashMatch = Regex.Match(stripped, @"^[ \t]*hash\s*=\s*([0-9a-fA-F]{8,16})\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                var countMatch = Regex.Match(stripped, @"^[ \t]*match_index_count\s*=\s*(\d+)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (hasSkip
+                    && hashMatch.Success
+                    && CharacterProfileService.IsSharedPostProcessQuadIbHash(hashMatch.Groups[1].Value)
+                    && (!countMatch.Success || (int.TryParse(countMatch.Groups[1].Value, out var quadCnt) && quadCnt <= 6))
+                    && !HasTransitiveDraw(stripped, callableBodies))
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-global-quad-skip",
+                        "error",
+                        $"段 [{name}] 对 Unity 全局共享后处理 Quad 缓冲 ({hashMatch.Groups[1].Value.ToLowerInvariant()}) 设置了 handling = skip，会冻结游戏 Bloom/辉光渲染并导致跨角色界面残影。",
+                        name,
+                        "删除该段（或使用新版管理器修复/重新转换）。"));
+                }
+
                 var hasBindings = Regex.IsMatch(stripped, @"^[ \t]*(?:vb\d+|ib|ps-t\d+)\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
                 if (hasSkip && hasBindings && !HasTransitiveDraw(stripped, callableBodies))
                 {

@@ -5,6 +5,7 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:views="clr-namespace:ProjectBunny.App.Views"
     Title="{DynamicResource Loc_AppTitle}"
+    Icon="pack://application:,,,/Assets/app-icon.ico"
     Width="1280"
     Height="820"
     MinWidth="980"
@@ -27,7 +28,15 @@
             x:Name="MainTitleBar"
             Grid.Row="0"
             Title="{DynamicResource Loc_AppTitle}"
-            Height="42" />
+            Height="42">
+            <ui:TitleBar.Icon>
+                <ui:ImageIcon
+                    Source="pack://application:,,,/Assets/app-icon.png"
+                    Width="20"
+                    Height="20"
+                    RenderOptions.BitmapScalingMode="HighQuality" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
 
         <!-- Main Shell: Left Nav Rail + Content Host -->
         <Grid Grid.Row="1">
@@ -206,7 +215,65 @@
                     <views:SkillsView x:Name="SkillsView" Visibility="Collapsed" />
                     <views:SettingsView x:Name="SettingsView" Visibility="Collapsed" />
 
-                    <ui:SnackbarPresenter x:Name="RootSnackbarPresenter" VerticalAlignment="Bottom" Margin="20,0,20,14" />
+                    <!-- Lightweight GPU-composited Toast Overlay (zero DropShadowEffect / zero layout churn) -->
+                    <Border
+                        x:Name="ToastBanner"
+                        VerticalAlignment="Bottom"
+                        HorizontalAlignment="Center"
+                        MaxWidth="720"
+                        MinWidth="340"
+                        Margin="24,0,24,16"
+                        Padding="14,11"
+                        CornerRadius="9"
+                        BorderThickness="1"
+                        Background="#F2162920"
+                        BorderBrush="#704CC38A"
+                        Visibility="Collapsed"
+                        Opacity="0"
+                        RenderTransformOrigin="0.5,1">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="ToastTranslate" Y="12" />
+                        </Border.RenderTransform>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:SymbolIcon
+                                x:Name="ToastIcon"
+                                Grid.Column="0"
+                                Symbol="CheckmarkCircle24"
+                                FontSize="20"
+                                VerticalAlignment="Top"
+                                Margin="0,1,12,0"
+                                Foreground="#4CC38A" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    x:Name="ToastTitle"
+                                    FontSize="13.5"
+                                    FontWeight="SemiBold"
+                                    Foreground="#F5F5F7"
+                                    TextWrapping="Wrap" />
+                                <TextBlock
+                                    x:Name="ToastMessage"
+                                    FontSize="12"
+                                    Foreground="#D2D4DA"
+                                    Margin="0,2,0,0"
+                                    TextWrapping="Wrap"
+                                    MaxHeight="140"
+                                    TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <ui:Button
+                                Grid.Column="2"
+                                Icon="{ui:SymbolIcon Dismiss24}"
+                                Appearance="Transparent"
+                                VerticalAlignment="Top"
+                                Padding="6,4"
+                                Margin="10,-2,-4,0"
+                                Click="ToastClose_Click" />
+                        </Grid>
+                    </Border>
                 </Grid>
             </Grid>
         </Grid>

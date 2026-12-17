@@ -805,6 +805,15 @@ public sealed partial class SettingsViewModel : ObservableObject
             : LatestAppReleaseUrl);
     }
 
+    public string ManagerRepositoryUrl => "https://github.com/lsCoding666/ProjectBunny-ModManager";
+    public string RuntimeRepositoryUrl => "https://github.com/StarBobis/ProjectBunny";
+
+    [RelayCommand]
+    private void OpenManagerRepository() => AppState.OpenUrl(ManagerRepositoryUrl);
+
+    [RelayCommand]
+    private void OpenRuntimeRepository() => AppState.OpenUrl(RuntimeRepositoryUrl);
+
     [RelayCommand]
     private void CopyCliPath()
     {

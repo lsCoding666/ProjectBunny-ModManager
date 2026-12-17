@@ -3,7 +3,7 @@
   "displayName": "\u5E0C\u683C\u8389\u5FB7\u00B7\u5FB7\u62C9\u53D9\u5C14",
   "aliases": [
     "\u5E0C\u683C\u8389\u5FB7\u00B7\u5FB7\u62C9\u53D9\u5C14",
-    "Sigrid de L\u0027Azur",
+    "Sigrid de L'Azur",
     "\u5E0C\u683C\u8389\u5FB7",
     "Sigrid",
     "sigrid-de-lazur"
@@ -922,60 +922,6 @@
           "knownDx12T1Hashes": [
             "bead2eff"
           ]
-        },
-        {
-          "partId": "Part10",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part10)",
-          "dx12IbHash": "a354e7dd",
-          "ranges": [
-            {
-              "subpartName": "Part10A",
-              "firstIndex": 0,
-              "indexCount": 6,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "a071ad2b",
-            "t1BlendHash": "d2e001b4",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 105,
-            "originalVertexCount": 12447
-          },
-          "knownDx11Hashes": [
-            "2e92fc77",
-            "a777d350",
-            "0bfe9433"
-          ],
-          "knownDx11VbHashes": [
-            "018ea72c",
-            "886b880b",
-            "b7425a4c",
-            "d0bf0e87",
-            "77a863c0",
-            "da76e858",
-            "5393c77f",
-            "9afe76de",
-            "ead57746",
-            "08ddaed3",
-            "813881f4",
-            "fb72c7f6"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
-          "knownDx12IbHashes": [
-            "a354e7dd"
-          ],
-          "knownDx12T0Hashes": [
-            "a071ad2b"
-          ],
-          "knownDx12T1Hashes": [
-            "d2e001b4"
-          ]
         }
       ],
       "shaderFilters": [
@@ -1766,60 +1712,6 @@
           "knownDx12T1Hashes": [
             "bead2eff"
           ]
-        },
-        {
-          "partId": "Part8",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part8)",
-          "dx12IbHash": "a354e7dd",
-          "ranges": [
-            {
-              "subpartName": "Part8A",
-              "firstIndex": 0,
-              "indexCount": 6,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "74210bde",
-            "t1BlendHash": "be05987f",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 116,
-            "originalVertexCount": 17304
-          },
-          "knownDx11Hashes": [
-            "2e92fc77",
-            "a777d350",
-            "0bfe9433"
-          ],
-          "knownDx11VbHashes": [
-            "4923328d",
-            "c0c61daa",
-            "ffefcfed",
-            "5f83ec60",
-            "f8948127",
-            "6a893b07",
-            "e36c1420",
-            "2a01a581",
-            "65e995a1",
-            "9331668a",
-            "1ad449ad",
-            "609e0faf"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
-          "knownDx12IbHashes": [
-            "a354e7dd"
-          ],
-          "knownDx12T0Hashes": [
-            "74210bde"
-          ],
-          "knownDx12T1Hashes": [
-            "be05987f"
-          ]
         }
       ],
       "shaderFilters": [
@@ -1851,5 +1743,5 @@
     }
   ],
   "sharedShaderFilters": null,
-  "displayNameEn": "Sigrid de L\u0027Azur"
+  "displayNameEn": "Sigrid de L'Azur"
 }

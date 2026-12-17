@@ -559,8 +559,7 @@
           "knownDx11Hashes": [
             "44d9123b",
             "cd3c3d1c",
-            "4a8a1860",
-            "2e92fc77"
+            "4a8a1860"
           ],
           "knownDx11VbHashes": [
             "6b5d6e39",
@@ -603,60 +602,6 @@
           },
           "knownDx12IbHashes": [
             "3e185f5e"
-          ],
-          "knownDx12T0Hashes": [
-            "1417e317"
-          ],
-          "knownDx12T1Hashes": [
-            "2b077022"
-          ]
-        },
-        {
-          "partId": "Part7",
-          "displayName": "1-bone \u914D\u4EF6 (Part7)",
-          "dx12IbHash": "a354e7dd",
-          "ranges": [
-            {
-              "subpartName": "Part7A",
-              "firstIndex": 0,
-              "indexCount": 6,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "943a90d03368f560",
-            "t0PositionHash": "1417e317",
-            "t1BlendHash": "2b077022",
-            "paletteSrvSlot": 2,
-            "blendStride": 4,
-            "threadsX": 64,
-            "boneCount": 1,
-            "originalVertexCount": 136
-          },
-          "knownDx11Hashes": [
-            "2e92fc77",
-            "a777d350",
-            "0bfe9433"
-          ],
-          "knownDx11VbHashes": [
-            "6b5d6e39",
-            "e2b8411e",
-            "7196b621",
-            "178a1ff8",
-            "b09d72bf",
-            "b6e898cf",
-            "3f0db7e8",
-            "f6600649",
-            "2de06639",
-            "dd32963a",
-            "54d7b91d",
-            "d8d99cf9"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
-          "knownDx12IbHashes": [
-            "a354e7dd"
           ],
           "knownDx12T0Hashes": [
             "1417e317"

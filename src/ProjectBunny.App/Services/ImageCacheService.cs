@@ -12,7 +12,9 @@ public sealed class ImageCacheService
 {
     private readonly string _cacheDir;
     private readonly ConcurrentDictionary<string, BitmapImage> _memoryCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (long LastWriteUtcTicks, BitmapImage Image)> _localCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _downloadSlots = new(6, 6);
+    private readonly SemaphoreSlim _localDecodeSlots = new(4, 4);
 
     public ImageCacheService()
     {
@@ -78,12 +80,79 @@ public sealed class ImageCacheService
         }
     }
 
+    public BitmapImage? TryGetCachedLocalImage(string? filePath, int decodePixelWidth = 240)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return null;
+        var key = $"{filePath}@{decodePixelWidth}";
+        return _localCache.TryGetValue(key, out var entry) ? entry.Image : null;
+    }
+
+    public async Task<BitmapImage?> GetLocalImageAsync(
+        string? filePath,
+        int decodePixelWidth = 240,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return null;
+        var key = $"{filePath}@{decodePixelWidth}";
+        if (_localCache.TryGetValue(key, out var fastHit))
+        {
+            return fastHit.Image;
+        }
+
+        await _localDecodeSlots.WaitAsync(ct);
+        try
+        {
+            if (_localCache.TryGetValue(key, out var hitAfterWait))
+            {
+                return hitAfterWait.Image;
+            }
+
+            return await Task.Run(() => LoadLocalImage(filePath, decodePixelWidth), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        finally
+        {
+            _localDecodeSlots.Release();
+        }
+    }
+
+    public void InvalidateLocalImage(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        foreach (var key in _localCache.Keys)
+        {
+            if (key.StartsWith(filePath + "@", StringComparison.OrdinalIgnoreCase))
+            {
+                _localCache.TryRemove(key, out _);
+            }
+        }
+    }
+
     public BitmapImage? LoadLocalImage(string? filePath, int decodePixelWidth = 320)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return null;
         try
         {
-            return LoadFrozenBitmap(filePath, decodePixelWidth);
+            var ticks = File.GetLastWriteTimeUtc(filePath).Ticks;
+            var key = $"{filePath}@{decodePixelWidth}";
+            if (_localCache.TryGetValue(key, out var cached) && cached.LastWriteUtcTicks == ticks)
+            {
+                return cached.Image;
+            }
+
+            var bmp = LoadFrozenBitmap(filePath, decodePixelWidth);
+            if (bmp is not null)
+            {
+                if (_localCache.Count > 400)
+                {
+                    _localCache.Clear();
+                }
+                _localCache[key] = (ticks, bmp);
+            }
+            return bmp;
         }
         catch
         {
@@ -105,6 +174,7 @@ public sealed class ImageCacheService
     public void ClearCache()
     {
         _memoryCache.Clear();
+        _localCache.Clear();
         if (!Directory.Exists(_cacheDir)) return;
         foreach (var file in Directory.EnumerateFiles(_cacheDir))
         {

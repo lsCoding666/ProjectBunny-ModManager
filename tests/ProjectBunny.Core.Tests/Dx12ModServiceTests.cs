@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
 using Xunit;
 
@@ -226,6 +227,280 @@ public sealed class Dx12ModServiceTests : IDisposable
         """);
         AddEntry(archive, "tex.dds", "DDS ");
         return zipPath;
+    }
+
+    [Fact]
+    public void CanonicalizeProfile_StripsSharedPostProcessQuadPart_PreservesRealOneBoneQuad()
+    {
+        var realBody = new CharacterPartProfile(
+            "Body",
+            "主体 (Body)",
+            "d2e39bd7",
+            [new PartDrawRange("BodyA", 0, 64986, 1)],
+            new PreSkinSignature("0e413398e86f7c2d", "6eba7275", "c5f31d7d", 2, 32, 64));
+        var pollutedQuad = new CharacterPartProfile(
+            "Part6",
+            "配件/部件 (Part6)",
+            "a354e7dd",
+            [new PartDrawRange("Part6A", 0, 6, 1)],
+            new PreSkinSignature("0e413398e86f7c2d", "6eba7275", "c5f31d7d", 2, 32, 64),
+            KnownDx11Hashes: ["2e92fc77", "a777d350", "0bfe9433"]);
+        var realOneBoneQuad = new CharacterPartProfile(
+            "Part8",
+            "1-bone 配件 (Part8)",
+            "7070e9fb",
+            [new PartDrawRange("Part8A", 0, 6, 1)],
+            new PreSkinSignature("943a90d03368f560", "9b70df64", "27e4fee7", 2, 4, 64, BoneCount: 1, OriginalVertexCount: 4),
+            KnownDx11Hashes: ["0b9bd38f"]);
+
+        var profile = new CharacterProfile(
+            "lindverne",
+            "林德薇恩",
+            ["Lindverne"],
+            [new CharacterSkinProfile("default", "默认皮肤", ["default"], "3.4.0", [realBody, pollutedQuad, realOneBoneQuad])]);
+
+        var canonical = CharacterProfileService.CanonicalizeProfile(profile);
+        var partIds = canonical.Skins[0].Parts.Select(p => p.PartId).ToList();
+
+        Assert.Contains("Body", partIds);
+        Assert.Contains("Part8", partIds);
+        Assert.DoesNotContain("Part6", partIds);
+        Assert.DoesNotContain(canonical.Skins[0].Parts, p => p.Dx12IbHash == "a354e7dd");
+    }
+
+    [Fact]
+    public void ExtractFromSkinProbeJson_FiltersSharedPostProcessQuadDraws()
+    {
+        const string probeJson = """
+        {
+          "preskins": [
+            {
+              "id": 0,
+              "cs": "0e413398e86f7c2d",
+              "position_slot": 0,
+              "blend_slot": 1,
+              "palette_slot": 2,
+              "blend_stride": 32,
+              "srvs": [
+                { "slot": 0, "hash": "6eba7275", "stride": 40, "elements": 12000 },
+                { "slot": 1, "hash": "c5f31d7d", "stride": 32, "elements": 12000 }
+              ]
+            }
+          ],
+          "draws": [
+            {
+              "ib": { "hash": "d2e39bd7", "view_bytes": 130000 },
+              "first": 0, "count": 64986, "instances": 1,
+              "ps": "1111111111111111", "preskin_id": 0
+            },
+            {
+              "ib": { "hash": "a354e7dd", "view_bytes": 196608 },
+              "first": 0, "count": 6, "instances": 1,
+              "ps": "2222222222222222", "preskin_id": 0
+            },
+            {
+              "ib": { "hash": "deadbeef", "view_bytes": 196608 },
+              "first": 0, "count": 6, "instances": 1,
+              "ps": "3333333333333333", "preskin_id": 0
+            }
+          ],
+          "shaders": []
+        }
+        """;
+
+        var extractor = new FrameProfileExtractorService();
+        var result = extractor.ExtractFromSkinProbeJson(probeJson, "test-probe");
+
+        Assert.Single(result.Parts);
+        Assert.Equal("d2e39bd7", result.Parts[0].Dx12IbHash);
+    }
+
+    [Fact]
+    public void SanitizeSharedQuadUncoveredSkipInIni_RemovesPollutedBlockAndPreservesValidOverrides()
+    {
+        var iniPath = Path.Combine(_tempRoot, "port_v2.ini");
+        const string pollutedIni = """
+        [TextureOverride_Body_BodyA_3Draw]
+        hash = d2e39bd7
+        match_indexed_draw = 1
+        match_first_index = 0
+        match_index_count = 64986
+        match_instance_count = 1
+        handling = skip
+        drawindexed = 64986, 0, 0
+
+        [TextureOverride_Part6_Part6A_UncoveredSkip]
+        hash = a354e7dd
+        match_indexed_draw = 1
+        match_first_index = 0
+        match_index_count = 6
+        match_instance_count = 1
+        handling = skip
+
+        [TextureOverride_Body_BodyB_UncoveredSkip]
+        hash = d2e39bd7
+        match_indexed_draw = 1
+        match_first_index = 64986
+        match_index_count = 5760
+        match_instance_count = 1
+        handling = skip
+        """;
+        File.WriteAllText(iniPath, pollutedIni, new UTF8Encoding(false));
+
+        var findingsBefore = PortIniValidator.Validate(iniPath);
+        Assert.Contains(findingsBefore, f => f.Code == "v3-global-quad-skip");
+
+        var modified = Dx12ModService.SanitizeSharedQuadUncoveredSkipInIni(iniPath);
+        Assert.True(modified);
+        Assert.False(Dx12ModService.SanitizeSharedQuadUncoveredSkipInIni(iniPath));
+
+        var afterText = File.ReadAllText(iniPath, Encoding.UTF8);
+        Assert.DoesNotContain("a354e7dd", afterText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("TextureOverride_Part6_Part6A_UncoveredSkip", afterText, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("TextureOverride_Body_BodyA_3Draw", afterText, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("TextureOverride_Body_BodyB_UncoveredSkip", afterText, StringComparison.OrdinalIgnoreCase);
+
+        var findingsAfter = PortIniValidator.Validate(iniPath);
+        Assert.DoesNotContain(findingsAfter, f => f.Code == "v3-global-quad-skip");
+    }
+
+    [Fact]
+    public void BundledProfiles_ContainZeroPollutedSharedQuadParts()
+    {
+        var probe = new DirectoryInfo(AppContext.BaseDirectory);
+        string? repoProfiles = null;
+        for (var i = 0; i < 8 && probe is not null; i++)
+        {
+            var candidate = Path.Combine(probe.FullName, "profiles");
+            if (File.Exists(Path.Combine(candidate, "index.json")))
+            {
+                repoProfiles = candidate;
+                break;
+            }
+            probe = probe.Parent;
+        }
+
+        Assert.NotNull(repoProfiles);
+        foreach (var file in Directory.EnumerateFiles(repoProfiles!, "*.json"))
+        {
+            var name = Path.GetFileName(file);
+            if (name.Equals("index.json", StringComparison.OrdinalIgnoreCase)) continue;
+            var raw = File.ReadAllText(file, Encoding.UTF8);
+            Assert.DoesNotContain("\"a354e7dd\"", raw, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public void TranslateDrawBody_Xxmi188PsFilterSlots_RoutesToPbSetTexturesBeforeConditionalDraws()
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pbSlotCmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CommandListBodyDiffuse",
+            "CommandListBodyLightMap",
+            "CommandListBodyMaterialMap"
+        };
+
+        const string helperCmdBody = """
+        if $skintone == 0
+            ps-t[FilterDracaeneBodyADiffuse] = ref ResourceBody.Tan
+        elif $skintone == 1
+            ps-t[FilterDracaeneBodyADiffuse] = ref ResourceBody.Fair
+        endif
+        """;
+
+        var translatedHelper = ProjectBunny.Core.Services.Converter.V3ScheduleEmitter.TranslateDrawBody(
+            helperCmdBody,
+            slotMap: null,
+            drawRemap: null,
+            referenced,
+            is3dDrawSection: false,
+            useSharedCoreFallbackResources: true,
+            pbSlotSettingCmdLists: pbSlotCmds);
+
+        Assert.DoesNotContain("ps-t[", translatedHelper, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceBody.Tan", translatedHelper);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceBody.Fair", translatedHelper);
+
+        const string drawBody = """
+        DrawIndexed = 1500, 0, 0
+        run = CommandListBodyDiffuse
+        ps-t[FilterDracaeneBodyANormalMap] = ref ResourceDracaeneBodyANormalMap
+        run = CommandListBodyLightMap
+        run = CommandListBodyMaterialMap
+        if $dracaeneshoes == 0
+        DrawIndexed = 5706, 1500, 0
+        endif
+        if $sweat == 1
+        DrawIndexed = 39573, 7206, 0
+        endif
+        """;
+
+        var translatedDraw = ProjectBunny.Core.Services.Converter.V3ScheduleEmitter.TranslateDrawBody(
+            drawBody,
+            slotMap: null,
+            drawRemap: null,
+            referenced,
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true,
+            pbSlotSettingCmdLists: pbSlotCmds);
+
+        Assert.DoesNotContain("ps-t[", translatedDraw, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(@"Resource\PB\NormalMap = ref ResourceDracaeneBodyANormalMap", translatedDraw);
+        var setTexIdx = translatedDraw.IndexOf(@"run = CommandList\PB\SetTextures", StringComparison.Ordinal);
+        var firstIfIdx = translatedDraw.IndexOf("if $dracaeneshoes == 0", StringComparison.Ordinal);
+        Assert.True(setTexIdx > 0 && setTexIdx < firstIfIdx, "CommandList\\PB\\SetTextures must flush at top-level before conditional DrawIndexed branches.");
+        Assert.Contains("ResourceDracaeneBodyANormalMap", referenced);
+        Assert.Contains("ResourceBody.Fair", referenced);
+        Assert.Contains("ResourceBody.Tan", referenced);
+    }
+
+    [Fact]
+    public void TranslateDrawBody_PreservesMappedPerSubdrawVb1TexcoordSwaps()
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var vb1Map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ResourceEidredaBodyTexcoord"] = "Resource_Body_Texcoord",
+            ["ResourceEidredaChestUVTexcoord"] = "ResourceEidredaChestUVTexcoord",
+            ["ResourceEidredaZipUVTexcoord"] = "ResourceEidredaZipUVTexcoord"
+        };
+
+        const string drawBody = """
+        vb1 = ResourceEidredaBodyTexcoord
+        Resource\ZZMI\Diffuse = ref ResourceEidredaBodyADiffuse
+        run = CommandList\ZZMI\SetTextures
+        drawindexed = 31983, 102714, 0
+        if $EidChestPrecision == 1
+            vb1 = ResourceEidredaChestUVTexcoord
+            Resource\ZZMI\Diffuse = ref ResourceEidredaChestUVDiffuse
+            run = CommandList\ZZMI\SetTextures
+        else
+            vb1 = ResourceEidredaBodyTexcoord
+            Resource\ZZMI\Diffuse = ref ResourceEidredaBodyADiffuse
+            run = CommandList\ZZMI\SetTextures
+        endif
+        drawindexed = 345, 134697, 0
+        vb1 = ResourceEidredaZipUVTexcoord
+        vb1 = ResourceUnknownMissing
+        drawindexed = 6261, 546858, 0
+        """;
+
+        var translated = ProjectBunny.Core.Services.Converter.V3ScheduleEmitter.TranslateDrawBody(
+            drawBody,
+            slotMap: null,
+            drawRemap: null,
+            referenced,
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true,
+            vb1RenameMap: vb1Map);
+
+        Assert.Contains("vb1 = Resource_Body_Texcoord", translated);
+        Assert.Contains("    vb1 = ResourceEidredaChestUVTexcoord", translated);
+        Assert.Contains("    vb1 = Resource_Body_Texcoord", translated);
+        Assert.Contains("vb1 = ResourceEidredaZipUVTexcoord", translated);
+        Assert.DoesNotContain("ResourceUnknownMissing", translated);
+        Assert.DoesNotContain("ResourceEidredaBodyTexcoord", translated);
     }
 
     private static void AddEntry(ZipArchive archive, string path, string content)

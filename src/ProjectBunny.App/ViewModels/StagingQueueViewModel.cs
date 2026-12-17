@@ -17,16 +17,39 @@ namespace ProjectBunny.App.ViewModels;
 public sealed partial class PendingModItemVm : ObservableObject
 {
     private readonly StagingQueueViewModel _parent;
+    private readonly ImageCacheService _imageCache;
+    private bool _previewLoadStarted;
 
-    public PendingModItemVm(StagingQueueViewModel parent, PendingModEntry entry, BitmapImage? preview)
+    public PendingModItemVm(StagingQueueViewModel parent, ImageCacheService imageCache, PendingModEntry entry)
     {
         _parent = parent;
+        _imageCache = imageCache;
         Entry = entry;
-        PreviewImage = preview;
+        _previewImage = imageCache.TryGetCachedLocalImage(entry.PreviewImagePath, 240);
     }
 
     public PendingModEntry Entry { get; }
-    public BitmapImage? PreviewImage { get; }
+    [ObservableProperty] private BitmapImage? _previewImage;
+
+    public void EnsurePreviewLoaded()
+    {
+        if (_previewLoadStarted || PreviewImage is not null || string.IsNullOrWhiteSpace(Entry.PreviewImagePath))
+        {
+            return;
+        }
+
+        _previewLoadStarted = true;
+        _ = LoadPreviewAsync();
+    }
+
+    private async Task LoadPreviewAsync()
+    {
+        var bmp = await _imageCache.GetLocalImageAsync(Entry.PreviewImagePath, 240);
+        if (bmp is not null)
+        {
+            PreviewImage = bmp;
+        }
+    }
     public string Id => Entry.Id;
     public string Name => Entry.Name;
     public string Character => ZzzCharacterRegistry.FormatCharacterName(Entry.Character, Loc.IsEnglish);
@@ -122,15 +145,39 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     private readonly object _cacheLock = new();
     private Dictionary<string, CachedPreflightEntry> _preflightCache = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<PendingModEntry> _allEntries = [];
+    private bool _isViewActive;
+    private bool _isDirty;
+    private bool _isRefreshing;
+    private bool _refreshQueued;
 
     public StagingQueueViewModel(AppState state)
     {
         _state = state;
         LoadPreflightCache();
-        _state.Downloads.DownloadCompleted += (_, _) => _ = RefreshAsync();
-        _state.SettingsChanged += () => _ = RefreshAsync();
-        _state.ProfilesChanged += () => _ = RefreshAsync();
+        _state.Downloads.DownloadCompleted += (_, _) => RequestRefresh();
+        _state.SettingsChanged += RequestRefresh;
+        _state.ProfilesChanged += RequestRefresh;
         Loc.LanguageChanged += OnLanguageChanged;
+    }
+
+    public void SetViewActive(bool active, bool refreshIfDirty = true)
+    {
+        _isViewActive = active;
+        if (active && _isDirty && refreshIfDirty)
+        {
+            _isDirty = false;
+            _ = RefreshAsync();
+        }
+    }
+
+    private void RequestRefresh()
+    {
+        if (!_isViewActive)
+        {
+            _isDirty = true;
+            return;
+        }
+        _ = RefreshAsync();
     }
 
     private void OnLanguageChanged()
@@ -142,7 +189,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     }
 
     public ObservableCollection<DownloadTaskItem> DownloadTasks => _state.Downloads.Tasks;
-    public ObservableCollection<PendingModItemVm> Items { get; } = [];
+    public BulkObservableCollection<PendingModItemVm> Items { get; } = [];
 
     [ObservableProperty] private string _pendingDirectory = string.Empty;
     [ObservableProperty] private bool _isViewingArchived;
@@ -187,6 +234,14 @@ public sealed partial class StagingQueueViewModel : ObservableObject
 
     private async Task RefreshCoreAsync(bool forceReprobe, bool notifySummary)
     {
+        if (_isRefreshing && !forceReprobe && !notifySummary)
+        {
+            _refreshQueued = true;
+            return;
+        }
+
+        _isRefreshing = true;
+        _isDirty = false;
         PendingDirectory = _state.Settings.ResolvedPendingModsDirectory;
         IsLoading = true;
         OnPropertyChanged(nameof(ShowEmptyState));
@@ -224,24 +279,29 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         finally
         {
             IsLoading = false;
+            _isRefreshing = false;
             OnPropertyChanged(nameof(ShowEmptyState));
             OnPropertyChanged(nameof(HasDownloads));
+            if (_refreshQueued)
+            {
+                _refreshQueued = false;
+                _ = RefreshAsync();
+            }
         }
     }
 
     private List<Task> RebuildVisibleList(bool forceReprobe)
     {
-        Items.Clear();
         var probeTasks = new List<Task>();
         var filtered = IsViewingArchived
             ? _allEntries.Where(e => e.Status == PendingModStatus.Installed)
             : _allEntries.Where(e => e.Status != PendingModStatus.Installed);
 
+        var built = new List<PendingModItemVm>();
         foreach (var entry in filtered)
         {
-            var bmp = _state.ImageCache.LoadLocalImage(entry.PreviewImagePath, 240);
-            var vm = new PendingModItemVm(this, entry, bmp);
-            Items.Add(vm);
+            var vm = new PendingModItemVm(this, _state.ImageCache, entry);
+            built.Add(vm);
             if (vm.IsActiveQueueItem && !string.IsNullOrWhiteSpace(entry.ArchivePath) && File.Exists(entry.ArchivePath))
             {
                 if (!forceReprobe && TryApplyCachedPreflight(vm, entry.ArchivePath))
@@ -255,6 +315,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             }
         }
 
+        Items.ReplaceAll(built);
         OnPropertyChanged(nameof(ShowEmptyState));
         return probeTasks;
     }
@@ -468,8 +529,6 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                 return;
             }
 
-            _state.RaiseProfilesChanged();
-
             var installRes = await _state.Elevation.ExecuteAsync(new WorkerRequest
             {
                 Action = "install",
@@ -495,6 +554,10 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                         installedModId: installRes.InstalledModId);
                 }
 
+                _state.RaiseInstalledModsChanged();
+                _state.RaisePendingModsChanged();
+                await RefreshAsync();
+
                 if (conv.Warnings is { Count: > 0 })
                 {
                     var warnBody = string.Join("\n• ", conv.Warnings);
@@ -508,9 +571,6 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                         Loc.Pick("免 AI 自动转换并导入成功", "Auto-Converted & Installed"),
                         $"{conv.Message} {installRes.Message}");
                 }
-                _state.RaiseInstalledModsChanged();
-                _state.RaisePendingModsChanged();
-                await RefreshAsync();
             }
             else
             {

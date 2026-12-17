@@ -161,117 +161,149 @@
                 Visibility="{Binding CanClearArchive, Converter={StaticResource BoolToVis}}" />
         </Grid>
 
-        <!-- Items List -->
+        <!-- Virtualized Items List -->
         <Grid Grid.Row="3">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <ItemsControl ItemsSource="{Binding Items}" Margin="0,0,6,12">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border Style="{StaticResource SectionCardStyle}" Padding="14,12" Margin="0,0,0,10">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
+            <ListBox
+                ItemsSource="{Binding Items}"
+                Background="Transparent"
+                BorderThickness="0"
+                Padding="0,0,6,12"
+                ScrollViewer.VerticalScrollBarVisibility="Auto"
+                ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                ScrollViewer.CanContentScroll="True"
+                VirtualizingPanel.IsVirtualizing="True"
+                VirtualizingPanel.VirtualizationMode="Recycling"
+                VirtualizingPanel.ScrollUnit="Pixel"
+                VirtualizingPanel.CacheLength="1,1"
+                VirtualizingPanel.CacheLengthUnit="Page">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Margin" Value="0" />
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="BorderThickness" Value="0" />
+                        <Setter Property="Focusable" Value="False" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <ContentPresenter />
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border
+                            Style="{StaticResource SectionCardStyle}"
+                            Padding="14,12"
+                            Margin="0,0,0,10"
+                            Loaded="PendingCard_Loaded"
+                            DataContextChanged="PendingCard_DataContextChanged">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
 
-                                    <!-- Preview -->
-                                    <Border
-                                        Grid.Column="0"
-                                        Width="112"
-                                        Height="72"
-                                        CornerRadius="6"
-                                        ClipToBounds="True"
-                                        Margin="0,0,14,0"
-                                        Background="{DynamicResource SubtleFillColorSecondaryBrush}">
-                                        <Grid>
-                                            <ui:SymbolIcon Symbol="ArrowDownload24" FontSize="26" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                            <Image Source="{Binding PreviewImage}" Stretch="UniformToFill" />
-                                        </Grid>
-                                    </Border>
+                                <!-- Preview -->
+                                <Border
+                                    Grid.Column="0"
+                                    Width="112"
+                                    Height="72"
+                                    CornerRadius="6"
+                                    ClipToBounds="True"
+                                    Margin="0,0,14,0"
+                                    Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                    <Grid>
+                                        <ui:SymbolIcon Symbol="ArrowDownload24" FontSize="26" Foreground="{DynamicResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <Image Source="{Binding PreviewImage}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="Linear" />
+                                    </Grid>
+                                </Border>
 
-                                    <!-- Metadata -->
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
-                                        <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                                        <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2">
-                                                <TextBlock Text="{Binding Character}" FontSize="11" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                                            </Border>
-                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2">
-                                                <TextBlock Text="{Binding StatusLabel}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" FontWeight="SemiBold" />
-                                            </Border>
-                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2" Visibility="{Binding HasAutoConvertBadge, Converter={StaticResource BoolToVis}}" ToolTip="{Binding AutoConvertTooltip}">
-                                                <TextBlock Text="{Binding AutoConvertBadge}" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                            </Border>
-                                        </WrapPanel>
+                                <!-- Metadata -->
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                        <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2">
+                                            <TextBlock Text="{Binding Character}" FontSize="11" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                        </Border>
+                                        <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2">
+                                            <TextBlock Text="{Binding StatusLabel}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" FontWeight="SemiBold" />
+                                        </Border>
+                                        <Border Style="{StaticResource PillBadgeStyle}" Margin="0,0,6,2" Visibility="{Binding HasAutoConvertBadge, Converter={StaticResource BoolToVis}}" ToolTip="{Binding AutoConvertTooltip}">
+                                            <TextBlock Text="{Binding AutoConvertBadge}" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        </Border>
+                                    </WrapPanel>
 
-                                        <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,5,0,0">
-                                            <Run Text="{Binding FileName, Mode=OneWay}" />
-                                            <Run Text=" · " />
-                                            <Run Text="{Binding FormattedSize, Mode=OneWay}" />
-                                            <Run Text=" · " />
-                                            <Run Text="{Binding DownloadedAtText, Mode=OneWay}" />
-                                            <Run Text="{Binding SubmitterInlineText, Mode=OneWay}" />
-                                        </TextBlock>
+                                    <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,5,0,0">
+                                        <Run Text="{Binding FileName, Mode=OneWay}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding FormattedSize, Mode=OneWay}" />
+                                        <Run Text=" · " />
+                                        <Run Text="{Binding DownloadedAtText, Mode=OneWay}" />
+                                        <Run Text="{Binding SubmitterInlineText, Mode=OneWay}" />
+                                    </TextBlock>
 
-                                        <TextBlock
-                                            Text="{Binding NotesText}"
-                                            Visibility="{Binding HasNotes, Converter={StaticResource BoolToVis}}"
-                                            FontSize="11.5"
-                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                            Margin="0,3,0,0"
-                                            TextTrimming="CharacterEllipsis" />
+                                    <TextBlock
+                                        Text="{Binding NotesText}"
+                                        Visibility="{Binding HasNotes, Converter={StaticResource BoolToVis}}"
+                                        FontSize="11.5"
+                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                        Margin="0,3,0,0"
+                                        TextTrimming="CharacterEllipsis" />
 
-                                        <TextBlock Text="{Binding Entry.FolderPath}" FontSize="11" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
+                                    <TextBlock Text="{Binding Entry.FolderPath}" FontSize="11" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
 
-                                    <!-- Action Buttons -->
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <ui:Button
-                                            Content="{DynamicResource Loc_AutoConvertBtn}"
-                                            Appearance="Primary"
-                                            Icon="{ui:SymbolIcon Sparkle24}"
-                                            Command="{Binding AutoConvertAndImportCommand}"
-                                            Visibility="{Binding CanAutoConvert, Converter={StaticResource BoolToVis}}"
-                                            Margin="0,0,6,0" />
-                                        <ui:Button
-                                            Content="{DynamicResource Loc_CopyAiPromptBtn}"
-                                            Appearance="Secondary"
-                                            Icon="{ui:SymbolIcon Copy24}"
-                                            Command="{Binding CopyAiPromptCommand}"
-                                            Visibility="{Binding IsActiveQueueItem, Converter={StaticResource BoolToVis}}"
-                                            Margin="0,0,6,0" />
-                                        <ui:Button
-                                            Content="{Binding ImportButtonText}"
-                                            Icon="{ui:SymbolIcon Add24}"
-                                            Command="{Binding ImportConvertedZipCommand}"
-                                            Margin="0,0,6,0" />
-                                        <ui:Button
-                                            ToolTip="{DynamicResource Loc_ExtractZipTooltip}"
-                                            Icon="{ui:SymbolIcon Document24}"
-                                            Appearance="Transparent"
-                                            Command="{Binding ExtractZipCommand}"
-                                            Visibility="{Binding CanExtractZip, Converter={StaticResource BoolToVis}}"
-                                            Padding="8,6" />
-                                        <ui:Button
-                                            ToolTip="{DynamicResource Loc_OpenFolderSimple}"
-                                            Icon="{ui:SymbolIcon FolderOpen24}"
-                                            Appearance="Transparent"
-                                            Command="{Binding OpenFolderCommand}"
-                                            Padding="8,6" />
-                                        <ui:Button
-                                            ToolTip="{DynamicResource Loc_DeletePendingTooltip}"
-                                            Icon="{ui:SymbolIcon Delete24}"
-                                            Appearance="Transparent"
-                                            Command="{Binding DeleteCommand}"
-                                            Padding="8,6" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </ScrollViewer>
+                                <!-- Action Buttons -->
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:Button
+                                        Content="{DynamicResource Loc_AutoConvertBtn}"
+                                        Appearance="Primary"
+                                        Icon="{ui:SymbolIcon Sparkle24}"
+                                        Command="{Binding AutoConvertAndImportCommand}"
+                                        Visibility="{Binding CanAutoConvert, Converter={StaticResource BoolToVis}}"
+                                        Margin="0,0,6,0" />
+                                    <ui:Button
+                                        Content="{DynamicResource Loc_CopyAiPromptBtn}"
+                                        Appearance="Secondary"
+                                        Icon="{ui:SymbolIcon Copy24}"
+                                        Command="{Binding CopyAiPromptCommand}"
+                                        Visibility="{Binding IsActiveQueueItem, Converter={StaticResource BoolToVis}}"
+                                        Margin="0,0,6,0" />
+                                    <ui:Button
+                                        Content="{Binding ImportButtonText}"
+                                        Icon="{ui:SymbolIcon Add24}"
+                                        Command="{Binding ImportConvertedZipCommand}"
+                                        Margin="0,0,6,0" />
+                                    <ui:Button
+                                        ToolTip="{DynamicResource Loc_ExtractZipTooltip}"
+                                        Icon="{ui:SymbolIcon Document24}"
+                                        Appearance="Transparent"
+                                        Command="{Binding ExtractZipCommand}"
+                                        Visibility="{Binding CanExtractZip, Converter={StaticResource BoolToVis}}"
+                                        Padding="8,6" />
+                                    <ui:Button
+                                        ToolTip="{DynamicResource Loc_OpenFolderSimple}"
+                                        Icon="{ui:SymbolIcon FolderOpen24}"
+                                        Appearance="Transparent"
+                                        Command="{Binding OpenFolderCommand}"
+                                        Padding="8,6" />
+                                    <ui:Button
+                                        ToolTip="{DynamicResource Loc_DeletePendingTooltip}"
+                                        Icon="{ui:SymbolIcon Delete24}"
+                                        Appearance="Transparent"
+                                        Command="{Binding DeleteCommand}"
+                                        Padding="8,6" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
 
             <!-- Empty State -->
             <StackPanel

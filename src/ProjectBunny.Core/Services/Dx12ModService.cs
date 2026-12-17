@@ -119,6 +119,7 @@ public sealed class Dx12ModService
         }
 
         EnsureSharedCoreFiles(full);
+        SanitizeInstalledModsSharedQuadSkips(full);
 
         if (!mountInD3dxIni)
         {
@@ -2128,26 +2129,127 @@ public sealed class Dx12ModService
         });
     }
 
+    private static readonly Regex SharedQuadUncoveredSkipSectionRegex = new(
+        @"(?:\r?\n)*^\[[ \t]*TextureOverride_[^\]\r\n]*_UncoveredSkip[ \t]*\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+        RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Removes stale v1.8.0 auto-emitted [TextureOverride_*_UncoveredSkip] sections targeting Unity's
+    /// shared global post-process quad IB (e.g. a354e7dd, index_count <= 6), which otherwise freeze
+    /// Bloom/post-process render targets and cause cross-character UI ghosting.
+    /// </summary>
+    public static bool SanitizeSharedQuadUncoveredSkipInIni(string iniPath)
+    {
+        if (string.IsNullOrWhiteSpace(iniPath) || !File.Exists(iniPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var rawBytes = File.ReadAllBytes(iniPath);
+            var text = D3dxIniParser.DecodeUtf8(rawBytes);
+            if (!text.Contains("UncoveredSkip", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var removed = false;
+            var cleaned = SharedQuadUncoveredSkipSectionRegex.Replace(text, m =>
+            {
+                var body = m.Groups["body"].Value;
+                var hashMatch = Regex.Match(body, @"^[ \t]*hash\s*=\s*([0-9a-fA-F]{8,16})\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (!hashMatch.Success || !CharacterProfileService.IsSharedPostProcessQuadIbHash(hashMatch.Groups[1].Value))
+                {
+                    return m.Value;
+                }
+
+                var hasSkip = Regex.IsMatch(body, @"^[ \t]*handling\s*=\s*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                var countMatch = Regex.Match(body, @"^[ \t]*match_index_count\s*=\s*(\d+)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                var hasDrawOrRun = Regex.IsMatch(body, @"^[ \t]*(?:drawindexed|draw|run)\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (!hasSkip || hasDrawOrRun)
+                {
+                    return m.Value;
+                }
+                if (countMatch.Success && int.TryParse(countMatch.Groups[1].Value, out var cnt) && cnt > 6)
+                {
+                    return m.Value;
+                }
+
+                removed = true;
+                return "\r\n";
+            });
+
+            if (!removed)
+            {
+                return false;
+            }
+
+            var updatedBytes = EncodeSameBom(rawBytes, cleaned);
+            AtomicReplaceFile(iniPath, updatedBytes);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static int SanitizeInstalledModsSharedQuadSkips(string gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return 0;
+        }
+
+        var modsRoot = Path.Combine(Path.GetFullPath(gameDirectory.Trim()), StoreFolder, "mods");
+        if (!Directory.Exists(modsRoot))
+        {
+            return 0;
+        }
+
+        var fixedCount = 0;
+        foreach (var modDir in Directory.EnumerateDirectories(modsRoot))
+        {
+            var entryIni = Path.Combine(modDir, "port_v2.ini");
+            if (File.Exists(entryIni) && SanitizeSharedQuadUncoveredSkipInIni(entryIni))
+            {
+                fixedCount++;
+            }
+        }
+
+        return fixedCount;
+    }
+
     public ModOperationResult RepairV3Gates(string gameDirectory)
     {
         var game = ValidateGameDirectory(gameDirectory);
         return ExecuteWithLock(game, () =>
         {
             EnsureSharedCoreFiles(game);
+            var sanitizedMods = SanitizeInstalledModsSharedQuadSkips(game);
             var mainPath = Path.Combine(game, "d3dx.ini");
             var previous = File.ReadAllBytes(mainPath);
             var text = D3dxIniParser.DecodeUtf8(previous);
             var fixedText = D3dxIniParser.EnsureV3Gates(text);
             var updated = EncodeSameBom(previous, fixedText);
 
-            if (updated.AsSpan().SequenceEqual(previous))
+            var d3dxChanged = !updated.AsSpan().SequenceEqual(previous);
+            if (!d3dxChanged && sanitizedMods == 0)
             {
                 return new ModOperationResult(true, "d3dx.ini 的 v3 门控与反斜杠配置均已符合规范，无需修复。");
             }
 
-            SaveD3dxConfig(game, previous, updated, allowLive: true);
+            if (d3dxChanged)
+            {
+                SaveD3dxConfig(game, previous, updated, allowLive: true);
+            }
             var reloadMsg = TryHotReloadAfterConfigChange(game);
-            return new ModOperationResult(true, $"已自动修复 v3 门控与 [Include] 反斜杠。{reloadMsg}".Trim());
+            var sanitizeNote = sanitizedMods > 0
+                ? $"已自动清理 {sanitizedMods} 个已安装 Mod 中误屏蔽全局后处理 Quad (a354e7dd) 的 UncoveredSkip 段。"
+                : string.Empty;
+            var gateNote = d3dxChanged ? "已自动修复 v3 门控与 [Include] 反斜杠。" : string.Empty;
+            return new ModOperationResult(true, $"{gateNote}{sanitizeNote}{reloadMsg}".Trim());
         });
     }
 
@@ -2493,6 +2595,14 @@ public sealed class Dx12ModService
         if (enabling)
         {
             EnsureSharedCoreFiles(game);
+            if (!string.IsNullOrWhiteSpace(mod.IncludePath))
+            {
+                var fullModIni = Path.GetFullPath(Path.Combine(game, mod.IncludePath.Replace('/', Path.DirectorySeparatorChar)));
+                if (IsPathInside(game, fullModIni))
+                {
+                    SanitizeSharedQuadUncoveredSkipInIni(fullModIni);
+                }
+            }
             updated = D3dxIniParser.ChangeIncludeBytes(updated, CoreIniRelativePath, enabled: true);
         }
 

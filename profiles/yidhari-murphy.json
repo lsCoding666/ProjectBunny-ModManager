@@ -585,60 +585,6 @@
           "knownDx12T1Hashes": [
             "26512ebf"
           ]
-        },
-        {
-          "partId": "Part6",
-          "displayName": "1-bone \u914D\u4EF6 (Part6)",
-          "dx12IbHash": "a354e7dd",
-          "ranges": [
-            {
-              "subpartName": "Part6A",
-              "firstIndex": 0,
-              "indexCount": 6,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "943a90d03368f560",
-            "t0PositionHash": "7fa3ebbd",
-            "t1BlendHash": "aac4b1b5",
-            "paletteSrvSlot": 2,
-            "blendStride": 4,
-            "threadsX": 64,
-            "boneCount": 1,
-            "originalVertexCount": 516
-          },
-          "knownDx11Hashes": [
-            "2e92fc77",
-            "a777d350",
-            "0bfe9433"
-          ],
-          "knownDx11VbHashes": [
-            "e9fe8d2a",
-            "601ba20d",
-            "f3355532",
-            "8ed85869",
-            "29cf352e",
-            "f98be127",
-            "706ece00",
-            "b9037fa1",
-            "b4b221a8",
-            "22ce1fdd",
-            "ab2b30fa",
-            "d16176f8"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
-          "knownDx12IbHashes": [
-            "a354e7dd"
-          ],
-          "knownDx12T0Hashes": [
-            "7fa3ebbd"
-          ],
-          "knownDx12T1Hashes": [
-            "aac4b1b5"
-          ]
         }
       ],
       "shaderFilters": [

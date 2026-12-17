@@ -175,6 +175,39 @@ internal static class V3ScheduleEmitter
             return relWin;
         }
 
+        // Copy Texcoord buffer to PortMeshes\, auto-upgrading legacy ZZZ 1.x/2.x 36-byte Face Texcoord.buf
+        // (`COLOR0`[4] + `TEXCOORD0..3`[32]) into ZZZ 3.x 48-byte Face Texcoord.buf (`COLOR0`[4] + `float3(128/255,64/255,0)`[12] + `TEXCOORD0..3`[32]).
+        (string RelPath, int EffectiveStride) CopyOrUpgradeTexcoord(string tcVfsPath, int rawTcStride, string partId)
+        {
+            if (partId.Equals("Face", StringComparison.OrdinalIgnoreCase) && rawTcStride == 36)
+            {
+                var cacheKey = $"face48:{tcVfsPath}";
+                if (copiedAssets.TryGetValue(cacheKey, out var existingRel))
+                {
+                    return (existingRel, 48);
+                }
+                var rawTcBytes = vfs.ReadBytes(tcVfsPath);
+                if (rawTcBytes.Length > 0 && rawTcBytes.Length % 36 == 0)
+                {
+                    var upgraded = Dx11AssetUpgrader.UpgradeLegacyFaceTexcoord36To48(rawTcBytes);
+                    var safeStem = Dx11IniSyntax.SanitizeFileName(Path.GetFileNameWithoutExtension(tcVfsPath.Replace('/', Path.DirectorySeparatorChar)));
+                    var fileName = safeStem + "_v34_48.buf";
+                    var candidate = Path.Combine(meshesDir, fileName);
+                    if (File.Exists(candidate))
+                    {
+                        var shortHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(tcVfsPath)))[..6].ToLowerInvariant();
+                        fileName = $"{safeStem}_{shortHash}_v34_48.buf";
+                        candidate = Path.Combine(meshesDir, fileName);
+                    }
+                    File.WriteAllBytes(candidate, upgraded);
+                    var rel = $@"PortMeshes\{fileName}";
+                    copiedAssets[cacheKey] = rel;
+                    return (rel, 48);
+                }
+            }
+            return (CopyAsset(tcVfsPath, "PortMeshes", meshesDir), rawTcStride);
+        }
+
         var extraConstantsLines = new List<string>();
         var sb = new StringBuilder();
         sb.AppendLine($"; Auto-converted to Project Bunny DX12 v3 Single-PreSkin");
@@ -359,6 +392,8 @@ internal static class V3ScheduleEmitter
 
         // Deduplicated PreSkin emission keyed by Part.PreSkin.T0PositionHash (supports single & multi-variant VB switching!).
         var emittedPreSkins = new Dictionary<string, EmittedPreSkinInfo>(StringComparer.OrdinalIgnoreCase);
+        var emittedAuxVb1Resources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var allKnownVb1RenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var neededShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var referencedTextureResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var needsOriginalT7 = false;
@@ -759,28 +794,11 @@ internal static class V3ScheduleEmitter
 
             if (resolvedVariants.Count == 0) continue;
 
-            // Local helper: copy Texcoord buffer to PortMeshes\, auto-upgrading legacy ZZZ 1.x/2.x 36-byte Face Texcoord.buf
-            // (`COLOR0`[4] + `TEXCOORD0..3`[32]) into ZZZ 3.x 48-byte Face Texcoord.buf (`COLOR0`[4] + `float3(128/255,64/255,0)`[12] + `TEXCOORD0..3`[32]).
-            (string RelPath, int EffectiveStride) CopyOrUpgradeTexcoord(string tcVfsPath, int rawTcStride)
-            {
-                if (part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase) && rawTcStride == 36)
-                {
-                    var rawTcBytes = vfs.ReadBytes(tcVfsPath);
-                    if (rawTcBytes.Length > 0 && rawTcBytes.Length % 36 == 0)
-                    {
-                        var upgraded = Dx11AssetUpgrader.UpgradeLegacyFaceTexcoord36To48(rawTcBytes);
-                        var fileName = Dx11IniSyntax.SanitizeFileName(Path.GetFileNameWithoutExtension(tcVfsPath.Replace('/', Path.DirectorySeparatorChar))) + "_v34_48.buf";
-                        File.WriteAllBytes(Path.Combine(meshesDir, fileName), upgraded);
-                        return ($@"PortMeshes\{fileName}", 48);
-                    }
-                }
-                return (CopyAsset(tcVfsPath, "PortMeshes", meshesDir), rawTcStride);
-            }
-
             // Emit Texcoord resource(s) (supporting both single vb1 and conditional multi-variant vb1 like Belle).
             string? texcoordEmitBlock = null;
             string? primaryTexcoordVfs = null;
             var primaryTexcoordStride = 20;
+            var preSkinTcRename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(vg.TexcoordSectionBody))
             {
                 var tcMatches = Regex.Matches(vg.TexcoordSectionBody, @"\bvb1\s*=\s*(?:ref\s+)?([^\s;]+)", RegexOptions.IgnoreCase);
@@ -797,9 +815,11 @@ internal static class V3ScheduleEmitter
                             if (tcVfs is not null)
                             {
                                 var rawTcStride = tcInfo.Kv.TryGetValue("stride", out var tsStr) && int.TryParse(tsStr, out var ts) ? ts : 20;
-                                var (tcRel, tcStride) = CopyOrUpgradeTexcoord(tcVfs, rawTcStride);
+                                var (tcRel, tcStride) = CopyOrUpgradeTexcoord(tcVfs, rawTcStride, part.PartId);
                                 var newTcName = $"Resource_{part.PartId}_v{ti + 1}_Texcoord";
                                 tcRename[origTc] = newTcName;
+                                preSkinTcRename[origTc] = newTcName;
+                                allKnownVb1RenameMap[origTc] = newTcName;
                                 sb.AppendLine($"[{newTcName}]");
                                 sb.AppendLine("type = Buffer");
                                 sb.AppendLine($"stride = {tcStride}");
@@ -839,8 +859,10 @@ internal static class V3ScheduleEmitter
                     if (tcVfs is not null)
                     {
                         var rawTcStride = tcInfo.Kv.TryGetValue("stride", out var tsStr) && int.TryParse(tsStr, out var ts) ? ts : 20;
-                        var (tcRel, tcStride) = CopyOrUpgradeTexcoord(tcVfs, rawTcStride);
+                        var (tcRel, tcStride) = CopyOrUpgradeTexcoord(tcVfs, rawTcStride, part.PartId);
                         var texcoordOutName = $"Resource_{part.PartId}_Texcoord";
+                        preSkinTcRename[tcResName] = texcoordOutName;
+                        allKnownVb1RenameMap[tcResName] = texcoordOutName;
                         sb.AppendLine($"[{texcoordOutName}]");
                         sb.AppendLine("type = Buffer");
                         sb.AppendLine($"stride = {tcStride}");
@@ -970,7 +992,8 @@ internal static class V3ScheduleEmitter
                 resolvedVariants[0].BlendStride,
                 primaryTexcoordVfs,
                 primaryTexcoordStride,
-                resolvedVariants[0].BlendVfsPath);
+                resolvedVariants[0].BlendVfsPath,
+                preSkinTcRename);
         }
 
         // Identify resources whose backing file actually exists in VFS (or are valid non-file RWTexture2D/scratch resources),
@@ -1058,6 +1081,19 @@ internal static class V3ScheduleEmitter
             }
         }
         faceCalledCmdLists.ExceptWith(nonFaceCalledCmdLists);
+
+        // Detect CommandLists that stage shared PB texture slots (via ZZMI slots or XXMI v1.8.8 `ps-t[Filter...]`)
+        // without flushing SetTextures themselves, so callers flush `CommandList\PB\SetTextures` before DrawIndexed.
+        var pbSlotSettingCmdLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (cmdName, cmdBody) in callableBodiesForDraws)
+        {
+            if (cmdName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                && (Dx11IniSyntax.ZzmiSlotRegex.IsMatch(cmdBody) || Dx11IniSyntax.PsFilterSlotRegex.IsMatch(cmdBody))
+                && !Regex.IsMatch(cmdBody, @"^[ \t]*run[ \t]*=[ \t]*CommandList\\(?:ZZMI|PB)\\SetTextures\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                pbSlotSettingCmdLists.Add(cmdName);
+            }
+        }
 
         foreach (var (rawDraw, part, range, vg) in analysis.MatchedDraws)
         {
@@ -1302,6 +1338,79 @@ internal static class V3ScheduleEmitter
                 }
             }
 
+            // Materialize auxiliary per-subdraw `vb1 = Resource...` Texcoord buffers (e.g. high-res UV overlays like
+            // ChestUV / GarmentUV / ZipUV that switch UV buffers between drawindexed calls within the same IB override).
+            Dictionary<string, string>? drawVb1RenameMap = null;
+            if (so0MergePlan is null)
+            {
+                EmittedPreSkinInfo? drawPsInfo = null;
+                if (part.PreSkin is not null)
+                {
+                    emittedPreSkins.TryGetValue(part.PreSkin.T0PositionHash.ToLowerInvariant(), out drawPsInfo);
+                }
+                var vb1Matches = Regex.Matches(draw.Body, @"^[ \t]*vb1[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (vb1Matches.Count > 0)
+                {
+                    var candidateMap = drawPsInfo?.TexcoordRenameMap is not null
+                        ? new Dictionary<string, string>(drawPsInfo.TexcoordRenameMap, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var hasNonPrimaryVb1 = false;
+                    var distinctResolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (Match vm in vb1Matches)
+                    {
+                        var srcVb1 = vm.Groups[1].Value.Trim();
+                        if (srcVb1.Equals("null", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (candidateMap.TryGetValue(srcVb1, out var mappedPrimary))
+                        {
+                            distinctResolved.Add(mappedPrimary);
+                            continue;
+                        }
+                        if (emittedAuxVb1Resources.TryGetValue(srcVb1, out var existingAux))
+                        {
+                            candidateMap[srcVb1] = existingAux;
+                            distinctResolved.Add(existingAux);
+                            hasNonPrimaryVb1 = true;
+                            continue;
+                        }
+                        if (!allResources.TryGetValue(srcVb1, out var auxRes)
+                            || !auxRes.Kv.TryGetValue("filename", out var auxRawFile))
+                        {
+                            continue;
+                        }
+                        var isBufferRes = (auxRes.Kv.TryGetValue("type", out var auxType)
+                                && (auxType.Equals("Buffer", StringComparison.OrdinalIgnoreCase)
+                                    || auxType.Equals("StructuredBuffer", StringComparison.OrdinalIgnoreCase)))
+                            || auxRawFile.EndsWith(".buf", StringComparison.OrdinalIgnoreCase);
+                        if (!isBufferRes) continue;
+                        var auxVfs = vfs.ResolvePath(auxRes.BaseDir, auxRawFile);
+                        if (auxVfs is null) continue;
+
+                        var rawStride = auxRes.Kv.TryGetValue("stride", out var stStr) && int.TryParse(stStr, out var st) && st > 0
+                            ? st
+                            : (drawPsInfo?.PrimaryTexcoordStride ?? 20);
+                        var (auxRel, effStride) = CopyOrUpgradeTexcoord(auxVfs, rawStride, part.PartId);
+                        var outAuxName = auxRes.OrigName;
+                        sb.AppendLine($"[{outAuxName}]");
+                        sb.AppendLine("type = Buffer");
+                        sb.AppendLine($"stride = {effStride}");
+                        sb.AppendLine($"filename = {auxRel}");
+                        sb.AppendLine();
+
+                        emittedAuxVb1Resources[srcVb1] = outAuxName;
+                        candidateMap[srcVb1] = outAuxName;
+                        allKnownVb1RenameMap[srcVb1] = outAuxName;
+                        distinctResolved.Add(outAuxName);
+                        hasNonPrimaryVb1 = true;
+                    }
+
+                    if (hasNonPrimaryVb1 || distinctResolved.Count > 1 || string.IsNullOrEmpty(drawPsInfo?.TexcoordBlock))
+                    {
+                        drawVb1RenameMap = candidateMap;
+                    }
+                }
+            }
+
             sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
             sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
             sb.AppendLine("match_indexed_draw = 1");
@@ -1523,7 +1632,9 @@ internal static class V3ScheduleEmitter
                 referencedCustomShaders: referencedBlendCustomShaders,
                 appendDrawAutoAfterConditionalIb: appendDrawAutoAfterConditionalIb,
                 useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
-                enableRabbitFxRouting: modUsesRabbitFx);
+                enableRabbitFxRouting: modUsesRabbitFx,
+                pbSlotSettingCmdLists: pbSlotSettingCmdLists,
+                vb1RenameMap: drawVb1RenameMap);
             translatedBody = Dx11IniSyntax.SanitizeUnbalancedControlFlow(translatedBody);
 
             if (extraPbTexLines.Count > 0)
@@ -1605,7 +1716,8 @@ internal static class V3ScheduleEmitter
                     useFaceOutlineRouting: isFaceDrawWithOutline,
                     referencedCustomShaders: referencedBlendCustomShaders,
                     useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
-                    enableRabbitFxRouting: modUsesRabbitFx);
+                    enableRabbitFxRouting: modUsesRabbitFx,
+                    pbSlotSettingCmdLists: pbSlotSettingCmdLists);
                 bTranslated = Dx11IniSyntax.SanitizeUnbalancedControlFlow(bTranslated);
                 if (!string.IsNullOrWhiteSpace(bTranslated))
                 {
@@ -1678,6 +1790,12 @@ internal static class V3ScheduleEmitter
         // Auto-skip any uncovered game subpart (including sibling Parts sharing the same PreSkin t0PositionHash)
         // whose PreSkin vertex buffer was replaced by a custom mod mesh. Otherwise the game draws original IB
         // triangles against the mod's incompatible SkinnedOut vertex buffer, causing severe vertex explosion.
+        // Never emit unguarded UncoveredSkip for Unity's shared global post-process quad IB (e.g. a354e7dd,
+        // firstIndex=0, indexCount=6) or tiny 6-index sibling quads, which would freeze the game's Bloom pipeline.
+        var coveredDrawHashes = new HashSet<string>(
+            emittedDrawRangeKeys.Select(k => k.Split(':')[0]),
+            StringComparer.OrdinalIgnoreCase);
+
         foreach (var skinPart in skin.Parts)
         {
             if (skinPart.PreSkin is null || string.IsNullOrWhiteSpace(skinPart.PreSkin.T0PositionHash))
@@ -1688,14 +1806,24 @@ internal static class V3ScheduleEmitter
             {
                 continue;
             }
-            var drawHash = GetDrawMatchHash(skinPart);
-            if (string.IsNullOrWhiteSpace(drawHash))
+            if (CharacterProfileService.IsSharedPostProcessQuadPart(skinPart))
             {
                 continue;
             }
+            var drawHash = GetDrawMatchHash(skinPart);
+            if (string.IsNullOrWhiteSpace(drawHash)
+                || CharacterProfileService.IsSharedPostProcessQuadIbHash(drawHash))
+            {
+                continue;
+            }
+            var isSiblingUnmatchedIb = !coveredDrawHashes.Contains(drawHash);
             foreach (var rng in skinPart.Ranges)
             {
                 if (rng.IndexCount <= 0) continue;
+                if (isSiblingUnmatchedIb && rng.FirstIndex == 0 && rng.IndexCount <= 6)
+                {
+                    continue;
+                }
                 var rangeKey = $"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}";
                 if (!emittedDrawRangeKeys.Add(rangeKey)) continue;
                 var safeSub = Regex.Replace(rng.SubpartName ?? $"R{rng.FirstIndex}", @"[^A-Za-z0-9_]", "_");
@@ -1944,6 +2072,51 @@ internal static class V3ScheduleEmitter
             if (!reachableCommandLists.Contains(cmdName)) continue;
             var useFaceRoutingInCmd = hasFaceOutlineFilter && faceCalledCmdLists.Contains(cmdName);
             var useRfxRoutingInCmd = modUsesRabbitFx && draw3dReachableCmdLists.Contains(cmdName);
+            Dictionary<string, string>? cmdVb1RenameMap = null;
+            var cmdVb1Matches = Regex.Matches(cmdBody, @"^[ \t]*vb1[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if (cmdVb1Matches.Count > 0)
+            {
+                var cmdMap = new Dictionary<string, string>(allKnownVb1RenameMap, StringComparer.OrdinalIgnoreCase);
+                var hasValidCmdVb1 = false;
+                foreach (Match cvm in cmdVb1Matches)
+                {
+                    var srcVb1 = cvm.Groups[1].Value.Trim();
+                    if (srcVb1.Equals("null", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (cmdMap.ContainsKey(srcVb1))
+                    {
+                        hasValidCmdVb1 = true;
+                        continue;
+                    }
+                    if (!allResources.TryGetValue(srcVb1, out var auxRes)
+                        || !auxRes.Kv.TryGetValue("filename", out var auxRawFile))
+                    {
+                        continue;
+                    }
+                    var isBufferRes = (auxRes.Kv.TryGetValue("type", out var auxType)
+                            && (auxType.Equals("Buffer", StringComparison.OrdinalIgnoreCase)
+                                || auxType.Equals("StructuredBuffer", StringComparison.OrdinalIgnoreCase)))
+                        || auxRawFile.EndsWith(".buf", StringComparison.OrdinalIgnoreCase);
+                    if (!isBufferRes) continue;
+                    var auxVfs = vfs.ResolvePath(auxRes.BaseDir, auxRawFile);
+                    if (auxVfs is null) continue;
+                    var rawStride = auxRes.Kv.TryGetValue("stride", out var stStr) && int.TryParse(stStr, out var st) && st > 0 ? st : 20;
+                    var (auxRel, effStride) = CopyOrUpgradeTexcoord(auxVfs, rawStride, useFaceRoutingInCmd ? "Face" : string.Empty);
+                    var outAuxName = auxRes.OrigName;
+                    sb.AppendLine($"[{outAuxName}]");
+                    sb.AppendLine("type = Buffer");
+                    sb.AppendLine($"stride = {effStride}");
+                    sb.AppendLine($"filename = {auxRel}");
+                    sb.AppendLine();
+                    emittedAuxVb1Resources[srcVb1] = outAuxName;
+                    cmdMap[srcVb1] = outAuxName;
+                    allKnownVb1RenameMap[srcVb1] = outAuxName;
+                    hasValidCmdVb1 = true;
+                }
+                if (hasValidCmdVb1)
+                {
+                    cmdVb1RenameMap = cmdMap;
+                }
+            }
             var rewritten = TranslateDrawBody(
                 cmdBody,
                 null,
@@ -1957,7 +2130,8 @@ internal static class V3ScheduleEmitter
                 referencedCustomShaders: referencedBlendCustomShaders,
                 uiSavedSlotResources: uiSavedSlotResources,
                 useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
-                enableRabbitFxRouting: useRfxRoutingInCmd);
+                enableRabbitFxRouting: useRfxRoutingInCmd,
+                vb1RenameMap: cmdVb1RenameMap);
             sb.AppendLine($"[{cmdName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -2087,7 +2261,7 @@ internal static class V3ScheduleEmitter
         }
 
         // Emit all referenced texture / auxiliary / persistent RWTexture2D resources and copy their files into PortTextures\.
-        var emittedResourceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var emittedResourceNames = new HashSet<string>(emittedAuxVb1Resources.Values, StringComparer.OrdinalIgnoreCase);
         foreach (var resName in referencedTextureResources.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
         {
             if (!emittedResourceNames.Add(resName)) continue;
@@ -2237,7 +2411,9 @@ internal static class V3ScheduleEmitter
         HashSet<string>? uiSavedSlotResources = null,
         bool appendDrawAutoAfterConditionalIb = false,
         bool useSharedCoreFallbackResources = false,
-        bool enableRabbitFxRouting = false)
+        bool enableRabbitFxRouting = false,
+        HashSet<string>? pbSlotSettingCmdLists = null,
+        Dictionary<string, string>? vb1RenameMap = null)
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
@@ -2314,6 +2490,46 @@ internal static class V3ScheduleEmitter
 
             if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase))
             {
+                // If top-level PB texture slots (e.g. from XXMI v1.8.8 `ps-t[Filter*]` or helper CommandLists)
+                // were staged before a conditional draw branch (`if $toggle == 0; DrawIndexed = ...; endif`),
+                // flush `CommandList\PB\SetTextures` at depth 0 BEFORE entering `if` so all sibling branches
+                // receive the bound textures even when the first branch condition is false.
+                if (is3dDrawSection && hasPendingPbSlots && controlFlowDepth == 0)
+                {
+                    var lookDepth = 0;
+                    var blockHasDraw = false;
+                    var blockSetsPbSlotBeforeDraw = false;
+                    for (var li = lineIdx + 1; li < lines.Length; li++)
+                    {
+                        var lt = lines[li].Trim();
+                        if (string.IsNullOrEmpty(lt) || lt.StartsWith(';')) continue;
+                        if (Regex.IsMatch(lt, @"^if\b", RegexOptions.IgnoreCase)) { lookDepth++; continue; }
+                        if (Regex.IsMatch(lt, @"^endif\b", RegexOptions.IgnoreCase))
+                        {
+                            if (lookDepth == 0) break;
+                            lookDepth--;
+                            continue;
+                        }
+                        if (!blockHasDraw && (Dx11IniSyntax.ZzmiSlotRegex.IsMatch(lines[li]) || Dx11IniSyntax.PsFilterSlotRegex.IsMatch(lines[li])))
+                        {
+                            blockSetsPbSlotBeforeDraw = true;
+                        }
+                        if (Dx11IniSyntax.DrawIndexedRegex.IsMatch(lines[li])
+                            || Regex.IsMatch(lt, @"^drawindexed\s*=\s*auto\b", RegexOptions.IgnoreCase)
+                            || Dx11IniSyntax.TtlDrawRunRegex.IsMatch(lines[li])
+                            || Dx11IniSyntax.RabbitFxRunRegex.IsMatch(lines[li]))
+                        {
+                            blockHasDraw = true;
+                            break;
+                        }
+                    }
+
+                    if (blockHasDraw && !blockSetsPbSlotBeforeDraw)
+                    {
+                        var ifIndent = Regex.Match(rawLine, @"^[ \t]*").Value;
+                        FlushPendingPbSlots(ifIndent);
+                    }
+                }
                 controlFlowDepth++;
             }
             else if (Regex.IsMatch(trimmed, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
@@ -2510,6 +2726,18 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
+            // Rewrite `vb1 = Resource...` in-place when vb1RenameMap is supplied (handles per-subdraw UV atlas swaps such as ChestUV/GarmentUV/ZipUV).
+            var vb1Match = Regex.Match(rawLine, @"^([ \t]*)vb1[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            if (vb1Match.Success)
+            {
+                var srcVb1 = vb1Match.Groups[2].Value.Trim();
+                if (vb1RenameMap is not null && vb1RenameMap.TryGetValue(srcVb1, out var dstVb1))
+                {
+                    sb.AppendLine($"{vb1Match.Groups[1].Value}vb1 = {dstVb1}");
+                }
+                continue;
+            }
+
             // Drop DX11 header/routing directives and uninstalled DX11 RabbitFX calls (preserve standard RabbitFX PBR texture slots for ZzmiSlotRegex below).
             if (Regex.IsMatch(trimmed, @"^(?:hash|match_first_index|match_index_count|match_priority|handling|vb[0-3]|checktextureoverride)\s*=", RegexOptions.IgnoreCase))
             {
@@ -2632,6 +2860,10 @@ internal static class V3ScheduleEmitter
                 {
                     referencedCustomShaders.Add(runTarget);
                 }
+                if (useSharedCoreFallbackResources && pbSlotSettingCmdLists is not null && pbSlotSettingCmdLists.Contains(runTarget))
+                {
+                    hasPendingPbSlots = true;
+                }
             }
 
             // Strip illegal DX11 `DestScratchOrRwTexture = copy SourceResource` assignments (e.g. BC7 -> R8G8B8A8 UAV or stripped GS text buffer copies).
@@ -2726,6 +2958,60 @@ internal static class V3ScheduleEmitter
             // Drop non-standard DX11 Resource\ZZMI\* helper slots (e.g. StockingMap, faguang) not supported in DX12.
             if (Regex.IsMatch(trimmed, @"^Resource\\ZZMI\\", RegexOptions.IgnoreCase))
             {
+                continue;
+            }
+
+            // Translate XXMI v1.8.8 filter-based dynamic texture slot bindings:
+            //   `ps-t[FilterDracaeneBodyADiffuse] = ref ResourceBody.Fair`
+            // -> `Resource\PB\Diffuse = ref ResourceBody.Fair` (with CommandList\PB\SetTextures flush) or ps-t3..7 fallback.
+            var psFilterMatch = Dx11IniSyntax.PsFilterSlotRegex.Match(rawLine);
+            if (psFilterMatch.Success)
+            {
+                var indent = psFilterMatch.Groups[1].Value;
+                var filterName = psFilterMatch.Groups[2].Value.Trim();
+                if (!Dx11IniSyntax.TryInferSemanticFromFilterName(filterName, out var semanticKind))
+                {
+                    continue;
+                }
+                var resName = MapZzmiBuiltinResource(psFilterMatch.Groups[3].Value.Trim(), useSharedCoreFallbackResources);
+                var isNullRes = resName.Equals("null", StringComparison.OrdinalIgnoreCase);
+                if (!isNullRes
+                    && knownResourceNames is not null
+                    && resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && !IsPbBuiltinTextureResource(resName)
+                    && !knownResourceNames.Contains(resName))
+                {
+                    continue;
+                }
+                var slot = Dx11IniSyntax.ResolveTextureSlot(semanticKind, slotMap);
+                if (!isNullRes)
+                {
+                    referencedResources.Add(resName);
+                }
+                if (useSharedCoreFallbackResources && TryMapSemanticToPbSlotResource(semanticKind, out var pbSlotRes))
+                {
+                    sb.AppendLine(isNullRes ? $"{indent}{pbSlotRes} = null" : $"{indent}{pbSlotRes} = ref {resName}");
+                    hasPendingPbSlots = true;
+                    continue;
+                }
+                if (useFaceOutlineRouting && slot.Equals("ps-t3", StringComparison.OrdinalIgnoreCase))
+                {
+                    sb.AppendLine($"{indent}if ps == 3");
+                    sb.AppendLine($"{indent}    ps-t3 = {resName}");
+                    sb.AppendLine($"{indent}elif ps == 4");
+                    sb.AppendLine($"{indent}    ps-t2 = {resName}");
+                    sb.AppendLine($"{indent}endif");
+                }
+                else if (is3dDrawSection)
+                {
+                    sb.AppendLine($"{indent}if ps != 2");
+                    sb.AppendLine($"{indent}    {slot} = {resName}");
+                    sb.AppendLine($"{indent}endif");
+                }
+                else
+                {
+                    sb.AppendLine($"{indent}{slot} = {resName}");
+                }
                 continue;
             }
 

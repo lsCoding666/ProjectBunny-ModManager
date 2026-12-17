@@ -174,5 +174,8 @@
     <sys:String x:Key="Loc_AutoUpdateNowBtn">一键自动更新</sys:String>
     <sys:String x:Key="Loc_OpenReleaseBtn">打开发布页</sys:String>
     <sys:String x:Key="Loc_ViewUpdateBtn">查看更新内容</sys:String>
+    <sys:String x:Key="Loc_AuthorRepoLabel">作者与开源仓库</sys:String>
+    <sys:String x:Key="Loc_OpenManagerRepoBtn">Mod 管理器仓库 (lsCoding666)</sys:String>
+    <sys:String x:Key="Loc_OpenRuntimeRepoBtn">Project Bunny 运行时仓库 (StarBobis)</sys:String>
 
 </ResourceDictionary>

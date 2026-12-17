@@ -174,5 +174,8 @@
     <sys:String x:Key="Loc_AutoUpdateNowBtn">Update Now</sys:String>
     <sys:String x:Key="Loc_OpenReleaseBtn">Open Release Page</sys:String>
     <sys:String x:Key="Loc_ViewUpdateBtn">Release Notes</sys:String>
+    <sys:String x:Key="Loc_AuthorRepoLabel">Author &amp; Open-Source Repositories</sys:String>
+    <sys:String x:Key="Loc_OpenManagerRepoBtn">Mod Manager Repo (lsCoding666)</sys:String>
+    <sys:String x:Key="Loc_OpenRuntimeRepoBtn">Project Bunny Runtime Repo (StarBobis)</sys:String>
 
 </ResourceDictionary>

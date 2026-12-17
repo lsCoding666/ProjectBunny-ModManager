@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
@@ -13,26 +14,60 @@ using ProjectBunny.Core.Services;
 
 namespace ProjectBunny.App.ViewModels;
 
-public sealed partial class InstalledModCardVm : ObservableObject
+public abstract class InstalledListRowVm : ObservableObject
+{
+}
+
+public sealed partial class InstalledModCardVm : InstalledListRowVm
 {
     private readonly InstalledModsViewModel _parent;
+    private readonly ImageCacheService _imageCache;
     private bool _suppressToggleCallback;
+    private bool _previewLoadStarted;
 
-    public InstalledModCardVm(InstalledModsViewModel parent, Dx12ModItem model, BitmapImage? preview)
+    public InstalledModCardVm(InstalledModsViewModel parent, ImageCacheService imageCache, Dx12ModItem model, string groupKey, string characterDisplay, string searchBlob)
     {
         _parent = parent;
+        _imageCache = imageCache;
         Model = model;
-        PreviewImage = preview;
+        GroupKey = groupKey;
+        Character = characterDisplay;
+        SearchBlob = searchBlob;
+        _previewImage = imageCache.TryGetCachedLocalImage(model.PreviewImagePath, 240);
         _isEnabled = model.Enabled;
         Hotkeys = model.Hotkeys ?? [];
         PreviewHotkeys = Hotkeys.Take(4).ToList();
     }
 
     public Dx12ModItem Model { get; }
-    public BitmapImage? PreviewImage { get; }
+    public string GroupKey { get; }
+    public string Character { get; }
+    internal string SearchBlob { get; }
+
+    [ObservableProperty] private BitmapImage? _previewImage;
+
+    public void EnsurePreviewLoaded()
+    {
+        if (_previewLoadStarted || PreviewImage is not null || string.IsNullOrWhiteSpace(Model.PreviewImagePath))
+        {
+            return;
+        }
+
+        _previewLoadStarted = true;
+        _ = LoadPreviewAsync();
+    }
+
+    private async Task LoadPreviewAsync()
+    {
+        var bmp = await _imageCache.GetLocalImageAsync(Model.PreviewImagePath, 240);
+        if (bmp is not null)
+        {
+            PreviewImage = bmp;
+        }
+    }
+
     public string Id => Model.Id;
     public string Name => Model.Name;
-    public string Character => ZzzCharacterRegistry.FormatCharacterName(Model.CharacterId ?? Model.Character, Loc.IsEnglish);
     public string IncludePath => Model.IncludePath;
     public string? SourceUrl => Model.SourceUrl;
     public string? Notes => Model.Notes;
@@ -118,22 +153,23 @@ public sealed partial class InstalledModCardVm : ObservableObject
     private Task UninstallAsync() => _parent.UninstallModAsync(this);
 }
 
-public sealed partial class CharacterModGroupVm : ObservableObject
+public sealed partial class CharacterModGroupVm : InstalledListRowVm
 {
     private readonly InstalledModsViewModel _parent;
 
-    public CharacterModGroupVm(InstalledModsViewModel parent, string characterKey, string characterDisplay, IEnumerable<InstalledModCardVm> items, bool canMix)
+    public CharacterModGroupVm(InstalledModsViewModel parent, string characterKey, string characterDisplay, IReadOnlyList<InstalledModCardVm> items, bool canMix, bool isExpanded)
     {
         _parent = parent;
         CharacterKey = characterKey;
         Character = characterDisplay;
-        Mods = new ObservableCollection<InstalledModCardVm>(items);
+        Mods = items;
         CanMix = canMix;
+        _isExpanded = isExpanded;
     }
 
     public string CharacterKey { get; }
     public string Character { get; }
-    public ObservableCollection<InstalledModCardVm> Mods { get; }
+    public IReadOnlyList<InstalledModCardVm> Mods { get; }
     public bool CanMix { get; }
     public string MixButtonText => Loc.Pick("混搭部件", "Mix Parts");
     public int TotalCount => Mods.Count;
@@ -142,6 +178,17 @@ public sealed partial class CharacterModGroupVm : ObservableObject
         ? Loc.Pick($"{EnabledCount}/{TotalCount} 已启用", $"{EnabledCount}/{TotalCount} enabled")
         : Loc.Pick($"{TotalCount} 个 Mod", $"{TotalCount} mod(s)");
 
+    [ObservableProperty] private bool _isExpanded;
+
+    public void NotifyCountsChanged()
+    {
+        OnPropertyChanged(nameof(EnabledCount));
+        OnPropertyChanged(nameof(SummaryText));
+    }
+
+    [RelayCommand]
+    private void ToggleExpanded() => _parent.ToggleGroupExpanded(this);
+
     [RelayCommand]
     private void OpenMix() => _parent.OpenMixDialog(this);
 }
@@ -149,8 +196,18 @@ public sealed partial class CharacterModGroupVm : ObservableObject
 public sealed partial class InstalledModsViewModel : ObservableObject
 {
     private readonly AppState _state;
+    private readonly DispatcherTimer _searchDebounceTimer;
+    private readonly HashSet<string> _collapsedGroupKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<CharacterModGroupVm> _groups = [];
     private IReadOnlyList<Dx12ModItem> _allMods = [];
+    private Dictionary<string, InstalledModCardVm> _allCardsById = new(StringComparer.OrdinalIgnoreCase);
+    private List<InstalledModCardVm> _allCards = [];
+    private HashSet<string> _mixableCharacterKeys = new(StringComparer.OrdinalIgnoreCase);
     private bool _suppressFilterCallback;
+    private bool _isViewActive = true;
+    private bool _isDirty;
+    private bool _isRefreshing;
+    private bool _refreshQueued;
 
     private static string AllCharsLabel => Loc.Pick("全部角色", "All Characters");
     private static string AllStatusLabel => Loc.Pick("全部状态", "All Status");
@@ -160,16 +217,42 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     public InstalledModsViewModel(AppState state)
     {
         _state = state;
+        _searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _searchDebounceTimer.Tick += (_, _) =>
+        {
+            _searchDebounceTimer.Stop();
+            RebuildGroups();
+        };
         RebuildFilterOptions(preserveSelection: false);
-        _state.SettingsChanged += () => _ = RefreshAsync();
-        _state.InstalledModsChanged += () => _ = RefreshAsync();
-        _state.ProfilesChanged += () => _ = RefreshAsync();
+        _state.SettingsChanged += RequestRefresh;
+        _state.InstalledModsChanged += RequestRefresh;
+        _state.ProfilesChanged += RequestRefresh;
         Loc.LanguageChanged += OnLanguageChanged;
     }
 
-    public ObservableCollection<CharacterModGroupVm> Groups { get; } = [];
+    public BulkObservableCollection<InstalledListRowVm> VisibleRows { get; } = [];
     public ObservableCollection<string> CharacterFilters { get; } = [];
     public ObservableCollection<string> StatusFilters { get; } = [];
+
+    public void SetViewActive(bool active)
+    {
+        _isViewActive = active;
+        if (active && _isDirty)
+        {
+            _isDirty = false;
+            _ = RefreshAsync();
+        }
+    }
+
+    private void RequestRefresh()
+    {
+        if (!_isViewActive)
+        {
+            _isDirty = true;
+            return;
+        }
+        _ = RefreshAsync();
+    }
 
     [ObservableProperty] private string _gameDirectory = string.Empty;
     [ObservableProperty] private string _searchText = string.Empty;
@@ -195,12 +278,23 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         $"共 {TotalModCount} 个，已启用 {EnabledModCount}",
         $"{TotalModCount} total · {EnabledModCount} enabled");
 
-    public bool ShowEmptyState => !IsBusy && Groups.Count == 0;
+    public bool ShowEmptyState => !IsBusy && VisibleRows.Count == 0;
 
     partial void OnGameDirectoryChanged(string value) => OnPropertyChanged(nameof(GameDirectoryDisplay));
     partial void OnTotalModCountChanged(int value) => OnPropertyChanged(nameof(ModCountSummary));
     partial void OnEnabledModCountChanged(int value) => OnPropertyChanged(nameof(ModCountSummary));
-    partial void OnSearchTextChanged(string value) => RebuildGroups();
+    partial void OnSearchTextChanged(string value)
+    {
+        _searchDebounceTimer.Stop();
+        if (string.IsNullOrEmpty(value))
+        {
+            RebuildGroups();
+        }
+        else
+        {
+            _searchDebounceTimer.Start();
+        }
+    }
     partial void OnSelectedCharacterFilterChanged(string value)
     {
         if (!_suppressFilterCallback) RebuildGroups();
@@ -208,6 +302,39 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     partial void OnSelectedStatusFilterChanged(string value)
     {
         if (!_suppressFilterCallback) RebuildGroups();
+    }
+
+    public void ToggleGroupExpanded(CharacterModGroupVm group)
+    {
+        group.IsExpanded = !group.IsExpanded;
+        if (group.IsExpanded)
+        {
+            _collapsedGroupKeys.Remove(group.CharacterKey);
+        }
+        else
+        {
+            _collapsedGroupKeys.Add(group.CharacterKey);
+        }
+
+        RebuildFlattenedRowsFromGroups();
+    }
+
+    private void RebuildFlattenedRowsFromGroups()
+    {
+        var rows = new List<InstalledListRowVm>(_groups.Count + _allCards.Count);
+        foreach (var g in _groups)
+        {
+            rows.Add(g);
+            if (g.IsExpanded)
+            {
+                foreach (var card in g.Mods)
+                {
+                    rows.Add(card);
+                }
+            }
+        }
+        VisibleRows.ReplaceAll(rows);
+        OnPropertyChanged(nameof(ShowEmptyState));
     }
 
     private void OnLanguageChanged()
@@ -256,11 +383,39 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     [RelayCommand]
     public async Task RefreshAsync()
     {
+        if (_isRefreshing)
+        {
+            _refreshQueued = true;
+            return;
+        }
+
+        _isRefreshing = true;
+        _isDirty = false;
+        try
+        {
+            do
+            {
+                _refreshQueued = false;
+                await RefreshCoreAsync();
+            }
+            while (_refreshQueued);
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
+    }
+
+    private async Task RefreshCoreAsync()
+    {
         GameDirectory = _state.Settings.GameDirectory;
         if (string.IsNullOrWhiteSpace(GameDirectory))
         {
             _allMods = [];
-            Groups.Clear();
+            _allCards = [];
+            _allCardsById.Clear();
+            _groups.Clear();
+            VisibleRows.ReplaceAll([]);
             HasHealthWarning = false;
             NeedsRuntimeInstall = false;
             ShowRepairV3Button = false;
@@ -275,19 +430,59 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
-        OnPropertyChanged(nameof(ShowEmptyState));
+        var showSpinner = _allCards.Count == 0;
+        if (showSpinner)
+        {
+            IsBusy = true;
+            OnPropertyChanged(nameof(ShowEmptyState));
+        }
         try
         {
             var pendingDir = _state.Settings.ResolvedPendingModsDirectory;
-            var (health, mods) = await Task.Run(() =>
+            var isEnglish = Loc.IsEnglish;
+            var (health, mods, mixableKeys, preparedMeta) = await Task.Run(() =>
             {
                 var h = _state.ModService.InspectHealth(GameDirectory);
                 var list = h.IsValid ? _state.ModService.ListMods(GameDirectory, pendingDir) : [];
-                return (h, list);
+                var profileSvc = new CharacterProfileService();
+                var mixSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var meta = new List<(Dx12ModItem Mod, string GroupKey, string CharDisplay, string SearchBlob)>(list.Count);
+                var countsByGroup = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var m in list)
+                {
+                    var gk = ZzzCharacterRegistry.ResolveGroupKey(m.CharacterId, m.Character);
+                    var display = ZzzCharacterRegistry.FormatCharacterName(m.CharacterId ?? m.Character, isEnglish);
+                    var reg = ZzzCharacterRegistry.Resolve(m.CharacterId ?? m.Character);
+                    var blob = reg is not null
+                        ? $"{m.Name}\0{m.Character}\0{m.Id}\0{m.IncludePath}\0{reg.Id}\0{reg.NameZh}\0{reg.NameEn}\0{string.Join('\0', reg.Aliases)}"
+                        : $"{m.Name}\0{m.Character}\0{m.Id}\0{m.IncludePath}";
+                    meta.Add((m, gk, display, blob));
+                    countsByGroup[gk] = countsByGroup.TryGetValue(gk, out var c) ? c + 1 : 1;
+                }
+
+                foreach (var (gk, count) in countsByGroup)
+                {
+                    if (count >= 2 && profileSvc.GetProfile(gk) is not null)
+                    {
+                        mixSet.Add(gk);
+                    }
+                }
+
+                return (h, list, mixSet, meta);
             });
 
             _allMods = mods;
+            _mixableCharacterKeys = mixableKeys;
+            _allCards = new List<InstalledModCardVm>(preparedMeta.Count);
+            _allCardsById = new Dictionary<string, InstalledModCardVm>(preparedMeta.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var (m, gk, display, blob) in preparedMeta)
+            {
+                var card = new InstalledModCardVm(this, _state.ImageCache, m, gk, display, blob);
+                _allCards.Add(card);
+                _allCardsById[m.Id] = card;
+            }
+
             TotalModCount = mods.Count;
             EnabledModCount = mods.Count(m => m.Enabled);
 
@@ -367,7 +562,10 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             HealthWarningText = ex.Message;
             EmptyHintText = ex.Message;
             _allMods = [];
-            Groups.Clear();
+            _allCards = [];
+            _allCardsById.Clear();
+            _groups.Clear();
+            VisibleRows.ReplaceAll([]);
         }
         finally
         {
@@ -378,59 +576,39 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
     private void RebuildGroups()
     {
-        Groups.Clear();
-        IEnumerable<Dx12ModItem> query = _allMods;
+        _groups.Clear();
+        IEnumerable<InstalledModCardVm> query = _allCards;
 
         if (!string.IsNullOrWhiteSpace(SearchText))
         {
             var needle = SearchText.Trim();
-            query = query.Where(m =>
-            {
-                var reg = ZzzCharacterRegistry.Resolve(m.CharacterId ?? m.Character);
-                return m.Name.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                    || m.Character.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                    || (reg is not null && (
-                        reg.Id.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                        || reg.NameZh.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                        || reg.NameEn.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                        || reg.Aliases.Any(a => a.Contains(needle, StringComparison.OrdinalIgnoreCase))))
-                    || m.Id.Contains(needle, StringComparison.OrdinalIgnoreCase)
-                    || m.IncludePath.Contains(needle, StringComparison.OrdinalIgnoreCase);
-            });
+            query = query.Where(c => c.SearchBlob.Contains(needle, StringComparison.OrdinalIgnoreCase));
         }
 
         if (!string.IsNullOrWhiteSpace(SelectedCharacterFilter) && SelectedCharacterFilter != AllCharsLabel)
         {
-            query = query.Where(m =>
-                ZzzCharacterRegistry.FormatCharacterName(m.CharacterId ?? m.Character, Loc.IsEnglish)
-                    .Equals(SelectedCharacterFilter, StringComparison.OrdinalIgnoreCase));
+            query = query.Where(c => c.Character.Equals(SelectedCharacterFilter, StringComparison.OrdinalIgnoreCase));
         }
 
         if (SelectedStatusFilter == EnabledOnlyLabel)
         {
-            query = query.Where(m => m.Enabled);
+            query = query.Where(c => c.IsEnabled);
         }
         else if (SelectedStatusFilter == DisabledOnlyLabel)
         {
-            query = query.Where(m => !m.Enabled);
+            query = query.Where(c => !c.IsEnabled);
         }
 
-        var profileSvc = new CharacterProfileService();
-        foreach (var grp in query.GroupBy(m => ZzzCharacterRegistry.ResolveGroupKey(m.CharacterId, m.Character), StringComparer.OrdinalIgnoreCase))
+        foreach (var grp in query.GroupBy(c => c.GroupKey, StringComparer.OrdinalIgnoreCase))
         {
-            var modItems = grp.ToList();
-            var first = modItems[0];
-            var displayTitle = ZzzCharacterRegistry.FormatCharacterName(first.CharacterId ?? first.Character, Loc.IsEnglish);
-            var cards = modItems.Select(m =>
-            {
-                var bmp = _state.ImageCache.LoadLocalImage(m.PreviewImagePath, 240);
-                return new InstalledModCardVm(this, m, bmp);
-            });
-            var canMix = modItems.Count >= 2 && profileSvc.GetProfile(grp.Key) is not null;
-            Groups.Add(new CharacterModGroupVm(this, grp.Key, displayTitle, cards, canMix));
+            var cards = grp.ToList();
+            var displayTitle = cards[0].Character;
+            var canMix = cards.Count >= 2 && _mixableCharacterKeys.Contains(grp.Key);
+            var isExpanded = !_collapsedGroupKeys.Contains(grp.Key);
+            _groups.Add(new CharacterModGroupVm(this, grp.Key, displayTitle, cards, canMix, isExpanded));
         }
 
-        OnPropertyChanged(nameof(ShowEmptyState));
+        RebuildFlattenedRowsFromGroups();
     }
 
     [RelayCommand]
@@ -767,8 +945,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 
-            _state.Notify(res.Success ? Loc.Pick("安装成功", "Installed") : Loc.Pick("安装失败", "Install Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
+            _state.Notify(res.Success ? Loc.Pick("安装成功", "Installed") : Loc.Pick("安装失败", "Install Failed"), res.Message, isError: !res.Success);
         }
         finally
         {
@@ -793,6 +971,36 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             {
                 card.SyncEnabledWithoutCallback(!enable);
             }
+            else
+            {
+                // Sync enabled flags in-place (handles mutually exclusive auto-disabled sibling mods) without tearing down visuals.
+                var pendingDir = _state.Settings.ResolvedPendingModsDirectory;
+                var updated = await Task.Run(() => _state.ModService.ListMods(GameDirectory, pendingDir));
+                if (updated.Count == _allCardsById.Count && updated.All(m => _allCardsById.ContainsKey(m.Id)))
+                {
+                    _allMods = updated;
+                    foreach (var m in updated)
+                    {
+                        if (_allCardsById.TryGetValue(m.Id, out var c) && c.IsEnabled != m.Enabled)
+                        {
+                            c.SyncEnabledWithoutCallback(m.Enabled);
+                        }
+                    }
+                    EnabledModCount = updated.Count(m => m.Enabled);
+                    foreach (var g in _groups)
+                    {
+                        g.NotifyCountsChanged();
+                    }
+                    if (SelectedStatusFilter == EnabledOnlyLabel || SelectedStatusFilter == DisabledOnlyLabel)
+                    {
+                        RebuildGroups();
+                    }
+                }
+                else
+                {
+                    await RefreshAsync();
+                }
+            }
 
             _state.Notify(
                 res.Success
@@ -800,7 +1008,6 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                     : Loc.Pick("切换失败", "Toggle Failed"),
                 res.Message,
                 isError: !res.Success);
-            await RefreshAsync();
         }
         finally
         {
@@ -841,8 +1048,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 
-            _state.Notify(res.Success ? Loc.Pick("已移除", "Removed") : Loc.Pick("移除失败", "Remove Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
+            _state.Notify(res.Success ? Loc.Pick("已移除", "Removed") : Loc.Pick("移除失败", "Remove Failed"), res.Message, isError: !res.Success);
         }
         finally
         {
@@ -885,8 +1092,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 EnableAfterInstall = dialog.EnableAfterCreate,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
-            _state.Notify(res.Success ? Loc.Pick("混搭完成", "Mix Created") : Loc.Pick("混搭失败", "Mix Failed"), res.Message, isError: !res.Success);
             await RefreshAsync();
+            _state.Notify(res.Success ? Loc.Pick("混搭完成", "Mix Created") : Loc.Pick("混搭失败", "Mix Failed"), res.Message, isError: !res.Success);
         }
         finally
         {
@@ -925,8 +1132,12 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 
-            _state.Notify(res.Success ? Loc.Pick("已保存详情", "Details Saved") : Loc.Pick("保存失败", "Save Failed"), res.Message, isError: !res.Success);
+            if (!string.IsNullOrWhiteSpace(dialog.SelectedPreviewPath))
+            {
+                _state.ImageCache.InvalidateLocalImage(card.Model.PreviewImagePath);
+            }
             await RefreshAsync();
+            _state.Notify(res.Success ? Loc.Pick("已保存详情", "Details Saved") : Loc.Pick("保存失败", "Save Failed"), res.Message, isError: !res.Success);
         }
         finally
         {

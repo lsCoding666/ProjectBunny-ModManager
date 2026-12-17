@@ -197,6 +197,13 @@ public sealed class FrameProfileExtractorService
             var ib = slots.FirstOrDefault(s => s.Role == "IB");
             if (ib is null || string.IsNullOrWhiteSpace(ib.Hash) || ib.Hash == "-") continue;
 
+            if (ib.StartIndex == 0 && ib.IndexCount <= 6
+                && CharacterProfileService.IsSharedPostProcessQuadIbHash(ib.Hash))
+            {
+                filteredNonSkinned++;
+                continue;
+            }
+
             var vb0 = slots.FirstOrDefault(s => s.Role == "VB" && s.Slot == 0);
             var prodCs = vb0?.ProducerCs ?? "-";
             var isSkinned = KnownSkinningComputeShaders.Contains(prodCs);
@@ -508,6 +515,19 @@ public sealed class FrameProfileExtractorService
 
         if (root.TryGetProperty("draws", out var drawsProp) && drawsProp.ValueKind == JsonValueKind.Array)
         {
+            var maxCountByIb = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var drawEl in drawsProp.EnumerateArray())
+            {
+                if (!drawEl.TryGetProperty("ib", out var ibEl) || ibEl.ValueKind != JsonValueKind.Object) continue;
+                var h = GetStr(ibEl, "hash");
+                if (string.IsNullOrWhiteSpace(h) || h == "-") continue;
+                var cnt = GetInt(drawEl, "count");
+                if (!maxCountByIb.TryGetValue(h, out var prev) || cnt > prev)
+                {
+                    maxCountByIb[h] = cnt;
+                }
+            }
+
             foreach (var drawEl in drawsProp.EnumerateArray())
             {
                 totalDraws++;
@@ -517,6 +537,16 @@ public sealed class FrameProfileExtractorService
 
                 var firstIndex = GetInt(drawEl, "first");
                 var indexCount = GetInt(drawEl, "count");
+                var ibViewBytes = ibEl.TryGetProperty("view_bytes", out var vbEl) && vbEl.TryGetInt64(out var vbVal) ? vbVal : 0L;
+                if (firstIndex == 0 && indexCount <= 6)
+                {
+                    if (CharacterProfileService.IsSharedPostProcessQuadIbHash(ibHash)
+                        || (ibViewBytes >= 65536 && maxCountByIb.TryGetValue(ibHash, out var maxCnt) && maxCnt <= 6))
+                    {
+                        filteredNonSkinned++;
+                        continue;
+                    }
+                }
                 var instCount = Math.Max(1, GetInt(drawEl, "instances"));
                 var psHash = GetStr(drawEl, "ps") ?? string.Empty;
                 var preskinId = GetNullableInt(drawEl, "preskin_id");

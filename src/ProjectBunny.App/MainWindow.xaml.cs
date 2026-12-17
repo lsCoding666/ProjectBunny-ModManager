@@ -1,18 +1,27 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using ProjectBunny.App.Localization;
 using ProjectBunny.App.Services;
 using ProjectBunny.App.ViewModels;
 using ProjectBunny.App.Views;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services;
-using Wpf.Ui;
 using Wpf.Ui.Controls;
 
 namespace ProjectBunny.App;
 
 public partial class MainWindow : FluentWindow
 {
+    private static readonly Brush ToastSuccessBg = CreateFrozenBrush(0xF2, 0x16, 0x29, 0x20);
+    private static readonly Brush ToastSuccessBorder = CreateFrozenBrush(0x88, 0x4C, 0xC3, 0x8A);
+    private static readonly Brush ToastSuccessIcon = CreateFrozenBrush(0xFF, 0x4C, 0xC3, 0x8A);
+    private static readonly Brush ToastErrorBg = CreateFrozenBrush(0xF2, 0x2D, 0x17, 0x1B);
+    private static readonly Brush ToastErrorBorder = CreateFrozenBrush(0x99, 0xF1, 0x70, 0x7A);
+    private static readonly Brush ToastErrorIcon = CreateFrozenBrush(0xFF, 0xF1, 0x70, 0x7A);
+
     private readonly AppState _state;
     private readonly MainWindowViewModel _mainVm;
     private readonly InstalledModsViewModel _installedVm;
@@ -21,7 +30,15 @@ public partial class MainWindow : FluentWindow
     private readonly ProfilesViewModel _profilesVm;
     private readonly SkillsViewModel _skillsVm;
     private readonly SettingsViewModel _settingsVm;
-    private readonly SnackbarService _snackbarService;
+    private readonly DispatcherTimer _toastTimer;
+    private int _toastSeq;
+
+    private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
 
     public MainWindow(AppState state)
     {
@@ -47,8 +64,8 @@ public partial class MainWindow : FluentWindow
         SkillsView.DataContext = _skillsVm;
         SettingsView.DataContext = _settingsVm;
 
-        _snackbarService = new SnackbarService();
-        _snackbarService.SetSnackbarPresenter(RootSnackbarPresenter);
+        _toastTimer = new DispatcherTimer();
+        _toastTimer.Tick += (_, _) => HideToast();
 
         _state.NotificationRequested += OnNotificationRequested;
 
@@ -62,12 +79,18 @@ public partial class MainWindow : FluentWindow
             await _installedVm.RefreshAsync();
             await _stagingVm.RefreshAsync();
             await _installedVm.RunStartupOnboardingAsync();
+            var gameDir = _state.Settings.GameDirectory;
+            if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+            {
+                await Task.Run(() => Dx12ModService.SanitizeInstalledModsSharedQuadSkips(gameDir));
+            }
             await ForceSyncBundledRuntimeOnStartupAsync();
             await HandlePostUpgradeCompanionSyncAsync();
         };
 
         Closed += (_, _) =>
         {
+            _toastTimer.Stop();
             Loc.LanguageChanged -= UpdateWindowTitle;
             _mainVm.Dispose();
         };
@@ -140,8 +163,7 @@ public partial class MainWindow : FluentWindow
         var bundledDll = Path.Combine(AppContext.BaseDirectory, ProjectBunnyRuntimeService.RuntimeFolderName, ProjectBunnyRuntimeService.DllFileName);
         if (!File.Exists(gameDll) || !File.Exists(bundledDll)) return;
 
-        var gameHash = ComputeQuickSha256(gameDll);
-        var bundledHash = ComputeQuickSha256(bundledDll);
+        var (gameHash, bundledHash) = await Task.Run(() => (ComputeQuickSha256(gameDll), ComputeQuickSha256(bundledDll)));
         if (string.IsNullOrEmpty(gameHash) || string.IsNullOrEmpty(bundledHash)
             || string.Equals(gameHash, bundledHash, StringComparison.OrdinalIgnoreCase))
         {
@@ -222,25 +244,59 @@ public partial class MainWindow : FluentWindow
     private void UpdateWindowTitle()
     {
         var baseTitle = Loc.T("Loc_AppTitle", "Project Bunny DX12 Mod Manager");
+        var titleWithVersion = $"{baseTitle} v{AppUpdateService.GetCurrentVersion()}";
         var fullTitle = _state.SettingsService.Profile.IsIsolated
-            ? $"{baseTitle} [Profile: {_state.SettingsService.Profile.ProfileName}]"
-            : baseTitle;
+            ? $"{titleWithVersion} [Profile: {_state.SettingsService.Profile.ProfileName}]"
+            : titleWithVersion;
         Title = fullTitle;
         MainTitleBar.Title = fullTitle;
     }
 
     private void OnNotificationRequested(string title, string message, bool isError)
     {
-        Dispatcher.BeginInvoke(() =>
-        {
-            _snackbarService.Show(
-                title,
-                message,
-                isError ? ControlAppearance.Danger : ControlAppearance.Success,
-                new SymbolIcon(isError ? SymbolRegular.Warning24 : SymbolRegular.CheckmarkCircle24),
-                TimeSpan.FromSeconds(isError ? 5 : 3.5));
-        });
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ShowToast(title, message, isError));
     }
+
+    private void ShowToast(string title, string message, bool isError)
+    {
+        _toastSeq++;
+        _toastTimer.Stop();
+
+        ToastTitle.Text = title;
+        ToastMessage.Text = message;
+        ToastMessage.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
+        ToastBanner.Background = isError ? ToastErrorBg : ToastSuccessBg;
+        ToastBanner.BorderBrush = isError ? ToastErrorBorder : ToastSuccessBorder;
+        ToastIcon.Symbol = isError ? SymbolRegular.Warning24 : SymbolRegular.CheckmarkCircle24;
+        ToastIcon.Foreground = isError ? ToastErrorIcon : ToastSuccessIcon;
+
+        ToastBanner.Visibility = Visibility.Visible;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var fadeIn = new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease };
+        var slideIn = new DoubleAnimation(12.0, 0.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease };
+        ToastBanner.BeginAnimation(OpacityProperty, fadeIn);
+        ToastTranslate.BeginAnimation(TranslateTransform.YProperty, slideIn);
+
+        _toastTimer.Interval = TimeSpan.FromSeconds(isError ? 5.0 : 3.5);
+        _toastTimer.Start();
+    }
+
+    private void HideToast()
+    {
+        _toastTimer.Stop();
+        var seq = _toastSeq;
+        var fadeOut = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(140));
+        fadeOut.Completed += (_, _) =>
+        {
+            if (seq == _toastSeq)
+            {
+                ToastBanner.Visibility = Visibility.Collapsed;
+            }
+        };
+        ToastBanner.BeginAnimation(OpacityProperty, fadeOut);
+    }
+
+    private void ToastClose_Click(object sender, RoutedEventArgs e) => HideToast();
 
     private void SelectTab(int index)
     {
@@ -250,6 +306,9 @@ public partial class MainWindow : FluentWindow
         ProfilesView.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
         SkillsView.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
         SettingsView.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+
+        _installedVm.SetViewActive(index == 0);
+        _stagingVm.SetViewActive(index == 2, refreshIfDirty: false);
 
         NavInstalledBtn.Appearance = index == 0 ? ControlAppearance.Secondary : ControlAppearance.Transparent;
         NavBrowseBtn.Appearance = index == 1 ? ControlAppearance.Secondary : ControlAppearance.Transparent;

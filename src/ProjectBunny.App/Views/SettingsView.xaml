@@ -203,38 +203,71 @@
 
             <!-- App Version & Update Card -->
             <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,14">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                        <TextBlock Text="{DynamicResource Loc_AppUpdateHeader}" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                        <TextBlock Text="{Binding AppVersionStatusText}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <ui:Button
-                            Content="{DynamicResource Loc_CheckUpdateBtn}"
-                            Icon="{ui:SymbolIcon ArrowSync24}"
-                            Command="{Binding CheckAppUpdateCommand}"
-                            IsEnabled="{Binding CanCheckAppUpdate}"
-                            Margin="0,0,8,0" />
-                        <ui:Button
-                            Content="{DynamicResource Loc_AutoUpdateNowBtn}"
-                            Appearance="Primary"
-                            Icon="{ui:SymbolIcon ArrowDownload24}"
-                            Command="{Binding DownloadAndApplyAppUpdateCommand}"
-                            IsEnabled="{Binding CanAutoUpdateApp}"
-                            Visibility="{Binding HasAppDirectDownload, Converter={StaticResource BoolToVis}}"
-                            Margin="0,0,8,0" />
-                        <ui:Button
-                            Content="{DynamicResource Loc_OpenReleaseBtn}"
-                            Appearance="Secondary"
-                            Icon="{ui:SymbolIcon Globe24}"
-                            Command="{Binding OpenAppReleasePageCommand}"
-                            Visibility="{Binding HasAppUpdateAvailable, Converter={StaticResource BoolToVis}}" />
-                    </StackPanel>
-                </Grid>
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="{DynamicResource Loc_AppUpdateHeader}" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="{Binding AppVersionStatusText}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button
+                                Content="{DynamicResource Loc_CheckUpdateBtn}"
+                                Icon="{ui:SymbolIcon ArrowSync24}"
+                                Command="{Binding CheckAppUpdateCommand}"
+                                IsEnabled="{Binding CanCheckAppUpdate}"
+                                Margin="0,0,8,0" />
+                            <ui:Button
+                                Content="{DynamicResource Loc_AutoUpdateNowBtn}"
+                                Appearance="Primary"
+                                Icon="{ui:SymbolIcon ArrowDownload24}"
+                                Command="{Binding DownloadAndApplyAppUpdateCommand}"
+                                IsEnabled="{Binding CanAutoUpdateApp}"
+                                Visibility="{Binding HasAppDirectDownload, Converter={StaticResource BoolToVis}}"
+                                Margin="0,0,8,0" />
+                            <ui:Button
+                                Content="{DynamicResource Loc_OpenReleaseBtn}"
+                                Appearance="Secondary"
+                                Icon="{ui:SymbolIcon Globe24}"
+                                Command="{Binding OpenAppReleasePageCommand}"
+                                Visibility="{Binding HasAppUpdateAvailable, Converter={StaticResource BoolToVis}}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border
+                        Margin="0,12,0,0"
+                        Padding="12,10"
+                        CornerRadius="6"
+                        Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                        <StackPanel>
+                            <TextBlock
+                                Text="{DynamicResource Loc_AuthorRepoLabel}"
+                                FontSize="12.5"
+                                FontWeight="SemiBold"
+                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                Margin="0,0,0,8" />
+                            <WrapPanel>
+                                <ui:Button
+                                    Content="{DynamicResource Loc_OpenManagerRepoBtn}"
+                                    ToolTip="{Binding ManagerRepositoryUrl}"
+                                    Icon="{ui:SymbolIcon Globe24}"
+                                    Appearance="Secondary"
+                                    Command="{Binding OpenManagerRepositoryCommand}"
+                                    Margin="0,0,8,4" />
+                                <ui:Button
+                                    Content="{DynamicResource Loc_OpenRuntimeRepoBtn}"
+                                    ToolTip="{Binding RuntimeRepositoryUrl}"
+                                    Icon="{ui:SymbolIcon Globe24}"
+                                    Appearance="Secondary"
+                                    Command="{Binding OpenRuntimeRepositoryCommand}"
+                                    Margin="0,0,0,4" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </Border>
 
             <!-- CLI Integration Card -->

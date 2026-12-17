@@ -14,6 +14,7 @@
 
             <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
             <conv:BoolToVisibilityConverter x:Key="InvertBoolToVis" Invert="True" />
+            <conv:InvertBoolConverter x:Key="InvertBool" />
             <conv:NullOrEmptyToVisibilityConverter x:Key="NotEmptyToVis" />
             <conv:NullOrEmptyToVisibilityConverter x:Key="EmptyToVis" Invert="True" />
             <conv:BlurRadiusConverter x:Key="BlurRadiusConverter" />

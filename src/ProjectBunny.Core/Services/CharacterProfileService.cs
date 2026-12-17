@@ -29,7 +29,41 @@ public sealed class CharacterProfileService
 
     public static string BundledProfileSyncRevision { get; } = ResolveBundledProfileSyncRevision();
     private const string SyncRevisionMarkerFileName = ".bundled-sync-rev";
-    private const string BundledProfileDataEpoch = "r2";
+    private const string BundledProfileDataEpoch = "r3";
+
+    public static readonly IReadOnlySet<string> KnownSharedPostProcessQuadIbHashes =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a354e7dd" };
+
+    public static readonly IReadOnlySet<string> KnownSharedPostProcessQuadDx11IbHashes =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "2e92fc77", "a777d350", "0bfe9433" };
+
+    public static bool IsSharedPostProcessQuadIbHash(string? dx12IbHash) =>
+        !string.IsNullOrWhiteSpace(dx12IbHash) && KnownSharedPostProcessQuadIbHashes.Contains(dx12IbHash.Trim());
+
+    public static bool IsSharedPostProcessQuadPart(CharacterPartProfile part)
+    {
+        var ranges = part.Ranges;
+        var allTinyQuads = ranges is null || ranges.Count == 0
+            || ranges.All(r => r.FirstIndex == 0 && r.IndexCount <= 6);
+        if (!allTinyQuads)
+        {
+            return false;
+        }
+
+        if (IsSharedPostProcessQuadIbHash(part.Dx12IbHash))
+        {
+            return true;
+        }
+
+        if (part.KnownDx11Hashes is { Count: > 0 }
+            && part.KnownDx11Hashes.All(h =>
+                !string.IsNullOrWhiteSpace(h) && KnownSharedPostProcessQuadDx11IbHashes.Contains(h.Trim())))
+        {
+            return true;
+        }
+
+        return false;
+    }
 
     private static string ResolveBundledProfileSyncRevision()
     {
@@ -2422,13 +2456,66 @@ public sealed class CharacterProfileService
         }
         AddAlias(canonicalId);
 
+        var sanitizedSkins = profile.Skins is { Count: > 0 }
+            ? profile.Skins.Select(SanitizeSharedPostProcessQuadParts).ToList()
+            : profile.Skins;
+
         return profile with
         {
             Id = canonicalId,
             DisplayName = zh,
             DisplayNameEn = en,
-            Aliases = aliasSet
+            Aliases = aliasSet,
+            Skins = sanitizedSkins
         };
+    }
+
+    private static CharacterSkinProfile SanitizeSharedPostProcessQuadParts(CharacterSkinProfile skin)
+    {
+        if (skin.Parts is null || skin.Parts.Count == 0)
+        {
+            return skin;
+        }
+
+        var changed = false;
+        var kept = new List<CharacterPartProfile>(skin.Parts.Count);
+        foreach (var part in skin.Parts)
+        {
+            if (IsSharedPostProcessQuadPart(part))
+            {
+                changed = true;
+                continue;
+            }
+
+            var nextPart = part;
+            if (part.KnownDx12IbHashes is { Count: > 0 }
+                && part.KnownDx12IbHashes.Any(IsSharedPostProcessQuadIbHash))
+            {
+                nextPart = nextPart with
+                {
+                    KnownDx12IbHashes = part.KnownDx12IbHashes
+                        .Where(h => !IsSharedPostProcessQuadIbHash(h))
+                        .ToList()
+                };
+                changed = true;
+            }
+
+            if (part.KnownDx11Hashes is { Count: > 0 }
+                && part.KnownDx11Hashes.Any(h => !string.IsNullOrWhiteSpace(h) && KnownSharedPostProcessQuadDx11IbHashes.Contains(h.Trim())))
+            {
+                nextPart = nextPart with
+                {
+                    KnownDx11Hashes = part.KnownDx11Hashes
+                        .Where(h => string.IsNullOrWhiteSpace(h) || !KnownSharedPostProcessQuadDx11IbHashes.Contains(h.Trim()))
+                        .ToList()
+                };
+                changed = true;
+            }
+
+            kept.Add(nextPart);
+        }
+
+        return changed ? skin with { Parts = kept } : skin;
     }
 
     private static List<(string Name, string Body)> ParseSections(string iniText)

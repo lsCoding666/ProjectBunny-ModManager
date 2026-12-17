@@ -62,7 +62,8 @@ internal sealed record EmittedPreSkinInfo(
     int BlendStride,
     string? PrimaryTexcoordVfs,
     int PrimaryTexcoordStride,
-    string? PrimaryBlendVfs);
+    string? PrimaryBlendVfs,
+    Dictionary<string, string>? TexcoordRenameMap = null);
 
 internal sealed record CrossPartSo0MergePlan(
     List<string> MergeShaderNames,
@@ -290,8 +291,44 @@ internal static class Dx11IniSyntax
         return s.Trim('_', '.').ToLowerInvariant();
     }
 
+    public static readonly Regex PsFilterSlotRegex = new(
+        @"^([ \t]*)(?:(?:pre|post)[ \t]+)?ps-t\[([^\]]+)\][ \t]*=[ \t]*(?:(?:ref|copy)[ \t]+)?([^\s;]+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static bool TryInferSemanticFromFilterName(string filterName, out string semanticKind)
+    {
+        var lower = filterName.Trim().ToLowerInvariant();
+        if (lower.Contains("normalmap") || lower.EndsWith("normal"))
+        {
+            semanticKind = "NormalMap";
+            return true;
+        }
+        if (lower.Contains("lightmap") || lower.EndsWith("light"))
+        {
+            semanticKind = "LightMap";
+            return true;
+        }
+        if (lower.Contains("materialmap") || lower.EndsWith("material"))
+        {
+            semanticKind = "MaterialMap";
+            return true;
+        }
+        if (lower.Contains("glowmap") || lower.Contains("emissive") || lower.EndsWith("glow"))
+        {
+            semanticKind = "GlowMap";
+            return true;
+        }
+        if (lower.Contains("diffuse") || lower.Contains("albedo") || lower.Contains("basecolor") || lower.EndsWith("color"))
+        {
+            semanticKind = "Diffuse";
+            return true;
+        }
+        semanticKind = string.Empty;
+        return false;
+    }
+
     public static bool ContainsTextureBinding(string body) =>
-        Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|Resource\\ZZMI\\[A-Za-z0-9_]+|Resource\\RabbitFX\\(?:Diffuse|NormalMap|LightMap|MaterialMap))[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        Regex.IsMatch(body, @"^[ \t]*(?:this|ps-t\d+|ps-t\[[^\]]+\]|Resource\\ZZMI\\[A-Za-z0-9_]+|Resource\\RabbitFX\\(?:Diffuse|NormalMap|LightMap|MaterialMap))[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// Detects a DX11 TextureOverride body whose sole rendering action is hiding a texture/effect via `this = null`
@@ -381,6 +418,13 @@ internal static class Dx11IniSyntax
         {
             var kind = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
             slots.Add(ResolveTextureSlot(kind.Trim(), slotMap));
+        }
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*(?:(?:pre|post)[ \t]+)?ps-t\[([^\]]+)\][ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            if (TryInferSemanticFromFilterName(m.Groups[1].Value, out var kind))
+            {
+                slots.Add(ResolveTextureSlot(kind, slotMap));
+            }
         }
         return slots;
     }
