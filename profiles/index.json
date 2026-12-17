@@ -1,75 +1,414 @@
 {
-  "version": 1,
-  "updatedAt": "2026-12-16T13:15:00Z",
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-17T07:12:29.2890487\u002B00:00",
   "profiles": [
-    "alexandrina-sebastiane.json",
-    "alice-thymefield.json",
-    "anby-demara.json",
-    "anton-ivanov.json",
-    "aria.json",
-    "asaba-harumasa.json",
-    "astra-yao.json",
-    "banyue.json",
-    "belle.json",
-    "ben-bigger.json",
-    "billy-kid.json",
-    "burnice-white.json",
-    "caesar-king.json",
-    "cissia.json",
-    "claret-flint.json",
-    "corin-wickes.json",
-    "dialyn.json",
-    "drekina.json",
-    "eldreda-body.json",
-    "eldreda.json",
-    "ellen-joe.json",
-    "evelyn-chevalier.json",
-    "grace-howard.json",
-    "hoshimi-miyabi.json",
-    "hugo-vlad.json",
-    "jane-doe.json",
-    "ju-fufu.json",
-    "koleda-belobog.json",
-    "komano-manato.json",
-    "lighter.json",
-    "lindverne.json",
-    "lucia-elowen.json",
-    "luciana-de-montefio.json",
-    "nangong-yu.json",
-    "nekomiya-mana.json",
-    "nicole-demara.json",
-    "norma-hollowell.json",
-    "orphie-magnusson.json",
-    "pan-yinhu.json",
-    "phoenix-reffaella.json",
-    "piper-wheel.json",
-    "promeia.json",
-    "pulchra-fellini.json",
-    "pyrois.json",
-    "qingyi.json",
-    "remielle.json",
-    "robin.json",
-    "roxy-ifrita-pryce.json",
-    "seed.json",
-    "seth-lowell.json",
-    "severian-lowell.json",
-    "sigrid-de-lazur.json",
-    "soldier-0-anby.json",
-    "soldier-11.json",
-    "soukaku.json",
-    "starlight-billy.json",
-    "sunna.json",
-    "trigger.json",
-    "velina-airgid.json",
-    "vivian-banshee.json",
-    "von-lycaon.json",
-    "wise.json",
-    "yanagi-tsukishiro.json",
-    "ye-shunguang.json",
-    "yidhari-murphy.json",
-    "yixuan.json",
-    "yuzuha-ukinami.json",
-    "zhao.json",
-    "zhu-yuan.json"
+    {
+      "id": "alexandrina-sebastiane",
+      "file": "alexandrina-sebastiane.json",
+      "displayName": "\u4E3D\u5A1C",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "alice-thymefield",
+      "file": "alice-thymefield.json",
+      "displayName": "\u7231\u4E3D\u4E1D\u00B7\u6CF0\u59C6\u83F2\u5C14\u5FB7",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "anby-demara",
+      "file": "anby-demara.json",
+      "displayName": "\u5B89\u6BD4",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "anton-ivanov",
+      "file": "anton-ivanov.json",
+      "displayName": "\u5B89\u4E1C",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "aria",
+      "file": "aria.json",
+      "displayName": "\u7231\u82AE",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "asaba-harumasa",
+      "file": "asaba-harumasa.json",
+      "displayName": "\u6D45\u7FBD\u60A0\u771F",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "astra-yao",
+      "file": "astra-yao.json",
+      "displayName": "\u8000\u5609\u97F3",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "banyue",
+      "file": "banyue.json",
+      "displayName": "\u822C\u5CB3",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "belle",
+      "file": "belle.json",
+      "displayName": "\u94C3",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "ben-bigger",
+      "file": "ben-bigger.json",
+      "displayName": "\u672C",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "billy-kid",
+      "file": "billy-kid.json",
+      "displayName": "\u6BD4\u5229",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "burnice-white",
+      "file": "burnice-white.json",
+      "displayName": "\u67CF\u59AE\u601D",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "caesar-king",
+      "file": "caesar-king.json",
+      "displayName": "\u51EF\u6492",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "cissia",
+      "file": "cissia.json",
+      "displayName": "\u5E0C\u5E0C\u8299",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "claret-flint",
+      "file": "claret-flint.json",
+      "displayName": "\u514B\u62C9\u857E\u00B7\u5F17\u6797\u7279",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "corin-wickes",
+      "file": "corin-wickes.json",
+      "displayName": "\u53EF\u7433",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "dialyn",
+      "file": "dialyn.json",
+      "displayName": "\u7409\u97F3",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "drekina",
+      "file": "drekina.json",
+      "displayName": "\u5FB7\u857E\u742A\u5A1C",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "eldreda",
+      "file": "eldreda.json",
+      "displayName": "\u633D\u663C\u00B7\u827E\u5C14\u59B2",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "ellen-joe",
+      "file": "ellen-joe.json",
+      "displayName": "\u827E\u83B2",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "evelyn-chevalier",
+      "file": "evelyn-chevalier.json",
+      "displayName": "\u4F0A\u8299\u7433",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "grace-howard",
+      "file": "grace-howard.json",
+      "displayName": "\u683C\u8389\u4E1D",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "hoshimi-miyabi",
+      "file": "hoshimi-miyabi.json",
+      "displayName": "\u661F\u89C1\u96C5",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "hugo-vlad",
+      "file": "hugo-vlad.json",
+      "displayName": "\u96E8\u679C",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "jane-doe",
+      "file": "jane-doe.json",
+      "displayName": "\u7B80",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "ju-fufu",
+      "file": "ju-fufu.json",
+      "displayName": "\u6A58\u798F\u798F",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "koleda-belobog",
+      "file": "koleda-belobog.json",
+      "displayName": "\u73C2\u857E\u59B2",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "komano-manato",
+      "file": "komano-manato.json",
+      "displayName": "\u72DB\u91CE\u771F\u6597",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "lighter",
+      "file": "lighter.json",
+      "displayName": "\u83B1\u7279",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "lindverne",
+      "file": "lindverne.json",
+      "displayName": "\u6797\u5FB7\u8587\u6069",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "lucia-elowen",
+      "file": "lucia-elowen.json",
+      "displayName": "\u5362\u897F\u5A05\u00B7\u827E\u6D1B\u6E29",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "luciana-de-montefio",
+      "file": "luciana-de-montefio.json",
+      "displayName": "\u9732\u897F",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "nangong-yu",
+      "file": "nangong-yu.json",
+      "displayName": "\u5357\u5BAB\u7FBD",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "nekomiya-mana",
+      "file": "nekomiya-mana.json",
+      "displayName": "\u732B\u53C8",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "nicole-demara",
+      "file": "nicole-demara.json",
+      "displayName": "\u59AE\u53EF",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "norma-hollowell",
+      "file": "norma-hollowell.json",
+      "displayName": "\u8BFA\u739B\u00B7\u970D\u6D1B\u97E6\u5C14",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "orphie-magnusson",
+      "file": "orphie-magnusson.json",
+      "displayName": "\u5965\u83F2\u4E1D",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "pan-yinhu",
+      "file": "pan-yinhu.json",
+      "displayName": "\u6F58\u5F15\u58F6",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "phoenix-reffaella",
+      "file": "phoenix-reffaella.json",
+      "displayName": "\u83F2\u6B27\u59AE\u00B7\u857E\u6CD5\u7231\u83C8",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "piper-wheel",
+      "file": "piper-wheel.json",
+      "displayName": "\u6D3E\u6D3E",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "promeia",
+      "file": "promeia.json",
+      "displayName": "\u666E\u7F57\u7C73\u5A05",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "pulchra-fellini",
+      "file": "pulchra-fellini.json",
+      "displayName": "\u6CE2\u53EF\u5A1C",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "pyrois",
+      "file": "pyrois.json",
+      "displayName": "\u4F69\u6D1B\u4F0A\u65AF",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "qingyi",
+      "file": "qingyi.json",
+      "displayName": "\u9752\u8863",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "remielle",
+      "file": "remielle.json",
+      "displayName": "\u857E\u7C73\u57C3\u5C14",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "robin",
+      "file": "robin.json",
+      "displayName": "\u77E5\u66F4\u9E1F",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "roxy-ifrita-pryce",
+      "file": "roxy-ifrita-pryce.json",
+      "displayName": "\u6D1B\u514B\u831C\u00B7\u4F0A\u8299\u8389\u5854\u00B7\u666E\u83B1\u65AF",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "seed",
+      "file": "seed.json",
+      "displayName": "\u5E2D\u5FB7",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "seth-lowell",
+      "file": "seth-lowell.json",
+      "displayName": "\u8D5B\u65AF",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "severian-lowell",
+      "file": "severian-lowell.json",
+      "displayName": "\u8D5B\u7EF4\u91CC\u5B89\u00B7\u6D1B\u5A01\u5C14",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "sigrid-de-lazur",
+      "file": "sigrid-de-lazur.json",
+      "displayName": "\u5E0C\u683C\u8389\u5FB7\u00B7\u5FB7\u62C9\u53D9\u5C14",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "soldier-0-anby",
+      "file": "soldier-0-anby.json",
+      "displayName": "\u96F6\u53F7\u00B7\u5B89\u6BD4",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "soldier-11",
+      "file": "soldier-11.json",
+      "displayName": "11\u53F7",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "soukaku",
+      "file": "soukaku.json",
+      "displayName": "\u82CD\u89D2",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "starlight-billy",
+      "file": "starlight-billy.json",
+      "displayName": "\u661F\u5FBD\u00B7\u6BD4\u5229",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "sunna",
+      "file": "sunna.json",
+      "displayName": "\u5343\u590F",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "trigger",
+      "file": "trigger.json",
+      "displayName": "\u6273\u673A",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "velina-airgid",
+      "file": "velina-airgid.json",
+      "displayName": "\u7EF4\u7433\u5A1C\u00B7\u827E\u5609\u5FB7",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "vivian-banshee",
+      "file": "vivian-banshee.json",
+      "displayName": "\u8587\u8587\u5B89",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "von-lycaon",
+      "file": "von-lycaon.json",
+      "displayName": "\u83B1\u5361\u6069",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "wise",
+      "file": "wise.json",
+      "displayName": "\u54F2",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "yanagi-tsukishiro",
+      "file": "yanagi-tsukishiro.json",
+      "displayName": "\u6708\u57CE\u67F3",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "ye-shunguang",
+      "file": "ye-shunguang.json",
+      "displayName": "\u53F6\u77AC\u5149",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "yidhari-murphy",
+      "file": "yidhari-murphy.json",
+      "displayName": "\u4F0A\u5FB7\u6D77\u8389",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "yixuan",
+      "file": "yixuan.json",
+      "displayName": "\u4EEA\u7384",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "yuzuha-ukinami",
+      "file": "yuzuha-ukinami.json",
+      "displayName": "\u6D6E\u6CE2\u67DA\u53F6",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "zhao",
+      "file": "zhao.json",
+      "displayName": "\u7167",
+      "gameVersion": "3.4.0"
+    },
+    {
+      "id": "zhu-yuan",
+      "file": "zhu-yuan.json",
+      "displayName": "\u6731\u9E22",
+      "gameVersion": "3.4.0"
+    }
   ]
 }

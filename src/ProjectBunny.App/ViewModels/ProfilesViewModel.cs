@@ -33,7 +33,8 @@ public sealed class ProfileListItemVm
         SourceBadge = entry.Source switch
         {
             "user" => Loc.Pick("本地提取", "Local"),
-            "merged" => Loc.Pick("内置+本地", "Bundled+Local"),
+            "remote" => Loc.Pick("远端", "Remote"),
+            "merged" => Loc.Pick("官方+本地", "Official+Local"),
             _ => Loc.Pick("内置", "Bundled")
         };
     }

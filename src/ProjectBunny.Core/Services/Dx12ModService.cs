@@ -248,7 +248,7 @@ public sealed class Dx12ModService
             "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
             "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
             "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
-            "    if (c.a < 0.5)\r\n" +
+            "    if (c.a < 0.20)\r\n" +
             "        discard;\r\n" +
             "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
             "}\r\n";
@@ -420,6 +420,7 @@ public sealed class Dx12ModService
             "[Constants]\r\n" +
             "global $ttl_enabled = 1\r\n" +
             "global $pb_is_color_pass = 0\r\n" +
+            "global $pb_is_outline_pass = 0\r\n" +
             "global $ttl_alpha = 0.5\r\n" +
             "global $ttl_count = 0\r\n" +
             "global $ttl_start = 0\r\n" +
@@ -514,41 +515,41 @@ public sealed class Dx12ModService
             "    run = CommandList\\PB\\RFXReset\r\n" +
             "endif\r\n" +
             "$pb_is_color_pass = 0\r\n" +
-            "if ps != 2\r\n" +
-            "    if ps == 4\r\n" +
-            "        if Resource\\PB\\Diffuse->width > 0\r\n" +
-            "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
-            "        endif\r\n" +
+            "$pb_is_outline_pass = 0\r\n" +
+            "if ps == 2 || ps == 4 || ps-t4->format == 53 || ps-t5->format == 53\r\n" +
+            "    $pb_is_outline_pass = 1\r\n" +
+            "endif\r\n" +
+            "if $pb_is_outline_pass == 1\r\n" +
+            "    if ps != 2 && Resource\\PB\\Diffuse->width > 0 && ps-t2->width > 0\r\n" +
+            "        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "    endif\r\n" +
+            "elif ps-t3->width > 0 && ps-t4->width > 0 && ps-t5->width > 0 && ps-t6->width > 0\r\n" +
+            "    $pb_is_color_pass = 1\r\n" +
+            "    local $pb_censor = 0\r\n" +
+            "    if ps-t5->format == 29 && ps-t5->height == 4\r\n" +
+            "        $pb_censor = 1\r\n" +
+            "    elif ps-t5->format == 99\r\n" +
+            "        $pb_censor = 1\r\n" +
+            "    endif\r\n" +
+            "\r\n" +
+            "    ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\NormalMap->width > 0\r\n" +
+            "        ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "    elif Resource\\PB\\Diffuse->width > 0 && ps-t4->format == 28\r\n" +
+            "        ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
+            "    endif\r\n" +
+            "\r\n" +
+            "    if $pb_censor == 1\r\n" +
+            "        ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "        ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "        ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
             "    else\r\n" +
-            "        if ps-t3->width > 0 && ps-t4->width > 0\r\n" +
-            "            $pb_is_color_pass = 1\r\n" +
-            "            local $pb_censor = 0\r\n" +
-            "            if ps-t5->format == 29 && ps-t5->height == 4\r\n" +
-            "                $pb_censor = 1\r\n" +
-            "            elif ps-t5->format == 99\r\n" +
-            "                $pb_censor = 1\r\n" +
-            "            endif\r\n" +
-            "\r\n" +
-            "            ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
-            "            if Resource\\PB\\Diffuse->width > 0\r\n" +
-            "                Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
-            "            endif\r\n" +
-            "            if Resource\\PB\\NormalMap->width > 0\r\n" +
-            "                ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
-            "            elif Resource\\PB\\Diffuse->width > 0 && ps-t4->format == 28\r\n" +
-            "                ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
-            "            endif\r\n" +
-            "\r\n" +
-            "            if $pb_censor == 1\r\n" +
-            "                ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "                ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "                ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "            else\r\n" +
-            "                ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "                ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "                ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "            endif\r\n" +
-            "        endif\r\n" +
+            "        ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "        ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "        ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
             "    endif\r\n" +
             "endif\r\n" +
             "Resource\\PB\\Diffuse = null\r\n" +
@@ -777,9 +778,15 @@ public sealed class Dx12ModService
             "\r\n" +
             "[CustomShaderTTLDepthMid]\r\n" +
             "scope = caller\r\n" +
-            "ps = shaders\\pb_ttl_depth_mid.hlsl\r\n" +
             "defer = end_render_pass\r\n" +
-            "depth_write_mask = all\r\n" +
+            "ps = shaders\\pb_ttl_depth_mid.hlsl\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "stencil_enable = true\r\n" +
+            "stencil_read_mask = 0x40\r\n" +
+            "stencil_write_mask = 0x40\r\n" +
+            "stencil_ref = 64\r\n" +
+            "stencil_front = always replace keep keep\r\n" +
+            "stencil_back = always replace keep keep\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = 0\r\n" +
             "write_mask[1] = 0\r\n" +
@@ -798,12 +805,18 @@ public sealed class Dx12ModService
             "[CustomShaderTTLBlendMid]\r\n" +
             "scope = caller\r\n" +
             "defer = end_render_pass\r\n" +
-            "depth_func = equal\r\n" +
             "depth_write_mask = zero\r\n" +
+            "stencil_enable = true\r\n" +
+            "stencil_read_mask = 0x40\r\n" +
+            "stencil_write_mask = 0x40\r\n" +
+            "stencil_ref = 64\r\n" +
+            "stencil_front = equal zero keep keep\r\n" +
+            "stencil_back = equal zero keep keep\r\n" +
             "blend[0] = add blend_factor inv_blend_factor\r\n" +
-            "alpha[0] = add blend_factor inv_blend_factor\r\n" +
-            "blend[1] = add blend_factor inv_blend_factor\r\n" +
-            "alpha[1] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
             "blend_factor[0] = $ttl_mid_alpha\r\n" +
             "blend_factor[1] = $ttl_mid_alpha\r\n" +
             "blend_factor[2] = $ttl_mid_alpha\r\n" +
@@ -816,9 +829,15 @@ public sealed class Dx12ModService
             "\r\n" +
             "[CustomShaderTTLDepthLight]\r\n" +
             "scope = caller\r\n" +
-            "ps = shaders\\pb_ttl_depth_light.hlsl\r\n" +
             "defer = end_render_pass\r\n" +
-            "depth_write_mask = all\r\n" +
+            "ps = shaders\\pb_ttl_depth_light.hlsl\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "stencil_enable = true\r\n" +
+            "stencil_read_mask = 0x40\r\n" +
+            "stencil_write_mask = 0x40\r\n" +
+            "stencil_ref = 64\r\n" +
+            "stencil_front = always replace keep keep\r\n" +
+            "stencil_back = always replace keep keep\r\n" +
             "blend[0] = disable\r\n" +
             "write_mask[0] = 0\r\n" +
             "write_mask[1] = 0\r\n" +
@@ -837,12 +856,18 @@ public sealed class Dx12ModService
             "[CustomShaderTTLBlendLight]\r\n" +
             "scope = caller\r\n" +
             "defer = end_render_pass\r\n" +
-            "depth_func = equal\r\n" +
             "depth_write_mask = zero\r\n" +
+            "stencil_enable = true\r\n" +
+            "stencil_read_mask = 0x40\r\n" +
+            "stencil_write_mask = 0x40\r\n" +
+            "stencil_ref = 64\r\n" +
+            "stencil_front = equal zero keep keep\r\n" +
+            "stencil_back = equal zero keep keep\r\n" +
             "blend[0] = add blend_factor inv_blend_factor\r\n" +
-            "alpha[0] = add blend_factor inv_blend_factor\r\n" +
-            "blend[1] = add blend_factor inv_blend_factor\r\n" +
-            "alpha[1] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
             "blend_factor[0] = $ttl_light_alpha\r\n" +
             "blend_factor[1] = $ttl_light_alpha\r\n" +
             "blend_factor[2] = $ttl_light_alpha\r\n" +
@@ -854,7 +879,7 @@ public sealed class Dx12ModService
             "endif\r\n" +
             "\r\n" +
             "[CommandListTTLDraw]\r\n" +
-            "if ps != 2 && $ttl_enabled != 0\r\n" +
+            "if $pb_is_outline_pass == 0 && ps != 2 && $ttl_enabled != 0\r\n" +
             "    if $ttl_has_mask == 1 && Resource\\PB\\TTLMaskTex->width > 0\r\n" +
             "        if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
             "            if $ttl_mask_channel == 3 && $ttl_mask_invert == 1\r\n" +
@@ -921,7 +946,7 @@ public sealed class Dx12ModService
             "                    run = CustomShader\\PB\\TTLBlend\r\n" +
             "                endif\r\n" +
             "            endif\r\n" +
-            "        else\r\n" +
+            "        elif o0->width > 0\r\n" +
             "            if $ttl_auto == 1\r\n" +
             "                drawindexed = auto\r\n" +
             "            elif $ttl_count > 0\r\n" +
@@ -1177,7 +1202,7 @@ public sealed class Dx12ModService
             "else\r\n" +
             "    $rfx_drawn_since_run = 1\r\n" +
             "    if $rfx_has_fx == 1 && Resource\\PB\\RFXMaskTex->width > 0\r\n" +
-            "        if ps != 2\r\n" +
+            "        if $pb_is_outline_pass == 0 && ps != 2\r\n" +
             "            if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
             "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
             "                    ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
@@ -1209,7 +1234,7 @@ public sealed class Dx12ModService
             "                        run = CustomShader\\PB\\RFXGlowComposite\r\n" +
             "                    endif\r\n" +
             "                endif\r\n" +
-            "            else\r\n" +
+            "            elif o0->width > 0\r\n" +
             "                if $rfx_auto == 1\r\n" +
             "                    drawindexed = auto\r\n" +
             "                elif $rfx_count > 0\r\n" +
@@ -1223,7 +1248,7 @@ public sealed class Dx12ModService
             "        elif $rfx_count > 0\r\n" +
             "            drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
             "        endif\r\n" +
-            "        if $rfx_has_glow == 1 && Resource\\PB\\RFXGlowTex->width > 0 && $pb_is_color_pass == 1 && ps != 2 && ps != 4 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "        if $rfx_has_glow == 1 && Resource\\PB\\RFXGlowTex->width > 0 && $pb_is_color_pass == 1 && $pb_is_outline_pass == 0 && ps != 2 && ps != 4 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
             "            if Resource\\PB\\RFXGlow->width != o0->width || Resource\\PB\\RFXGlow->height != o0->height\r\n" +
             "                Resource\\PB\\RFXGlow = copy_desc o0\r\n" +
             "            endif\r\n" +
@@ -1771,7 +1796,8 @@ public sealed class Dx12ModService
         bool enableAfterInstall = false,
         string? sourceUrl = null,
         string? previewImageSourcePath = null,
-        string? notes = null)
+        string? notes = null,
+        bool overwriteExisting = false)
     {
         var game = ValidateGameDirectory(gameDirectory);
         if (!File.Exists(zipPath) || !Path.GetExtension(zipPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
@@ -1786,7 +1812,8 @@ public sealed class Dx12ModService
             var pkg = InspectPackage(archive, Path.GetFileNameWithoutExtension(zipPath));
 
             var destination = Path.Combine(storeMods, pkg.Id);
-            if (Directory.Exists(destination))
+            var existingExists = Directory.Exists(destination);
+            if (existingExists && !overwriteExisting)
             {
                 throw new InvalidOperationException($"{pkg.Name} 已安装。可直接在列表中启用或禁用。");
             }
@@ -1806,8 +1833,31 @@ public sealed class Dx12ModService
             var mainPath = Path.Combine(game, "d3dx.ini");
             var mainBytes = File.ReadAllBytes(mainPath);
             var mainText = D3dxIniParser.DecodeUtf8(mainBytes);
+            var activeIncludeKeys = D3dxIniParser.GetActiveIncludeKeys(mainText);
+            var wasAlreadyEnabled = false;
+            if (existingExists)
+            {
+                var oldEntryRel = pkg.EntryRelativePosix;
+                var oldRecordPath = Path.Combine(destination, InstallRecordName);
+                if (File.Exists(oldRecordPath))
+                {
+                    try
+                    {
+                        var oldRec = JsonSerializer.Deserialize<InstallRecord>(File.ReadAllText(oldRecordPath), JsonOptions);
+                        if (!string.IsNullOrWhiteSpace(oldRec?.Entry))
+                        {
+                            oldEntryRel = oldRec.Entry;
+                        }
+                    }
+                    catch { }
+                }
+                var oldDestEntry = Path.Combine(destination, oldEntryRel.Replace('/', Path.DirectorySeparatorChar));
+                var oldIncluded = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, oldDestEntry));
+                wasAlreadyEnabled = activeIncludeKeys.Contains(oldIncluded);
+            }
             var legacyPath = Path.Combine(game, LegacyIni);
-            var adopt = D3dxIniParser.GetActiveIncludeKeys(mainText).Contains(LegacyIni)
+            var adopt = !existingExists
+                && activeIncludeKeys.Contains(LegacyIni)
                 && File.Exists(legacyPath)
                 && File.ReadAllBytes(legacyPath).AsSpan().SequenceEqual(entryBytes);
 
@@ -1844,7 +1894,41 @@ public sealed class Dx12ModService
                     JsonSerializer.Serialize(record, JsonOptions),
                     new UTF8Encoding(false));
 
-                Directory.Move(stage, destination);
+                string? backupDir = null;
+                if (existingExists)
+                {
+                    foreach (var preservedFile in Directory.EnumerateFiles(destination, ".*.json", SearchOption.TopDirectoryOnly))
+                    {
+                        var fName = Path.GetFileName(preservedFile);
+                        if (fName.Equals(InstallRecordName, StringComparison.OrdinalIgnoreCase)) continue;
+                        var stageTarget = Path.Combine(stage, fName);
+                        if (!File.Exists(stageTarget))
+                        {
+                            File.Copy(preservedFile, stageTarget);
+                        }
+                    }
+
+                    backupDir = Path.Combine(storeMods, ".overwrite-bak-" + Guid.NewGuid().ToString("N"));
+                    Directory.Move(destination, backupDir);
+                }
+
+                try
+                {
+                    Directory.Move(stage, destination);
+                }
+                catch
+                {
+                    if (backupDir is not null && Directory.Exists(backupDir) && !Directory.Exists(destination))
+                    {
+                        try { Directory.Move(backupDir, destination); } catch { }
+                    }
+                    throw;
+                }
+
+                if (backupDir is not null && Directory.Exists(backupDir))
+                {
+                    try { Directory.Delete(backupDir, recursive: true); } catch { }
+                }
 
                 if (adopt)
                 {
@@ -1880,13 +1964,14 @@ public sealed class Dx12ModService
                 warnings.Add("该 Mod 为 v3 单次 PreSkin 版本，请确认 d3dx.ini 已配置 [DX12Gates] descriptor_native_palette_views = 1。");
             }
 
-            if (enableAfterInstall && !adopt)
+            var actionVerb = existingExists ? "已覆盖更新" : "已安装";
+            if ((enableAfterInstall || wasAlreadyEnabled) && !adopt)
             {
                 var enableRes = SetModEnabledCore(game, pkg.Id, enabling: true);
                 var mergedWarnings = warnings.Concat(enableRes.Warnings ?? []).Distinct().ToList();
                 return new ModOperationResult(
                     enableRes.Success,
-                    $"已安装 {pkg.Name}。{enableRes.Message}",
+                    $"{actionVerb} {pkg.Name}。{enableRes.Message}",
                     enableRes.DisabledConflicts,
                     mergedWarnings,
                     pkg.Id);
@@ -1894,7 +1979,7 @@ public sealed class Dx12ModService
 
             var baseMsg = adopt
                 ? $"已导入并接管现有启用状态：{pkg.Name}"
-                : $"已安装：{pkg.Name}。";
+                : $"{actionVerb}：{pkg.Name}。";
             if (warnings.Count > 0)
             {
                 baseMsg += " 注意：" + string.Join(" ", warnings);

@@ -38,15 +38,15 @@ internal static class ExternalLibraryAdapter
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalShaderEqRegex = new(
-        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*==[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar)\\[A-Za-z0-9_.-]+",
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*==[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL)\\[A-Za-z0-9_.-]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalShaderNeqRegex = new(
-        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*!=[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar)\\[A-Za-z0-9_.-]+",
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*!=[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL)\\[A-Za-z0-9_.-]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalVarExprRegex = new(
-        @"\$\\(?:RabbitFX|TexFx|z?Healthbar)\\[A-Za-z0-9_.-]+",
+        @"(?:\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL)\\[A-Za-z0-9_.-]+|@Resource\\(?:TTL|RabbitFX|TexFx)\\[A-Za-z0-9_.-]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static IReadOnlyList<ExternalLibraryDescriptor> Registry { get; } =
@@ -197,7 +197,9 @@ internal static class ExternalLibraryAdapter
     /// </summary>
     public static string NeutralizeStrippedExternalVarsInExpression(string rawLine)
     {
-        if (string.IsNullOrEmpty(rawLine) || !rawLine.Contains(@"$\", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(rawLine)
+            || (!rawLine.Contains(@"$\", StringComparison.Ordinal)
+                && !rawLine.Contains("@Resource\\", StringComparison.OrdinalIgnoreCase)))
         {
             return rawLine;
         }

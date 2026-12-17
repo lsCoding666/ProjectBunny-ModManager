@@ -49,44 +49,65 @@ public sealed class CharacterProfileService
         return ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}-{BundledProfileDataEpoch}" : $"v0.0.0-{BundledProfileDataEpoch}";
     }
 
-    private readonly IReadOnlyList<string> _searchDirectories;
+    private const string LearnedDx11FileName = "learned-dx11.json";
+    private const string LegacyMigrationMarkerFileName = ".migrated-layered-v1";
+
+    private readonly IReadOnlyList<string> _bundledDirectories;
+    private readonly string _remoteProfilesDirectory;
     private readonly string _userProfilesDirectory;
-    private bool _bundledSyncChecked;
+    private readonly string? _legacyUserProfilesDirectory;
+    private bool _legacyMigrationChecked;
 
     public CharacterProfileService(
         IEnumerable<string>? searchDirectories = null,
-        string? userProfilesDirectory = null)
+        string? userProfilesDirectory = null,
+        string? remoteProfilesDirectory = null)
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        _userProfilesDirectory = string.IsNullOrWhiteSpace(userProfilesDirectory)
-            ? Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles")
-            : Path.GetFullPath(userProfilesDirectory);
+        if (string.IsNullOrWhiteSpace(userProfilesDirectory))
+        {
+            _userProfilesDirectory = Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles-local");
+            _remoteProfilesDirectory = string.IsNullOrWhiteSpace(remoteProfilesDirectory)
+                ? Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles-remote")
+                : Path.GetFullPath(remoteProfilesDirectory);
+            _legacyUserProfilesDirectory = Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles");
+        }
+        else
+        {
+            _userProfilesDirectory = Path.GetFullPath(userProfilesDirectory);
+            _remoteProfilesDirectory = string.IsNullOrWhiteSpace(remoteProfilesDirectory)
+                ? Path.Combine(_userProfilesDirectory, ".remote-cache")
+                : Path.GetFullPath(remoteProfilesDirectory);
+            _legacyUserProfilesDirectory = null;
+        }
 
         if (searchDirectories is not null)
         {
-            _searchDirectories = searchDirectories
+            var userFull = Path.GetFullPath(_userProfilesDirectory);
+            var remoteFull = Path.GetFullPath(_remoteProfilesDirectory);
+            _bundledDirectories = searchDirectories
                 .Where(d => !string.IsNullOrWhiteSpace(d))
                 .Select(Path.GetFullPath)
+                .Where(d => !d.Equals(userFull, StringComparison.OrdinalIgnoreCase)
+                            && !d.Equals(remoteFull, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
         else
         {
-            var dirs = new List<string>();
-            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(home))
+            var dirs = new List<string>
             {
-                dirs.Add(Path.Combine(home, ".agents", "skills", "port-dx12-mods", "references", "profiles"));
-            }
+                Path.Combine(AppContext.BaseDirectory, "profiles")
+            };
 
-            dirs.Add(Path.Combine(AppContext.BaseDirectory, "bundled-skills", "port-dx12-mods", "references", "profiles"));
-
-            // Also support running directly from repo/bin directories during development/testing.
+            // Development/test fallback: walk up to repo root `profiles/` (single source of truth).
             var probe = new DirectoryInfo(AppContext.BaseDirectory);
             for (var depth = 0; depth < 6 && probe is not null; depth++)
             {
-                var candidate = Path.Combine(probe.FullName, "bundled-skills", "port-dx12-mods", "references", "profiles");
-                if (Directory.Exists(candidate))
+                var candidate = Path.Combine(probe.FullName, "profiles");
+                if (Directory.Exists(candidate)
+                    && (File.Exists(Path.Combine(candidate, "index.json"))
+                        || Directory.EnumerateFiles(candidate, "*.json", SearchOption.TopDirectoryOnly).Any()))
                 {
                     dirs.Add(candidate);
                     break;
@@ -94,73 +115,107 @@ public sealed class CharacterProfileService
                 probe = probe.Parent;
             }
 
-            dirs.Add(_userProfilesDirectory);
-            _searchDirectories = dirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            _bundledDirectories = dirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
     }
 
     public string UserProfilesDirectory => _userProfilesDirectory;
+    public string RemoteProfilesDirectory => _remoteProfilesDirectory;
+    public string LearnedDx11FilePath => Path.Combine(_userProfilesDirectory, LearnedDx11FileName);
 
     public IReadOnlyList<CharacterProfile> LoadAllProfiles() =>
         LoadAllProfileEntries().Select(e => e.Profile).ToList();
 
     public IReadOnlyList<CharacterProfileEntry> LoadAllProfileEntries()
     {
-        SyncBundledSkinsToUserProfilesIfNeeded();
+        MigrateLegacyProfilesIfNeeded();
 
         var byId = new Dictionary<string, CharacterProfileEntry>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var dir in _searchDirectories)
+        // Layer 1: Read-only bundled profiles (shipped with app or repo root profiles/).
+        foreach (var dir in _bundledDirectories)
         {
-            if (!Directory.Exists(dir))
-            {
-                continue;
-            }
-
-            var isUserDir = Path.GetFullPath(dir).Equals(Path.GetFullPath(_userProfilesDirectory), StringComparison.OrdinalIgnoreCase);
-            var sourceLabel = isUserDir ? "user" : "bundled";
-
-            foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
-                         .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
-            {
-                if (Path.GetFileName(file).Equals("index.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    var text = File.ReadAllText(file, Encoding.UTF8);
-                    var rawProfile = TryParseCharacterProfile(text);
-                    if (rawProfile is null)
-                    {
-                        continue;
-                    }
-
-                    var profile = CanonicalizeProfile(rawProfile);
-                    if (byId.TryGetValue(profile.Id, out var existing))
-                    {
-                        var merged = MergeProfiles(existing.Profile, profile);
-                        var nextSource = existing.Source == sourceLabel ? sourceLabel : "merged";
-                        byId[profile.Id] = new CharacterProfileEntry(merged, nextSource, file);
-                    }
-                    else
-                    {
-                        byId[profile.Id] = new CharacterProfileEntry(profile, sourceLabel, file);
-                    }
-                }
-                catch
-                {
-                    // Skip legacy/non-character-profile JSON files (e.g. eldreda-body.json).
-                }
-            }
+            LoadProfilesFromDirectory(dir, byId, "bundled", isLocalLayer: false);
         }
+
+        // Layer 2: Read-only remote cache (populated strictly by SyncFromRemote* into profiles-remote/).
+        LoadProfilesFromDirectory(_remoteProfilesDirectory, byId, "remote", isLocalLayer: false);
+
+        // Capture authoritative hash ownership map before applying local captures / learned deltas.
+        var authoritativeProfiles = byId.ToDictionary(kv => kv.Key, kv => kv.Value.Profile, StringComparer.OrdinalIgnoreCase);
+
+        // Layer 3: Writable user-local captures (profiles-local/*.json) merged with deterministic conflict resolution.
+        LoadProfilesFromDirectory(_userProfilesDirectory, byId, "user", isLocalLayer: true);
+
+        // Layer 4: Append-only auto-learned DX11 hash deltas (profiles-local/learned-dx11.json).
+        ApplyLearnedDx11Store(byId, authoritativeProfiles);
 
         var list = byId.Values
             .OrderBy(e => e.Profile.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
         ZzzCharacterRegistry.EnsureProfileCharactersRegistered(list.Select(e => e.Profile));
         return list;
+    }
+
+    private static bool IsProfileDataJsonFile(string filePath)
+    {
+        var name = Path.GetFileName(filePath);
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (name.StartsWith(".", StringComparison.Ordinal)) return false;
+        if (name.Equals("index.json", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.Equals(LearnedDx11FileName, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private static void LoadProfilesFromDirectory(
+        string dir,
+        Dictionary<string, CharacterProfileEntry> byId,
+        string sourceLabel,
+        bool isLocalLayer)
+    {
+        if (!Directory.Exists(dir))
+        {
+            return;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!IsProfileDataJsonFile(file))
+            {
+                continue;
+            }
+
+            try
+            {
+                var text = File.ReadAllText(file, Encoding.UTF8);
+                var rawProfile = TryParseCharacterProfile(text);
+                if (rawProfile is null)
+                {
+                    continue;
+                }
+
+                var profile = CanonicalizeProfile(rawProfile);
+                if (byId.TryGetValue(profile.Id, out var existing))
+                {
+                    var merged = isLocalLayer
+                        ? MergeLocalCaptureWithAuthoritative(existing.Profile, profile)
+                        : MergeProfiles(existing.Profile, profile);
+                    var nextSource = isLocalLayer
+                        ? "merged"
+                        : (sourceLabel == "remote" ? "remote" : existing.Source);
+                    byId[profile.Id] = new CharacterProfileEntry(merged, nextSource, file);
+                }
+                else
+                {
+                    byId[profile.Id] = new CharacterProfileEntry(profile, sourceLabel, file);
+                }
+            }
+            catch
+            {
+                // Skip legacy/non-character-profile JSON files.
+            }
+        }
     }
 
     public CharacterProfile ImportProfileJson(string jsonPath, string? outputDirectory = null)
@@ -219,17 +274,16 @@ public sealed class CharacterProfileService
             return new ProfileSyncResult(false, "远端索引不包含任何角色指纹条目。", 0, 0, []);
         }
 
-        var statePath = Path.Combine(_userProfilesDirectory, RemoteSyncStateFileName);
+        var statePath = Path.Combine(_remoteProfilesDirectory, RemoteSyncStateFileName);
         if (!string.IsNullOrWhiteSpace(remoteUpdatedAt)
-            && Directory.Exists(_userProfilesDirectory)
+            && Directory.Exists(_remoteProfilesDirectory)
             && File.Exists(statePath))
         {
             try
             {
                 var prev = JsonSerializer.Deserialize<RemoteSyncState>(File.ReadAllText(statePath, Encoding.UTF8), JsonOptions);
-                var hasCachedProfiles = Directory.EnumerateFiles(_userProfilesDirectory, "*.json", SearchOption.TopDirectoryOnly)
-                    .Any(f => !Path.GetFileName(f).StartsWith(".", StringComparison.Ordinal)
-                              && !Path.GetFileName(f).Equals("index.json", StringComparison.OrdinalIgnoreCase));
+                var hasCachedProfiles = Directory.EnumerateFiles(_remoteProfilesDirectory, "*.json", SearchOption.TopDirectoryOnly)
+                    .Any(IsProfileDataJsonFile);
                 if (hasCachedProfiles
                     && prev is not null
                     && string.Equals(prev.UpdatedAt, remoteUpdatedAt, StringComparison.OrdinalIgnoreCase))
@@ -324,7 +378,7 @@ public sealed class CharacterProfileService
         IReadOnlyList<ProfileRemoteIndexEntry> entries,
         CancellationToken ct)
     {
-        Directory.CreateDirectory(_userProfilesDirectory);
+        Directory.CreateDirectory(_remoteProfilesDirectory);
         var updatedIds = new List<string>();
         var skipped = 0;
         var gate = new SemaphoreSlim(4, 4);
@@ -354,31 +408,11 @@ public sealed class CharacterProfileService
 
                 var remoteCanon = CanonicalizeProfile(parsed);
                 var id = remoteCanon.Id;
-                var dest = Path.Combine(_userProfilesDirectory, $"{id}.json");
+                var dest = Path.Combine(_remoteProfilesDirectory, $"{id}.json");
                 var toWrite = remoteCanon with
                 {
                     Skins = remoteCanon.Skins.Select(EnsureSkinDx12History).ToList()
                 };
-                if (File.Exists(dest))
-                {
-                    try
-                    {
-                        var existingRaw = TryParseCharacterProfile(File.ReadAllText(dest, Encoding.UTF8));
-                        if (existingRaw is not null)
-                        {
-                            var existingCanon = CanonicalizeProfile(existingRaw);
-                            toWrite = MergeAuthoritativeProfileIntoUserProfile(
-                                existingCanon,
-                                remoteCanon,
-                                addMissingAuthoritativeSkins: true,
-                                out _);
-                        }
-                    }
-                    catch
-                    {
-                        // Fall back to fresh remote profile if local file is unreadable.
-                    }
-                }
 
                 var tmpDest = $"{dest}.{Guid.NewGuid():N}.tmp";
                 File.WriteAllText(tmpDest, JsonSerializer.Serialize(toWrite, JsonOptions), new UTF8Encoding(false));
@@ -405,7 +439,7 @@ public sealed class CharacterProfileService
         {
             try
             {
-                var statePath = Path.Combine(_userProfilesDirectory, RemoteSyncStateFileName);
+                var statePath = Path.Combine(_remoteProfilesDirectory, RemoteSyncStateFileName);
                 var state = new RemoteSyncState(remoteUpdatedAt, DateTimeOffset.UtcNow, updatedIds.Count);
                 File.WriteAllText(statePath, JsonSerializer.Serialize(state, JsonOptions), new UTF8Encoding(false));
             }
@@ -660,23 +694,45 @@ public sealed class CharacterProfileService
     {
         var canonicalEntry = ZzzCharacterRegistry.Resolve(characterId) ?? ZzzCharacterRegistry.Resolve(characterDisplayName);
         var id = canonicalEntry?.Id ?? NormalizeId(characterId);
-        var existing = GetProfile(id);
 
-        var skins = existing?.Skins.ToList() ?? [];
-        var existingSkinIdx = skins.FindIndex(s => s.SkinId.Equals(skin.SkinId, StringComparison.OrdinalIgnoreCase));
+        var targetDir = string.IsNullOrWhiteSpace(outputDirectory) ? _userProfilesDirectory : Path.GetFullPath(outputDirectory);
+        Directory.CreateDirectory(targetDir);
+        var targetFile = Path.Combine(targetDir, $"{id}.json");
+
+        // Only load existing LOCAL file (do not clone untouched bundled/remote skins into profiles-local/).
+        CharacterProfile? existingLocal = null;
+        if (File.Exists(targetFile))
+        {
+            try
+            {
+                var parsed = TryParseCharacterProfile(File.ReadAllText(targetFile, Encoding.UTF8));
+                if (parsed is not null) existingLocal = CanonicalizeProfile(parsed);
+            }
+            catch
+            {
+                // Ignore corrupted local file and rebuild cleanly.
+            }
+        }
+
+        var stampedSkin = skin.UpdatedAt.HasValue
+            ? skin
+            : skin with { UpdatedAt = DateTimeOffset.UtcNow };
+
+        var skins = existingLocal?.Skins.ToList() ?? [];
+        var existingSkinIdx = skins.FindIndex(s => s.SkinId.Equals(stampedSkin.SkinId, StringComparison.OrdinalIgnoreCase));
         if (existingSkinIdx >= 0)
         {
-            skins[existingSkinIdx] = MergeSkinPreservingHistory(skins[existingSkinIdx], skin);
+            skins[existingSkinIdx] = MergeSkinPreservingHistory(skins[existingSkinIdx], stampedSkin);
         }
         else
         {
-            skins.Add(EnsureSkinDx12History(skin));
+            skins.Add(EnsureSkinDx12History(stampedSkin));
         }
 
         var mergedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (existing is not null)
+        if (existingLocal is not null)
         {
-            foreach (var a in existing.Aliases) mergedAliases.Add(a);
+            foreach (var a in existingLocal.Aliases) mergedAliases.Add(a);
         }
         if (characterAliases is not null)
         {
@@ -698,21 +754,20 @@ public sealed class CharacterProfileService
         mergedAliases.Add(id);
 
         var resolvedZh = canonicalEntry?.NameZh
-            ?? (string.IsNullOrWhiteSpace(characterDisplayName) ? existing?.DisplayName ?? id : characterDisplayName.Trim());
-        var resolvedEn = canonicalEntry?.NameEn ?? existing?.DisplayNameEn ?? id;
+            ?? (string.IsNullOrWhiteSpace(characterDisplayName) ? existingLocal?.DisplayName ?? id : characterDisplayName.Trim());
+        var resolvedEn = canonicalEntry?.NameEn ?? existingLocal?.DisplayNameEn ?? id;
 
         var updated = CanonicalizeProfile(new CharacterProfile(
             id,
             resolvedZh,
             mergedAliases.ToList(),
             skins,
-            existing?.SharedShaderFilters,
+            existingLocal?.SharedShaderFilters,
             resolvedEn));
 
-        var targetDir = string.IsNullOrWhiteSpace(outputDirectory) ? _userProfilesDirectory : Path.GetFullPath(outputDirectory);
-        Directory.CreateDirectory(targetDir);
-        var targetFile = Path.Combine(targetDir, $"{updated.Id}.json");
-        File.WriteAllText(targetFile, JsonSerializer.Serialize(updated, JsonOptions), new UTF8Encoding(false));
+        var tmpFile = $"{targetFile}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmpFile, JsonSerializer.Serialize(updated, JsonOptions), new UTF8Encoding(false));
+        File.Move(tmpFile, targetFile, overwrite: true);
         return updated;
     }
 
@@ -809,7 +864,7 @@ public sealed class CharacterProfileService
         }
 
         var newlyAdded = 0;
-        var updatedSkins = new List<CharacterSkinProfile>(existing.Skins.Count);
+        var deltasToPersist = new List<LearnedDx11PartDelta>();
         for (var i = 0; i < existing.Skins.Count; i++)
         {
             var curSkin = existing.Skins[i];
@@ -820,7 +875,6 @@ public sealed class CharacterProfileService
                 .Where(g => g.Select(p => p.PartId).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
                 .Select(g => g.Key)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var updatedParts = new List<CharacterPartProfile>(curSkin.Parts.Count);
             foreach (var part in curSkin.Parts)
             {
                 (HashSet<string> Ib, HashSet<string> Vb, Dictionary<string, HashSet<string>> Tex) learned;
@@ -836,80 +890,78 @@ public sealed class CharacterProfileService
                 }
                 else
                 {
-                    updatedParts.Add(part);
                     continue;
                 }
 
-                var curIb = (part.KnownDx11Hashes ?? []).ToList();
-                var curIbSet = new HashSet<string>(curIb, StringComparer.OrdinalIgnoreCase);
+                var newIbs = new List<string>();
+                var curIbSet = new HashSet<string>(part.KnownDx11Hashes ?? [], StringComparer.OrdinalIgnoreCase);
                 foreach (var h in learned.Ib)
                 {
                     if (curIbSet.Add(h))
                     {
-                        curIb.Add(h);
+                        newIbs.Add(h);
                         newlyAdded++;
                     }
                 }
 
-                var curVb = (part.KnownDx11VbHashes ?? []).ToList();
-                var curVbSet = new HashSet<string>(curVb, StringComparer.OrdinalIgnoreCase);
+                var newVbs = new List<string>();
+                var curVbSet = new HashSet<string>(part.KnownDx11VbHashes ?? [], StringComparer.OrdinalIgnoreCase);
                 foreach (var h in learned.Vb)
                 {
                     if (curVbSet.Add(h))
                     {
-                        curVb.Add(h);
+                        newVbs.Add(h);
                         newlyAdded++;
                     }
                 }
 
-                Dictionary<string, List<string>>? curTex = null;
-                if (part.KnownDx11TextureHashes is { Count: > 0 } || learned.Tex.Count > 0)
+                Dictionary<string, List<string>>? newTex = null;
+                if (learned.Tex.Count > 0)
                 {
-                    curTex = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                    if (part.KnownDx11TextureHashes is not null)
-                    {
-                        foreach (var (s, list) in part.KnownDx11TextureHashes)
-                        {
-                            curTex[s.ToLowerInvariant()] = list.ToList();
-                        }
-                    }
                     foreach (var (s, set) in learned.Tex)
                     {
-                        if (!curTex.TryGetValue(s, out var list))
-                        {
-                            list = [];
-                            curTex[s] = list;
-                        }
+                        var existingList = part.KnownDx11TextureHashes is not null
+                            && part.KnownDx11TextureHashes.TryGetValue(s, out var exList)
+                            ? exList
+                            : null;
                         foreach (var h in set)
                         {
-                            if (!list.Contains(h, StringComparer.OrdinalIgnoreCase))
+                            if (existingList is null || !existingList.Contains(h, StringComparer.OrdinalIgnoreCase))
                             {
-                                list.Add(h);
-                                newlyAdded++;
+                                newTex ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                                if (!newTex.TryGetValue(s, out var addedList))
+                                {
+                                    addedList = [];
+                                    newTex[s] = addedList;
+                                }
+                                if (!addedList.Contains(h, StringComparer.OrdinalIgnoreCase))
+                                {
+                                    addedList.Add(h);
+                                    newlyAdded++;
+                                }
                             }
                         }
                     }
                 }
 
-                updatedParts.Add(part with
+                if (newIbs.Count > 0 || newVbs.Count > 0 || newTex is { Count: > 0 })
                 {
-                    KnownDx11Hashes = curIb.Count > 0 ? curIb : part.KnownDx11Hashes,
-                    KnownDx11VbHashes = curVb.Count > 0 ? curVb : part.KnownDx11VbHashes,
-                    KnownDx11TextureHashes = curTex is { Count: > 0 } ? curTex : part.KnownDx11TextureHashes
-                });
+                    deltasToPersist.Add(new LearnedDx11PartDelta(
+                        existing.Id,
+                        curSkin.SkinId,
+                        part.PartId,
+                        part.Dx12IbHash,
+                        newIbs.Count > 0 ? newIbs : null,
+                        newVbs.Count > 0 ? newVbs : null,
+                        newTex));
+                }
             }
-
-            updatedSkins.Add(curSkin with { Parts = updatedParts });
         }
 
-        if (newlyAdded == 0) return 0;
-
-        var updatedProfile = CanonicalizeProfile(existing with { Skins = updatedSkins });
+        if (newlyAdded == 0 || deltasToPersist.Count == 0) return 0;
 
         var targetDir = string.IsNullOrWhiteSpace(outputDirectory) ? _userProfilesDirectory : Path.GetFullPath(outputDirectory);
-        Directory.CreateDirectory(targetDir);
-        var targetFile = Path.Combine(targetDir, $"{updatedProfile.Id}.json");
-        File.WriteAllText(targetFile, JsonSerializer.Serialize(updatedProfile, JsonOptions), new UTF8Encoding(false));
+        AppendLearnedDx11Deltas(targetDir, deltasToPersist);
         return newlyAdded;
     }
 
@@ -1423,7 +1475,7 @@ public sealed class CharacterProfileService
 
         var userDirFull = Path.GetFullPath(_userProfilesDirectory);
         var bundledById = new Dictionary<string, CharacterProfile>(StringComparer.OrdinalIgnoreCase);
-        foreach (var dir in _searchDirectories)
+        foreach (var dir in _bundledDirectories)
         {
             if (!Directory.Exists(dir)) continue;
             if (Path.GetFullPath(dir).Equals(userDirFull, StringComparison.OrdinalIgnoreCase)) continue;
@@ -1431,7 +1483,7 @@ public sealed class CharacterProfileService
             foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
                          .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
             {
-                if (Path.GetFileName(file).Equals("index.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!IsProfileDataJsonFile(file)) continue;
                 try
                 {
                     var raw = TryParseCharacterProfile(File.ReadAllText(file, Encoding.UTF8));
@@ -1457,7 +1509,7 @@ public sealed class CharacterProfileService
         foreach (var userFile in Directory.EnumerateFiles(_userProfilesDirectory, "*.json", SearchOption.TopDirectoryOnly)
                      .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
         {
-            if (Path.GetFileName(userFile).Equals("index.json", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!IsProfileDataJsonFile(userFile)) continue;
             try
             {
                 var rawUser = TryParseCharacterProfile(File.ReadAllText(userFile, Encoding.UTF8));
@@ -1500,18 +1552,802 @@ public sealed class CharacterProfileService
         return replacedSkinsCount;
     }
 
-    private void SyncBundledSkinsToUserProfilesIfNeeded()
+    internal static int CompareGameVersion(string? a, string? b)
     {
-        if (_bundledSyncChecked) return;
-        _bundledSyncChecked = true;
+        var pa = ParseVersionTuple(a);
+        var pb = ParseVersionTuple(b);
+        var maxLen = Math.Max(pa.Length, pb.Length);
+        for (var i = 0; i < maxLen; i++)
+        {
+            var va = i < pa.Length ? pa[i] : 0;
+            var vb = i < pb.Length ? pb[i] : 0;
+            if (va != vb) return va.CompareTo(vb);
+        }
+        return 0;
+    }
+
+    private static int[] ParseVersionTuple(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [0];
+        var cleaned = raw.Trim().TrimStart('v', 'V');
+        var parts = cleaned.Split(['.', '-', '_'], StringSplitOptions.RemoveEmptyEntries);
+        var nums = new List<int>(parts.Length);
+        foreach (var part in parts)
+        {
+            var digits = new string(part.TakeWhile(char.IsDigit).ToArray());
+            if (int.TryParse(digits, out var n)) nums.Add(n);
+            else break;
+        }
+        return nums.Count > 0 ? [.. nums] : [0];
+    }
+
+    private static (Dictionary<string, HashSet<string>> Owners, HashSet<string> VbAndTex) BuildAuthoritativeHashOwnership(CharacterProfile authProfile)
+    {
+        var owners = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var vbAndTex = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Record(string? dx11Hash, string dx12Ib, bool isVbOrTex)
+        {
+            var clean = dx11Hash?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(clean)) return;
+            if (isVbOrTex) vbAndTex.Add(clean);
+            if (!owners.TryGetValue(clean, out var set))
+            {
+                set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                owners[clean] = set;
+            }
+            set.Add(dx12Ib);
+        }
+
+        foreach (var authSkin in authProfile.Skins)
+        {
+            foreach (var authPart in authSkin.Parts)
+            {
+                if (string.IsNullOrWhiteSpace(authPart.Dx12IbHash)) continue;
+                var ib = authPart.Dx12IbHash.Trim().ToLowerInvariant();
+                foreach (var h in authPart.KnownDx11Hashes ?? []) Record(h, ib, isVbOrTex: false);
+                foreach (var h in authPart.KnownDx11VbHashes ?? []) Record(h, ib, isVbOrTex: true);
+                if (authPart.KnownDx11TextureHashes is not null)
+                {
+                    foreach (var list in authPart.KnownDx11TextureHashes.Values)
+                    {
+                        foreach (var h in list) Record(h, ib, isVbOrTex: true);
+                    }
+                }
+            }
+        }
+
+        return (owners, vbAndTex);
+    }
+
+    private static CharacterSkinProfile SanitizeLocalSkinAgainstAuthoritative(
+        CharacterSkinProfile localSkin,
+        Dictionary<string, HashSet<string>> authOwners,
+        HashSet<string> authVbAndTex)
+    {
+        bool IsForeignPolluted(string hash, string? partDx12Ib)
+        {
+            if (string.IsNullOrWhiteSpace(partDx12Ib)) return false;
+            return authOwners.TryGetValue(hash.Trim(), out var owners)
+                && owners.Count > 0
+                && !owners.Contains(partDx12Ib.Trim());
+        }
+
+        var cleanedParts = new List<CharacterPartProfile>(localSkin.Parts.Count);
+        foreach (var p in localSkin.Parts)
+        {
+            var cleanIbs = p.KnownDx11Hashes?
+                .Where(h => !string.IsNullOrWhiteSpace(h)
+                            && !authVbAndTex.Contains(h.Trim())
+                            && !IsForeignPolluted(h, p.Dx12IbHash))
+                .ToList();
+            var cleanVbs = p.KnownDx11VbHashes?
+                .Where(h => !string.IsNullOrWhiteSpace(h)
+                            && !IsForeignPolluted(h, p.Dx12IbHash))
+                .ToList();
+            Dictionary<string, List<string>>? cleanTex = null;
+            if (p.KnownDx11TextureHashes is not null)
+            {
+                cleanTex = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (slot, list) in p.KnownDx11TextureHashes)
+                {
+                    var kept = list
+                        .Where(h => !string.IsNullOrWhiteSpace(h) && !IsForeignPolluted(h, p.Dx12IbHash))
+                        .ToList();
+                    if (kept.Count > 0) cleanTex[slot] = kept;
+                }
+            }
+
+            cleanedParts.Add(p with
+            {
+                KnownDx11Hashes = cleanIbs is { Count: > 0 } ? cleanIbs : null,
+                KnownDx11VbHashes = cleanVbs is { Count: > 0 } ? cleanVbs : null,
+                KnownDx11TextureHashes = cleanTex is { Count: > 0 } ? cleanTex : null
+            });
+        }
+
+        return localSkin with { Parts = cleanedParts };
+    }
+
+    /// <summary>
+    /// Deterministic layered conflict resolution between Authoritative (Bundled + Remote) and Local Capture:
+    /// 1. Higher GameVersion wins as primary (archiving older DX12 hashes into KnownDx12*Hashes).
+    /// 2. Extra skins &amp; extra parts (distinct Dx12IbHash) from both sides are preserved as union.
+    /// 3. Same GameVersion conflicts: OverrideRemote -> local wins; else newer UpdatedAt wins (tie -> authoritative);
+    ///    un-timestamped legacy local yields to authoritative fixes while preserving extra parts &amp; sanitized DX11 hashes.
+    /// </summary>
+    internal static CharacterProfile MergeLocalCaptureWithAuthoritative(
+        CharacterProfile authoritativeProfile,
+        CharacterProfile localProfile)
+    {
+        var (authOwners, authVbAndTex) = BuildAuthoritativeHashOwnership(authoritativeProfile);
+        var localSkinsById = localProfile.Skins.ToDictionary(s => s.SkinId, StringComparer.OrdinalIgnoreCase);
+        var mergedSkins = new List<CharacterSkinProfile>(authoritativeProfile.Skins.Count + localProfile.Skins.Count);
+        var seenSkinIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var authSkin in authoritativeProfile.Skins)
+        {
+            seenSkinIds.Add(authSkin.SkinId);
+            if (!localSkinsById.TryGetValue(authSkin.SkinId, out var localSkin))
+            {
+                mergedSkins.Add(EnsureSkinDx12History(authSkin));
+                continue;
+            }
+
+            var sanitizedLocal = SanitizeLocalSkinAgainstAuthoritative(localSkin, authOwners, authVbAndTex);
+            var verCmp = CompareGameVersion(sanitizedLocal.GameVersion, authSkin.GameVersion);
+            bool localWins;
+            if (verCmp != 0)
+            {
+                localWins = verCmp > 0;
+            }
+            else if (sanitizedLocal.OverrideRemote)
+            {
+                localWins = true;
+            }
+            else if (sanitizedLocal.UpdatedAt.HasValue && authSkin.UpdatedAt.HasValue)
+            {
+                localWins = sanitizedLocal.UpdatedAt.Value > authSkin.UpdatedAt.Value;
+            }
+            else if (sanitizedLocal.UpdatedAt.HasValue)
+            {
+                localWins = true;
+            }
+            else
+            {
+                // Un-timestamped legacy local file: authoritative wins on structural fields, preserving local extra parts & hashes.
+                localWins = false;
+            }
+
+            mergedSkins.Add(localWins
+                ? MergeSkinPreservingHistory(authSkin, sanitizedLocal)
+                : MergeSkinPreservingHistory(sanitizedLocal, authSkin));
+        }
+
+        // Preserve any extra user-captured skins absent from authoritative.
+        foreach (var localSkin in localProfile.Skins)
+        {
+            if (seenSkinIds.Add(localSkin.SkinId))
+            {
+                mergedSkins.Add(EnsureSkinDx12History(localSkin));
+            }
+        }
+
+        var mergedAliases = authoritativeProfile.Aliases
+            .Concat(localProfile.Aliases)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return CanonicalizeProfile(authoritativeProfile with
+        {
+            Aliases = mergedAliases,
+            Skins = mergedSkins,
+            SharedShaderFilters = authoritativeProfile.SharedShaderFilters ?? localProfile.SharedShaderFilters
+        });
+    }
+
+    private static LearnedDx11Store LoadLearnedDx11Store(string directory)
+    {
+        var path = Path.Combine(directory, LearnedDx11FileName);
+        if (!File.Exists(path))
+        {
+            return new LearnedDx11Store(1, DateTimeOffset.UtcNow, []);
+        }
+
         try
         {
-            SyncBundledSkinsToUserProfiles(BundledProfileSyncRevision);
+            var store = JsonSerializer.Deserialize<LearnedDx11Store>(File.ReadAllText(path, Encoding.UTF8), JsonOptions);
+            if (store is not null && store.Entries is not null)
+            {
+                return store;
+            }
+        }
+        catch
+        {
+            // Ignore malformed learned store; caller will recreate on next write.
+        }
+
+        return new LearnedDx11Store(1, DateTimeOffset.UtcNow, []);
+    }
+
+    private static void AppendLearnedDx11Deltas(string directory, IReadOnlyList<LearnedDx11PartDelta> newDeltas)
+    {
+        Directory.CreateDirectory(directory);
+        var store = LoadLearnedDx11Store(directory);
+        var entries = store.Entries.ToList();
+
+        foreach (var delta in newDeltas)
+        {
+            var idx = entries.FindIndex(e =>
+                e.CharacterId.Equals(delta.CharacterId, StringComparison.OrdinalIgnoreCase)
+                && e.SkinId.Equals(delta.SkinId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.PartId, delta.PartId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.Dx12IbHash, delta.Dx12IbHash, StringComparison.OrdinalIgnoreCase));
+
+            if (idx < 0)
+            {
+                entries.Add(delta);
+                continue;
+            }
+
+            var cur = entries[idx];
+            var mergedIb = MergeHashLists(cur.KnownDx11Hashes, delta.KnownDx11Hashes);
+            var mergedVb = MergeHashLists(cur.KnownDx11VbHashes, delta.KnownDx11VbHashes);
+            Dictionary<string, List<string>>? mergedTex = null;
+            if (cur.KnownDx11TextureHashes is not null || delta.KnownDx11TextureHashes is not null)
+            {
+                mergedTex = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                if (cur.KnownDx11TextureHashes is not null)
+                {
+                    foreach (var (k, v) in cur.KnownDx11TextureHashes) mergedTex[k] = MergeHashList(v, null);
+                }
+                if (delta.KnownDx11TextureHashes is not null)
+                {
+                    foreach (var (k, v) in delta.KnownDx11TextureHashes)
+                    {
+                        mergedTex[k] = mergedTex.TryGetValue(k, out var ex) ? MergeHashLists(ex, v) : MergeHashList(v, null);
+                    }
+                }
+            }
+
+            entries[idx] = cur with
+            {
+                KnownDx11Hashes = mergedIb.Count > 0 ? mergedIb : null,
+                KnownDx11VbHashes = mergedVb.Count > 0 ? mergedVb : null,
+                KnownDx11TextureHashes = mergedTex is { Count: > 0 } ? mergedTex : null
+            };
+        }
+
+        var updated = new LearnedDx11Store(1, DateTimeOffset.UtcNow, entries);
+        var path = Path.Combine(directory, LearnedDx11FileName);
+        var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(updated, JsonOptions), new UTF8Encoding(false));
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    private void ApplyLearnedDx11Store(
+        Dictionary<string, CharacterProfileEntry> byId,
+        Dictionary<string, CharacterProfile> authoritativeProfiles)
+    {
+        var store = LoadLearnedDx11Store(_userProfilesDirectory);
+        if (store.Entries.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var grp in store.Entries.GroupBy(e => e.CharacterId, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!byId.TryGetValue(grp.Key, out var entry)) continue;
+
+            Dictionary<string, HashSet<string>>? authOwners = null;
+            HashSet<string>? authVbAndTex = null;
+            if (authoritativeProfiles.TryGetValue(grp.Key, out var authProf))
+            {
+                (authOwners, authVbAndTex) = BuildAuthoritativeHashOwnership(authProf);
+            }
+
+            bool IsPolluted(string hash, string? partDx12Ib, bool isIb)
+            {
+                if (isIb && authVbAndTex is not null && authVbAndTex.Contains(hash)) return true;
+                if (authOwners is null || string.IsNullOrWhiteSpace(partDx12Ib)) return false;
+                return authOwners.TryGetValue(hash, out var owners)
+                    && owners.Count > 0
+                    && !owners.Contains(partDx12Ib.Trim());
+            }
+
+            var modified = false;
+            var updatedSkins = new List<CharacterSkinProfile>(entry.Profile.Skins.Count);
+            foreach (var skin in entry.Profile.Skins)
+            {
+                var skinDeltas = grp.Where(d => d.SkinId.Equals(skin.SkinId, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (skinDeltas.Count == 0)
+                {
+                    updatedSkins.Add(skin);
+                    continue;
+                }
+
+                var sharedIbSet = skin.Parts
+                    .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
+                    .GroupBy(p => p.Dx12IbHash.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
+                    .Where(g => g.Select(p => p.PartId).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+                    .Select(g => g.Key)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var updatedParts = new List<CharacterPartProfile>(skin.Parts.Count);
+                foreach (var part in skin.Parts)
+                {
+                    var matching = skinDeltas.Where(d =>
+                        (!string.IsNullOrWhiteSpace(d.PartId) && d.PartId.Equals(part.PartId, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrWhiteSpace(d.Dx12IbHash)
+                            && !string.IsNullOrWhiteSpace(part.Dx12IbHash)
+                            && !sharedIbSet.Contains(part.Dx12IbHash.ToLowerInvariant())
+                            && d.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase))).ToList();
+
+                    if (matching.Count == 0)
+                    {
+                        updatedParts.Add(part);
+                        continue;
+                    }
+
+                    var ibs = (part.KnownDx11Hashes ?? []).ToList();
+                    var ibSet = new HashSet<string>(ibs, StringComparer.OrdinalIgnoreCase);
+                    var vbs = (part.KnownDx11VbHashes ?? []).ToList();
+                    var vbSet = new HashSet<string>(vbs, StringComparer.OrdinalIgnoreCase);
+                    Dictionary<string, List<string>>? tex = part.KnownDx11TextureHashes is not null
+                        ? part.KnownDx11TextureHashes.ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value.ToList(), StringComparer.OrdinalIgnoreCase)
+                        : null;
+
+                    foreach (var d in matching)
+                    {
+                        foreach (var h in d.KnownDx11Hashes ?? [])
+                        {
+                            var clean = h.Trim().ToLowerInvariant();
+                            if (!string.IsNullOrEmpty(clean) && !IsPolluted(clean, part.Dx12IbHash, isIb: true) && ibSet.Add(clean))
+                            {
+                                ibs.Add(clean);
+                                modified = true;
+                            }
+                        }
+                        foreach (var h in d.KnownDx11VbHashes ?? [])
+                        {
+                            var clean = h.Trim().ToLowerInvariant();
+                            if (!string.IsNullOrEmpty(clean) && !IsPolluted(clean, part.Dx12IbHash, isIb: false) && vbSet.Add(clean))
+                            {
+                                vbs.Add(clean);
+                                modified = true;
+                            }
+                        }
+                        if (d.KnownDx11TextureHashes is not null)
+                        {
+                            foreach (var (slot, hashes) in d.KnownDx11TextureHashes)
+                            {
+                                var normSlot = slot.Trim().ToLowerInvariant();
+                                foreach (var h in hashes)
+                                {
+                                    var clean = h.Trim().ToLowerInvariant();
+                                    if (string.IsNullOrEmpty(clean) || IsPolluted(clean, part.Dx12IbHash, isIb: false)) continue;
+                                    tex ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                                    if (!tex.TryGetValue(normSlot, out var list))
+                                    {
+                                        list = [];
+                                        tex[normSlot] = list;
+                                    }
+                                    if (!list.Contains(clean, StringComparer.OrdinalIgnoreCase))
+                                    {
+                                        list.Add(clean);
+                                        modified = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    updatedParts.Add(part with
+                    {
+                        KnownDx11Hashes = ibs.Count > 0 ? ibs : part.KnownDx11Hashes,
+                        KnownDx11VbHashes = vbs.Count > 0 ? vbs : part.KnownDx11VbHashes,
+                        KnownDx11TextureHashes = tex is { Count: > 0 } ? tex : part.KnownDx11TextureHashes
+                    });
+                }
+
+                updatedSkins.Add(skin with { Parts = updatedParts });
+            }
+
+            if (modified)
+            {
+                byId[grp.Key] = entry with { Profile = entry.Profile with { Skins = updatedSkins } };
+            }
+        }
+    }
+
+    /// <summary>
+    /// One-time non-destructive migration from legacy `%LocalAppData%\DX12ModManager\profiles\` into
+    /// layered `profiles-local\` (only genuine user-captured skins/parts) + `learned-dx11.json` (extra DX11 hashes).
+    /// Legacy files are left untouched as backup.
+    /// </summary>
+    private void MigrateLegacyProfilesIfNeeded()
+    {
+        if (_legacyMigrationChecked || string.IsNullOrWhiteSpace(_legacyUserProfilesDirectory))
+        {
+            return;
+        }
+        _legacyMigrationChecked = true;
+
+        if (!Directory.Exists(_legacyUserProfilesDirectory))
+        {
+            return;
+        }
+
+        var markerPath = Path.Combine(_userProfilesDirectory, LegacyMigrationMarkerFileName);
+        if (File.Exists(markerPath))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(_userProfilesDirectory);
+
+            var bundledById = new Dictionary<string, CharacterProfileEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var dir in _bundledDirectories)
+            {
+                LoadProfilesFromDirectory(dir, bundledById, "bundled", isLocalLayer: false);
+            }
+
+            var learnedDeltas = new List<LearnedDx11PartDelta>();
+            foreach (var file in Directory.EnumerateFiles(_legacyUserProfilesDirectory, "*.json", SearchOption.TopDirectoryOnly)
+                         .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!IsProfileDataJsonFile(file)) continue;
+                try
+                {
+                    var raw = TryParseCharacterProfile(File.ReadAllText(file, Encoding.UTF8));
+                    if (raw is null) continue;
+                    var legacy = CanonicalizeProfile(raw);
+
+                    if (!bundledById.TryGetValue(legacy.Id, out var bundledEntry))
+                    {
+                        // Character does not exist in bundled catalog: keep full local capture.
+                        var dest = Path.Combine(_userProfilesDirectory, $"{legacy.Id}.json");
+                        if (!File.Exists(dest))
+                        {
+                            File.WriteAllText(dest, JsonSerializer.Serialize(legacy, JsonOptions), new UTF8Encoding(false));
+                        }
+                        continue;
+                    }
+
+                    var bundled = bundledEntry.Profile;
+                    var (authOwners, authVbAndTex) = BuildAuthoritativeHashOwnership(bundled);
+                    var bundledSkinsById = bundled.Skins.ToDictionary(s => s.SkinId, StringComparer.OrdinalIgnoreCase);
+                    var customSkinsToKeep = new List<CharacterSkinProfile>();
+
+                    foreach (var legSkin in legacy.Skins)
+                    {
+                        if (!bundledSkinsById.TryGetValue(legSkin.SkinId, out var bSkin))
+                        {
+                            customSkinsToKeep.Add(legSkin);
+                            continue;
+                        }
+
+                        var sanitized = SanitizeLocalSkinAgainstAuthoritative(legSkin, authOwners, authVbAndTex);
+                        var bIbs = new HashSet<string>(
+                            bSkin.Parts.Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash)).Select(p => p.Dx12IbHash.Trim()),
+                            StringComparer.OrdinalIgnoreCase);
+
+                        var hasExtraPart = sanitized.Parts.Any(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash) && !bIbs.Contains(p.Dx12IbHash.Trim()));
+                        var hasNewerGameVer = CompareGameVersion(sanitized.GameVersion, bSkin.GameVersion) > 0;
+                        if (hasExtraPart || hasNewerGameVer)
+                        {
+                            customSkinsToKeep.Add(sanitized);
+                        }
+
+                        // Extract any extra non-polluted DX11 hashes into learned-dx11.json.
+                        foreach (var lPart in sanitized.Parts)
+                        {
+                            var bPart = bSkin.Parts.FirstOrDefault(p =>
+                                p.PartId.Equals(lPart.PartId, StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(p.Dx12IbHash, lPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase))
+                                ?? bSkin.Parts.FirstOrDefault(p =>
+                                    !string.IsNullOrWhiteSpace(lPart.Dx12IbHash)
+                                    && string.Equals(p.Dx12IbHash, lPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase));
+                            if (bPart is null) continue;
+
+                            var bIbSet = new HashSet<string>(bPart.KnownDx11Hashes ?? [], StringComparer.OrdinalIgnoreCase);
+                            var extraIb = (lPart.KnownDx11Hashes ?? []).Where(h => !bIbSet.Contains(h)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+                            var bVbSet = new HashSet<string>(bPart.KnownDx11VbHashes ?? [], StringComparer.OrdinalIgnoreCase);
+                            var extraVb = (lPart.KnownDx11VbHashes ?? []).Where(h => !bVbSet.Contains(h)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+                            Dictionary<string, List<string>>? extraTex = null;
+                            if (lPart.KnownDx11TextureHashes is not null)
+                            {
+                                foreach (var (slot, list) in lPart.KnownDx11TextureHashes)
+                                {
+                                    var bTexSet = bPart.KnownDx11TextureHashes is not null && bPart.KnownDx11TextureHashes.TryGetValue(slot, out var bl)
+                                        ? new HashSet<string>(bl, StringComparer.OrdinalIgnoreCase)
+                                        : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    var diff = list.Where(h => !bTexSet.Contains(h)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                                    if (diff.Count > 0)
+                                    {
+                                        extraTex ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                                        extraTex[slot.ToLowerInvariant()] = diff;
+                                    }
+                                }
+                            }
+
+                            if (extraIb.Count > 0 || extraVb.Count > 0 || extraTex is { Count: > 0 })
+                            {
+                                learnedDeltas.Add(new LearnedDx11PartDelta(
+                                    legacy.Id,
+                                    bSkin.SkinId,
+                                    bPart.PartId,
+                                    bPart.Dx12IbHash,
+                                    extraIb.Count > 0 ? extraIb : null,
+                                    extraVb.Count > 0 ? extraVb : null,
+                                    extraTex));
+                            }
+                        }
+                    }
+
+                    if (customSkinsToKeep.Count > 0)
+                    {
+                        var dest = Path.Combine(_userProfilesDirectory, $"{legacy.Id}.json");
+                        if (!File.Exists(dest))
+                        {
+                            var minimalLocal = legacy with { Skins = customSkinsToKeep };
+                            File.WriteAllText(dest, JsonSerializer.Serialize(minimalLocal, JsonOptions), new UTF8Encoding(false));
+                        }
+                    }
+                }
+                catch
+                {
+                    // Skip unreadable legacy file.
+                }
+            }
+
+            if (learnedDeltas.Count > 0)
+            {
+                AppendLearnedDx11Deltas(_userProfilesDirectory, learnedDeltas);
+            }
+
+            File.WriteAllText(markerPath, $"migrated:{DateTimeOffset.UtcNow:O}", new UTF8Encoding(false));
         }
         catch
         {
             // Never block profile loading on best-effort migration.
         }
+    }
+
+    /// <summary>
+    /// Safely promotes genuine local captures and learned DX11 hashes from `_userProfilesDirectory` into
+    /// the Git repository's `profiles/` directory, reporting SAFE_ADD vs CONFLICT items before writing.
+    /// </summary>
+    public ProfilePromoteResult PromoteLocalToRepo(
+        string repoProfilesDirectory,
+        bool dryRun = true,
+        string conflictPolicy = "skip")
+    {
+        var repoDir = Path.GetFullPath(repoProfilesDirectory);
+        if (!Directory.Exists(repoDir))
+        {
+            return new ProfilePromoteResult(false, dryRun, conflictPolicy, repoDir, $"找不到仓库指纹目录：{repoDir}", 0, 0, 0, []);
+        }
+
+        var policy = (conflictPolicy ?? "skip").Trim().ToLowerInvariant();
+        if (policy is not ("skip" or "local" or "remote"))
+        {
+            return new ProfilePromoteResult(false, dryRun, policy, repoDir, $"不支持的冲突策略：{conflictPolicy}（仅支持 skip / local / remote）。", 0, 0, 0, []);
+        }
+
+        var repoById = new Dictionary<string, CharacterProfileEntry>(StringComparer.OrdinalIgnoreCase);
+        LoadProfilesFromDirectory(repoDir, repoById, "bundled", isLocalLayer: false);
+
+        var localById = new Dictionary<string, CharacterProfileEntry>(StringComparer.OrdinalIgnoreCase);
+        LoadProfilesFromDirectory(_userProfilesDirectory, localById, "user", isLocalLayer: false);
+
+        var learnedStore = LoadLearnedDx11Store(_userProfilesDirectory);
+        var items = new List<ProfilePromoteItem>();
+        var pendingWrites = new Dictionary<string, (CharacterProfile Profile, bool NeedsBackup)>(StringComparer.OrdinalIgnoreCase);
+
+        // 1) Process local captured character files.
+        foreach (var (charId, localEntry) in localById.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var localProf = localEntry.Profile;
+            if (!repoById.TryGetValue(charId, out var repoEntry))
+            {
+                items.Add(new ProfilePromoteItem(charId, "*", "SAFE_ADD_CHAR", $"新增角色：{localProf.DisplayName}（{localProf.Skins.Count} 套皮肤）", !dryRun));
+                pendingWrites[charId] = (localProf with { Skins = localProf.Skins.Select(EnsureSkinDx12History).ToList() }, false);
+                continue;
+            }
+
+            var repoProf = repoEntry.Profile;
+            var (authOwners, authVbAndTex) = BuildAuthoritativeHashOwnership(repoProf);
+            var repoSkins = repoProf.Skins.ToList();
+            var charChanged = false;
+            var charHasConflictOverwrite = false;
+
+            foreach (var localSkin in localProf.Skins)
+            {
+                var rIdx = repoSkins.FindIndex(s => s.SkinId.Equals(localSkin.SkinId, StringComparison.OrdinalIgnoreCase));
+                if (rIdx < 0)
+                {
+                    items.Add(new ProfilePromoteItem(charId, localSkin.SkinId, "SAFE_ADD_SKIN", $"新增皮肤：{localSkin.DisplayName}（{localSkin.Parts.Count} 部位）", !dryRun));
+                    repoSkins.Add(EnsureSkinDx12History(localSkin));
+                    charChanged = true;
+                    continue;
+                }
+
+                var repoSkin = repoSkins[rIdx];
+                var sanitizedLocal = SanitizeLocalSkinAgainstAuthoritative(localSkin, authOwners, authVbAndTex);
+                var conflictReasons = DetectSkinStructuralConflicts(repoSkin, sanitizedLocal);
+
+                if (conflictReasons.Count > 0)
+                {
+                    var applyConflict = !dryRun && policy == "local";
+                    var summary = $"结构冲突（{string.Join("; ", conflictReasons)}）" + (policy == "local" ? " -> 按 --prefer local 覆盖" : policy == "remote" ? " -> 按 --prefer remote 保留仓库" : " -> 默认跳过");
+                    items.Add(new ProfilePromoteItem(charId, localSkin.SkinId, "CONFLICT", summary, applyConflict));
+
+                    if (policy == "local")
+                    {
+                        repoSkins[rIdx] = MergeSkinPreservingHistory(repoSkin, sanitizedLocal);
+                        charChanged = true;
+                        charHasConflictOverwrite = true;
+                    }
+                    else if (policy == "remote")
+                    {
+                        var mergedSafe = MergeSkinPreservingHistory(sanitizedLocal, repoSkin);
+                        if (!JsonSerializer.Serialize(mergedSafe, JsonOptions).Equals(JsonSerializer.Serialize(repoSkin, JsonOptions), StringComparison.Ordinal))
+                        {
+                            repoSkins[rIdx] = mergedSafe;
+                            charChanged = true;
+                        }
+                    }
+                }
+                else
+                {
+                    var merged = MergeSkinPreservingHistory(sanitizedLocal, repoSkin);
+                    if (!JsonSerializer.Serialize(merged, JsonOptions).Equals(JsonSerializer.Serialize(repoSkin, JsonOptions), StringComparison.Ordinal))
+                    {
+                        var extraParts = merged.Parts.Count - repoSkin.Parts.Count;
+                        var kind = extraParts > 0 ? "SAFE_ADD_PART" : "SAFE_ADD_HASHES";
+                        var desc = extraParts > 0 ? $"新增 {extraParts} 个部位/哈希" : "追加新 DX11/DX12 哈希";
+                        items.Add(new ProfilePromoteItem(charId, localSkin.SkinId, kind, desc, !dryRun));
+                        repoSkins[rIdx] = merged;
+                        charChanged = true;
+                    }
+                }
+            }
+
+            if (charChanged)
+            {
+                pendingWrites[charId] = (CanonicalizeProfile(repoProf with { Skins = repoSkins }), charHasConflictOverwrite);
+            }
+        }
+
+        // 2) Process append-only learned DX11 deltas.
+        foreach (var grp in learnedStore.Entries.GroupBy(e => e.CharacterId, StringComparer.OrdinalIgnoreCase))
+        {
+            CharacterProfile? baseProf = pendingWrites.TryGetValue(grp.Key, out var pw)
+                ? pw.Profile
+                : (repoById.TryGetValue(grp.Key, out var re) ? re.Profile : null);
+            if (baseProf is null) continue;
+
+            var tempMap = new Dictionary<string, CharacterProfileEntry>(StringComparer.OrdinalIgnoreCase)
+            {
+                [grp.Key] = new CharacterProfileEntry(baseProf, "bundled", null)
+            };
+            var authMap = new Dictionary<string, CharacterProfile>(StringComparer.OrdinalIgnoreCase)
+            {
+                [grp.Key] = baseProf
+            };
+
+            var beforeJson = JsonSerializer.Serialize(baseProf, JsonOptions);
+            ApplyLearnedDx11Store(tempMap, authMap);
+            var afterProf = tempMap[grp.Key].Profile;
+            var afterJson = JsonSerializer.Serialize(afterProf, JsonOptions);
+
+            if (!string.Equals(beforeJson, afterJson, StringComparison.Ordinal))
+            {
+                items.Add(new ProfilePromoteItem(grp.Key, "*", "SAFE_ADD_HASHES", $"合入自动学习 DX11 哈希增量（{grp.Count()} 条记录）", !dryRun));
+                var needsBak = pendingWrites.TryGetValue(grp.Key, out var prev) && prev.NeedsBackup;
+                pendingWrites[grp.Key] = (afterProf, needsBak);
+            }
+        }
+
+        var appliedFiles = 0;
+        if (!dryRun && pendingWrites.Count > 0)
+        {
+            foreach (var (charId, (profile, needsBackup)) in pendingWrites)
+            {
+                var dest = Path.Combine(repoDir, $"{charId}.json");
+                if (needsBackup && File.Exists(dest))
+                {
+                    var bak = $"{dest}.{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.bak";
+                    File.Copy(dest, bak, overwrite: true);
+                }
+
+                var tmp = $"{dest}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(profile, JsonOptions), new UTF8Encoding(false));
+                File.Move(tmp, dest, overwrite: true);
+                appliedFiles++;
+            }
+
+            RebuildProfileIndex(repoDir);
+        }
+
+        var safeCount = items.Count(i => i.Kind != "CONFLICT");
+        var conflictCount = items.Count(i => i.Kind == "CONFLICT");
+        var msg = dryRun
+            ? $"[预演] 发现 {safeCount} 项安全新增、{conflictCount} 项冲突（共涉及 {pendingWrites.Count} 份仓库文件，未修改磁盘）。"
+            : $"已安全回流 {appliedFiles} 份角色指纹至 {repoDir}（安全新增 {safeCount} 项，冲突 {conflictCount} 项，策略={policy}）。";
+        return new ProfilePromoteResult(true, dryRun, policy, repoDir, msg, safeCount, conflictCount, appliedFiles, items);
+    }
+
+    private static List<string> DetectSkinStructuralConflicts(CharacterSkinProfile repoSkin, CharacterSkinProfile localSkin)
+    {
+        var reasons = new List<string>();
+        if (!string.Equals(repoSkin.GameVersion?.Trim(), localSkin.GameVersion?.Trim(), StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(localSkin.GameVersion))
+        {
+            reasons.Add($"gameVersion: 仓库={repoSkin.GameVersion} vs 本地={localSkin.GameVersion}");
+        }
+
+        foreach (var lPart in localSkin.Parts)
+        {
+            var rPart = repoSkin.Parts.FirstOrDefault(p => p.PartId.Equals(lPart.PartId, StringComparison.OrdinalIgnoreCase));
+            if (rPart is null) continue;
+
+            if (!string.IsNullOrWhiteSpace(rPart.Dx12IbHash)
+                && !string.IsNullOrWhiteSpace(lPart.Dx12IbHash)
+                && !rPart.Dx12IbHash.Equals(lPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase))
+            {
+                // Only a conflict if the local IB isn't just a different extra part that collided on auto-numbered PartN.
+                if (!GenericAutoPartIdRegex.IsMatch(lPart.PartId))
+                {
+                    reasons.Add($"{lPart.PartId}.dx12IbHash: 仓库={rPart.Dx12IbHash} vs 本地={lPart.Dx12IbHash}");
+                }
+                continue;
+            }
+
+            if (rPart.PreSkin is not null && lPart.PreSkin is not null
+                && !string.Equals(rPart.PreSkin.T0PositionHash, lPart.PreSkin.T0PositionHash, StringComparison.OrdinalIgnoreCase))
+            {
+                reasons.Add($"{lPart.PartId}.preSkin.t0: 仓库={rPart.PreSkin.T0PositionHash} vs 本地={lPart.PreSkin.T0PositionHash}");
+            }
+        }
+
+        return reasons;
+    }
+
+    public static int RebuildProfileIndex(string repoProfilesDirectory)
+    {
+        var dir = Path.GetFullPath(repoProfilesDirectory);
+        var entries = new List<ProfileRemoteIndexEntry>();
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!IsProfileDataJsonFile(file)) continue;
+            try
+            {
+                var parsed = TryParseCharacterProfile(File.ReadAllText(file, Encoding.UTF8));
+                if (parsed is null) continue;
+                var canon = CanonicalizeProfile(parsed);
+                var gv = canon.Skins.FirstOrDefault()?.GameVersion;
+                entries.Add(new ProfileRemoteIndexEntry(canon.Id, Path.GetFileName(file), canon.DisplayName, gv));
+            }
+            catch
+            {
+                // Skip invalid files.
+            }
+        }
+
+        var index = new ProfileRemoteIndex(1, DateTimeOffset.UtcNow.ToString("O"), entries);
+        var indexPath = Path.Combine(dir, "index.json");
+        var tmp = $"{indexPath}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(index, JsonOptions), new UTF8Encoding(false));
+        File.Move(tmp, indexPath, overwrite: true);
+        return entries.Count;
     }
 
     private static List<string> MergeHashList(IReadOnlyList<string>? list, string? single)

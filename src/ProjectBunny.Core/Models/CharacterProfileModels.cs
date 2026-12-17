@@ -112,7 +112,9 @@ public sealed record CharacterSkinProfile(
     IReadOnlyList<string> Aliases,
     string GameVersion,
     IReadOnlyList<CharacterPartProfile> Parts,
-    IReadOnlyList<CharacterShaderFilterProfile>? ShaderFilters = null);
+    IReadOnlyList<CharacterShaderFilterProfile>? ShaderFilters = null,
+    DateTimeOffset? UpdatedAt = null,
+    bool OverrideRemote = false);
 
 public sealed record CharacterProfile(
     string Id,
@@ -124,7 +126,7 @@ public sealed record CharacterProfile(
 
 public sealed record CharacterProfileEntry(
     CharacterProfile Profile,
-    string Source, // "bundled" | "user" | "merged"
+    string Source, // "bundled" | "remote" | "user" | "merged"
     string? SourceFilePath);
 
 public sealed record SkinMatchResult(
@@ -161,3 +163,35 @@ public sealed record LearnedPartDx11Mapping(
     IReadOnlyList<string>? Dx11VbHashes = null,
     Dictionary<string, List<string>>? Dx11TextureHashes = null,
     string? PartId = null);
+
+public sealed record LearnedDx11PartDelta(
+    string CharacterId,
+    string SkinId,
+    string? PartId,
+    string? Dx12IbHash,
+    List<string>? KnownDx11Hashes = null,
+    List<string>? KnownDx11VbHashes = null,
+    Dictionary<string, List<string>>? KnownDx11TextureHashes = null);
+
+public sealed record LearnedDx11Store(
+    int SchemaVersion,
+    DateTimeOffset UpdatedAt,
+    List<LearnedDx11PartDelta> Entries);
+
+public sealed record ProfilePromoteItem(
+    string CharacterId,
+    string SkinId,
+    string Kind, // "SAFE_ADD_CHAR" | "SAFE_ADD_SKIN" | "SAFE_ADD_PART" | "SAFE_ADD_HASHES" | "CONFLICT"
+    string Summary,
+    bool Applied);
+
+public sealed record ProfilePromoteResult(
+    bool Success,
+    bool DryRun,
+    string ConflictPolicy,
+    string RepoProfilesDirectory,
+    string Message,
+    int SafeAddCount,
+    int ConflictCount,
+    int AppliedFileCount,
+    IReadOnlyList<ProfilePromoteItem> Items);

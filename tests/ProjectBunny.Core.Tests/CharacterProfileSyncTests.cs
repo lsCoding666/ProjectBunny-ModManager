@@ -384,4 +384,240 @@ public class CharacterProfileSyncTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void LearnDx11Mappings_WritesDeltaOnlyFile_AndDoesNotShadowRemoteUpdates()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-learned-delta-" + Guid.NewGuid().ToString("N"));
+        var bundledDir = Path.Combine(tmpDir, "bundled");
+        var remoteDir = Path.Combine(tmpDir, "remote");
+        var localDir = Path.Combine(tmpDir, "local");
+        Directory.CreateDirectory(bundledDir);
+        Directory.CreateDirectory(remoteDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+            var bundledProfile = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "ea9ad6ca", [new("BodyA", 0, 1000)])])
+                ]);
+            File.WriteAllText(Path.Combine(bundledDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(bundledProfile, jsonOpts));
+
+            var svc = new CharacterProfileService([bundledDir], localDir, remoteDir);
+            var added = svc.LearnDx11Mappings("ellen-joe", "default", [new("ea9ad6ca", ["12345678"], PartId: "Body")]);
+            Assert.Equal(1, added);
+
+            // Must NOT clone full character JSON into localDir; only learned-dx11.json is written.
+            Assert.False(File.Exists(Path.Combine(localDir, "ellen-joe.json")));
+            Assert.True(File.Exists(svc.LearnedDx11FilePath));
+
+            // Now remote updates Body with a fixed MaterialGroup & extra range.
+            var remoteProfile = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile(
+                            "Body", "主体", "ea9ad6ca",
+                            [new("BodyA", 0, 1000, MaterialGroup: "BodyFixed"), new("BodyB", 1000, 500)])])
+                ]);
+            File.WriteAllText(Path.Combine(remoteDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(remoteProfile, jsonOpts));
+
+            var loaded = svc.GetSkin("ellen-joe", "default")!;
+            var body = loaded.Parts.Single(p => p.PartId == "Body");
+            Assert.Equal(2, body.Ranges.Count);
+            Assert.Equal("BodyFixed", body.Ranges[0].MaterialGroup);
+            Assert.Contains("12345678", body.KnownDx11Hashes!);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void LayeredConflictResolution_HigherGameVersionWins_InBothDirections()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-ver-conflict-" + Guid.NewGuid().ToString("N"));
+        var remoteDir = Path.Combine(tmpDir, "remote");
+        var localDir = Path.Combine(tmpDir, "local");
+        Directory.CreateDirectory(remoteDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+
+            // Case 1: Remote 2.7.0 > Local 2.6.0 -> Remote primary IB wins, Local old IB archived in KnownDx12IbHashes.
+            var remoteNewer = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "2.7.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "bbbbbbbb", [new("BodyA", 0, 1200)])])
+                ]);
+            var localOlder = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "2.6.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "aaaaaaaa", [new("BodyA", 0, 1000)], KnownDx11Hashes: ["11111111"])],
+                        UpdatedAt: DateTimeOffset.UtcNow)
+                ]);
+            File.WriteAllText(Path.Combine(remoteDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(remoteNewer, jsonOpts));
+            File.WriteAllText(Path.Combine(localDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(localOlder, jsonOpts));
+
+            var svc = new CharacterProfileService([], localDir, remoteDir);
+            var s1 = svc.GetSkin("ellen-joe", "default")!;
+            Assert.Equal("2.7.0", s1.GameVersion);
+            Assert.Equal("bbbbbbbb", s1.Parts.Single().Dx12IbHash);
+            Assert.Contains("aaaaaaaa", s1.Parts.Single().KnownDx12IbHashes!);
+            Assert.Contains("11111111", s1.Parts.Single().KnownDx11Hashes!);
+
+            // Case 2: Local 2.8.0 > Remote 2.7.0 -> Local primary IB wins, Remote IB archived in KnownDx12IbHashes.
+            var localNewer = localOlder with
+            {
+                Skins =
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "2.8.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "cccccccc", [new("BodyA", 0, 1400)])])
+                ]
+            };
+            File.WriteAllText(Path.Combine(localDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(localNewer, jsonOpts));
+
+            var s2 = svc.GetSkin("ellen-joe", "default")!;
+            Assert.Equal("2.8.0", s2.GameVersion);
+            Assert.Equal("cccccccc", s2.Parts.Single().Dx12IbHash);
+            Assert.Contains("bbbbbbbb", s2.Parts.Single().KnownDx12IbHashes!);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void LayeredConflictResolution_SameVersion_RespectsUpdatedAtAndOverrideRemote()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-ts-conflict-" + Guid.NewGuid().ToString("N"));
+        var remoteDir = Path.Combine(tmpDir, "remote");
+        var localDir = Path.Combine(tmpDir, "local");
+        Directory.CreateDirectory(remoteDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+            var tOld = new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);
+            var tNew = new DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero);
+
+            var remoteProf = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "remote01", [new("BodyA", 0, 1000)])],
+                        UpdatedAt: tNew)
+                ]);
+            var localOlderProf = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "local001", [new("BodyA", 0, 1000)])],
+                        UpdatedAt: tOld,
+                        OverrideRemote: false)
+                ]);
+            File.WriteAllText(Path.Combine(remoteDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(remoteProf, jsonOpts));
+            File.WriteAllText(Path.Combine(localDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(localOlderProf, jsonOpts));
+
+            var svc = new CharacterProfileService([], localDir, remoteDir);
+            Assert.Equal("remote01", svc.GetSkin("ellen-joe", "default")!.Parts.Single().Dx12IbHash);
+
+            // Flip OverrideRemote = true -> local wins even with older timestamp.
+            var localPinned = localOlderProf with
+            {
+                Skins = [localOlderProf.Skins[0] with { OverrideRemote = true }]
+            };
+            File.WriteAllText(Path.Combine(localDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(localPinned, jsonOpts));
+            Assert.Equal("local001", svc.GetSkin("ellen-joe", "default")!.Parts.Single().Dx12IbHash);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void PromoteLocalToRepo_DryRunAndConflictPolicies_WorkSafelyWithBackup()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-promote-" + Guid.NewGuid().ToString("N"));
+        var repoDir = Path.Combine(tmpDir, "repo-profiles");
+        var localDir = Path.Combine(tmpDir, "local-profiles");
+        Directory.CreateDirectory(repoDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+
+            var repoEllen = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "aaaa1111", [new("BodyA", 0, 1000)])])
+                ]);
+            File.WriteAllText(Path.Combine(repoDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(repoEllen, jsonOpts));
+
+            var localEllen = new ProjectBunny.Core.Models.CharacterProfile(
+                "ellen-joe", "艾莲", ["Ellen"],
+                [
+                    // Conflict on default Body IB
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "bbbb2222", [new("BodyA", 0, 1000)])]),
+                    // Safe new skin
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "summer", "夏日", ["summer"], "3.4.0",
+                        [new ProjectBunny.Core.Models.CharacterPartProfile("Body", "主体", "cccc3333", [new("BodyA", 0, 900)])])
+                ]);
+            File.WriteAllText(Path.Combine(localDir, "ellen-joe.json"), System.Text.Json.JsonSerializer.Serialize(localEllen, jsonOpts));
+
+            var svc = new CharacterProfileService([repoDir], localDir);
+
+            // 1) Dry run reports 1 SAFE_ADD_SKIN + 1 CONFLICT without writing files.
+            var dry = svc.PromoteLocalToRepo(repoDir, dryRun: true, conflictPolicy: "skip");
+            Assert.True(dry.Success);
+            Assert.Equal(1, dry.SafeAddCount);
+            Assert.Equal(1, dry.ConflictCount);
+            Assert.Equal(0, dry.AppliedFileCount);
+            Assert.False(File.Exists(Path.Combine(repoDir, "index.json")));
+
+            // 2) Apply with default policy="skip": adds `summer` skin, keeps repo `aaaa1111`, rebuilds index.json.
+            var appliedSkip = svc.PromoteLocalToRepo(repoDir, dryRun: false, conflictPolicy: "skip");
+            Assert.True(appliedSkip.Success);
+            Assert.Equal(1, appliedSkip.AppliedFileCount);
+            Assert.True(File.Exists(Path.Combine(repoDir, "index.json")));
+
+            var repoSvc = new CharacterProfileService([repoDir], Path.Combine(tmpDir, "empty-local"));
+            var afterSkip = repoSvc.GetProfile("ellen-joe")!;
+            Assert.Equal(2, afterSkip.Skins.Count);
+            Assert.Equal("aaaa1111", afterSkip.Skins.Single(s => s.SkinId == "default").Parts.Single().Dx12IbHash);
+            Assert.Equal("cccc3333", afterSkip.Skins.Single(s => s.SkinId == "summer").Parts.Single().Dx12IbHash);
+
+            // 3) Apply with policy="local": creates .bak backup and updates default IB to bbbb2222.
+            var appliedLocal = svc.PromoteLocalToRepo(repoDir, dryRun: false, conflictPolicy: "local");
+            Assert.True(appliedLocal.Success);
+            Assert.True(Directory.EnumerateFiles(repoDir, "ellen-joe.json.*.bak").Any());
+            var afterLocal = repoSvc.GetProfile("ellen-joe")!;
+            Assert.Equal("bbbb2222", afterLocal.Skins.Single(s => s.SkinId == "default").Parts.Single().Dx12IbHash);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

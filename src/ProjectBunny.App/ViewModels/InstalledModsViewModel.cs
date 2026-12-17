@@ -720,7 +720,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                     var conv = await Task.Run(() => converter.ConvertToDx12Zip(file, outZip));
                     if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                     {
-                        await InstallZipFileAsync(conv.OutputDx12ZipPath);
+                        await InstallZipFileAsync(conv.OutputDx12ZipPath, overwriteExisting: true);
                         if (conv.Warnings is { Count: > 0 })
                         {
                             _state.Notify(
@@ -744,7 +744,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         }
     }
 
-    public async Task InstallZipFileAsync(string zipPath)
+    public async Task InstallZipFileAsync(string zipPath, bool overwriteExisting = false)
     {
         if (string.IsNullOrWhiteSpace(GameDirectory))
         {
@@ -763,6 +763,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 Action = "install",
                 GameDirectory = GameDirectory,
                 Target = zipPath,
+                OverwriteExisting = overwriteExisting,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 

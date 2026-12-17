@@ -1515,7 +1515,53 @@ internal static class Program
             return 0;
         }
 
-        return Fail($"未知 profile 子命令：{sub}（支持 list | show | extract | from-capture | capture | sync | learn）", jsonMode);
+        if (sub == "promote")
+        {
+            var repoDir = GetOption(args, "--repo") ?? GetPositional(args, 1);
+            if (string.IsNullOrWhiteSpace(repoDir))
+            {
+                foreach (var start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+                {
+                    var probe = new DirectoryInfo(start);
+                    for (var depth = 0; depth < 6 && probe is not null; depth++)
+                    {
+                        var cand = Path.Combine(probe.FullName, "profiles");
+                        if (Directory.Exists(cand) && File.Exists(Path.Combine(cand, "index.json")))
+                        {
+                            repoDir = cand;
+                            break;
+                        }
+                        probe = probe.Parent;
+                    }
+                    if (!string.IsNullOrWhiteSpace(repoDir)) break;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(repoDir) || !Directory.Exists(repoDir))
+            {
+                return Fail("未找到仓库 profiles 目录，请使用 --repo <path/to/profiles> 指定。", jsonMode);
+            }
+
+            var dryRun = HasFlag(args, "--dry-run");
+            var prefer = GetOption(args, "--prefer") ?? "skip";
+            var res = profileSvc.PromoteLocalToRepo(repoDir, dryRun: dryRun, conflictPolicy: prefer);
+            if (jsonMode)
+            {
+                WriteJson(res);
+            }
+            else
+            {
+                Console.WriteLine(res.Message);
+                foreach (var item in res.Items)
+                {
+                    var tag = item.Kind == "CONFLICT" ? "CONFLICT" : item.Kind;
+                    Console.WriteLine($"  [{tag,-15}] {item.CharacterId}/{item.SkinId}: {item.Summary}");
+                }
+            }
+            return res.Success ? 0 : 1;
+        }
+
+        return Fail($"未知 profile 子命令：{sub}（支持 list | show | extract | from-capture | capture | sync | learn | promote）", jsonMode);
     }
 
     private static async Task<int> HandleConvertAsync(string[] args, AppSettings settings, bool jsonMode)
@@ -1605,6 +1651,7 @@ internal static class Program
                     GameDirectory = gameDir,
                     Target = result.OutputDx12ZipPath!,
                     EnableAfterInstall = HasFlag(args, "--enable"),
+                    OverwriteExisting = true,
                     CharacterCatalogPath = settings.CharacterCatalogPath,
                     SourceUrl = linkedPending?.ProfileUrl,
                     PreviewImagePath = linkedPending?.PreviewImagePath

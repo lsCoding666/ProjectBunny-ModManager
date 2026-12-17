@@ -1177,21 +1177,12 @@ public sealed class Dx11ConverterPipelineStageTests
 
         Assert.True(violations.Count == 0, "Profile integrity violations:\n" + string.Join("\n", violations));
 
-        // Ensure bundled-skills profiles stay 100% in sync with repository profiles/ so releases never ship stale profiles.
+        // Single Source of Truth (SSOT): profiles/ is the ONLY tracked profile catalog in the repo.
+        // bundled-skills/ must not carry a duplicate profiles/ directory in Git (MSBuild copies profiles/*.json at build time).
         var repoRoot = Directory.GetParent(profilesDir!)!.FullName;
         var bundledProfilesDir = Path.Combine(repoRoot, "bundled-skills", "port-dx12-mods", "references", "profiles");
-        if (Directory.Exists(bundledProfilesDir))
-        {
-            var repoFiles = Directory.EnumerateFiles(profilesDir!, "*.json").Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
-            var bundledFiles = Directory.EnumerateFiles(bundledProfilesDir, "*.json").Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
-            Assert.Equal(repoFiles, bundledFiles);
-            foreach (var name in repoFiles)
-            {
-                var repoBytes = File.ReadAllBytes(Path.Combine(profilesDir!, name!));
-                var bundledBytes = File.ReadAllBytes(Path.Combine(bundledProfilesDir, name!));
-                Assert.True(repoBytes.SequenceEqual(bundledBytes), $"Profile out of sync between profiles/ and bundled-skills/: {name}");
-            }
-        }
+        Assert.False(Directory.Exists(bundledProfilesDir),
+            $"Duplicate profile directory must not exist in repo source (SSOT is profiles/): {bundledProfilesDir}");
     }
 
     [Fact]
@@ -1278,7 +1269,10 @@ public sealed class Dx11ConverterPipelineStageTests
             Assert.Equal("deadbeef", customSkin.Parts.Single().Dx12IbHash);
             Assert.Contains(profiles, p => p.Id == "custom-char");
 
-            // Verify marker prevents re-overwriting on subsequent loads (simulating user learning a new hash later).
+            // Layered in-memory merge resolves polluted hashes without mutating userDir on load;
+            // explicit SyncBundledSkinsToUserProfiles() still works on demand and writes the revision marker once.
+            Assert.False(File.Exists(Path.Combine(userDir, ".bundled-sync-rev")));
+            Assert.True(svc.SyncBundledSkinsToUserProfiles() >= 1);
             Assert.True(File.Exists(Path.Combine(userDir, ".bundled-sync-rev")));
             Assert.Equal(0, svc.SyncBundledSkinsToUserProfiles());
         }

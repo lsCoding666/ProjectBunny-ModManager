@@ -138,6 +138,93 @@ internal static class HlslDx12Shim
         return true;
     }
 
+    public static bool HasMissingShaderFile(ModSourceVfs vfs, string baseDir, string body)
+    {
+        var anyShaderBind = false;
+        foreach (Match m in Dx11IniSyntax.HlslShaderBindRegex.Matches(body))
+        {
+            var rel = m.Groups[1].Value.Trim();
+            if (string.IsNullOrEmpty(rel) || rel.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            anyShaderBind = true;
+            var resolved = vfs.ResolvePath(baseDir, rel);
+            if (resolved is null || !vfs.HasBytes(resolved))
+            {
+                return true;
+            }
+        }
+        return anyShaderBind && false;
+    }
+
+    public static bool TryClassifyBonePaletteModifierShader(
+        ModSourceVfs vfs,
+        IReadOnlyList<ParsedIniDoc> docs,
+        string baseDir,
+        string sectionName,
+        string body)
+    {
+        if (Regex.IsMatch(body, @"^[ \t]*(?:vs|ps)[ \t]*=[ \t]*(?!null\b)\S+", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            return false;
+        }
+        var csMatch = Regex.Match(body, @"^[ \t]*cs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        if (!csMatch.Success) return false;
+        var csRel = csMatch.Groups[1].Value.Trim();
+        var hlslPath = vfs.ResolvePath(baseDir, csRel);
+        if (hlslPath is null || !vfs.HasBytes(hlslPath)) return false;
+
+        string hlslText;
+        try
+        {
+            hlslText = D3dxIniParser.DecodeUtf8(vfs.ReadBytes(hlslPath));
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (Regex.IsMatch(hlslText, @"\bRWTexture2D(?:Array)?\b")
+            || hlslText.Contains("shapekey", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Pattern A: INI caller or shader intercepts DX11 VS bone-palette SRV `vs-t0` (`ResourceOrig = ref/copy vs-t0` + `vs-t0 = ref ResourceOut`).
+        static bool TouchesVsBonePaletteSlot(string text) =>
+            Regex.IsMatch(text, @"=\s*(?:ref|copy)\s+vs-t0\b|^[ \t]*(?:pre[ \t]+|post[ \t]+)?vs-t0\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+        if (TouchesVsBonePaletteSlot(body))
+        {
+            return true;
+        }
+
+        var escapedName = Regex.Escape(sectionName);
+        foreach (var doc in docs)
+        {
+            foreach (var (sName, sBody) in doc.Sections)
+            {
+                if (!sName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                    && !sName.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (Regex.IsMatch(sBody, $@"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*{escapedName}\b", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                    && TouchesVsBonePaletteSlot(sBody))
+                {
+                    return true;
+                }
+            }
+        }
+
+        // Pattern B: HLSL transforms a 3x4 BoneMat palette StructuredBuffer (t0 -> u0) with spring state (u1) without vertex-stream skinning.
+        var hasBoneMatStruct = Regex.IsMatch(hlslText, @"\bstruct\s+BoneMat\b")
+            && Regex.IsMatch(hlslText, @"\bStructuredBuffer\s*<\s*BoneMat\s*>\s+\w+\s*:\s*register\s*\(\s*t0\s*\)")
+            && Regex.IsMatch(hlslText, @"\bRWStructuredBuffer\s*<\s*BoneMat\s*>\s+\w+\s*:\s*register\s*\(\s*u0\s*\)");
+        return hasBoneMatStruct;
+    }
+
     public static string NormalizeHlslForDx12Dxc(string hlslText, bool isComputeShader = false)
     {
         if (isComputeShader)

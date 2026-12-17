@@ -228,7 +228,7 @@ internal static class Dx11ProfileMatcher
                 && docs.Any(d => Regex.IsMatch(d.RawText, @"\bRabbitFX\b", RegexOptions.IgnoreCase));
             if (isPureRabbitFx)
             {
-                blockers.Add("该 Mod 为纯 RabbitFX 外部发光着色器特效包（不包含模型或原生贴图槽替换），当前 DX12 环境暂未内置 RabbitFX 插件。");
+                blockers.Add("该 Mod 为纯旧版 DX11 贴图哈希 RabbitFX 发光补丁（不含 3D 网格模型，且目标贴图哈希尚未收录至角色指纹库），暂无法自动跨代定位目标材质。");
             }
             else if (bestMatches.Count == 0)
             {

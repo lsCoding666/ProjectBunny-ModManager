@@ -368,7 +368,7 @@ public partial class MainWindow : FluentWindow
                 var conv = await Task.Run(() => converter.ConvertToDx12Zip(file, outZip));
                 if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                 {
-                    await _installedVm.InstallZipFileAsync(conv.OutputDx12ZipPath);
+                    await _installedVm.InstallZipFileAsync(conv.OutputDx12ZipPath, overwriteExisting: true);
                     if (conv.Warnings is { Count: > 0 })
                     {
                         _state.Notify(

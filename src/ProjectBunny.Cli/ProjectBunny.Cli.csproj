@@ -12,6 +12,8 @@
     <ProjectReference Include="..\ProjectBunny.Core\ProjectBunny.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="..\..\profiles\*.json" CopyToOutputDirectory="PreserveNewest" Link="profiles\%(Filename)%(Extension)" />
     <Content Include="..\..\bundled-skills\**\*" CopyToOutputDirectory="PreserveNewest" Link="bundled-skills\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="..\..\profiles\*.json" CopyToOutputDirectory="PreserveNewest" Link="bundled-skills\port-dx12-mods\references\profiles\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

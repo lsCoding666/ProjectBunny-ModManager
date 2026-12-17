@@ -458,9 +458,47 @@ internal static class Dx11ModFrontend
             }
         }
 
+        // Compute transitive call-graph reachability so DX11-only [ShaderOverride] post-FX hooks, missing-file dead CustomShaders,
+        // and optional DX11 `vs-t0` bone-palette spring physics CS (on mods that already provide complete file-backed VB meshes)
+        // degrade cleanly with warnings rather than blocking the entire 3D mod conversion.
+        ComputeCallGraphReachability(docs, callableSectionBodies, out var reachableFromActive, out var reachableFromShaderOverride);
+        var hasFileBacked3dMeshes = vbGroups.Any(vg =>
+            (!string.IsNullOrEmpty(vg.PositionResource) && !string.IsNullOrEmpty(vg.BlendResource))
+            || vg.Variants.Count > 0);
+
+        var deadPostFxShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var strippedBonePhysicsShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (csKey, csEntry) in customComputeShaders)
+        {
+            if (parsedLiveMorphNames.Contains(csKey) || parsedTextureComputeNames.Contains(csKey))
+            {
+                continue;
+            }
+
+            var isShaderOverrideOnly = reachableFromShaderOverride.Contains(csKey) && !reachableFromActive.Contains(csKey);
+            var isUnreachableMissingFile = hasFileBacked3dMeshes
+                && !reachableFromActive.Contains(csKey)
+                && HlslDx12Shim.HasMissingShaderFile(vfs, csEntry.BaseDir, csEntry.Body);
+            if (isShaderOverrideOnly || isUnreachableMissingFile)
+            {
+                deadPostFxShaders.Add(csKey);
+                continue;
+            }
+
+            if (hasFileBacked3dMeshes
+                && HlslDx12Shim.TryClassifyBonePaletteModifierShader(vfs, docs, csEntry.BaseDir, csEntry.Name, csEntry.Body))
+            {
+                strippedBonePhysicsShaders.Add(csKey);
+            }
+        }
+
         var unconsumedShapeShaders = shapeShaderSections.Keys
             .Where(k => !parsedShapeShaderNames.Contains(k))
-            .Concat(customComputeShaders.Keys.Where(k => !parsedLiveMorphNames.Contains(k) && !parsedTextureComputeNames.Contains(k)))
+            .Concat(customComputeShaders.Keys.Where(k =>
+                !parsedLiveMorphNames.Contains(k)
+                && !parsedTextureComputeNames.Contains(k)
+                && !deadPostFxShaders.Contains(k)
+                && !strippedBonePhysicsShaders.Contains(k)))
             .ToList();
         if (unconsumedShapeShaders.Count > 0)
         {
@@ -488,13 +526,27 @@ internal static class Dx11ModFrontend
         {
             warnings.Add($"已自动降级跳过 DX11 几何着色器动态文本管线（{string.Join(", ", gsStrippedShaders)}），保留完整 2D 图标/滑块/数字面板交互。");
         }
+        if (deadPostFxShaders.Count > 0)
+        {
+            warnings.Add($"已自动剥离 DX11 专属后处理或缺失文件的未激活着色器段（{string.Join(", ", deadPostFxShaders)}），保留主体模型与材质管线。");
+        }
+        if (strippedBonePhysicsShaders.Count > 0)
+        {
+            warnings.Add($"已自动降级跳过 DX11 骨骼矩阵弹簧物理着色器（{string.Join(", ", strippedBonePhysicsShaders)}），保留完整服装模型、换装与交互菜单。");
+        }
 
         // Strip translated DX11 ShapeKey / LiveMorph / GS-Text CustomShaders and any CommandLists referencing missing external DX11 ShaderFixes\help.ini helpers.
         var strippedSections = new HashSet<string>(parsedShapeShaderNames, StringComparer.OrdinalIgnoreCase);
         foreach (var lmName in parsedLiveMorphNames) strippedSections.Add(lmName);
         foreach (var gsName in gsStrippedShaders) strippedSections.Add(gsName);
+        foreach (var deadName in deadPostFxShaders) strippedSections.Add(deadName);
+        foreach (var physName in strippedBonePhysicsShaders) strippedSections.Add(physName);
         foreach (var lbsName in customLbsSkinShaders) strippedSections.Add(lbsName);
         foreach (var lbsCmd in customLbsStrippedCommandLists) strippedSections.Add(lbsCmd);
+        if (strippedBonePhysicsShaders.Count > 0)
+        {
+            CollectBonePhysicsWrapperCommandLists(docs, strippedBonePhysicsShaders, strippedSections);
+        }
         if (customLbsSkinShaders.Count > 0)
         {
             warnings.Add($"已自动识别并升级 DX11 自定义 LBS 蒙皮着色器（{string.Join(", ", customLbsSkinShaders)}）为原生 DX12 v3 PreSkin 管线。");
@@ -544,6 +596,11 @@ internal static class Dx11ModFrontend
         // Attach classic XXMI sibling texture-hash sections (e.g. [TextureOverrideYZHairADiffuse] `this = Resource...`)
         // directly to their parent IB draw (and inherit across subparts sharing the same DX11 IB hash, e.g. HairA -> HairB).
         var attachedClassicXxmiCount = AttachClassicXxmiSiblingTextures(ibDraws, pureTexOverrides);
+
+        // Coalesce multi-INI / multi-section split [TextureOverride] blocks that target the exact same (Dx11Hash, FirstIndex)
+        // (e.g. `0.ini` binding textures/RabbitFX and `0Yidhari.ini` binding `ib =` + `drawindexed =`), matching DX11 3DMigoto's
+        // sequential execution order while emitting a single unified DX12 [TextureOverride] section.
+        CoalesceSplitSameRangeIbDraws(ibDraws, callableSectionBodies);
         var hasAnyZzmiTextureSlot = docs.Any(d => d.Sections.Any(s => Dx11IniSyntax.ZzmiSlotRegex.IsMatch(s.Body)));
 
         return new Dx11FrontendIr(
@@ -1221,11 +1278,39 @@ internal static class Dx11ModFrontend
         var dbmtCommentRegex = new Regex(
             @"^[ \t]*;[ \t]*([0-9a-f]{8})-(\d+)-(\d+)-(Diffuse(?:Map)?|NormalMap|LightMap|MaterialMap)\b",
             RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+        var dottedMipRegex = new Regex(
+            @"\.(Diffuse|NormalMap|LightMap|MaterialMap)\.\d{3,4}$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static string NormalizeTexOverrideBodyKey(string body) =>
+            string.Join("\n", body.Split(['\r', '\n'])
+                .Select(l => l.Split(';')[0].Trim())
+                .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith("hash", StringComparison.OrdinalIgnoreCase)));
+
+        // Index XXMI 1.6+ Fixer dotted mip companions (e.g. `[TextureOverrideAstraYao.BodyA.LightMap.1024]`) by their
+        // normalized assignment body so legacy ZZZ 1.0–1.5 un-dotted sections with swapped LightMap/MaterialMap section
+        // names (`[TextureOverrideBody1MaterialMap]`) adopt the authoritative ZZZ 1.6+ slot kind when bodies are identical.
+        var dottedMipCompanions = new Dictionary<(string SourceIni, string BodyKey), List<(PureTexOverrideInfo Pt, string AuthoritativeSlot)>>();
+        foreach (var pt in pureTexOverrides)
+        {
+            if (pt.IsSkipOnly) continue;
+            var dm = dottedMipRegex.Match(pt.SectionName);
+            if (!dm.Success) continue;
+            var bKey = NormalizeTexOverrideBodyKey(pt.Body).ToLowerInvariant();
+            if (string.IsNullOrEmpty(bKey)) continue;
+            var mapKey = (pt.SourceIni, bKey);
+            if (!dottedMipCompanions.TryGetValue(mapKey, out var list))
+            {
+                list = [];
+                dottedMipCompanions[mapKey] = list;
+            }
+            list.Add((pt, dm.Groups[1].Value));
+        }
 
         var consumed = new HashSet<PureTexOverrideInfo>();
         foreach (var pt in pureTexOverrides)
         {
-            if (pt.IsSkipOnly) continue;
+            if (pt.IsSkipOnly || consumed.Contains(pt)) continue;
 
             IbDrawInfo? target = null;
             string? slotKind = null;
@@ -1282,6 +1367,38 @@ internal static class Dx11ModFrontend
             }
 
             if (target is null || slotKind is null) continue;
+
+            if (!dottedMipRegex.IsMatch(pt.SectionName)
+                && (slotKind.Equals("LightMap", StringComparison.OrdinalIgnoreCase)
+                    || slotKind.Equals("MaterialMap", StringComparison.OrdinalIgnoreCase)))
+            {
+                var bKey = NormalizeTexOverrideBodyKey(pt.Body).ToLowerInvariant();
+                if (!string.IsNullOrEmpty(bKey)
+                    && dottedMipCompanions.TryGetValue((pt.SourceIni, bKey), out var comps))
+                {
+                    var distinctAuthSlots = comps.Select(c => c.AuthoritativeSlot).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (distinctAuthSlots.Count == 1)
+                    {
+                        slotKind = distinctAuthSlots[0];
+                        foreach (var comp in comps)
+                        {
+                            consumed.Add(comp.Pt);
+                        }
+                    }
+                }
+            }
+            else if (dottedMipRegex.IsMatch(pt.SectionName))
+            {
+                var bKey = NormalizeTexOverrideBodyKey(pt.Body).ToLowerInvariant();
+                if (!string.IsNullOrEmpty(bKey)
+                    && target.SiblingTextures?.Any(t =>
+                        t.SlotKind.Equals(slotKind, StringComparison.OrdinalIgnoreCase)
+                        && NormalizeTexOverrideBodyKey(t.RawBody).Equals(bKey, StringComparison.OrdinalIgnoreCase)) == true)
+                {
+                    consumed.Add(pt);
+                    continue;
+                }
+            }
 
             target.SiblingTextures?.Add((slotKind, pt.Body, pt.Dx11Hash));
             consumed.Add(pt);
@@ -1490,5 +1607,204 @@ internal static class Dx11ModFrontend
             }
         }
         return list;
+    }
+
+    private static void ComputeCallGraphReachability(
+        IReadOnlyList<ParsedIniDoc> docs,
+        IReadOnlyDictionary<string, string> callableSectionBodies,
+        out HashSet<string> reachableFromActive,
+        out HashSet<string> reachableFromShaderOverride)
+    {
+        reachableFromActive = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        reachableFromShaderOverride = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static void PropagateFromRoots(
+            IEnumerable<string> rootBodies,
+            IReadOnlyDictionary<string, string> callables,
+            HashSet<string> visited)
+        {
+            var queue = new Queue<string>();
+            foreach (var rootBody in rootBodies)
+            {
+                foreach (Match rm in Regex.Matches(rootBody, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    var tgt = rm.Groups[1].Value.Trim();
+                    if (visited.Add(tgt))
+                    {
+                        queue.Enqueue(tgt);
+                    }
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                if (!callables.TryGetValue(cur, out var body)) continue;
+                foreach (Match rm in Regex.Matches(body, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    var tgt = rm.Groups[1].Value.Trim();
+                    if (visited.Add(tgt))
+                    {
+                        queue.Enqueue(tgt);
+                    }
+                }
+            }
+        }
+
+        var activeRootBodies = new List<string>();
+        var shaderOverrideRootBodies = new List<string>();
+        foreach (var doc in docs)
+        {
+            foreach (var (sName, sBody) in doc.Sections)
+            {
+                if (sName.Equals("Present", StringComparison.OrdinalIgnoreCase)
+                    || sName.StartsWith("Key", StringComparison.OrdinalIgnoreCase)
+                    || sName.StartsWith("Preset", StringComparison.OrdinalIgnoreCase)
+                    || sName.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase))
+                {
+                    activeRootBodies.Add(sBody);
+                }
+                else if (sName.StartsWith("ShaderOverride", StringComparison.OrdinalIgnoreCase))
+                {
+                    shaderOverrideRootBodies.Add(sBody);
+                }
+            }
+        }
+
+        PropagateFromRoots(activeRootBodies, callableSectionBodies, reachableFromActive);
+        PropagateFromRoots(shaderOverrideRootBodies, callableSectionBodies, reachableFromShaderOverride);
+    }
+
+    private static void CollectBonePhysicsWrapperCommandLists(
+        IReadOnlyList<ParsedIniDoc> docs,
+        HashSet<string> strippedBonePhysicsShaders,
+        HashSet<string> strippedOut)
+    {
+        foreach (var doc in docs)
+        {
+            foreach (var (sName, sBody) in doc.Sections)
+            {
+                if (!sName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase) || strippedOut.Contains(sName))
+                {
+                    continue;
+                }
+                if (Regex.IsMatch(sBody, @"^[ \t]*(?:drawindexed|draw|ps-t\d+|Resource\\ZZMI\\)\s*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    continue;
+                }
+                var runTargets = Regex.Matches(sBody, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                    .Select(m => m.Groups[1].Value.Trim())
+                    .ToList();
+                if (runTargets.Count > 0 && runTargets.All(strippedBonePhysicsShaders.Contains))
+                {
+                    strippedOut.Add(sName);
+                }
+            }
+        }
+    }
+
+    private static void CoalesceSplitSameRangeIbDraws(
+        List<IbDrawInfo> ibDraws,
+        Dictionary<string, string> callableSectionBodies)
+    {
+        if (ibDraws.Count < 2) return;
+
+        bool IsPureSetupOverride(IbDrawInfo d) =>
+            !d.IsNullIb
+            && string.IsNullOrEmpty(d.IndexResource)
+            && !Regex.IsMatch(d.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+            && !Dx11IniSyntax.HasTransitiveDrawCall(d.Body, callableSectionBodies);
+
+        var indicesToRemove = new HashSet<int>();
+        var groups = ibDraws
+            .Select((draw, idx) => (draw, idx))
+            .GroupBy(x => (Hash: x.draw.Dx11Hash.ToLowerInvariant(), x.draw.FirstIndex))
+            .Where(g => g.Count() >= 2)
+            .ToList();
+
+        foreach (var grp in groups)
+        {
+            var setups = grp.Where(x => IsPureSetupOverride(x.draw)).ToList();
+            var primaries = grp.Where(x => !IsPureSetupOverride(x.draw)).ToList();
+            if (setups.Count == 0) continue;
+
+            if (primaries.Count == 1 && !primaries[0].draw.IsNullIb)
+            {
+                var prim = primaries[0];
+                var compatibleSetups = setups
+                    .Where(s => !s.draw.IndexCount.HasValue || !prim.draw.IndexCount.HasValue || s.draw.IndexCount == prim.draw.IndexCount)
+                    .ToList();
+                if (compatibleSetups.Count == 0) continue;
+
+                var orderedParts = compatibleSetups.Concat([prim]).OrderBy(x => x.idx).ToList();
+                var mergedBody = string.Join("\n", orderedParts.Select(x => x.draw.Body));
+                var mergedSiblings = new List<(string SlotKind, string Body, string? Dx11TexHash)>();
+                foreach (var x in orderedParts)
+                {
+                    if (x.draw.SiblingTextures is { Count: > 0 })
+                    {
+                        mergedSiblings.AddRange(x.draw.SiblingTextures);
+                    }
+                }
+                var mergedVb1 = prim.draw.InlineVb1Texcoord
+                    ?? compatibleSetups.Select(s => s.draw.InlineVb1Texcoord).FirstOrDefault(v => !string.IsNullOrEmpty(v));
+                var mergedCount = prim.draw.IndexCount
+                    ?? compatibleSetups.Select(s => s.draw.IndexCount).FirstOrDefault(c => c.HasValue);
+
+                ibDraws[prim.idx] = prim.draw with
+                {
+                    Body = mergedBody,
+                    IndexCount = mergedCount,
+                    InlineVb1Texcoord = mergedVb1,
+                    SiblingTextures = mergedSiblings
+                };
+                foreach (var s in compatibleSetups)
+                {
+                    indicesToRemove.Add(s.idx);
+                }
+            }
+            else if (primaries.Count == 0 && setups.Count >= 2)
+            {
+                var orderedSetups = setups.OrderBy(x => x.idx).ToList();
+                var distinctCounts = orderedSetups.Where(s => s.draw.IndexCount.HasValue).Select(s => s.draw.IndexCount!.Value).Distinct().ToList();
+                if (distinctCounts.Count > 1) continue;
+
+                var anchor = orderedSetups[0];
+                var mergedBody = string.Join("\n", orderedSetups.Select(x => x.draw.Body));
+                var mergedSiblings = new List<(string SlotKind, string Body, string? Dx11TexHash)>();
+                foreach (var x in orderedSetups)
+                {
+                    if (x.draw.SiblingTextures is { Count: > 0 })
+                    {
+                        mergedSiblings.AddRange(x.draw.SiblingTextures);
+                    }
+                }
+                var mergedVb1 = orderedSetups.Select(s => s.draw.InlineVb1Texcoord).FirstOrDefault(v => !string.IsNullOrEmpty(v));
+                int? mergedCount = distinctCounts.Count == 1 ? distinctCounts[0] : null;
+
+                ibDraws[anchor.idx] = anchor.draw with
+                {
+                    Body = mergedBody,
+                    IndexCount = mergedCount,
+                    InlineVb1Texcoord = mergedVb1,
+                    SiblingTextures = mergedSiblings
+                };
+                foreach (var s in orderedSetups.Skip(1))
+                {
+                    indicesToRemove.Add(s.idx);
+                }
+            }
+        }
+
+        if (indicesToRemove.Count > 0)
+        {
+            for (var i = ibDraws.Count - 1; i >= 0; i--)
+            {
+                if (indicesToRemove.Contains(i))
+                {
+                    ibDraws.RemoveAt(i);
+                }
+            }
+        }
     }
 }

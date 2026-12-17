@@ -12,6 +12,7 @@ public sealed class WorkerRequest
     public string GameDirectory { get; set; } = string.Empty;
     public string? Target { get; set; }
     public bool EnableAfterInstall { get; set; }
+    public bool OverwriteExisting { get; set; }
     public bool KeepModsInCaptureMode { get; set; }
     public string? CharacterCatalogPath { get; set; }
     public string? ModName { get; set; }
@@ -59,7 +60,7 @@ public sealed class ElevationService
         {
             return request.Action.ToLowerInvariant() switch
             {
-                "install" => service.InstallZip(request.GameDirectory, request.Target ?? string.Empty, request.EnableAfterInstall, request.SourceUrl, request.PreviewImagePath, request.Notes),
+                "install" => service.InstallZip(request.GameDirectory, request.Target ?? string.Empty, request.EnableAfterInstall, request.SourceUrl, request.PreviewImagePath, request.Notes, request.OverwriteExisting),
                 "enable" => service.SetModEnabled(request.GameDirectory, request.Target ?? string.Empty, enabled: true),
                 "disable" => service.SetModEnabled(request.GameDirectory, request.Target ?? string.Empty, enabled: false),
                 "toggle" => service.ToggleMod(request.GameDirectory, request.Target ?? string.Empty),

@@ -220,9 +220,40 @@ internal static class Dx11IniSyntax
     public static Dictionary<string, string> ParseAssignments(string body)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match m in AssignmentRegex.Matches(body))
+        var topLevelKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var depth = 0;
+        foreach (var rawLine in body.Split(['\r', '\n']))
         {
-            map[m.Groups[1].Value.Trim()] = m.Groups[2].Value.Trim();
+            var trimmed = rawLine.Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+            if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase))
+            {
+                depth++;
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase))
+            {
+                if (depth > 0) depth--;
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+
+            var m = AssignmentRegex.Match(rawLine);
+            if (!m.Success) continue;
+            var key = m.Groups[1].Value.Trim();
+            var val = m.Groups[2].Value.Trim();
+            if (depth == 0)
+            {
+                map[key] = val;
+                topLevelKeys.Add(key);
+            }
+            else if (!topLevelKeys.Contains(key) && !map.ContainsKey(key))
+            {
+                map[key] = val;
+            }
         }
         return map;
     }

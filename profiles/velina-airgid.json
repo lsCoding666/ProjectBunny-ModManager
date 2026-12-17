@@ -28,14 +28,16 @@
               "firstIndex": 0,
               "indexCount": 55575,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "BodyB",
               "firstIndex": 55575,
               "indexCount": 720,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -87,7 +89,8 @@
           ],
           "knownDx12T1Hashes": [
             "d405be7b"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Hair",
@@ -99,14 +102,16 @@
               "firstIndex": 0,
               "indexCount": 26148,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "HairB",
               "firstIndex": 26148,
               "indexCount": 6780,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -173,7 +178,8 @@
           ],
           "knownDx12T1Hashes": [
             "3ccb19ff"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part3",
@@ -185,7 +191,8 @@
               "firstIndex": 0,
               "indexCount": 31773,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -250,7 +257,8 @@
           ],
           "knownDx12T1Hashes": [
             "370301c2"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part4",
@@ -262,7 +270,8 @@
               "firstIndex": 0,
               "indexCount": 30336,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -328,7 +337,8 @@
           ],
           "knownDx12T1Hashes": [
             "fca3c58d"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "FaceShadow",
@@ -340,7 +350,8 @@
               "firstIndex": 0,
               "indexCount": 13311,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -382,7 +393,8 @@
           ],
           "knownDx12T1Hashes": [
             "74a72430"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part5",
@@ -394,7 +406,8 @@
               "firstIndex": 0,
               "indexCount": 11472,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -459,7 +472,8 @@
           ],
           "knownDx12T1Hashes": [
             "b77a902e"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Face",
@@ -471,21 +485,24 @@
               "firstIndex": 0,
               "indexCount": 7398,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "FaceB",
               "firstIndex": 7398,
               "indexCount": 2490,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "FaceC",
               "firstIndex": 9888,
               "indexCount": 1182,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -542,7 +559,8 @@
           ],
           "knownDx12T1Hashes": [
             "b1bf4a02"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part6",
@@ -554,7 +572,8 @@
               "firstIndex": 0,
               "indexCount": 10590,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -620,7 +639,8 @@
           ],
           "knownDx12T1Hashes": [
             "78ffbb5c"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "EyeBrows",
@@ -632,7 +652,8 @@
               "firstIndex": 0,
               "indexCount": 168,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -684,7 +705,8 @@
           ],
           "knownDx12T1Hashes": [
             "50dc4eef"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part7",
@@ -696,7 +718,8 @@
               "firstIndex": 0,
               "indexCount": 6,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -738,7 +761,8 @@
           ],
           "knownDx12T1Hashes": [
             "d405be7b"
-          ]
+          ],
+          "dx12Vb1Hash": null
         }
       ],
       "shaderFilters": [
@@ -766,7 +790,9 @@
           "filterIndex": 3,
           "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
-      ]
+      ],
+      "updatedAt": null,
+      "overrideRemote": false
     },
     {
       "skinId": "\u6687\u65F6\u95F2\u5F71",
@@ -786,21 +812,24 @@
               "firstIndex": 0,
               "indexCount": 76431,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "BodyB",
               "firstIndex": 76431,
               "indexCount": 10116,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "BodyC",
               "firstIndex": 86547,
               "indexCount": 2898,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -868,7 +897,8 @@
           ],
           "knownDx12T1Hashes": [
             "9f912ac0"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Hair",
@@ -880,7 +910,8 @@
               "firstIndex": 0,
               "indexCount": 31773,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -945,7 +976,8 @@
           ],
           "knownDx12T1Hashes": [
             "370301c2"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part3",
@@ -957,7 +989,8 @@
               "firstIndex": 0,
               "indexCount": 30588,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -1029,7 +1062,8 @@
           ],
           "knownDx12T1Hashes": [
             "8352de58"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part4",
@@ -1041,14 +1075,16 @@
               "firstIndex": 0,
               "indexCount": 19794,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "Part4B",
               "firstIndex": 19794,
               "indexCount": 1500,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -1113,7 +1149,8 @@
           ],
           "knownDx12T1Hashes": [
             "e00d95ee"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "FaceShadow",
@@ -1125,7 +1162,8 @@
               "firstIndex": 0,
               "indexCount": 13311,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -1167,7 +1205,8 @@
           ],
           "knownDx12T1Hashes": [
             "74a72430"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Part5",
@@ -1179,7 +1218,8 @@
               "firstIndex": 0,
               "indexCount": 11472,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -1244,7 +1284,8 @@
           ],
           "knownDx12T1Hashes": [
             "b77a902e"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "Face",
@@ -1256,21 +1297,24 @@
               "firstIndex": 0,
               "indexCount": 7398,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "FaceB",
               "firstIndex": 7398,
               "indexCount": 2490,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             },
             {
               "subpartName": "FaceC",
               "firstIndex": 9888,
               "indexCount": 1182,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -1286,7 +1330,8 @@
           "knownDx11Hashes": [
             "2414f4b9",
             "adf1db9e",
-            "ddd8eed7"
+            "ddd8eed7",
+            "6cfb2498"
           ],
           "knownDx11VbHashes": [
             "76fe8eed",
@@ -1321,7 +1366,8 @@
           ],
           "knownDx12T1Hashes": [
             "b1bf4a02"
-          ]
+          ],
+          "dx12Vb1Hash": null
         },
         {
           "partId": "EyeBrows",
@@ -1333,7 +1379,8 @@
               "firstIndex": 0,
               "indexCount": 168,
               "instances": 1,
-              "notes": null
+              "notes": null,
+              "materialGroup": null
             }
           ],
           "preSkin": {
@@ -1384,7 +1431,8 @@
           ],
           "knownDx12T1Hashes": [
             "50dc4eef"
-          ]
+          ],
+          "dx12Vb1Hash": null
         }
       ],
       "shaderFilters": [
@@ -1412,7 +1460,9 @@
           "filterIndex": 3,
           "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
         }
-      ]
+      ],
+      "updatedAt": null,
+      "overrideRemote": false
     }
   ],
   "sharedShaderFilters": null,

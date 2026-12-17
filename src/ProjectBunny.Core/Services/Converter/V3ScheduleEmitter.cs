@@ -1059,8 +1059,9 @@ internal static class V3ScheduleEmitter
         }
         faceCalledCmdLists.ExceptWith(nonFaceCalledCmdLists);
 
-        foreach (var (draw, part, range, vg) in analysis.MatchedDraws)
+        foreach (var (rawDraw, part, range, vg) in analysis.MatchedDraws)
         {
+            var draw = rawDraw;
             drawIdx++;
 
             // Cleanly hide subparts declared as `ib = null` (e.g. [TextureOverrideYZbodyB] match_first_index = 17364 / ib = null)
@@ -1115,6 +1116,10 @@ internal static class V3ScheduleEmitter
                     meshesDir,
                     neededShaders,
                     sb);
+            }
+            if (so0MergePlan is null && so0ProducerKeyByAlias.Count > 0)
+            {
+                draw = draw with { Body = StripUnmergedSo0BorrowBlocks(draw.Body, so0ProducerKeyByAlias) };
             }
 
             var ibRenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2159,7 +2164,9 @@ internal static class V3ScheduleEmitter
             File.Copy(srcShader, Path.Combine(outShadersDir, shaderFile), overwrite: true);
         }
 
-        // Splice [Constants] (original + ShapeKey dirty-tracking globals) into placeholder and write port_v2.ini.
+        // Splice [Constants] (original + ShapeKey dirty-tracking globals + auto-synthesized undeclared DX11 variables) into placeholder and write port_v2.ini.
+        var bodyPreviewForVarScan = sb.ToString();
+        SynthesizeUndeclaredGlobalConstants(bodyPreviewForVarScan, seenGlobals, extraConstantsLines);
         var constantsSb = new StringBuilder();
         if (mergedConstantsLines.Count > 0 || extraConstantsLines.Count > 0)
         {
@@ -2168,7 +2175,7 @@ internal static class V3ScheduleEmitter
             foreach (var l in extraConstantsLines) constantsSb.AppendLine(l);
         }
         var finalIniText = NormalizeIdentifierCasing(
-            sb.ToString().Replace(";;__PB_CONSTANTS_PLACEHOLDER__", constantsSb.ToString().TrimEnd()));
+            bodyPreviewForVarScan.Replace(";;__PB_CONSTANTS_PLACEHOLDER__", constantsSb.ToString().TrimEnd()));
         if (analysis.MatchedDraws.Count > 0 || analysis.MatchedPureTextures.Count > 0)
         {
             finalIniText = EnforceCharacterActiveKeyGating(finalIniText);
@@ -2284,11 +2291,46 @@ internal static class V3ScheduleEmitter
             }
         }
 
+        var controlFlowDepth = 0;
+        string? pendingConditionalAutoDrawIndent = null;
+        var pendingConditionalAutoDrawDepth = -1;
+
+        void FlushPendingConditionalAutoDraw()
+        {
+            if (pendingConditionalAutoDrawIndent is not null)
+            {
+                FlushPendingPbSlots(pendingConditionalAutoDrawIndent);
+                EmitDrawIndexedOrRfx(pendingConditionalAutoDrawIndent);
+                pendingConditionalAutoDrawIndent = null;
+                pendingConditionalAutoDrawDepth = -1;
+            }
+        }
+
         for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
         {
             var rawLine = lines[lineIdx];
             var trimmed = rawLine.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+
+            if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase))
+            {
+                controlFlowDepth++;
+            }
+            else if (Regex.IsMatch(trimmed, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+            {
+                if (pendingConditionalAutoDrawIndent is not null && controlFlowDepth <= pendingConditionalAutoDrawDepth)
+                {
+                    FlushPendingConditionalAutoDraw();
+                }
+            }
+            else if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase))
+            {
+                if (pendingConditionalAutoDrawIndent is not null && controlFlowDepth <= pendingConditionalAutoDrawDepth)
+                {
+                    FlushPendingConditionalAutoDraw();
+                }
+                if (controlFlowDepth > 0) controlFlowDepth--;
+            }
 
             // Phase 3A/3B: ZZMI TTLib native DX12 per-pixel TransparencyTex + uniform alpha translucency routing
             // (when shared pb_core.ini is mounted) or safe opaque degradation (when standalone without pb_core.ini).
@@ -2460,8 +2502,9 @@ internal static class V3ScheduleEmitter
                     sb.AppendLine($"{ibIndent}ib = {dstIb}");
                     if (appendDrawAutoAfterConditionalIb)
                     {
-                        FlushPendingPbSlots(ibIndent);
-                        EmitDrawIndexedOrRfx(ibIndent);
+                        FlushPendingConditionalAutoDraw();
+                        pendingConditionalAutoDrawIndent = ibIndent;
+                        pendingConditionalAutoDrawDepth = controlFlowDepth;
                     }
                 }
                 continue;
@@ -2606,7 +2649,7 @@ internal static class V3ScheduleEmitter
                 {
                     continue;
                 }
-                if (Regex.IsMatch(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?(?:vs-cb\d+[ \t]*=|Resource[^\s=]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+vs-cb\d+\b)", RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?(?:(?:vs|ps)-cb\d+[ \t]*=|Resource[^\s=]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+(?:vs|ps)-cb\d+\b)", RegexOptions.IgnoreCase))
                 {
                     continue;
                 }
@@ -2808,6 +2851,7 @@ internal static class V3ScheduleEmitter
 
             sb.AppendLine(rawLine.TrimEnd());
         }
+        FlushPendingConditionalAutoDraw();
         if (is3dDrawSection)
         {
             FlushPendingPbSlots(string.Empty);
@@ -4038,5 +4082,127 @@ internal static class V3ScheduleEmitter
         BitConverter.TryWriteBytes(buf.AsSpan(128, 2), rgb565);       // color0
         BitConverter.TryWriteBytes(buf.AsSpan(130, 2), rgb565);       // color1
         return buf;
+    }
+
+    /// <summary>
+    /// Removes innermost conditional sub-blocks (<c>if ... endif</c> without <c>else</c>/<c>elif</c>) that bind
+    /// <c>vb0 = &lt;So0Alias&gt;</c> when <see cref="Dx11AssetUpgrader.TryBuildCrossPartSo0MergedDraw"/> declined to merge
+    /// that cross-part Stream Output vertex buffer (e.g. incompatible producer/consumer Texcoord strides).
+    /// Prevents unmerged cross-part index buffers from polluting <c>distinctIbResources</c> or drawing against the consumer's unmerged <c>vb0</c>.
+    /// </summary>
+    internal static string StripUnmergedSo0BorrowBlocks(
+        string body,
+        IReadOnlyDictionary<string, (string PreSkinKey, string PartId)> so0ProducerKeyByAlias)
+    {
+        if (string.IsNullOrWhiteSpace(body) || so0ProducerKeyByAlias.Count == 0)
+        {
+            return body;
+        }
+
+        var lines = body.Split(["\r\n", "\n"], StringSplitOptions.None).ToList();
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            var ifStack = new Stack<(int StartIdx, bool HasElseBranch, bool BindsSo0Alias)>();
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var trimmed = lines[i].Trim();
+                if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
+
+                if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase))
+                {
+                    ifStack.Push((i, false, false));
+                    continue;
+                }
+                if (Regex.IsMatch(trimmed, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+                {
+                    if (ifStack.Count > 0)
+                    {
+                        var top = ifStack.Pop();
+                        ifStack.Push((top.StartIdx, true, top.BindsSo0Alias));
+                    }
+                    continue;
+                }
+                if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase))
+                {
+                    if (ifStack.Count == 0) continue;
+                    var frame = ifStack.Pop();
+                    if (!frame.HasElseBranch && frame.BindsSo0Alias)
+                    {
+                        lines.RemoveRange(frame.StartIdx, i - frame.StartIdx + 1);
+                        changed = true;
+                        break;
+                    }
+                    continue;
+                }
+
+                if (ifStack.Count > 0)
+                {
+                    var vb0M = Regex.Match(trimmed, @"^vb0[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
+                    if (vb0M.Success && so0ProducerKeyByAlias.ContainsKey(vb0M.Groups[1].Value.Trim()))
+                    {
+                        var top = ifStack.Pop();
+                        ifStack.Push((top.StartIdx, top.HasElseBranch, true));
+                    }
+                }
+            }
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>
+    /// Scans all emitted sections (excluding <c>[Constants]</c> and <c>[ShaderRegex*]</c>) for local-namespace
+    /// <c>$variable</c> tokens that the DX11 mod author forgot to declare in <c>[Constants]</c> (e.g. orphan <c>[Key*]</c>
+    /// cycle variables tolerated by DX11 3DMigoto), and appends <c>global $var = 0</c> so the emitted INI is 100%
+    /// self-consistent under <see cref="PortIniValidator"/> strict variable validation.
+    /// </summary>
+    private static void SynthesizeUndeclaredGlobalConstants(
+        string emittedBodyText,
+        HashSet<string> seenGlobals,
+        List<string> extraConstantsLines)
+    {
+        foreach (var line in extraConstantsLines)
+        {
+            var gm = Dx11IniSyntax.GlobalDeclRegex.Match(line.Trim());
+            if (gm.Success)
+            {
+                seenGlobals.Add(gm.Groups[1].Value);
+            }
+        }
+
+        foreach (var (sName, sBody) in Dx11IniSyntax.ParseSections(emittedBodyText))
+        {
+            if (sName.Equals("Constants", StringComparison.OrdinalIgnoreCase)
+                || sName.StartsWith("ShaderRegex", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var strippedSb = new StringBuilder(sBody.Length);
+            foreach (var rawLine in sBody.Split(['\r', '\n']))
+            {
+                var semi = rawLine.IndexOf(';');
+                var code = semi >= 0 ? rawLine[..semi] : rawLine;
+                strippedSb.AppendLine(code);
+            }
+            var stripped = strippedSb.ToString();
+
+            var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match lm in Regex.Matches(stripped, @"^[ \t]*local\s+(\$[A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                locals.Add(lm.Groups[1].Value);
+            }
+
+            foreach (Match vm in Regex.Matches(stripped, @"\$[A-Za-z_][A-Za-z0-9_]*"))
+            {
+                var varName = vm.Value;
+                if (!locals.Contains(varName) && seenGlobals.Add(varName))
+                {
+                    extraConstantsLines.Add($"global {varName} = 0");
+                }
+            }
+        }
     }
 }

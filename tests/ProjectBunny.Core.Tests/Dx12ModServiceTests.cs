@@ -177,6 +177,32 @@ public sealed class Dx12ModServiceTests : IDisposable
         Assert.False(finalMods.Single(m => m.Id == "cap-ellen-a").Enabled);
     }
 
+    [Fact]
+    public void InstallZip_OverwriteExisting_UpdatesAssetsAndPreservesEnabledAndWardrobeState()
+    {
+        var zipV1 = CreateDx12Zip("astra-v1.zip", "astra-overwrite-v3", "Astra Overwrite Test", "耀嘉音", "1111aaaa");
+        var first = _service.InstallZip(_gameDir, zipV1, enableAfterInstall: true);
+        Assert.True(first.Success);
+
+        var modDir = Path.Combine(_gameDir, Dx12ModService.StoreFolder, "mods", "astra-overwrite-v3");
+        var wardrobePath = Path.Combine(modDir, ".wardrobe.json");
+        File.WriteAllText(wardrobePath, """{"variables":{"$Skirt":1}}""");
+
+        var zipV2 = CreateDx12Zip("astra-v2.zip", "astra-overwrite-v3", "Astra Overwrite Test", "耀嘉音", "2222bbbb");
+
+        // Without overwriteExisting, duplicate ID is still rejected.
+        Assert.Throws<InvalidOperationException>(() => _service.InstallZip(_gameDir, zipV2, overwriteExisting: false));
+
+        // With overwriteExisting: true, files update in place while preserving enabled status and .wardrobe.json.
+        var updated = _service.InstallZip(_gameDir, zipV2, enableAfterInstall: false, overwriteExisting: true);
+        Assert.True(updated.Success);
+        Assert.Contains("已覆盖更新", updated.Message);
+        Assert.True(_service.ListMods(_gameDir).Single(m => m.Id == "astra-overwrite-v3").Enabled);
+        Assert.Contains("2222bbbb", File.ReadAllText(Path.Combine(modDir, "port_v2.ini")));
+        Assert.True(File.Exists(wardrobePath));
+        Assert.Contains("$Skirt", File.ReadAllText(wardrobePath));
+    }
+
     private string CreateDx12Zip(string fileName, string id, string name, string character, string targetHash)
     {
         var zipPath = Path.Combine(_tempRoot, fileName);

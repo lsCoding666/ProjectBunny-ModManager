@@ -91,7 +91,26 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         string BadgeZh,
         string BadgeEn,
         string TooltipZh,
-        string TooltipEn);
+        string TooltipEn,
+        long ConverterBuildTicks = 0);
+
+    private static readonly long CurrentConverterBuildTicks = ResolveConverterBuildTicks();
+
+    private static long ResolveConverterBuildTicks()
+    {
+        try
+        {
+            var loc = typeof(Dx11AutoConverterService).Assembly.Location;
+            if (string.IsNullOrEmpty(loc)) loc = Environment.ProcessPath;
+            return !string.IsNullOrEmpty(loc) && File.Exists(loc)
+                ? File.GetLastWriteTimeUtc(loc).Ticks
+                : 1L;
+        }
+        catch
+        {
+            return 1L;
+        }
+    }
 
     private static readonly JsonSerializerOptions CacheJsonOptions = new() { WriteIndented = true };
     private static readonly string PreflightCachePath = Path.Combine(
@@ -252,7 +271,8 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             }
             if (cached is null
                 || cached.FileSize != fi.Length
-                || cached.LastWriteUtcTicks != fi.LastWriteTimeUtc.Ticks)
+                || cached.LastWriteUtcTicks != fi.LastWriteTimeUtc.Ticks
+                || cached.ConverterBuildTicks != CurrentConverterBuildTicks)
             {
                 return false;
             }
@@ -389,7 +409,8 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                         badgeZh,
                         badgeEn,
                         tooltipZh,
-                        tooltipEn);
+                        tooltipEn,
+                        CurrentConverterBuildTicks);
                 }
             }
             catch { }
@@ -455,6 +476,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                 GameDirectory = gameDir,
                 Target = conv.OutputDx12ZipPath,
                 EnableAfterInstall = true,
+                OverwriteExisting = true,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
                 SourceUrl = item.Entry.ProfileUrl,
                 PreviewImagePath = item.Entry.PreviewImagePath,

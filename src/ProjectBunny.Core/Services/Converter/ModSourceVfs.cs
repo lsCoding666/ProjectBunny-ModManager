@@ -47,7 +47,8 @@ internal sealed class ModSourceVfs : IDisposable
                 var key = entry.FullName.Replace('\\', '/').TrimStart('/');
                 vfs._allKeys.Add(key);
                 vfs._entrySizes[key] = entry.Length;
-                var isIni = key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase);
+                var isIni = key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
+                    || (key.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase) && entry.Length <= 512L * 1024);
                 var isManifest = Path.GetFileName(key).Equals(Dx12ModService.PackageManifestName, StringComparison.OrdinalIgnoreCase)
                     && entry.Length <= 256L * 1024;
                 var isSmallHlsl = key.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase)
@@ -77,7 +78,8 @@ internal sealed class ModSourceVfs : IDisposable
                 var key = entry.Key.Replace('\\', '/').TrimStart('/');
                 vfs._allKeys.Add(key);
                 vfs._entrySizes[key] = entry.Size;
-                var isIni = key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase);
+                var isIni = key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
+                    || (key.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase) && entry.Size <= 512L * 1024);
                 var isManifest = Path.GetFileName(key).Equals(Dx12ModService.PackageManifestName, StringComparison.OrdinalIgnoreCase)
                     && entry.Size <= 256L * 1024;
                 var isSmallHlsl = key.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase)
@@ -187,13 +189,14 @@ internal sealed class ModSourceVfs : IDisposable
                 if (!HasBytes(iniKey)) continue;
                 var text = System.Text.Encoding.UTF8.GetString(ReadBytes(iniKey));
                 var baseDir = Dx11IniSyntax.GetPosixParent(iniKey);
-                foreach (Match im in Regex.Matches(text, @"^[ \t]*include[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                foreach (Match im in Regex.Matches(text, @"^[ \t]*include(?:_recursive)?[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
                     var rawRef = im.Groups[1].Value.Trim();
                     if (string.IsNullOrEmpty(rawRef)) continue;
                     var resolved = ResolvePath(baseDir, rawRef);
                     if (resolved is not null
-                        && resolved.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
+                        && (resolved.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)
+                            || resolved.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase))
                         && seen.Add(resolved))
                     {
                         active.Add(resolved);
