@@ -119,6 +119,11 @@
     <sys:String x:Key="Loc_AutoRestoreVanillaOff">Keep current DLL state on game exit</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">Auto-delete PendingMods package after import</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">Move to "Imported Archive" after import</sys:String>
+    <sys:String x:Key="Loc_CrashReportPromptOn">Prompt to send sanitized crash summary on game crash</sys:String>
+    <sys:String x:Key="Loc_CrashReportPromptOff">Disable automatic game crash detection prompt</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionTitle">Crash Detection &amp; Diagnostic Log Upload</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionDesc">Extracts only a sanitized tail summary of d3d12_log.txt, active mods, and recent crash events (&lt;32 KB, paths/username masked). Never uploads raw full logs.</sys:String>
+    <sys:String x:Key="Loc_UploadCrashReportBtn">Upload Diagnostic Log</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 Runtime (d3d12.dll)</sys:String>
     <sys:String x:Key="Loc_RuntimeUrlLabel">Online download source (GitHub Releases API or direct .dll / .zip URL; respects proxy below)</sys:String>
     <sys:String x:Key="Loc_InstallBundledDllBtn">Install Bundled d3d12.dll</sys:String>

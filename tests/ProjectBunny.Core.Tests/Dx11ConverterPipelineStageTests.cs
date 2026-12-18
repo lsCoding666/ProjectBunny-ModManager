@@ -2386,4 +2386,32 @@ public sealed class Dx11ConverterPipelineStageTests
             Directory.Delete(tempGameDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void TranslateDrawBody_FlushesPendingPbSlotsBeforeDrawingCommandList()
+    {
+        var body = string.Join("\r\n",
+        [
+            "ib = Resource_Body_Head",
+            "ps-t4 = Resource_Body_NormalMap",
+            "run = CommandList_IB_Body_Head"
+        ]);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Resource_Body_NormalMap" },
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true,
+            drawingCmdLists: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CommandList_IB_Body_Head" },
+            initialHasPendingPbSlots: true);
+
+        var setTexIdx = translated.IndexOf(@"run = CommandList\PB\SetTextures", StringComparison.OrdinalIgnoreCase);
+        var drawCmdIdx = translated.IndexOf("run = CommandList_IB_Body_Head", StringComparison.OrdinalIgnoreCase);
+        Assert.True(setTexIdx >= 0, "Expected CommandList\\PB\\SetTextures to be emitted.");
+        Assert.True(drawCmdIdx > setTexIdx, $"Expected SetTextures before CommandList_IB_Body_Head, got:\n{translated}");
+        Assert.Equal(setTexIdx, translated.LastIndexOf(@"run = CommandList\PB\SetTextures", StringComparison.OrdinalIgnoreCase));
+    }
 }

@@ -162,7 +162,16 @@ internal static class Dx11ModFrontend
                 vb2 = Dx11IniSyntax.CleanRef(vb2);
                 ibRes = Dx11IniSyntax.CleanRef(ibRes);
                 var isNullIb = string.Equals(ibRes, "null", StringComparison.OrdinalIgnoreCase);
-                if (isNullIb) ibRes = null;
+                var isConditionalNullIb = false;
+                if (isNullIb)
+                {
+                    ibRes = null;
+                    if (!Dx11IniSyntax.HasTopLevelAssignment(body, "ib") || Dx11IniSyntax.ContainsTextureBinding(body))
+                    {
+                        isNullIb = false;
+                        isConditionalNullIb = true;
+                    }
+                }
 
                 var hasVb02 = !string.IsNullOrEmpty(vb0) || !string.IsNullOrEmpty(vb2);
                 var hasOnlyVb1 = !hasVb02 && !string.IsNullOrEmpty(vb1) && string.IsNullOrEmpty(ibRes) && !isNullIb;
@@ -293,7 +302,9 @@ internal static class Dx11ModFrontend
 
                 // Inline local `run = CommandList*` in merged.ini-style IB draw / IB wrapper / texture override sections
                 // (e.g. `[TextureOverrideZhuYuanBodyA] run = CommandListZhuYuanBodyA` switching `ib = ...` across `$swapvar`).
-                var effectiveBody = body;
+                var effectiveBody = isConditionalNullIb
+                    ? Regex.Replace(body, @"^([ \t]*)ib[ \t]*=[ \t]*null\b", "$1handling = skip", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                    : body;
                 if (string.IsNullOrEmpty(ibRes) && !isNullIb)
                 {
                     var expanded = Regex.Replace(
@@ -355,6 +366,10 @@ internal static class Dx11ModFrontend
                     {
                         skipOnlyOverrides.Add(new PureTexOverrideInfo(iniPath, name, effectiveBody, hash, IsSkipOnly: true));
                     }
+                }
+                else if (ExtractTopLevelFlagAssignments(effectiveBody).Count > 0)
+                {
+                    pureTexOverrides.Add(new PureTexOverrideInfo(iniPath, name, effectiveBody, hash, IsFlagOnly: true));
                 }
             }
         }
@@ -588,6 +603,7 @@ internal static class Dx11ModFrontend
         // so shared DX11 texture hashes (e.g. Body & Legs sharing `be85f061`) can be distributed via KnownDx11TextureHashes!
         var allClassicTexByHash = pureTexOverrides
             .Where(p => !p.IsSkipOnly
+                        && !p.IsFlagOnly
                         && !Dx11IniSyntax.IsPureNullTextureHideBody(p.Body)
                         && Regex.IsMatch(p.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             .GroupBy(p => p.Dx11Hash, StringComparer.OrdinalIgnoreCase)
@@ -602,6 +618,16 @@ internal static class Dx11ModFrontend
         // sequential execution order while emitting a single unified DX12 [TextureOverride] section.
         CoalesceSplitSameRangeIbDraws(ibDraws, callableSectionBodies);
         var hasAnyZzmiTextureSlot = docs.Any(d => d.Sections.Any(s => Dx11IniSyntax.ZzmiSlotRegex.IsMatch(s.Body)));
+
+        // Do not globally hoist per-form/per-part state flags (e.g. `$whiteActive`) that are tested in conditional
+        // branches inside IB draw sections (`if $whiteActive == 0` / `if $whiteActive == 1`); forcing them to `1`
+        // in every draw section breaks the `== 0` form branch.
+        allActiveFlags.RemoveWhere(flag =>
+            !flag.Equals("$active", StringComparison.OrdinalIgnoreCase)
+            && ibDraws.Any(d => Regex.IsMatch(
+                d.Body,
+                @"^[ \t]*(?:el)?if\b[^\r\n]*" + Regex.Escape(flag) + @"\b",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase)));
 
         return new Dx11FrontendIr(
             HasActiveInis: true,
@@ -1293,7 +1319,7 @@ internal static class Dx11ModFrontend
         var dottedMipCompanions = new Dictionary<(string SourceIni, string BodyKey), List<(PureTexOverrideInfo Pt, string AuthoritativeSlot)>>();
         foreach (var pt in pureTexOverrides)
         {
-            if (pt.IsSkipOnly) continue;
+            if (pt.IsSkipOnly || pt.IsFlagOnly) continue;
             var dm = dottedMipRegex.Match(pt.SectionName);
             if (!dm.Success) continue;
             var bKey = NormalizeTexOverrideBodyKey(pt.Body).ToLowerInvariant();
@@ -1310,7 +1336,7 @@ internal static class Dx11ModFrontend
         var consumed = new HashSet<PureTexOverrideInfo>();
         foreach (var pt in pureTexOverrides)
         {
-            if (pt.IsSkipOnly || consumed.Contains(pt)) continue;
+            if (pt.IsSkipOnly || pt.IsFlagOnly || consumed.Contains(pt)) continue;
 
             IbDrawInfo? target = null;
             string? slotKind = null;
@@ -1527,18 +1553,46 @@ internal static class Dx11ModFrontend
         }
     }
 
-    private static List<string> ExtractTopLevelFlagAssignments(string body)
+    internal static List<string> ExtractTopLevelFlagAssignments(string body)
     {
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var depth = 0;
+        // Track nested `if` blocks, treating standard ZZMI `if DRAW_TYPE == 1` skinning guards as transparent
+        // so part-local presence/form flags like `$whiteActive = 1` inside `if DRAW_TYPE == 1` are preserved
+        // on that part's DX12 draw override without leaking to other parts.
+        var blockBlocksExtraction = new Stack<bool>();
+        var blockedDepth = 0;
         foreach (var raw in body.Split(['\r', '\n']))
         {
             var trimmed = raw.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';')) continue;
-            if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase)) { depth++; continue; }
-            if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase)) { if (depth > 0) depth--; continue; }
-            if (depth > 0) continue;
+            if (Regex.IsMatch(trimmed, @"^if\b", RegexOptions.IgnoreCase))
+            {
+                var isDrawType1 = Regex.IsMatch(trimmed, @"^if\s+DRAW_TYPE\s*==\s*1\s*$", RegexOptions.IgnoreCase);
+                var blocks = !isDrawType1;
+                blockBlocksExtraction.Push(blocks);
+                if (blocks) blockedDepth++;
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^(?:else|elif)\b", RegexOptions.IgnoreCase))
+            {
+                if (blockBlocksExtraction.Count > 0)
+                {
+                    var prevBlocks = blockBlocksExtraction.Pop();
+                    if (!prevBlocks) blockedDepth++;
+                    blockBlocksExtraction.Push(true);
+                }
+                continue;
+            }
+            if (Regex.IsMatch(trimmed, @"^endif\b", RegexOptions.IgnoreCase))
+            {
+                if (blockBlocksExtraction.Count > 0 && blockBlocksExtraction.Pop())
+                {
+                    blockedDepth--;
+                }
+                continue;
+            }
+            if (blockedDepth > 0) continue;
 
             var m = Dx11IniSyntax.TopLevelFlagSetRegex.Match(trimmed);
             if (m.Success && seen.Add(m.Groups[1].Value))

@@ -18,6 +18,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _autoRestoreSawRunning;
     private DateTimeOffset _autoRestoreArmedAt;
     private bool _isAutoRestoring;
+    private bool _wasGameRunning;
+    private DateTimeOffset _gameSessionStartedUtc;
+    private bool _isCheckingCrash;
 
     public MainWindowViewModel(AppState state)
     {
@@ -125,7 +128,121 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         UpdateDownloadSummary();
+        await CheckCrashOnExitAsync(IsGameRunning, gameDir);
         await CheckAutoRestoreOnExitAsync(IsGameRunning);
+    }
+
+    private async Task CheckCrashOnExitAsync(bool isRunning, string gameDir)
+    {
+        if (isRunning)
+        {
+            if (!_wasGameRunning)
+            {
+                _wasGameRunning = true;
+                _gameSessionStartedUtc = DateTimeOffset.UtcNow;
+            }
+            return;
+        }
+
+        if (!_wasGameRunning)
+        {
+            return;
+        }
+
+        _wasGameRunning = false;
+        var sessionStart = _gameSessionStartedUtc;
+
+        if (!_state.Settings.EnableCrashReportPrompt
+            || _isCheckingCrash
+            || string.IsNullOrWhiteSpace(gameDir)
+            || !Directory.Exists(gameDir))
+        {
+            return;
+        }
+
+        _isCheckingCrash = true;
+        try
+        {
+            // Give Windows Error Reporting / Unity CrashHandler ~2s to flush EventID 1000 & error.log.
+            await Task.Delay(2000);
+            if (_state.Launcher.GetRunningGamePids().Count > 0)
+            {
+                return;
+            }
+
+            var detection = await Task.Run(() =>
+            {
+                var mods = _state.ModService.ListMods(gameDir);
+                return _state.CrashReports.DetectCrashAfterExit(
+                    gameDir,
+                    sessionStart,
+                    mods,
+                    AppUpdateService.GetCurrentVersion());
+            });
+
+            if (detection is null)
+            {
+                return;
+            }
+
+            var p = detection.Payload;
+            var sizeKb = detection.EstimatedJsonBytes / 1024.0;
+            var moduleLine = string.IsNullOrWhiteSpace(p.FaultModule) ? Loc.Pick("未知模块", "Unknown") : p.FaultModule;
+            var codeLine = string.IsNullOrWhiteSpace(p.ExceptionCode) ? Loc.Pick("无异常码", "N/A") : p.ExceptionCode;
+
+            var promptText = Loc.Pick(
+                $"检测到《绝区零》刚才异常崩溃，是否将脱敏后的崩溃摘要上传给开发者用于排查？\n\n" +
+                $"• 崩溃签名：{p.CrashSignature}\n" +
+                $"• 故障模块：{moduleLine} ({codeLine})\n" +
+                $"• 检测来源：{p.DetectionSource}\n" +
+                $"• 已启用 Mod：{p.ActiveModCount} 个\n" +
+                $"• 上传体积：约 {sizeKb:F1} KB（仅摘要，已自动隐藏用户名与本地路径，不含完整日志）",
+                $"Zenless Zone Zero appears to have crashed. Upload a sanitized crash summary to help diagnose it?\n\n" +
+                $"• Signature: {p.CrashSignature}\n" +
+                $"• Fault Module: {moduleLine} ({codeLine})\n" +
+                $"• Source: {p.DetectionSource}\n" +
+                $"• Active Mods: {p.ActiveModCount}\n" +
+                $"• Payload Size: ~{sizeKb:F1} KB (summary only; user/local paths stripped, no raw logs)");
+
+            var confirm = MessageBox.Show(
+                promptText,
+                Loc.Pick("检测到游戏崩溃", "Game Crash Detected"),
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+
+            if (confirm != MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            var settings = _state.Settings;
+            var upload = await _state.CrashReports.UploadAsync(
+                p,
+                settings.ResolvedCrashReportEndpoint,
+                settings.ResolvedProxyMode,
+                settings.HttpProxy);
+
+            if (upload.Success)
+            {
+                var idNote = string.IsNullOrWhiteSpace(upload.ReportId) ? string.Empty : $" (ID: {upload.ReportId})";
+                _state.Notify(
+                    Loc.Pick("崩溃摘要已上传", "Crash Summary Uploaded"),
+                    upload.Deduplicated
+                        ? Loc.Pick($"该崩溃特征今日已记录，感谢反馈{idNote}。", $"This crash signature was already recorded today{idNote}.")
+                        : Loc.Pick($"已成功上传脱敏崩溃摘要{idNote}，感谢反馈。", $"Sanitized crash summary uploaded{idNote}. Thank you!"));
+            }
+            else
+            {
+                _state.Notify(
+                    Loc.Pick("崩溃摘要上传失败", "Crash Upload Failed"),
+                    upload.Message,
+                    isError: true);
+            }
+        }
+        finally
+        {
+            _isCheckingCrash = false;
+        }
     }
 
     private async Task CheckAutoRestoreOnExitAsync(bool isRunning)

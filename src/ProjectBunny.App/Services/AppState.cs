@@ -50,6 +50,7 @@ public sealed class AppState : IDisposable
         ImageCache = new ImageCacheService();
         Downloads = new DownloadManagerService();
         AppUpdate = new AppUpdateService();
+        CrashReports = new CrashReportService();
         _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
     }
 
@@ -65,6 +66,7 @@ public sealed class AppState : IDisposable
     public ImageCacheService ImageCache { get; }
     public DownloadManagerService Downloads { get; }
     public AppUpdateService AppUpdate { get; }
+    public CrashReportService CrashReports { get; }
     public GameBananaApiClient ApiClient => _apiClient;
 
     public event Action<string, string, bool>? NotificationRequested;

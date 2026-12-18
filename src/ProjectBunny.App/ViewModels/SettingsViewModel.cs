@@ -46,6 +46,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _launchGameAsAdmin;
     [ObservableProperty] private bool _autoRestoreVanillaOnExit;
     [ObservableProperty] private bool _deletePendingAfterImport;
+    [ObservableProperty] private bool _enableCrashReportPrompt = true;
     [ObservableProperty] private string _selectedTheme = "Dark";
     [ObservableProperty] private string _selectedNsfwMode = "Blur";
     [ObservableProperty] private GbSortOption _selectedDefaultSort = GameBananaConstants.SortOptions[0];
@@ -100,6 +101,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _isCaptureModeConfigured;
     [ObservableProperty] private bool _isTogglingCaptureMode;
     [ObservableProperty] private string _captureModeStatusText = Loc.Pick("未检查", "Not checked");
+    [ObservableProperty] private bool _isUploadingCrashReport;
+
+    public bool CanUploadCrashReport => !IsUploadingCrashReport;
+    partial void OnIsUploadingCrashReportChanged(bool value) => OnPropertyChanged(nameof(CanUploadCrashReport));
 
     public string EffectiveLaunchCommandPreview =>
         $"ZenlessZoneZero.exe {GameLauncherService.BuildLaunchArguments(GameLaunchArguments, ForceD3d12Launch)}".Trim();
@@ -178,6 +183,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         LaunchGameAsAdmin = s.LaunchGameAsAdmin;
         AutoRestoreVanillaOnExit = s.AutoRestoreVanillaOnExit;
         DeletePendingAfterImport = s.DeletePendingAfterImport;
+        EnableCrashReportPrompt = s.EnableCrashReportPrompt;
         SelectedTheme = s.Theme;
         SelectedNsfwMode = s.NsfwFilterMode;
         _suppressLanguageApply = true;
@@ -251,6 +257,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             LaunchGameAsAdmin = LaunchGameAsAdmin,
             AutoRestoreVanillaOnExit = AutoRestoreVanillaOnExit,
             DeletePendingAfterImport = DeletePendingAfterImport,
+            EnableCrashReportPrompt = EnableCrashReportPrompt,
+            CrashReportEndpoint = _state.Settings.CrashReportEndpoint,
             Theme = SelectedTheme,
             Language = selectedLang,
             NsfwFilterMode = SelectedNsfwMode,
@@ -593,6 +601,94 @@ public sealed partial class SettingsViewModel : ObservableObject
         });
         _state.Notify(res.Success ? Loc.Pick("修复完成", "Repair Complete") : Loc.Pick("修复失败", "Repair Failed"), res.Message, isError: !res.Success);
         await RunDiagnosticsAsync();
+    }
+
+    [RelayCommand]
+    private async Task UploadDiagnosticReportAsync()
+    {
+        if (IsUploadingCrashReport) return;
+        var dir = (GameDirectory ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+        {
+            _state.Notify(
+                Loc.Pick("无法收集日志", "Cannot Collect Logs"),
+                Loc.Pick("请先配置有效的游戏目录。", "Configure a valid game folder first."),
+                isError: true);
+            return;
+        }
+
+        IsUploadingCrashReport = true;
+        try
+        {
+            var detection = await Task.Run(() =>
+            {
+                var mods = _state.ModService.ListMods(dir);
+                return _state.CrashReports.BuildManualDiagnosticReport(
+                    dir,
+                    mods,
+                    AppUpdateService.GetCurrentVersion());
+            });
+
+            var p = detection.Payload;
+            var sizeKb = detection.EstimatedJsonBytes / 1024.0;
+            var moduleLine = string.IsNullOrWhiteSpace(p.FaultModule) ? Loc.Pick("无近期崩溃模块", "None detected") : p.FaultModule;
+            var logLines = p.D3d12LogTail.Count;
+
+            var promptText = Loc.Pick(
+                $"即将把脱敏后的诊断日志摘要上传给开发者用于排查，是否继续？\n\n" +
+                $"• 摘要签名：{p.CrashSignature}\n" +
+                $"• 检测来源：{p.DetectionSource}\n" +
+                $"• 近期故障模块：{moduleLine}\n" +
+                $"• 已启用 Mod：{p.ActiveModCount} 个\n" +
+                $"• d3d12_log.txt 尾迹：{logLines} 行（已折叠重复行）\n" +
+                $"• 上传体积：约 {sizeKb:F1} KB（自动隐藏用户名与本地路径，不含完整大日志）",
+                $"Upload a sanitized diagnostic log summary to help diagnose issues?\n\n" +
+                $"• Signature: {p.CrashSignature}\n" +
+                $"• Source: {p.DetectionSource}\n" +
+                $"• Recent Fault Module: {moduleLine}\n" +
+                $"• Active Mods: {p.ActiveModCount}\n" +
+                $"• d3d12_log.txt tail: {logLines} folded line(s)\n" +
+                $"• Payload Size: ~{sizeKb:F1} KB (paths & username masked, no raw logs)");
+
+            var confirm = System.Windows.MessageBox.Show(
+                promptText,
+                Loc.Pick("手动上传诊断日志", "Upload Diagnostic Log"),
+                System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Question);
+
+            if (confirm != System.Windows.MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            var mode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
+            var upload = await _state.CrashReports.UploadAsync(
+                p,
+                _state.Settings.ResolvedCrashReportEndpoint,
+                mode,
+                HttpProxy);
+
+            if (upload.Success)
+            {
+                var idNote = string.IsNullOrWhiteSpace(upload.ReportId) ? string.Empty : $" (ID: {upload.ReportId})";
+                _state.Notify(
+                    Loc.Pick("诊断日志已上传", "Diagnostic Log Uploaded"),
+                    upload.Deduplicated
+                        ? Loc.Pick($"该特征今日上报已达上限{idNote}，感谢反馈。", $"Daily quota reached for this signature{idNote}. Thank you!")
+                        : Loc.Pick($"已成功上传脱敏诊断摘要{idNote}，反馈问题时可提供此 ID。", $"Sanitized diagnostic summary uploaded{idNote}. Share this ID when reporting issues."));
+            }
+            else
+            {
+                _state.Notify(
+                    Loc.Pick("诊断日志上传失败", "Diagnostic Upload Failed"),
+                    upload.Message,
+                    isError: true);
+            }
+        }
+        finally
+        {
+            IsUploadingCrashReport = false;
+        }
     }
 
     [RelayCommand]

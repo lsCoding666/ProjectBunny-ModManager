@@ -129,7 +129,7 @@ internal static class Dx11ProfileMatcher
                         && p.KnownDx11Hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
                     var matchedViaIbHash = part is not null;
 
-                    if (part is null && !pt.IsSkipOnly)
+                    if (part is null && !pt.IsSkipOnly && !pt.IsFlagOnly)
                     {
                         foreach (var candidatePart in skin.Parts)
                         {
@@ -151,7 +151,7 @@ internal static class Dx11ProfileMatcher
                     if (part is not null)
                     {
                         var effectivePt = pt;
-                        if (matchedViaIbHash && !pt.IsSkipOnly && Dx11IniSyntax.IsPureNullTextureHideBody(pt.Body))
+                        if (matchedViaIbHash && !pt.IsSkipOnly && !pt.IsFlagOnly && Dx11IniSyntax.IsPureNullTextureHideBody(pt.Body))
                         {
                             // Pure `this = null` effect/mesh hide section matched to a DX12 IB/VFX part (e.g. SleevesGlow dda74123):
                             // emit native DX12 draw skip (`handling = skip`) rather than `Resource\PB\Diffuse = ref null`.
@@ -181,7 +181,7 @@ internal static class Dx11ProfileMatcher
                     foreach (var pt in unmatchedPureTex)
                     {
                         // Never let an unverified 0-hash semantic fallback skip an entire mesh or bind `this = null` onto a character part.
-                        if (pt.IsSkipOnly || Dx11IniSyntax.IsPureNullTextureHideBody(pt.Body)) continue;
+                        if (pt.IsSkipOnly || pt.IsFlagOnly || Dx11IniSyntax.IsPureNullTextureHideBody(pt.Body)) continue;
                         var sem = ExtractSemanticPartFromSection(pt.SectionName);
                         if (sem is null) continue;
                         var part = skin.Parts.FirstOrDefault(p =>
@@ -324,13 +324,27 @@ internal static class Dx11ProfileMatcher
                     var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotName, part.TextureSlotMap);
                     if (alreadyBound.Contains(normSlot)) continue;
                     // Phase 2.4 safety net: only auto-distribute when a single unambiguous texture hash in this
-                    // part's KnownDx11TextureHashes is overridden by the mod. When 2+ distinct hashes match the same
-                    // slot (multi-material IB like BodyA + BodyB), do NOT blindly pick FirstOrDefault onto BodyC.
+                    // part's KnownDx11TextureHashes is overridden by the mod (or when multiple matched hashes are
+                    // 2048/1024 LOD aliases with identical override bodies). When 2+ distinct hashes bind different
+                    // textures to the same slot (multi-material IB like BodyA + BodyB), do NOT blindly pick one.
                     var hitHashes = texHashes
                         .Where(h => allClassicTexByHash.ContainsKey(h))
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
-                    if (hitHashes.Count != 1) continue;
+                    if (hitHashes.Count == 0) continue;
+                    if (hitHashes.Count > 1)
+                    {
+                        var distinctBodies = hitHashes
+                            .Select(h => Regex.Replace(
+                                allClassicTexByHash[h],
+                                @"^[ \t]*(?:hash|filter_index|match_priority)[ \t]*=[^\r\n]*|;[^\r\n]*",
+                                string.Empty,
+                                RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                            .Select(b => Regex.Replace(b, @"\s+", " ").Trim())
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                        if (distinctBodies.Count != 1) continue;
+                    }
                     var hitHash = hitHashes[0];
                     draw.SiblingTextures?.Add((normSlot, allClassicTexByHash[hitHash], hitHash));
                     alreadyBound.Add(normSlot);
@@ -490,11 +504,12 @@ internal static class Dx11ProfileMatcher
 
         // Warn when a 3D mesh mod has unmatched pure-texture overrides and a primary part (Body/Hair) lacks `ps-t3` (Diffuse),
         // which strongly indicates missing legacy DX11 texture hashes in the character profile (would render vanilla texture on modded UV).
-        var unmatchedPureTexCount = pureTexOverrides.Count(p => !p.IsSkipOnly) - bestPureTex.Count(p => !p.Override.IsSkipOnly);
+        var unmatchedPureTexCount = pureTexOverrides.Count(p => !p.IsSkipOnly && !p.IsFlagOnly) - bestPureTex.Count(p => !p.Override.IsSkipOnly && !p.Override.IsFlagOnly);
         if (unmatchedPureTexCount > 0 && bestMatches.Count > 0)
         {
             var pureTexPartsWithDiffuse = bestPureTex
                 .Where(p => !p.Override.IsSkipOnly
+                            && !p.Override.IsFlagOnly
                             && (string.Equals(p.TargetSlot, "ps-t3", StringComparison.OrdinalIgnoreCase)
                                 || Dx11IniSyntax.CollectBoundPsSlots(p.Override.Body, p.Part.TextureSlotMap).Contains("ps-t3")))
                 .Select(p => p.Part.PartId)
@@ -692,7 +707,7 @@ internal static class Dx11ProfileMatcher
                 continue;
             }
 
-            if (pt.IsSkipOnly || !Regex.IsMatch(pt.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            if (pt.IsSkipOnly || pt.IsFlagOnly || !Regex.IsMatch(pt.Body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             {
                 list.Add(new LearnedPartDx11Mapping(part.Dx12IbHash, [pt.Dx11Hash], PartId: part.PartId));
             }
@@ -1000,20 +1015,32 @@ internal static class Dx11ProfileMatcher
 
             // Find all vb0 assignments and ensure there is exactly one unconditional top-level `vb0 = <so0Alias>`.
             string? topLevelVb0 = null;
+            var firstTopLevelVb0LineIdx = -1;
+            var firstDrawIndexedLineIdx = -1;
             var allVb0Targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var bodyLines = draw.Body.Replace("\r\n", "\n").Split('\n');
             var depth = 0;
-            foreach (var rawLine in draw.Body.Replace("\r\n", "\n").Split('\n'))
+            for (var li = 0; li < bodyLines.Length; li++)
             {
-                var st = rawLine.Trim();
+                var st = bodyLines[li].Trim();
                 if (st.StartsWith("if ", StringComparison.OrdinalIgnoreCase)) depth++;
                 else if (st.Equals("endif", StringComparison.OrdinalIgnoreCase)) depth = Math.Max(0, depth - 1);
+
+                if (firstDrawIndexedLineIdx < 0 && Regex.IsMatch(st, @"^drawindexed\b", RegexOptions.IgnoreCase))
+                {
+                    firstDrawIndexedLineIdx = li;
+                }
 
                 var m = Regex.Match(st, @"^vb0[ 	]*=[ 	]*(?:ref[ 	]+)?([^\s;]+)", RegexOptions.IgnoreCase);
                 if (m.Success)
                 {
                     var tgt = m.Groups[1].Value.Trim();
                     allVb0Targets.Add(tgt);
-                    if (depth == 0) topLevelVb0 = tgt;
+                    if (depth == 0)
+                    {
+                        topLevelVb0 = tgt;
+                        if (firstTopLevelVb0LineIdx < 0) firstTopLevelVb0LineIdx = li;
+                    }
                 }
             }
 
@@ -1032,6 +1059,111 @@ internal static class Dx11ProfileMatcher
 
             if (producerPart is null) continue;
 
+            var alreadyOnProducer = producerPart.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase);
+
+            // Hybrid section: has its own drawindexed calls BEFORE switching to `vb0 = <so0Alias>` mid-section
+            // (e.g. KeytarMiyabi's [TextureOverrideMiyabiArmsA] draws MiyabiArms first, then switches to
+            // ib = ResourceMiyabiBodyAIB + vb0 = ResourceBodyVB to draw MiyabiBody in the same pass).
+            // Split into: (1) own prefix kept on consumer `part`, and (2) borrowed suffix attached via CrossPartBorrowedDraws.
+            if (!alreadyOnProducer
+                && firstDrawIndexedLineIdx >= 0
+                && firstTopLevelVb0LineIdx > firstDrawIndexedLineIdx
+                && !occupiedPartIbs.Contains(producerPart.Dx12IbHash))
+            {
+                var splitIdx = firstTopLevelVb0LineIdx;
+                // Pull back to include an immediately preceding top-level `ib = ...` line that belongs to the borrowed block.
+                var probe = splitIdx - 1;
+                while (probe > firstDrawIndexedLineIdx)
+                {
+                    var trimmed = bodyLines[probe].Trim();
+                    if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';'))
+                    {
+                        probe--;
+                        continue;
+                    }
+                    if (Regex.IsMatch(trimmed, @"^ib[ 	]*=", RegexOptions.IgnoreCase))
+                    {
+                        splitIdx = probe;
+                    }
+                    break;
+                }
+
+                var ownBody = string.Join("\n", bodyLines.Take(splitIdx));
+                var borrowedCleanedLines = new List<string>();
+                string? borrowedIbRes = null;
+                depth = 0;
+                for (var li = splitIdx; li < bodyLines.Length; li++)
+                {
+                    var rawLine = bodyLines[li];
+                    var st = rawLine.Trim();
+                    if (st.StartsWith("if ", StringComparison.OrdinalIgnoreCase)) depth++;
+                    else if (st.Equals("endif", StringComparison.OrdinalIgnoreCase)) depth = Math.Max(0, depth - 1);
+
+                    if (depth == 0 && Regex.IsMatch(st, @"^vb[0-3][ 	]*=", RegexOptions.IgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (depth == 0 && borrowedIbRes is null)
+                    {
+                        var ibM = Regex.Match(st, @"^ib[ 	]*=[ 	]*(?:ref[ 	]+)?([^\s;]+)", RegexOptions.IgnoreCase);
+                        if (ibM.Success && !ibM.Groups[1].Value.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        {
+                            borrowedIbRes = ibM.Groups[1].Value.Trim();
+                        }
+                    }
+                    borrowedCleanedLines.Add(rawLine);
+                }
+
+                var producerRangeHybrid = producerPart.Ranges.FirstOrDefault(r => r.FirstIndex == 0) ?? producerPart.Ranges[0];
+                var resolvedProducerVgHybrid = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash) ?? producerVg;
+                var borrowedDraw = draw with
+                {
+                    Body = string.Join("\n", borrowedCleanedLines),
+                    IndexResource = borrowedIbRes ?? draw.IndexResource,
+                    InlineVb1Texcoord = null,
+                    CrossPartBorrowedDraws = null
+                };
+
+                var borrowedList = draw.CrossPartBorrowedDraws is not null
+                    ? new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, PartDrawRange ProducerRange)>(draw.CrossPartBorrowedDraws)
+                    : new List<(IbDrawInfo Draw, CharacterPartProfile ProducerPart, PartDrawRange ProducerRange)>();
+                borrowedList.Add((borrowedDraw, producerPart, producerRangeHybrid));
+
+                var ownDraw = draw with
+                {
+                    Body = ownBody,
+                    InlineVb1Texcoord = null,
+                    CrossPartBorrowedDraws = borrowedList
+                };
+                var ownVg = ResolveVbGroup(ownDraw, part, vbGroups, texcoordByHash) ?? curMatches[i].VbGroup;
+                curMatches[i] = (ownDraw, part, curMatches[i].Range, ownVg);
+
+                var producerSkipDraw = new IbDrawInfo(
+                    draw.SourceIni,
+                    draw.SectionName,
+                    string.Empty,
+                    producerPart.Dx12IbHash,
+                    producerRangeHybrid.FirstIndex,
+                    producerRangeHybrid.IndexCount,
+                    null,
+                    null,
+                    IsSkipOnlyPreSkinProducer: true);
+
+                var existingProducerNullIdx = curMatches.FindIndex(m =>
+                    m.Draw.IsNullIb
+                    && m.Part.Dx12IbHash.Equals(producerPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase));
+                if (existingProducerNullIdx >= 0)
+                {
+                    curMatches[existingProducerNullIdx] = (producerSkipDraw, producerPart, producerRangeHybrid, resolvedProducerVgHybrid);
+                }
+                else
+                {
+                    curMatches.Add((producerSkipDraw, producerPart, producerRangeHybrid, resolvedProducerVgHybrid));
+                }
+                occupiedPartIbs.Add(producerPart.Dx12IbHash);
+                continue;
+            }
+
             // Check whether another primary draw already occupies the same consumer IB + first_index
             // (even if MatchDrawToSkin preliminarily placed this borrowed draw onto producerPart due to
             // a polluted KnownDx11Hashes entry or strong VB-hash score).
@@ -1047,7 +1179,6 @@ internal static class Dx11ProfileMatcher
                         && m.Draw.Dx11Hash.Equals(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase)
                         && m.Draw.FirstIndex == draw.FirstIndex)));
 
-            var alreadyOnProducer = producerPart.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase);
             if (alreadyOnProducer && primaryIdx < 0) continue;
             if (!alreadyOnProducer && occupiedPartIbs.Contains(producerPart.Dx12IbHash)) continue;
 
@@ -1057,7 +1188,7 @@ internal static class Dx11ProfileMatcher
             // Strip top-level vb0/vb1/vb2/vb3 bindings from the borrowed draw; V3ScheduleEmitter emits native PreSkin + vb1/vb2.
             var cleanedLines = new List<string>();
             depth = 0;
-            foreach (var rawLine in draw.Body.Replace("\r\n", "\n").Split('\n'))
+            foreach (var rawLine in bodyLines)
             {
                 var st = rawLine.Trim();
                 if (st.StartsWith("if ", StringComparison.OrdinalIgnoreCase)) depth++;

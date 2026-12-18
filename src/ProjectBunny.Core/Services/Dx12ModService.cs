@@ -552,6 +552,12 @@ public sealed class Dx12ModService
             "        ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "        ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
             "    endif\r\n" +
+            "elif ps != 3 && ps-t2->width > 0 && ps-t3->width > 0 && ps-t2->format != 53 && ps-t3->format != 53\r\n" +
+            "    ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "    ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "    if ps-t4->width > 0 && ps-t4->format != 53\r\n" +
+            "        ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "    endif\r\n" +
             "endif\r\n" +
             "Resource\\PB\\Diffuse = null\r\n" +
             "Resource\\PB\\NormalMap = null\r\n" +
@@ -1241,6 +1247,12 @@ public sealed class Dx12ModService
             "                elif $rfx_count > 0\r\n" +
             "                    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
             "                endif\r\n" +
+            "            endif\r\n" +
+            "        else\r\n" +
+            "            if $rfx_auto == 1\r\n" +
+            "                drawindexed = auto\r\n" +
+            "            elif $rfx_count > 0\r\n" +
+            "                drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
             "            endif\r\n" +
             "        endif\r\n" +
             "    else\r\n" +

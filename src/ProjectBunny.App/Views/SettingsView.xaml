@@ -128,6 +128,27 @@
                                 OffContent="{DynamicResource Loc_CaptureModeOff}" />
                         </Grid>
                     </Border>
+
+                    <Border Margin="0,10,0,0" Padding="12,10" CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,16,0">
+                                <TextBlock Text="{DynamicResource Loc_CrashReportSectionTitle}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{DynamicResource Loc_CrashReportSectionDesc}" TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,8" />
+                                <ui:ToggleSwitch IsChecked="{Binding EnableCrashReportPrompt}" OnContent="{DynamicResource Loc_CrashReportPromptOn}" OffContent="{DynamicResource Loc_CrashReportPromptOff}" />
+                            </StackPanel>
+                            <ui:Button
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Content="{DynamicResource Loc_UploadCrashReportBtn}"
+                                Icon="{ui:SymbolIcon CloudArrowUp24}"
+                                Command="{Binding UploadDiagnosticReportCommand}"
+                                IsEnabled="{Binding CanUploadCrashReport}" />
+                        </Grid>
+                    </Border>
                 </StackPanel>
             </Border>
 

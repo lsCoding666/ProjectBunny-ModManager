@@ -392,6 +392,16 @@ internal static class V3ScheduleEmitter
 
         // Deduplicated PreSkin emission keyed by Part.PreSkin.T0PositionHash (supports single & multi-variant VB switching!).
         var emittedPreSkins = new Dictionary<string, EmittedPreSkinInfo>(StringComparer.OrdinalIgnoreCase);
+        var flagAssignmentsByDrawHash = analysis.MatchedPureTextures
+            .Where(x => x.Override.IsFlagOnly)
+            .GroupBy(x => GetDrawMatchHash(x.Part), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g => g.SelectMany(x => Dx11ModFrontend.ExtractTopLevelFlagAssignments(x.Override.Body))
+                      .Distinct(StringComparer.OrdinalIgnoreCase)
+                      .ToList(),
+                StringComparer.OrdinalIgnoreCase);
+        var inlinedFlagDrawHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var emittedAuxVb1Resources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var allKnownVb1RenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var neededShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -909,9 +919,25 @@ internal static class V3ScheduleEmitter
             }
 
             sb.AppendLine($"[{cmdSection}]");
+            var preSkinFlagVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var assignment in vg.ActiveFlags)
             {
-                sb.AppendLine(assignment);
+                var varName = assignment.Split('=')[0].Trim();
+                if (preSkinFlagVars.Add(varName))
+                {
+                    sb.AppendLine(assignment);
+                }
+            }
+            if (flagAssignmentsByDrawHash.TryGetValue(GetDrawMatchHash(part), out var preSkinExtraFlags))
+            {
+                foreach (var fl in preSkinExtraFlags)
+                {
+                    var varName = fl.Split('=')[0].Trim();
+                    if (preSkinFlagVars.Add(varName))
+                    {
+                        sb.AppendLine(fl);
+                    }
+                }
             }
             if (!deferredComputeAttached && deferredPreSkinComputeLines.Count > 0)
             {
@@ -1085,6 +1111,7 @@ internal static class V3ScheduleEmitter
         // Detect CommandLists that stage shared PB texture slots (via ZZMI slots or XXMI v1.8.8 `ps-t[Filter...]`)
         // without flushing SetTextures themselves, so callers flush `CommandList\PB\SetTextures` before DrawIndexed.
         var pbSlotSettingCmdLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var drawingCmdLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (cmdName, cmdBody) in callableBodiesForDraws)
         {
             if (cmdName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
@@ -1092,6 +1119,10 @@ internal static class V3ScheduleEmitter
                 && !Regex.IsMatch(cmdBody, @"^[ \t]*run[ \t]*=[ \t]*CommandList\\(?:ZZMI|PB)\\SetTextures\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             {
                 pbSlotSettingCmdLists.Add(cmdName);
+            }
+            if (Dx11IniSyntax.HasTransitiveDrawCall(cmdBody, callableBodiesForDraws))
+            {
+                drawingCmdLists.Add(cmdName);
             }
         }
 
@@ -1114,6 +1145,15 @@ internal static class V3ScheduleEmitter
                 }
                 sb.AppendLine($"match_instance_count = {Math.Max(1, range.Instances)}");
                 sb.AppendLine("handling = skip");
+                var nullIbDrawHash = GetDrawMatchHash(part);
+                if (flagAssignmentsByDrawHash.TryGetValue(nullIbDrawHash, out var nullIbExtraFlags))
+                {
+                    inlinedFlagDrawHashes.Add(nullIbDrawHash);
+                    foreach (var fl in nullIbExtraFlags)
+                    {
+                        sb.AppendLine(fl);
+                    }
+                }
                 if (draw.IsSkipOnlyPreSkinProducer)
                 {
                     var skipFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1411,6 +1451,25 @@ internal static class V3ScheduleEmitter
                 }
             }
 
+            // Map cross-part borrowed `vb0 = ResourceXVB0` aliases to the producer's persistent SkinnedOut buffer
+            // when the consumer draw borrows skinned geometry from other parts (e.g. Cloth shader borrowing Body/Legs vb0).
+            Dictionary<string, string>? drawVb0RenameMap = null;
+            if (so0MergePlan is null && so0ProducerKeyByAlias.Count > 0)
+            {
+                var consumerKey = part.PreSkin?.T0PositionHash.ToLowerInvariant();
+                foreach (Match vm in Regex.Matches(draw.Body, @"^[ \t]*vb0[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    var alias = vm.Groups[1].Value.Trim();
+                    if (so0ProducerKeyByAlias.TryGetValue(alias, out var prod)
+                        && !prod.PreSkinKey.Equals(consumerKey, StringComparison.OrdinalIgnoreCase)
+                        && emittedPreSkins.TryGetValue(prod.PreSkinKey, out var prodPs))
+                    {
+                        drawVb0RenameMap ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        drawVb0RenameMap[alias] = prodPs.SkinnedOutRes;
+                    }
+                }
+            }
+
             sb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
             sb.AppendLine($"hash = {GetDrawMatchHash(part)}");
             sb.AppendLine("match_indexed_draw = 1");
@@ -1443,6 +1502,19 @@ internal static class V3ScheduleEmitter
                 if (emittedFlagVars.Add(flag))
                 {
                     sb.AppendLine($"{flag} = 1");
+                }
+            }
+            var curDrawHash = GetDrawMatchHash(part);
+            if (flagAssignmentsByDrawHash.TryGetValue(curDrawHash, out var inlinedDrawFlags))
+            {
+                inlinedFlagDrawHashes.Add(curDrawHash);
+                foreach (var fl in inlinedDrawFlags)
+                {
+                    var varName = fl.Split('=')[0].Trim();
+                    if (emittedFlagVars.Add(varName))
+                    {
+                        sb.AppendLine(fl);
+                    }
                 }
             }
 
@@ -1634,7 +1706,10 @@ internal static class V3ScheduleEmitter
                 useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
                 enableRabbitFxRouting: modUsesRabbitFx,
                 pbSlotSettingCmdLists: pbSlotSettingCmdLists,
-                vb1RenameMap: drawVb1RenameMap);
+                drawingCmdLists: drawingCmdLists,
+                initialHasPendingPbSlots: extraPbTexLines.Count > 0,
+                vb1RenameMap: drawVb1RenameMap,
+                vb0RenameMap: drawVb0RenameMap);
             translatedBody = Dx11IniSyntax.SanitizeUnbalancedControlFlow(translatedBody);
 
             if (extraPbTexLines.Count > 0)
@@ -1643,7 +1718,7 @@ internal static class V3ScheduleEmitter
                 {
                     sb.AppendLine(tl);
                 }
-                if (!Regex.IsMatch(translatedBody, @"^run[ \t]*=[ \t]*CommandList\\PB\\SetTextures\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                if (string.IsNullOrWhiteSpace(translatedBody))
                 {
                     sb.AppendLine($"run = {Dx12ModService.SharedSetTexturesCommandListName}");
                 }
@@ -1717,7 +1792,8 @@ internal static class V3ScheduleEmitter
                     referencedCustomShaders: referencedBlendCustomShaders,
                     useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
                     enableRabbitFxRouting: modUsesRabbitFx,
-                    pbSlotSettingCmdLists: pbSlotSettingCmdLists);
+                    pbSlotSettingCmdLists: pbSlotSettingCmdLists,
+                    drawingCmdLists: drawingCmdLists);
                 bTranslated = Dx11IniSyntax.SanitizeUnbalancedControlFlow(bTranslated);
                 if (!string.IsNullOrWhiteSpace(bTranslated))
                 {
@@ -1842,7 +1918,7 @@ internal static class V3ScheduleEmitter
         // (e.g. separate Diffuse + NormalMap + LightMap + MaterialMap `this =` overrides for Body) combine cleanly
         // into a single `[TextureOverride_{Part}_{Range}_{idx}PureTex]` per draw range instead of colliding!
         foreach (var partGroup in analysis.MatchedPureTextures
-                     .Where(x => !x.Override.IsSkipOnly)
+                     .Where(x => !x.Override.IsSkipOnly && !x.Override.IsFlagOnly)
                      .GroupBy(x => GetDrawMatchHash(x.Part), StringComparer.OrdinalIgnoreCase))
         {
             ptIdx++;
@@ -1945,6 +2021,11 @@ internal static class V3ScheduleEmitter
                 .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
                 .ToList();
 
+            var hasConditionalSkip = Regex.IsMatch(
+                combinedTranslated,
+                @"^[ \t]*handling[ \t]*=[ \t]*skip\b",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
             if (availableRanges.Count > 0)
             {
                 foreach (var rng in availableRanges)
@@ -1956,13 +2037,27 @@ internal static class V3ScheduleEmitter
                     sb.AppendLine($"match_first_index = {rng.FirstIndex}");
                     sb.AppendLine($"match_index_count = {rng.IndexCount}");
                     sb.AppendLine($"match_instance_count = {Math.Max(1, rng.Instances)}");
-                    sb.AppendLine("handling = skip");
+                    if (!hasConditionalSkip)
+                    {
+                        sb.AppendLine("handling = skip");
+                    }
                     foreach (var flag in analysis.ActiveFlagsToInject)
                     {
                         sb.AppendLine($"{flag} = 1");
                     }
+                    if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var pureTexExtraFlags))
+                    {
+                        inlinedFlagDrawHashes.Add(drawHash);
+                        foreach (var fl in pureTexExtraFlags)
+                        {
+                            sb.AppendLine(fl);
+                        }
+                    }
                     EmitPureTextureLines(sb);
-                    sb.AppendLine($"drawindexed = {rng.IndexCount}, {rng.FirstIndex}, 0");
+                    if (!hasConditionalSkip)
+                    {
+                        sb.AppendLine($"drawindexed = {rng.IndexCount}, {rng.FirstIndex}, 0");
+                    }
                     sb.AppendLine();
                 }
             }
@@ -1970,9 +2065,39 @@ internal static class V3ScheduleEmitter
             {
                 sb.AppendLine($"[TextureOverride_{part.PartId}_{ptIdx}]");
                 sb.AppendLine($"hash = {drawHash}");
+                if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var fallbackExtraFlags))
+                {
+                    inlinedFlagDrawHashes.Add(drawHash);
+                    foreach (var fl in fallbackExtraFlags)
+                    {
+                        sb.AppendLine(fl);
+                    }
+                }
                 EmitPureTextureLines(sb);
                 sb.AppendLine();
             }
+        }
+
+        // Emit standalone flag-only passthrough triggers only for draw hashes not already covered by a Draw/PureTex section
+        // (range-specific Draw sections with `handling = skip` would otherwise shadow a hash-only `[TextureOverride_*_Flag_*]`).
+        foreach (var flagGroup in analysis.MatchedPureTextures
+                     .Where(x => x.Override.IsFlagOnly)
+                     .GroupBy(x => GetDrawMatchHash(x.Part), StringComparer.OrdinalIgnoreCase))
+        {
+            var firstItem = flagGroup.First();
+            var drawHash = GetDrawMatchHash(firstItem.Part);
+            if (inlinedFlagDrawHashes.Contains(drawHash)) continue;
+            if (!flagAssignmentsByDrawHash.TryGetValue(drawHash, out var uniqueFlags) || uniqueFlags.Count == 0) continue;
+
+            ptIdx++;
+            sb.AppendLine($"[TextureOverride_{firstItem.Part.PartId}_Flag_{ptIdx}]");
+            sb.AppendLine($"hash = {drawHash}");
+            sb.AppendLine("match_indexed_draw = 1");
+            foreach (var fl in uniqueFlags)
+            {
+                sb.AppendLine(fl);
+            }
+            sb.AppendLine();
         }
 
         // Compute transitive reachability of CommandLists and non-HLSL blend CustomShaders from all emitted entry points
@@ -2131,6 +2256,8 @@ internal static class V3ScheduleEmitter
                 uiSavedSlotResources: uiSavedSlotResources,
                 useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
                 enableRabbitFxRouting: useRfxRoutingInCmd,
+                pbSlotSettingCmdLists: pbSlotSettingCmdLists,
+                drawingCmdLists: drawingCmdLists,
                 vb1RenameMap: cmdVb1RenameMap);
             sb.AppendLine($"[{cmdName}]");
             sb.AppendLine(rewritten);
@@ -2234,7 +2361,8 @@ internal static class V3ScheduleEmitter
                 is3dDrawSection: true,
                 strippedSections: analysis.StrippedSectionNames,
                 copyBlockedResources: nonFileCopyBlockedResources,
-                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources);
+                useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
+                enableRabbitFxRouting: modUsesRabbitFx);
             sb.AppendLine($"[{csName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -2413,7 +2541,10 @@ internal static class V3ScheduleEmitter
         bool useSharedCoreFallbackResources = false,
         bool enableRabbitFxRouting = false,
         HashSet<string>? pbSlotSettingCmdLists = null,
-        Dictionary<string, string>? vb1RenameMap = null)
+        HashSet<string>? drawingCmdLists = null,
+        bool initialHasPendingPbSlots = false,
+        Dictionary<string, string>? vb1RenameMap = null,
+        Dictionary<string, string>? vb0RenameMap = null)
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
@@ -2427,7 +2558,7 @@ internal static class V3ScheduleEmitter
         string? prevTtlInvertExpr = null;
         string? curTtlChannelExpr = null;
         string? curTtlInvertExpr = null;
-        var hasPendingPbSlots = false;
+        var hasPendingPbSlots = initialHasPendingPbSlots;
         var routeRfx = useSharedCoreFallbackResources && enableRabbitFxRouting;
 
         void FlushPendingPbSlots(string indent)
@@ -2514,10 +2645,14 @@ internal static class V3ScheduleEmitter
                         {
                             blockSetsPbSlotBeforeDraw = true;
                         }
+                        var lookRunMatch = drawingCmdLists is not null
+                            ? Regex.Match(lt, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase)
+                            : Match.Empty;
                         if (Dx11IniSyntax.DrawIndexedRegex.IsMatch(lines[li])
                             || Regex.IsMatch(lt, @"^drawindexed\s*=\s*auto\b", RegexOptions.IgnoreCase)
                             || Dx11IniSyntax.TtlDrawRunRegex.IsMatch(lines[li])
-                            || Dx11IniSyntax.RabbitFxRunRegex.IsMatch(lines[li]))
+                            || Dx11IniSyntax.RabbitFxRunRegex.IsMatch(lines[li])
+                            || (lookRunMatch.Success && drawingCmdLists!.Contains(lookRunMatch.Groups[1].Value.Trim())))
                         {
                             blockHasDraw = true;
                             break;
@@ -2726,6 +2861,19 @@ internal static class V3ScheduleEmitter
                 continue;
             }
 
+            // Rewrite `vb0 = ResourceXVB0` in-place when vb0RenameMap is supplied (cross-part borrowed skinned VB0).
+            var vb0Match = Regex.Match(rawLine, @"^([ \t]*)vb0[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
+            if (vb0Match.Success)
+            {
+                var srcVb0 = vb0Match.Groups[2].Value.Trim();
+                if (vb0RenameMap is not null && vb0RenameMap.TryGetValue(srcVb0, out var dstVb0))
+                {
+                    sb.AppendLine($"{vb0Match.Groups[1].Value}vb0 = {dstVb0}");
+                    sb.AppendLine($"{vb0Match.Groups[1].Value}vb3 = {dstVb0}");
+                }
+                continue;
+            }
+
             // Rewrite `vb1 = Resource...` in-place when vb1RenameMap is supplied (handles per-subdraw UV atlas swaps such as ChestUV/GarmentUV/ZipUV).
             var vb1Match = Regex.Match(rawLine, @"^([ \t]*)vb1[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
             if (vb1Match.Success)
@@ -2859,6 +3007,11 @@ internal static class V3ScheduleEmitter
                 if (referencedCustomShaders is not null && runTarget.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
                 {
                     referencedCustomShaders.Add(runTarget);
+                }
+                if (useSharedCoreFallbackResources && drawingCmdLists is not null && drawingCmdLists.Contains(runTarget))
+                {
+                    var runIndent = Regex.Match(rawLine, @"^[ \t]*").Value;
+                    FlushPendingPbSlots(runIndent);
                 }
                 if (useSharedCoreFallbackResources && pbSlotSettingCmdLists is not null && pbSlotSettingCmdLists.Contains(runTarget))
                 {
@@ -3872,10 +4025,12 @@ internal static class V3ScheduleEmitter
         if (cb1ProducerByAlias.Count == 0) return;
 
         var appendedByProducer = new Dictionary<int, List<string>>();
+        var relocatedIbByProducer = new Dictionary<int, string>();
         var cb1AssignRx = new Regex(@"^[ \t]*vs-cb1[ \t]*=[ \t]*(?:ref[ \t]+)?(Resource[A-Za-z0-9_.-]+)\b", RegexOptions.IgnoreCase);
         var preambleLineRx = new Regex(@"^[ \t]*(?:(?:ib|vb0|vb1|vb2|vb3)[ \t]*=|Resource[A-Za-z0-9_.-]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+vs-cb1\b)", RegexOptions.IgnoreCase);
         var stripRelocatedLineRx = new Regex(@"^[ \t]*(?:(?:ib|vb0|vb1|vb2|vb3|vs-cb1)[ \t]*=|Resource[A-Za-z0-9_.-]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+vs-cb1\b)", RegexOptions.IgnoreCase);
-        var ibAssignRx = new Regex(@"^[ \t]*ib[ \t]*=", RegexOptions.IgnoreCase);
+        var stripRelocatedKeepIbRx = new Regex(@"^[ \t]*(?:(?:vb0|vb1|vb2|vb3|vs-cb1)[ \t]*=|Resource[A-Za-z0-9_.-]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+vs-cb1\b)", RegexOptions.IgnoreCase);
+        var ibAssignRx = new Regex(@"^[ \t]*ib[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
 
         for (var cIdx = 0; cIdx < matchedDraws.Count; cIdx++)
         {
@@ -3968,12 +4123,51 @@ internal static class V3ScheduleEmitter
 
                 if (!hasDrawCall) continue;
 
+                var (pDrawOrig, _, _, _) = matchedDraws[prod.DrawIndex];
+                var producerLacksIb = string.IsNullOrEmpty(pDrawOrig.IndexResource) && !ibAssignRx.IsMatch(pDrawOrig.Body);
+                var stripRx = producerLacksIb ? stripRelocatedKeepIbRx : stripRelocatedLineRx;
+
                 var relocatedLines = new List<string>();
+                var producerHasRealTex = Regex.IsMatch(
+                    pDrawOrig.Body,
+                    @"^[ \t]*(?:Resource\\(?:ZZMI|PB|RabbitFX)\\[A-Za-z0-9_]+|ps-t\d+)[ \t]*=[ \t]*(?:ref[ \t]+)?(?!null\b)[^\s;]+",
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (producerLacksIb && !producerHasRealTex && Dx11IniSyntax.ContainsTextureBinding(cDraw.Body))
+                {
+                    // Copy consumer's texture-setup preamble (up to its first depth-0 `ib =` or `drawindexed`) so a
+                    // capture-only producer (e.g. ArmsRibbonA with commented-out own IB/textures) renders with the right maps.
+                    for (var pi = 0; pi < blockStart; pi++)
+                    {
+                        var pt = lines[pi].Trim();
+                        if (depthAt[pi] == 0 && (ibAssignRx.IsMatch(lines[pi]) || Regex.IsMatch(pt, @"^draw(?:indexed)?\b", RegexOptions.IgnoreCase)))
+                        {
+                            break;
+                        }
+                        if (Regex.IsMatch(pt, @"^(?:hash|match_first_index|match_index_count|match_priority|handling)\s*=", RegexOptions.IgnoreCase)) continue;
+                        if (preambleLineRx.IsMatch(lines[pi])) continue;
+                        if (!string.IsNullOrEmpty(pt) && !pt.StartsWith(';'))
+                        {
+                            relocatedLines.Add(lines[pi]);
+                        }
+                    }
+                }
                 for (var k = blockStart; k <= blockEnd; k++)
                 {
                     removed[k] = true;
-                    if (!stripRelocatedLineRx.IsMatch(lines[k]))
+                    if (!stripRx.IsMatch(lines[k]))
                     {
+                        if (producerLacksIb)
+                        {
+                            var ibm = ibAssignRx.Match(lines[k]);
+                            if (ibm.Success && !relocatedIbByProducer.ContainsKey(prod.DrawIndex))
+                            {
+                                var ibName = ibm.Groups[1].Value.Trim();
+                                if (!ibName.Equals("null", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    relocatedIbByProducer[prod.DrawIndex] = ibName;
+                                }
+                            }
+                        }
                         relocatedLines.Add(lines[k]);
                     }
                 }
@@ -4003,7 +4197,10 @@ internal static class V3ScheduleEmitter
         {
             var (pDraw, pPart, pRange, pVg) = matchedDraws[pIdx];
             var combined = pDraw.Body.TrimEnd() + "\n" + string.Join("\n", extraLines);
-            matchedDraws[pIdx] = (pDraw with { Body = combined }, pPart, pRange, pVg);
+            var updatedDraw = relocatedIbByProducer.TryGetValue(pIdx, out var newIb) && string.IsNullOrEmpty(pDraw.IndexResource)
+                ? pDraw with { IndexResource = newIb, Body = combined }
+                : pDraw with { Body = combined };
+            matchedDraws[pIdx] = (updatedDraw, pPart, pRange, pVg);
         }
     }
 

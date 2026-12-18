@@ -119,6 +119,11 @@
     <sys:String x:Key="Loc_AutoRestoreVanillaOff">保持当前 DLL 状态（退游不自动还原）</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">导入游戏后自动删除 PendingMods 原包</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">导入后移入「已导入归档」保留原包</sys:String>
+    <sys:String x:Key="Loc_CrashReportPromptOn">游戏崩溃时提示上报脱敏摘要</sys:String>
+    <sys:String x:Key="Loc_CrashReportPromptOff">关闭游戏崩溃自动检测提示</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionTitle">崩溃检测与诊断日志上报</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionDesc">仅截取 d3d12_log.txt 尾部摘要、已启用 Mod 列表与近期崩溃事件（自动脱敏路径与用户名，&lt;32 KB），不上传完整大日志。</sys:String>
+    <sys:String x:Key="Loc_UploadCrashReportBtn">手动上传诊断日志</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 运行时（d3d12.dll）安装与更新</sys:String>
     <sys:String x:Key="Loc_RuntimeUrlLabel">在线下载源（支持 GitHub Releases API 或 .dll / .zip 直链；下载时自动走下方代理配置）</sys:String>
     <sys:String x:Key="Loc_InstallBundledDllBtn">安装内置 d3d12.dll</sys:String>

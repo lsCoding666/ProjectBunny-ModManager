@@ -6,6 +6,7 @@ public sealed class AppSettings
 {
     public const string DefaultRuntimeDownloadUrl = "https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest";
     public const string DefaultProfileIndexUrl = "https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json";
+    public const string DefaultCrashReportEndpoint = "https://projectbunny.comitchat.xyz/v1/report";
 
     public static string DefaultPendingModsDirectory => ResolveDefaultPendingModsDirectory();
     public static string DefaultCharacterCatalogPath => ResolveDefaultCharacterCatalogPath();
@@ -23,6 +24,8 @@ public sealed class AppSettings
     public bool LaunchGameAsAdmin { get; set; } = false;
     public bool AutoRestoreVanillaOnExit { get; set; } = false;
     public bool DeletePendingAfterImport { get; set; } = false;
+    public bool EnableCrashReportPrompt { get; set; } = true;
+    public string CrashReportEndpoint { get; set; } = DefaultCrashReportEndpoint;
     public string ProxyMode { get; set; } = string.Empty; // System (default) | Custom | Direct
     public string HttpProxy { get; set; } = string.Empty;
     public string CharacterCatalogPath { get; set; } = DefaultCharacterCatalogPath;
@@ -44,6 +47,10 @@ public sealed class AppSettings
     [JsonIgnore]
     public string ResolvedProfileIndexUrl =>
         string.IsNullOrWhiteSpace(ProfileIndexUrl) ? DefaultProfileIndexUrl : ProfileIndexUrl.Trim();
+
+    [JsonIgnore]
+    public string ResolvedCrashReportEndpoint =>
+        string.IsNullOrWhiteSpace(CrashReportEndpoint) ? DefaultCrashReportEndpoint : CrashReportEndpoint.Trim();
 
     private static string ResolveDefaultPendingModsDirectory()
     {
