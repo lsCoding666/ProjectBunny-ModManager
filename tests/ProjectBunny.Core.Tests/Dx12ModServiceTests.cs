@@ -503,6 +503,55 @@ public sealed class Dx12ModServiceTests : IDisposable
         Assert.DoesNotContain("ResourceEidredaBodyTexcoord", translated);
     }
 
+    [Fact]
+    public void TranslateDrawBody_TopLevelDrawOverride_PrunesDuplicateAndEmptySetTextures()
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        const string dupBody = """
+        Resource\ZZMI\Diffuse = ref ResourceHairDiffuse
+        run = CommandList\ZZMI\SetTextures
+        ib = ResourceHairIB
+        run = CommandList\ZZMI\SetTextures
+        drawindexed = 1200, 0, 0
+        """;
+        var ibMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ResourceHairIB"] = "Resource_Hair_Index"
+        };
+
+        var translatedDup = ProjectBunny.Core.Services.Converter.V3ScheduleEmitter.TranslateDrawBody(
+            dupBody,
+            slotMap: null,
+            drawRemap: null,
+            referenced,
+            ibRenameMap: ibMap,
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true,
+            isTopLevelDrawOverride: true);
+
+        var firstIdx = translatedDup.IndexOf(@"run = CommandList\PB\SetTextures", StringComparison.OrdinalIgnoreCase);
+        Assert.True(firstIdx >= 0);
+        Assert.Equal(firstIdx, translatedDup.LastIndexOf(@"run = CommandList\PB\SetTextures", StringComparison.OrdinalIgnoreCase));
+
+        const string emptyBody = """
+        ib = ResourceHairIB
+        run = CommandList\ZZMI\SetTextures
+        drawindexed = 1200, 0, 0
+        """;
+        var translatedEmpty = ProjectBunny.Core.Services.Converter.V3ScheduleEmitter.TranslateDrawBody(
+            emptyBody,
+            slotMap: null,
+            drawRemap: null,
+            referenced,
+            ibRenameMap: ibMap,
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true,
+            isTopLevelDrawOverride: true);
+
+        Assert.DoesNotContain(@"run = CommandList\PB\SetTextures", translatedEmpty, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void AddEntry(ZipArchive archive, string path, string content)
     {
         var entry = archive.CreateEntry(path);

@@ -132,7 +132,7 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.Equal("default", installedMod.SkinId);
 
         var portIni = File.ReadAllText(Path.Combine(gameDir, installedMod.IncludePath));
-        Assert.Contains("CheckTextureOverride = ib", portIni);
+        Assert.DoesNotContain("[ShaderRegex_ArmDrawChain]", portIni);
         Assert.Contains(@"Resource\PB\Diffuse = ref ResourceHairDiffuse", portIni);
         Assert.Contains(@"Resource\PB\NormalMap = ref ResourceHairNormal", portIni);
         Assert.Contains(@"run = CommandList\PB\SetTextures", portIni);
@@ -141,6 +141,7 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.DoesNotContain(@"CommandList\ZZMI\SetTextures", portIni);
 
         var pbCoreIni = File.ReadAllText(Path.Combine(gameDir, Dx12ModService.CoreIniRelativePath));
+        Assert.Contains("CheckTextureOverride = ib", pbCoreIni);
         Assert.Contains("alias_scope = draw", pbCoreIni);
         Assert.Contains("[CommandListSetTextures]", pbCoreIni);
     }
@@ -1285,11 +1286,12 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.Contains("match_first_index = 17364", portIni);
         Assert.DoesNotContain("drawindexed = auto", portIni);
 
-        // 3. Cross-part `ref so0` merged Legs (4 verts) + Part3/Body (6 verts) = 10 verts via generic_concat_vb40_dx12.cso!
+        // 3. Cross-part `ref so0` merged Legs (4 verts) + Part3/Body (6 verts) = 10 verts via generic_concat_vb40_dx12.cso,
+        // and contiguous `drawindexed = 3, 0, 0` + `drawindexed = 3, 3, 0` coalesced into a single `drawindexed = 6, 0, 0`!
         Assert.Contains("generic_concat_vb40_dx12.cso", portIni);
         Assert.Contains("array = 10", portIni);
         Assert.Contains("vb0 = Resource_Legs_LegsA_", portIni);
-        Assert.Contains("drawindexed = 3, 3, 0", portIni);
+        Assert.Contains("drawindexed = 6, 0, 0", portIni);
         Assert.Contains(outArchive.Entries, e => e.FullName.Equals("shaders/generic_concat_vb40_dx12.cso", StringComparison.OrdinalIgnoreCase));
 
         // Verify merged IB actually shifted Body's indices [1, 2, 3] by +4 -> [5, 6, 7]!

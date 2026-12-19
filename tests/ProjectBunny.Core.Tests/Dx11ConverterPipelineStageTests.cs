@@ -2414,4 +2414,62 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.True(drawCmdIdx > setTexIdx, $"Expected SetTextures before CommandList_IB_Body_Head, got:\n{translated}");
         Assert.Equal(setTexIdx, translated.LastIndexOf(@"run = CommandList\PB\SetTextures", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void OptimizeTranslatedDrawBody_MergesContiguousDrawsAndIdenticalSideEffectFreeIfBlocks()
+    {
+        var body = string.Join("\r\n",
+        [
+            "if $coat == 99",
+            "    ; stripped comments only",
+            "endif",
+            "if $skirt == 1",
+            "    drawindexed = 600, 0, 0",
+            "endif",
+            "if $skirt == 1",
+            "    drawindexed = 300, 600, 0",
+            "endif",
+            @"$\PB\rfx_count = 1200",
+            @"$\PB\rfx_start = 900",
+            @"$\PB\rfx_base = 0",
+            @"$\PB\rfx_auto = 0",
+            @"run = CommandList\PB\RFXDraw",
+            @"$\PB\rfx_count = 300",
+            @"$\PB\rfx_start = 2100",
+            @"run = CommandList\PB\RFXDraw"
+        ]);
+
+        var optimized = V3ScheduleEmitter.OptimizeTranslatedDrawBody(body);
+        Assert.DoesNotContain("$coat == 99", optimized, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(optimized, @"if \$skirt == 1", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+        Assert.Contains("drawindexed = 900, 0, 0", optimized);
+        Assert.DoesNotContain("drawindexed = 600", optimized);
+        Assert.Contains(@"$\PB\rfx_count = 1500", optimized);
+        Assert.Contains(@"$\PB\rfx_start = 900", optimized);
+        Assert.DoesNotContain(@"$\PB\rfx_base = 0", optimized);
+        Assert.DoesNotContain(@"$\PB\rfx_auto = 0", optimized);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(optimized, @"run = CommandList\\PB\\RFXDraw", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+    }
+
+    [Fact]
+    public void OptimizeTranslatedDrawBody_PreservesMutatingIfBlocksAndDisjointDraws()
+    {
+        var body = string.Join("\r\n",
+        [
+            "if $mode == 1",
+            "    $mode = 2",
+            "    drawindexed = 300, 0, 0",
+            "endif",
+            "if $mode == 1",
+            "    drawindexed = 300, 300, 0",
+            "endif",
+            "drawindexed = 300, 900, 0",
+            "drawindexed = 300, 1500, 0"
+        ]);
+
+        var optimized = V3ScheduleEmitter.OptimizeTranslatedDrawBody(body);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(optimized, @"if \$mode == 1", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count);
+        Assert.Contains("drawindexed = 300, 900, 0", optimized);
+        Assert.Contains("drawindexed = 300, 1500, 0", optimized);
+    }
 }

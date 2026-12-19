@@ -443,6 +443,8 @@ public sealed class Dx12ModService
             "global $rfx_pending_v = 0.0\r\n" +
             "global $rfx_active = 0\r\n" +
             "global $rfx_drawn_since_run = 0\r\n" +
+            "global $rfx_draw_mode = -1\r\n" +
+            "global $rfx_glow_dirty = 0\r\n" +
             "global $rfx_has_fx = 0\r\n" +
             "global $rfx_has_glow = 0\r\n" +
             "global $rfx_eff_brightness = 1.0\r\n" +
@@ -453,6 +455,10 @@ public sealed class Dx12ModService
             "global $rfx_start = 0\r\n" +
             "global $rfx_base = 0\r\n" +
             "global $rfx_auto = 0\r\n" +
+            "\r\n" +
+            "[ShaderRegex_ArmDrawChain]\r\n" +
+            "shader_model = ps_6_0\r\n" +
+            "CheckTextureOverride = ib\r\n" +
             "\r\n" +
             "[ResourceFlatNormalMap]\r\n" +
             "filename = FlatNormalMap.dds\r\n" +
@@ -512,51 +518,94 @@ public sealed class Dx12ModService
             "format = DXGI_FORMAT_R16G16B16A16_FLOAT\r\n" +
             "\r\n" +
             "[CommandListSetTextures]\r\n" +
-            "if $rfx_active == 1 && $rfx_drawn_since_run == 1\r\n" +
-            "    run = CommandList\\PB\\RFXReset\r\n" +
+            "if $rfx_active == 1\r\n" +
+            "    if $rfx_drawn_since_run == 1\r\n" +
+            "        run = CommandList\\PB\\RFXReset\r\n" +
+            "    endif\r\n" +
             "endif\r\n" +
             "$pb_is_color_pass = 0\r\n" +
             "$pb_is_outline_pass = 0\r\n" +
-            "if ps == 2 || ps == 4 || ps-t4->format == 53 || ps-t5->format == 53\r\n" +
+            "if ps == 2\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
-            "endif\r\n" +
-            "if $pb_is_outline_pass == 1\r\n" +
-            "    if ps != 2 && Resource\\PB\\Diffuse->width > 0 && ps-t2->width > 0\r\n" +
-            "        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
-            "    endif\r\n" +
-            "elif ps-t3->width > 0 && ps-t4->width > 0 && ps-t5->width > 0 && ps-t6->width > 0\r\n" +
-            "    $pb_is_color_pass = 1\r\n" +
-            "    local $pb_censor = 0\r\n" +
-            "    if ps-t5->format == 29 && ps-t5->height == 4\r\n" +
-            "        $pb_censor = 1\r\n" +
-            "    elif ps-t5->format == 99\r\n" +
-            "        $pb_censor = 1\r\n" +
-            "    endif\r\n" +
-            "\r\n" +
-            "    ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "elif ps == 4\r\n" +
+            "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
-            "        Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "        if ps-t2->width > 0\r\n" +
+            "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
-            "    if Resource\\PB\\NormalMap->width > 0\r\n" +
-            "        ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
-            "    elif Resource\\PB\\Diffuse->width > 0 && ps-t4->format == 28\r\n" +
-            "        ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
+            "elif ps-t4->format == 53\r\n" +
+            "    $pb_is_outline_pass = 1\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        if ps-t2->width > 0\r\n" +
+            "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
+            "elif ps-t5->format == 53\r\n" +
+            "    $pb_is_outline_pass = 1\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        if ps-t2->width > 0\r\n" +
+            "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "elif ps-t3->width > 0\r\n" +
+            "    if ps-t4->width > 0\r\n" +
+            "        if ps-t5->width > 0\r\n" +
+            "            if ps-t6->width > 0\r\n" +
+            "                $pb_is_color_pass = 1\r\n" +
+            "                local $pb_censor = 0\r\n" +
+            "                if ps-t5->format == 29\r\n" +
+            "                    if ps-t5->height == 4\r\n" +
+            "                        $pb_censor = 1\r\n" +
+            "                    endif\r\n" +
+            "                elif ps-t5->format == 99\r\n" +
+            "                    $pb_censor = 1\r\n" +
+            "                endif\r\n" +
             "\r\n" +
-            "    if $pb_censor == 1\r\n" +
-            "        ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "        ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "        ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "    else\r\n" +
-            "        ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "        ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "        ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "                if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "                    Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "                endif\r\n" +
+            "                if Resource\\PB\\NormalMap->width > 0\r\n" +
+            "                    ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "                elif Resource\\PB\\Diffuse->width > 0\r\n" +
+            "                    if ps-t4->format == 28\r\n" +
+            "                        ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
+            "                    endif\r\n" +
+            "                endif\r\n" +
+            "\r\n" +
+            "                if $pb_censor == 1\r\n" +
+            "                    ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                    ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                else\r\n" +
+            "                    ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                    ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                endif\r\n" +
+            "            endif\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
-            "elif ps != 3 && ps-t2->width > 0 && ps-t3->width > 0 && ps-t2->format != 53 && ps-t3->format != 53\r\n" +
-            "    ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
-            "    ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "    if ps-t4->width > 0 && ps-t4->format != 53\r\n" +
-            "        ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "    if $pb_is_color_pass == 0\r\n" +
+            "        if ps == 3\r\n" +
+            "            $pb_is_color_pass = 1\r\n" +
+            "            ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "            if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "                Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "            endif\r\n" +
+            "        else\r\n" +
+            "            if ps-t2->width > 0\r\n" +
+            "                if ps-t2->format != 53\r\n" +
+            "                    if ps-t3->format != 53\r\n" +
+            "                        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "                        ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                        if ps-t4->width > 0\r\n" +
+            "                            ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                    endif\r\n" +
+            "                endif\r\n" +
+            "            endif\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
             "endif\r\n" +
             "Resource\\PB\\Diffuse = null\r\n" +
@@ -886,9 +935,11 @@ public sealed class Dx12ModService
             "endif\r\n" +
             "\r\n" +
             "[CommandListTTLDraw]\r\n" +
-            "if $pb_is_outline_pass == 0 && ps != 2 && $ttl_enabled != 0\r\n" +
+            "if $pb_is_outline_pass == 0 && $ttl_enabled != 0\r\n" +
+            "  if ps != 2\r\n" +
             "    if $ttl_has_mask == 1 && Resource\\PB\\TTLMaskTex->width > 0\r\n" +
-            "        if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "        if $pb_is_color_pass == 1\r\n" +
+            "          if o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
             "            if $ttl_mask_channel == 3 && $ttl_mask_invert == 1\r\n" +
             "                $ttl_mid_alpha = 0.65 * $ttl_alpha\r\n" +
             "                $ttl_light_alpha = 0.30 * $ttl_alpha\r\n" +
@@ -953,6 +1004,13 @@ public sealed class Dx12ModService
             "                    run = CustomShader\\PB\\TTLBlend\r\n" +
             "                endif\r\n" +
             "            endif\r\n" +
+            "          elif o0->width > 0\r\n" +
+            "            if $ttl_auto == 1\r\n" +
+            "                drawindexed = auto\r\n" +
+            "            elif $ttl_count > 0\r\n" +
+            "                drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "            endif\r\n" +
+            "          endif\r\n" +
             "        elif o0->width > 0\r\n" +
             "            if $ttl_auto == 1\r\n" +
             "                drawindexed = auto\r\n" +
@@ -969,6 +1027,7 @@ public sealed class Dx12ModService
             "    elif $ttl_alpha > 0.005\r\n" +
             "        run = CustomShader\\PB\\TTLBlend\r\n" +
             "    endif\r\n" +
+            "  endif\r\n" +
             "endif\r\n" +
             "$ttl_enabled = 1\r\n" +
             "$ttl_alpha = 0.5\r\n" +
@@ -1095,7 +1154,7 @@ public sealed class Dx12ModService
             "ps-t1 = ref Resource\\PB\\TTLMask\r\n" +
             "draw = 3, 0\r\n" +
             "\r\n" +
-            "[CustomShaderRFXCaptureGlow]\r\n" +
+            "[CustomShaderRFXCaptureGlowFirst]\r\n" +
             "scope = caller\r\n" +
             "ps = shaders\\pb_rfx_glow_capture.hlsl\r\n" +
             "depth_write_mask = zero\r\n" +
@@ -1110,6 +1169,34 @@ public sealed class Dx12ModService
             "o6 = null\r\n" +
             "o7 = null\r\n" +
             "clear = Resource\\PB\\RFXGlow 0 0 0 0\r\n" +
+            "if $rfx_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $rfx_count > 0\r\n" +
+            "    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "endif\r\n" +
+            "o0 = default\r\n" +
+            "o1 = default\r\n" +
+            "o2 = default\r\n" +
+            "o3 = default\r\n" +
+            "o4 = default\r\n" +
+            "o5 = default\r\n" +
+            "o6 = default\r\n" +
+            "o7 = default\r\n" +
+            "\r\n" +
+            "[CustomShaderRFXCaptureGlow]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_rfx_glow_capture.hlsl\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = all\r\n" +
+            "o0 = Resource\\PB\\RFXGlow\r\n" +
+            "o1 = null\r\n" +
+            "o2 = null\r\n" +
+            "o3 = null\r\n" +
+            "o4 = null\r\n" +
+            "o5 = null\r\n" +
+            "o6 = null\r\n" +
+            "o7 = null\r\n" +
             "if $rfx_auto == 1\r\n" +
             "    drawindexed = auto\r\n" +
             "elif $rfx_count > 0\r\n" +
@@ -1150,6 +1237,10 @@ public sealed class Dx12ModService
             "draw = 3, 0\r\n" +
             "\r\n" +
             "[CommandListRFXReset]\r\n" +
+            "if $rfx_glow_dirty == 1\r\n" +
+            "    run = CustomShader\\PB\\RFXGlowComposite\r\n" +
+            "    $rfx_glow_dirty = 0\r\n" +
+            "endif\r\n" +
             "$rfx_pending_has_fx = 0\r\n" +
             "$rfx_pending_has_glow = 0\r\n" +
             "$rfx_pending_brightness = 1.0\r\n" +
@@ -1159,12 +1250,17 @@ public sealed class Dx12ModService
             "$rfx_pending_v = 0.0\r\n" +
             "$rfx_active = 0\r\n" +
             "$rfx_drawn_since_run = 0\r\n" +
+            "$rfx_draw_mode = -1\r\n" +
             "$rfx_has_fx = 0\r\n" +
             "$rfx_has_glow = 0\r\n" +
             "$rfx_eff_brightness = 1.0\r\n" +
             "$rfx_interpolate = 0.0\r\n" +
             "$rfx_h = 0.0\r\n" +
             "$rfx_s = 0.0\r\n" +
+            "$rfx_count = 0\r\n" +
+            "$rfx_start = 0\r\n" +
+            "$rfx_base = 0\r\n" +
+            "$rfx_auto = 0\r\n" +
             "Resource\\PB\\RFXPendingMask = null\r\n" +
             "Resource\\PB\\RFXPendingGlow = null\r\n" +
             "Resource\\PB\\RFXMaskTex = null\r\n" +
@@ -1189,6 +1285,7 @@ public sealed class Dx12ModService
             "    $rfx_active = 0\r\n" +
             "endif\r\n" +
             "$rfx_drawn_since_run = 0\r\n" +
+            "$rfx_draw_mode = -1\r\n" +
             "$rfx_pending_has_fx = 0\r\n" +
             "$rfx_pending_has_glow = 0\r\n" +
             "$rfx_pending_brightness = 1.0\r\n" +
@@ -1207,78 +1304,133 @@ public sealed class Dx12ModService
             "        drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
             "    endif\r\n" +
             "else\r\n" +
-            "    $rfx_drawn_since_run = 1\r\n" +
-            "    if $rfx_has_fx == 1 && Resource\\PB\\RFXMaskTex->width > 0\r\n" +
-            "        if $pb_is_outline_pass == 0 && ps != 2\r\n" +
-            "            if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
-            "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
-            "                    run = CustomShader\\PB\\RFXCutoutColor\r\n" +
-            "                else\r\n" +
-            "                    Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
-            "                    run = CustomShader\\PB\\RFXCutoutColor\r\n" +
-            "                endif\r\n" +
-            "                if $rfx_has_glow == 1 && Resource\\PB\\RFXGlowTex->width > 0\r\n" +
-            "                    if Resource\\PB\\RFXGlow->width != o0->width || Resource\\PB\\RFXGlow->height != o0->height\r\n" +
-            "                        Resource\\PB\\RFXGlow = copy_desc o0\r\n" +
-            "                    endif\r\n" +
-            "                    if Resource\\PB\\RFXGlow->width > 0\r\n" +
+            "    if $rfx_draw_mode < 0\r\n" +
+            "        $rfx_drawn_since_run = 1\r\n" +
+            "        $rfx_draw_mode = 0\r\n" +
+            "        if $pb_is_outline_pass == 0\r\n" +
+            "          if ps != 2\r\n" +
+            "            if $rfx_has_fx == 1 && Resource\\PB\\RFXMaskTex->width > 0\r\n" +
+            "                if $pb_is_color_pass == 1\r\n" +
+            "                    if o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
             "                        if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
-            "                            ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
-            "                            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
-            "                            ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "                            $rfx_draw_mode = 1\r\n" +
             "                        else\r\n" +
-            "                            Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
-            "                            ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
-            "                            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
-            "                            ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "                            $rfx_draw_mode = 2\r\n" +
             "                        endif\r\n" +
-            "                        run = CustomShader\\PB\\RFXGlowComposite\r\n" +
+            "                        if $rfx_has_glow == 1\r\n" +
+            "                            if Resource\\PB\\RFXGlowTex->width > 0\r\n" +
+            "                                if Resource\\PB\\RFXGlow->width != o0->width || Resource\\PB\\RFXGlow->height != o0->height\r\n" +
+            "                                    Resource\\PB\\RFXGlow = copy_desc o0\r\n" +
+            "                                endif\r\n" +
+            "                                if Resource\\PB\\RFXGlow->width > 0\r\n" +
+            "                                    if $rfx_draw_mode == 1\r\n" +
+            "                                        $rfx_draw_mode = 3\r\n" +
+            "                                    else\r\n" +
+            "                                        $rfx_draw_mode = 4\r\n" +
+            "                                    endif\r\n" +
+            "                                endif\r\n" +
+            "                            endif\r\n" +
+            "                        endif\r\n" +
+            "                    elif o0->width == 0\r\n" +
+            "                        $rfx_draw_mode = 7\r\n" +
+            "                    endif\r\n" +
+            "                elif o0->width == 0\r\n" +
+            "                    $rfx_draw_mode = 7\r\n" +
+            "                endif\r\n" +
+            "            elif $rfx_has_glow == 1 && $pb_is_color_pass == 1\r\n" +
+            "                if ps != 4\r\n" +
+            "                    if Resource\\PB\\RFXGlowTex->width > 0\r\n" +
+            "                        if o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "                            if Resource\\PB\\RFXGlow->width != o0->width || Resource\\PB\\RFXGlow->height != o0->height\r\n" +
+            "                                Resource\\PB\\RFXGlow = copy_desc o0\r\n" +
+            "                            endif\r\n" +
+            "                            if Resource\\PB\\RFXGlow->width > 0\r\n" +
+            "                                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                                    $rfx_draw_mode = 5\r\n" +
+            "                                else\r\n" +
+            "                                    $rfx_draw_mode = 6\r\n" +
+            "                                endif\r\n" +
+            "                            endif\r\n" +
+            "                        endif\r\n" +
             "                    endif\r\n" +
             "                endif\r\n" +
-            "            elif o0->width > 0\r\n" +
-            "                if $rfx_auto == 1\r\n" +
-            "                    drawindexed = auto\r\n" +
-            "                elif $rfx_count > 0\r\n" +
-            "                    drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
-            "                endif\r\n" +
             "            endif\r\n" +
-            "        else\r\n" +
-            "            if $rfx_auto == 1\r\n" +
-            "                drawindexed = auto\r\n" +
-            "            elif $rfx_count > 0\r\n" +
-            "                drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
-            "            endif\r\n" +
+            "          endif\r\n" +
             "        endif\r\n" +
-            "    else\r\n" +
+            "    endif\r\n" +
+            "    if $rfx_draw_mode == 0\r\n" +
             "        if $rfx_auto == 1\r\n" +
             "            drawindexed = auto\r\n" +
             "        elif $rfx_count > 0\r\n" +
             "            drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
             "        endif\r\n" +
-            "        if $rfx_has_glow == 1 && Resource\\PB\\RFXGlowTex->width > 0 && $pb_is_color_pass == 1 && $pb_is_outline_pass == 0 && ps != 2 && ps != 4 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
-            "            if Resource\\PB\\RFXGlow->width != o0->width || Resource\\PB\\RFXGlow->height != o0->height\r\n" +
-            "                Resource\\PB\\RFXGlow = copy_desc o0\r\n" +
-            "            endif\r\n" +
-            "            if Resource\\PB\\RFXGlow->width > 0\r\n" +
-            "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
-            "                    run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
-            "                else\r\n" +
-            "                    Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
-            "                    run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
-            "                endif\r\n" +
-            "                run = CustomShader\\PB\\RFXGlowComposite\r\n" +
-            "            endif\r\n" +
+            "    elif $rfx_draw_mode == 3\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutColor\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "        if $rfx_glow_dirty == 0\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlowFirst\r\n" +
+            "            $rfx_glow_dirty = 1\r\n" +
+            "        else\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
             "        endif\r\n" +
+            "        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "    elif $rfx_draw_mode == 1\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutColor\r\n" +
+            "    elif $rfx_draw_mode == 4\r\n" +
+            "        Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutColor\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "        if $rfx_glow_dirty == 0\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlowFirst\r\n" +
+            "            $rfx_glow_dirty = 1\r\n" +
+            "        else\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "        endif\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "    elif $rfx_draw_mode == 2\r\n" +
+            "        Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "        run = CustomShader\\PB\\RFXCutoutColor\r\n" +
+            "    elif $rfx_draw_mode == 5\r\n" +
+            "        if $rfx_auto == 1\r\n" +
+            "            drawindexed = auto\r\n" +
+            "        elif $rfx_count > 0\r\n" +
+            "            drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "        endif\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "        if $rfx_glow_dirty == 0\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlowFirst\r\n" +
+            "            $rfx_glow_dirty = 1\r\n" +
+            "        else\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "        endif\r\n" +
+            "        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "    elif $rfx_draw_mode == 6\r\n" +
+            "        if $rfx_auto == 1\r\n" +
+            "            drawindexed = auto\r\n" +
+            "        elif $rfx_count > 0\r\n" +
+            "            drawindexed = $rfx_count, $rfx_start, $rfx_base\r\n" +
+            "        endif\r\n" +
+            "        Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "        if $rfx_glow_dirty == 0\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlowFirst\r\n" +
+            "            $rfx_glow_dirty = 1\r\n" +
+            "        else\r\n" +
+            "            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "        endif\r\n" +
+            "        ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
             "    endif\r\n" +
             "endif\r\n" +
             "$rfx_count = 0\r\n" +
