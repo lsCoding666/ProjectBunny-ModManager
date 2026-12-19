@@ -73,7 +73,7 @@ public sealed class CrashReportService
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex TimestampPrefixRegex = new(
-        @"^(\[?\d{2,4}[-/:.]\d{2}[-/:.]\d{2,4}([ T]\d{2}:\d{2}:\d{2})?(\.\d+)?\]?\s*)+",
+        @"^(?:(?:\[?\d{2,4}[-/:.]\d{2}[-/:.]\d{2,4}(?:[ T]\d{2}:\d{2}:\d{2})?(?:\.\d+)?\]?\s*)+|time=\d+,\s*)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex SignatureInvalidCharsRegex = new(
@@ -84,8 +84,36 @@ public sealed class CrashReportService
         @"(error|fatal|crash|exception|device\s*removed|dred|0x887a|access\s*violation|failed|invalid|warn)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex D3d12PinnedCrashLineRegex = new(
+        @"\bfunc=(?:DX12Crash(?:Record|Context|Code|Stack|Breadcrumb|Dump)\b|DX12Crash\b.*\bevent=(?:detected|report_done)\b|DX12CrashThread\b.*\bfaulting=true\b)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex D3d12CrashDetectedLineRegex = new(
+        @"\bfunc=DX12Crash\b.*\bevent=detected\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex D3d12NonFaultingThreadRegex = new(
+        @"\bfunc=DX12CrashThread\b.*\bfaulting=false\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex D3d12BenignWaitLineRegex = new(
+        @"\bfunc=DX12WaitableObject\b.*\blastError=(?:0x)?0+\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex D3d12BenignLastErrorTokenRegex = new(
+        @"\blastError=(?:0x)?0+\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex D3d12CrashRecordCodeRegex = new(
+        @"\bcode=(0x[0-9a-fA-F]+)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex D3d12CrashRecordWhereRegex = new(
+        @"\bwhere=([^,\s+]+)\+(0x[0-9a-fA-F]+)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly Regex D3d12FatalRegex = new(
-        @"(fatal|unhandled\s+exception|access\s+violation|device\s*removed|0x887a0005|0x887a0006|0xc0000005|dred\s+page\s+fault|crash\s+detected)",
+        @"(fatal|unhandled\s+exception|access\s+violation|device\s*removed|0x887a0005|0x887a0006|0xc0000005|dred\s+page\s+fault|crash\s+detected|\bfunc=DX12Crash,event=detected\b|\bfunc=DX12CrashRecord\b)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex UnityPlayerFatalRegex = new(
@@ -192,6 +220,7 @@ public sealed class CrashReportService
         IReadOnlyList<string> d3d12Highlights = [];
         IReadOnlyList<string> d3d12Tail = [];
         var hasD3d12Fatal = false;
+        (string? FaultModule, string? ExceptionCode, string? FaultOffset) d3d12CrashRecord = default;
 
         if (!string.IsNullOrWhiteSpace(d3d12LogPath) && File.Exists(d3d12LogPath))
         {
@@ -207,8 +236,10 @@ public sealed class CrashReportService
                         .ToList();
 
                     hasD3d12Fatal = sanitizedLines.Any(HasFatalD3d12Marker);
-                    d3d12Highlights = ExtractD3d12Highlights(sanitizedLines, maxHighlights: 25);
-                    d3d12Tail = FoldDuplicateLines(sanitizedLines, maxOutputLines: 50);
+                    d3d12Highlights = ExtractD3d12Highlights(sanitizedLines, maxHighlights: 40);
+                    var tailSource = sanitizedLines.Where(l => !D3d12NonFaultingThreadRegex.IsMatch(l));
+                    d3d12Tail = FoldDuplicateLines(tailSource, maxOutputLines: 50);
+                    d3d12CrashRecord = TryExtractFromD3d12CrashRecord(sanitizedLines);
                 }
             }
         }
@@ -230,6 +261,24 @@ public sealed class CrashReportService
             : unityModuleHint;
         var exceptionCode = eventHit?.ExceptionCode;
         var faultOffset = eventHit?.FaultOffset;
+
+        var usedCrashRecordModule = false;
+        if (IsMissingModule(faultModule) && !string.IsNullOrWhiteSpace(d3d12CrashRecord.FaultModule))
+        {
+            faultModule = d3d12CrashRecord.FaultModule;
+            usedCrashRecordModule = true;
+        }
+        if (IsMissingHexToken(exceptionCode) && !string.IsNullOrWhiteSpace(d3d12CrashRecord.ExceptionCode))
+        {
+            exceptionCode = d3d12CrashRecord.ExceptionCode;
+        }
+        if (IsMissingHexToken(faultOffset)
+            && !string.IsNullOrWhiteSpace(d3d12CrashRecord.FaultOffset)
+            && (usedCrashRecordModule
+                || string.Equals(faultModule, d3d12CrashRecord.FaultModule, StringComparison.OrdinalIgnoreCase)))
+        {
+            faultOffset = d3d12CrashRecord.FaultOffset;
+        }
 
         var fallbackTag = isManual
             ? (hasD3d12Fatal ? "manual-d3d12-fatal" : "manual-report")
@@ -500,14 +549,143 @@ public sealed class CrashReportService
         return folded.Skip(folded.Count - maxOutputLines).ToList();
     }
 
-    public static IReadOnlyList<string> ExtractD3d12Highlights(IReadOnlyList<string> lines, int maxHighlights = 25)
+    public static IReadOnlyList<string> ExtractD3d12Highlights(IReadOnlyList<string> lines, int maxHighlights = 40)
     {
-        var matched = lines.Where(l => D3d12HighlightRegex.IsMatch(l));
-        return FoldDuplicateLines(matched, maxHighlights);
+        if (maxHighlights <= 0 || lines.Count == 0)
+        {
+            return [];
+        }
+
+        var lastDetectedIdx = -1;
+        for (var i = lines.Count - 1; i >= 0; i--)
+        {
+            if (D3d12CrashDetectedLineRegex.IsMatch(lines[i]))
+            {
+                lastDetectedIdx = i;
+                break;
+            }
+        }
+
+        var pinnedStart = lastDetectedIdx >= 0 ? lastDetectedIdx : 0;
+        var pinnedRaw = new List<string>();
+        for (var i = pinnedStart; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            if (D3d12PinnedCrashLineRegex.IsMatch(line))
+            {
+                pinnedRaw.Add(line);
+            }
+        }
+
+        var foldedPinned = FoldDuplicateLines(pinnedRaw, int.MaxValue);
+        List<string> result;
+        if (foldedPinned.Count <= maxHighlights)
+        {
+            result = [.. foldedPinned];
+        }
+        else
+        {
+            // Keep crash header + top stack frames at the front, plus trailing breadcrumbs/dump/report_done.
+            var tailReserve = Math.Min(6, maxHighlights / 4);
+            var headCount = maxHighlights - tailReserve;
+            result = new List<string>(maxHighlights);
+            for (var i = 0; i < headCount; i++)
+            {
+                result.Add(foldedPinned[i]);
+            }
+            for (var i = foldedPinned.Count - tailReserve; i < foldedPinned.Count; i++)
+            {
+                result.Add(foldedPinned[i]);
+            }
+        }
+
+        var remaining = maxHighlights - result.Count;
+        if (remaining > 0)
+        {
+            var otherMatched = lines.Where(l =>
+                !D3d12PinnedCrashLineRegex.IsMatch(l)
+                && !D3d12NonFaultingThreadRegex.IsMatch(l)
+                && !D3d12BenignWaitLineRegex.IsMatch(l)
+                && D3d12HighlightRegex.IsMatch(D3d12BenignLastErrorTokenRegex.Replace(l, string.Empty)));
+            result.AddRange(FoldDuplicateLines(otherMatched, remaining));
+        }
+
+        return result;
     }
 
     public static bool HasFatalD3d12Marker(string line) =>
-        !string.IsNullOrWhiteSpace(line) && D3d12FatalRegex.IsMatch(line);
+        !string.IsNullOrWhiteSpace(line)
+        && !D3d12NonFaultingThreadRegex.IsMatch(line)
+        && D3d12FatalRegex.IsMatch(line);
+
+    private static (string? FaultModule, string? ExceptionCode, string? FaultOffset) TryExtractFromD3d12CrashRecord(
+        IReadOnlyList<string> lines)
+    {
+        string? candidate = null;
+        for (var i = lines.Count - 1; i >= 0; i--)
+        {
+            var line = lines[i];
+            if (!line.Contains("func=DX12CrashRecord", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            candidate ??= line;
+            if (line.Contains("record=0", StringComparison.OrdinalIgnoreCase))
+            {
+                candidate = line;
+                break;
+            }
+        }
+
+        if (candidate is null)
+        {
+            return default;
+        }
+
+        string? code = null;
+        var codeMatch = D3d12CrashRecordCodeRegex.Match(candidate);
+        if (codeMatch.Success)
+        {
+            code = NormalizeHexToken(codeMatch.Groups[1].Value);
+        }
+
+        string? module = null;
+        string? offset = null;
+        var whereMatch = D3d12CrashRecordWhereRegex.Match(candidate);
+        if (whereMatch.Success)
+        {
+            var rawMod = Path.GetFileName(whereMatch.Groups[1].Value.Trim());
+            if (!IsMissingModule(rawMod))
+            {
+                module = rawMod;
+                offset = NormalizeHexToken(whereMatch.Groups[2].Value);
+            }
+        }
+
+        return (module, code, offset);
+    }
+
+    private static bool IsMissingModule(string? module) =>
+        string.IsNullOrWhiteSpace(module)
+        || string.Equals(module.Trim(), "unknown", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsMissingHexToken(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return true;
+        }
+
+        var normalized = NormalizeHexToken(token);
+        if (!normalized.StartsWith("0x", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var hexDigits = normalized[2..];
+        return hexDigits.Length > 0 && hexDigits.All(c => c == '0');
+    }
 
     public static string BuildCrashSignature(
         string? faultModule,
@@ -771,9 +949,16 @@ public sealed class CrashReportService
             if (bytes <= maxBytes) return current;
         }
 
-        if (current.D3d12ErrorHighlights.Count > 10)
+        if (current.D3d12ErrorHighlights.Count > 25)
         {
-            current = current with { D3d12ErrorHighlights = current.D3d12ErrorHighlights.Take(10).ToList() };
+            current = current with { D3d12ErrorHighlights = current.D3d12ErrorHighlights.Take(25).ToList() };
+            bytes = JsonSerializer.SerializeToUtf8Bytes(current, JsonOptions).Length;
+            if (bytes <= maxBytes) return current;
+        }
+
+        if (current.D3d12ErrorHighlights.Count > 15)
+        {
+            current = current with { D3d12ErrorHighlights = current.D3d12ErrorHighlights.Take(15).ToList() };
         }
 
         return current;
