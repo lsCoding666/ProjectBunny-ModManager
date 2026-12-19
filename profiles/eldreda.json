@@ -104,7 +104,8 @@
           ],
           "knownDx11VbHashes": [
             "d26c106c",
-            "ef3b8813"
+            "ef3b8813",
+            "11fbb629"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -144,7 +145,8 @@
             "originalVertexCount": null
           },
           "knownDx11Hashes": [
-            "deeb209c"
+            "deeb209c",
+            "cd8acd51"
           ],
           "knownDx11VbHashes": [
             "08bd2a1d",

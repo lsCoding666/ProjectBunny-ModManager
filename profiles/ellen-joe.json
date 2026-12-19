@@ -59,7 +59,14 @@
             "4f4a54f0"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t6": [
+              "ff26fb83"
+            ],
+            "ps-t5": [
+              "f4487235"
+            ]
+          },
           "knownDx12IbHashes": [
             "ea9ad6ca"
           ],
@@ -119,11 +126,13 @@
             ],
             "ps-t5": [
               "dc9d8b6e",
-              "8c835faa"
+              "8c835faa",
+              "01bb8189"
             ],
             "ps-t6": [
               "01bb8189",
-              "b21b8370"
+              "b21b8370",
+              "dc9d8b6e"
             ],
             "ps-t4": [
               "ebac056e",

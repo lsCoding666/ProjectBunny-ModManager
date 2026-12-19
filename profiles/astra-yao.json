@@ -78,6 +78,9 @@
             "ps-t5": [
               "21d5f5e3",
               "dba7d767"
+            ],
+            "ps-t4": [
+              "ebac056e"
             ]
           },
           "knownDx12IbHashes": [
@@ -137,7 +140,17 @@
             "97cef448"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "e634238a"
+            ],
+            "ps-t5": [
+              "34f0706c"
+            ],
+            "ps-t6": [
+              "883a578f"
+            ]
+          },
           "knownDx12IbHashes": [
             "a89447af"
           ],
@@ -554,7 +567,8 @@
             "5e377e9f",
             "f1e37ebf",
             "78065198",
-            "8f2a458f"
+            "8f2a458f",
+            "43f58537"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {

@@ -14,7 +14,8 @@
 | `src/ProjectBunny.App/` | WPF 桌面端（`ProjectBunnyModManager.exe`）：已装 Mod 管理、GameBanana 浏览器、PendingMods 下载转换队列（含磁盘预检缓存）、角色指纹库 UI、热重载与设置 |
 | `src/ProjectBunny.Cli/` | 命令行工具（`pbmm.exe`）：供脚本/AI Skill 调用（`status`、`pending`、`capture`、`install`、`reload` 等） |
 | `tests/ProjectBunny.Core.Tests/` | xUnit 单元测试（当前基线 **112 项全通过**，含四阶段管线测试与 Golden Snapshot 回归） |
-| `profiles/` | 内置角色皮肤指纹库（66 角色 / 86 官方皮肤 / 696 部位 + `index.json`） |
+| `profiles/` | 内置角色皮肤指纹库（唯一数据源 SSOT；当前 **68 标准角色 / 100 套皮肤 / 765 部位** + `index.json`，另保留旧格式参考 `eldreda-body.json`） |
+| `scripts/` | 维护与门禁脚本（含 `check-profiles-release-gate.ps1` 发版前指纹回流门禁） |
 | `bundled-skills/port-dx12-mods/` | 随发布包分发的 AI 移植技能与通用 DX12 着色器 |
 | `publish/` | 单文件发布产物与 4 件套运行时（`runtime/d3d12.dll`、`dxcompiler.dll`、`dxil.dll`、`runtime-meta.json`） |
 
@@ -28,7 +29,7 @@
 |---|---|
 | ModManager 仓库 | `D:\ProjectBunny-Test\ModManager`（GitHub: `lsCoding666/ProjectBunny-ModManager`） |
 | DX12 Runtime C++ 仓库 | `D:\ProjectBunny-preskin-pr`（上游 `StarBobis/ProjectBunny`，fork `lsCoding666/ProjectBunny`） |
-| 用户本地指纹库（实时抓帧落盘处） | `%LocalAppData%\DX12ModManager\profiles\`（**注意：不是 Roaming**） |
+| 用户本地指纹库（实时抓帧与自动学习落盘处） | `%LocalAppData%\DX12ModManager\profiles-local\`（含 `*.json` 与 `learned-dx11.json`；**不是** Roaming，也**不是** v1.8.0 前旧目录 `profiles\`；`profiles-remote\` 为只读远端缓存） |
 | 待转换预检结果缓存 | `%LocalAppData%\DX12ModManager\preflight-cache.json` |
 | 待转换队列目录 | `D:\ProjectBunny-Test\PendingMods\` |
 | 游戏已装 Mod 目录 | `D:\Program Files\miHoYo Launcher\games\ZenlessZoneZero Game\DX12ModManager\mods\` |
@@ -49,7 +50,11 @@
    - `d3d12.dll`（Project Bunny v3 运行时）
    - `dxcompiler.dll` + `dxil.dll`（运行时 HLSL/DXIL 编译必需，缺失会导致动态变色/自定义 Shader 失败）
    - `runtime-meta.json`（版本号与 SHA256 元数据）
-4. **发版与双仓库同步**：直接加载全局技能 `release-projectbunny`（`C:\Users\lhwyw\.agents\skills\release-projectbunny\SKILL.md`），遵循「同步 `%LocalAppData%\DX12ModManager\profiles\` → 更新 `index.json` → 同步三处目录 → 发布中英双语（玩家向 + 技术向）增量 Release Notes」。
+4. **发版与双仓库同步（必过指纹门禁）**：直接加载全局技能 `release-projectbunny`（`C:\Users\lhwyw\.agents\skills\release-projectbunny\SKILL.md`）。发版前**必须先执行**：
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\check-profiles-release-gate.ps1"
+   ```
+   若有未回流的 `SAFE_ADD` / `CONFLICT`，脚本会以退出码 `1` 阻断发版；先用 `-Apply`（或 `pbmm.exe profile promote`）合入 `profiles-local\` 与 `learned-dx11.json` 并自动重建 `profiles\index.json`，提交推送后再带 `-RequireCleanGit` 复核通过。无需手动复制三处：`ProjectBunny.App.csproj` 构建/发布时自动从 `profiles\*.json` 同步输出。
 
 ---
 
