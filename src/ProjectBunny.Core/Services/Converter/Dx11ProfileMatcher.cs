@@ -319,31 +319,82 @@ internal static class Dx11ProfileMatcher
                     }
                 }
 
+                var hashSlotSets = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (sKey, sHashes) in part.KnownDx11TextureHashes)
+                {
+                    var sNorm = Dx11IniSyntax.ResolveTextureSlot(sKey, part.TextureSlotMap);
+                    foreach (var sh in sHashes)
+                    {
+                        if (!hashSlotSets.TryGetValue(sh, out var set))
+                        {
+                            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            hashSlotSets[sh] = set;
+                        }
+                        set.Add(sNorm);
+                    }
+                }
+
+                static List<string> DistinctNormalizedBodies(IEnumerable<string> hashes, Dictionary<string, string> bodies) =>
+                    hashes
+                        .Select(h => Regex.Replace(
+                            bodies[h],
+                            @"^[ \t]*(?:hash|filter_index|match_priority)[ \t]*=[^\r\n]*|;[^\r\n]*",
+                            string.Empty,
+                            RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                        .Select(b => Regex.Replace(b, @"\s+", " ").Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                static bool BodyMatchesSlotSemantics(string normSlot, string body) =>
+                    normSlot.ToLowerInvariant() switch
+                    {
+                        "ps-t5" => Regex.IsMatch(body, @"(?<!High)(?:LightMap|LMap)\b", RegexOptions.IgnoreCase)
+                                   && !Regex.IsMatch(body, @"(?:HighLightMap|MaterialMap|HMap|NormalMap)\b", RegexOptions.IgnoreCase),
+                        "ps-t6" => Regex.IsMatch(body, @"(?:MaterialMap|HighLightMap|HMap)\b", RegexOptions.IgnoreCase)
+                                   && !Regex.IsMatch(body, @"(?<!High)(?:LightMap|LMap)|NormalMap\b", RegexOptions.IgnoreCase),
+                        "ps-t4" => Regex.IsMatch(body, @"(?:NormalMap|NMap)\b", RegexOptions.IgnoreCase),
+                        "ps-t3" => Regex.IsMatch(body, @"(?:Diffuse|TieTu)\b", RegexOptions.IgnoreCase)
+                                   && !Regex.IsMatch(body, @"(?:LightMap|LMap|HighLightMap|MaterialMap|HMap|NormalMap)\b", RegexOptions.IgnoreCase),
+                        _ => false
+                    };
+
                 foreach (var (slotName, texHashes) in part.KnownDx11TextureHashes)
                 {
                     var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotName, part.TextureSlotMap);
                     if (alreadyBound.Contains(normSlot)) continue;
                     // Phase 2.4 safety net: only auto-distribute when a single unambiguous texture hash in this
                     // part's KnownDx11TextureHashes is overridden by the mod (or when multiple matched hashes are
-                    // 2048/1024 LOD aliases with identical override bodies). When 2+ distinct hashes bind different
-                    // textures to the same slot (multi-material IB like BodyA + BodyB), do NOT blindly pick one.
+                    // 2048/1024 LOD aliases with identical override bodies). When cross-slot censor/LOD capture
+                    // duplicates pollute a slot (e.g. a ps-t6 hash also recorded in ps-t5), prefer hashes exclusive
+                    // to this slot first, then disambiguate by LightMap/MaterialMap/NormalMap/Diffuse semantics.
                     var hitHashes = texHashes
                         .Where(h => allClassicTexByHash.ContainsKey(h))
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
                     if (hitHashes.Count == 0) continue;
-                    if (hitHashes.Count > 1)
+                    if (hitHashes.Count > 1 && DistinctNormalizedBodies(hitHashes, allClassicTexByHash).Count != 1)
                     {
-                        var distinctBodies = hitHashes
-                            .Select(h => Regex.Replace(
-                                allClassicTexByHash[h],
-                                @"^[ \t]*(?:hash|filter_index|match_priority)[ \t]*=[^\r\n]*|;[^\r\n]*",
-                                string.Empty,
-                                RegexOptions.Multiline | RegexOptions.IgnoreCase))
-                            .Select(b => Regex.Replace(b, @"\s+", " ").Trim())
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                        var exclusiveHits = hitHashes
+                            .Where(h => hashSlotSets.TryGetValue(h, out var slots) && slots.Count == 1)
                             .ToList();
-                        if (distinctBodies.Count != 1) continue;
+                        if (exclusiveHits.Count > 0 && DistinctNormalizedBodies(exclusiveHits, allClassicTexByHash).Count == 1)
+                        {
+                            hitHashes = exclusiveHits;
+                        }
+                        else
+                        {
+                            var semanticHits = hitHashes
+                                .Where(h => BodyMatchesSlotSemantics(normSlot, allClassicTexByHash[h]))
+                                .ToList();
+                            if (semanticHits.Count > 0 && DistinctNormalizedBodies(semanticHits, allClassicTexByHash).Count == 1)
+                            {
+                                hitHashes = semanticHits;
+                            }
+                            else
+                            {
+                                continue;
+                            }
+                        }
                     }
                     var hitHash = hitHashes[0];
                     draw.SiblingTextures?.Add((normSlot, allClassicTexByHash[hitHash], hitHash));

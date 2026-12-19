@@ -3108,6 +3108,137 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.True(diff0Pos > 0 && setTex0Pos > diff0Pos && draw0Pos > setTex0Pos && branch1Pos > draw0Pos);
     }
 
+    [Fact]
+    public void ConvertToDx12Zip_ClassicThisOverrides_DisambiguatesCrossSlotDuplicateProfileTextureHashes()
+    {
+        var part = new CharacterPartProfile(
+            "Body",
+            "主体 (Body)",
+            "1729330d",
+            [new PartDrawRange("BodyA", 0, 3, 1)],
+            new PreSkinSignature("0e413398e86f7c2d", "cee1795c", "15441eb4", 2, 32, 64, BoneCount: 119, OriginalVertexCount: 4),
+            KnownDx11Hashes: ["04b53ecd"],
+            KnownDx11VbHashes: ["67eafa06", "26f9ba95", "5ea06832"],
+            KnownDx11TextureHashes: new Dictionary<string, List<string>>
+            {
+                ["ps-t3"] = ["a59b14c0"],
+                // Polluted cross-slot duplicates: 16aab2ab (ps-t6 1024) in ps-t5 and 716561f0 (ps-t5 1024) in ps-t6.
+                ["ps-t5"] = ["716561f0", "d022d32c", "16aab2ab"],
+                ["ps-t6"] = ["16aab2ab", "8624e4e4", "716561f0"]
+            });
+        var profile = new CharacterProfile(
+            "test-evelyn-crossslot",
+            "测试伊芙琳跨槽位",
+            ["EvelynCrossSlot"],
+            [new CharacterSkinProfile("default", "默认皮肤", ["default"], "3.4.0", [part])]);
+        Directory.CreateDirectory(_profileSvc.UserProfilesDirectory);
+        File.WriteAllText(
+            Path.Combine(_profileSvc.UserProfilesDirectory, "test-evelyn-crossslot.json"),
+            System.Text.Json.JsonSerializer.Serialize(profile));
+
+        var zipPath = Path.Combine(_tempRoot, "evelyn-crossslot.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(zip, "Config.ini", """
+                [Constants]
+                global persist $swapkey1 = 0
+                [TextureOverride_VB_Position]
+                hash = 67eafa06
+                vb0 = ResourcePosition
+                [TextureOverride_VB_Texcoord]
+                hash = 26f9ba95
+                vb1 = ResourceTexcoord
+                [TextureOverride_VB_Blend]
+                hash = 5ea06832
+                vb2 = ResourceBlend
+                [TextureOverride_IB_Head]
+                hash = 04b53ecd
+                match_first_index = 0
+                handling = skip
+                ib = ResourceHeadIb
+                drawindexed = 3, 0, 0
+                [TextureOverrideBodyT3]
+                hash = a59b14c0
+                this = Resource1Diffuse
+                [TextureOverrideBodyT5]
+                hash = d022d32c
+                if $swapkey1 == 0
+                this = Resource1LMap
+                else
+                this = Resource2LightMap
+                endif
+                [TextureOverrideBodyT5.1024]
+                hash = 716561f0
+                if $swapkey1 == 0
+                this = Resource1LMap
+                else
+                this = Resource2LightMap
+                endif
+                [TextureOverrideBodyT6]
+                hash = 8624e4e4
+                if $swapkey1 == 0
+                this = Resource1HMap
+                else
+                this = Resource2HighLightMap
+                endif
+                [TextureOverrideBodyT6.1024]
+                hash = 16aab2ab
+                if $swapkey1 == 0
+                this = Resource1HMap
+                else
+                this = Resource2HighLightMap
+                endif
+                [ResourcePosition]
+                type = Buffer
+                stride = 40
+                filename = Position.buf
+                [ResourceTexcoord]
+                type = Buffer
+                stride = 20
+                filename = Texcoord.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = Blend.buf
+                [ResourceHeadIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Head.ib
+                [Resource1Diffuse]
+                filename = 1.dds
+                [Resource1LMap]
+                filename = 1LMap.dds
+                [Resource2LightMap]
+                filename = 2LightMap.dds
+                [Resource1HMap]
+                filename = 1HMap.dds
+                [Resource2HighLightMap]
+                filename = 2HighLightMap.dds
+                """);
+            AddBytes(zip, "Position.buf", new byte[4 * 40]);
+            AddBytes(zip, "Texcoord.buf", new byte[4 * 20]);
+            AddBytes(zip, "Blend.buf", new byte[4 * 32]);
+            AddBytes(zip, "Head.ib", MakeUint32Ib(new uint[] { 0, 1, 2 }));
+            AddBytes(zip, "1.dds", new byte[64]);
+            AddBytes(zip, "1LMap.dds", new byte[64]);
+            AddBytes(zip, "2LightMap.dds", new byte[64]);
+            AddBytes(zip, "1HMap.dds", new byte[64]);
+            AddBytes(zip, "2HighLightMap.dds", new byte[64]);
+        }
+
+        var outZip = Path.Combine(_tempRoot, "evelyn-crossslot-dx12.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+        Assert.Contains(@"Resource\PB\Diffuse = ref Resource1Diffuse", portIni);
+        Assert.Contains(@"Resource\PB\LightMap = ref Resource1LMap", portIni);
+        Assert.Contains(@"Resource\PB\LightMap = ref Resource2LightMap", portIni);
+        Assert.Contains(@"Resource\PB\MaterialMap = ref Resource1HMap", portIni);
+        Assert.Contains(@"Resource\PB\MaterialMap = ref Resource2HighLightMap", portIni);
+    }
+
     private string CreateStubGameDir()
     {
         var g = Path.Combine(_tempRoot, "Game-" + Guid.NewGuid().ToString("N")[..6]);
