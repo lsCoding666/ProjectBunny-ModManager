@@ -15,6 +15,46 @@ internal static class V3ScheduleEmitter
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private static readonly Regex UnsafeCallerSrcAlphaBlendRegex = new(
+        @"^([ \t]*)(?:blend|alpha)(?:\[\d+\])?[ \t]*=[ \t]*[^\r\n;]*\b(?:INV_)?SRC_ALPHA\b[^\r\n]*$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Strips bare SRC_ALPHA/INV_SRC_ALPHA blend directives from 3D caller-PSO CustomShaders (no custom PS).
+    /// ZZZ native character pixel shaders do not output opacity in SV_Target0.a, and bare blend overrides
+    /// broadcast across all MRT targets in overworld GBuffer/MotionVector passes, causing translucent
+    /// body parts and severe DLSS/TAA motion ghosting. Explicit BLEND_FACTOR shaders are preserved.
+    /// </summary>
+    internal static string SanitizeCallerBlendCustomShader(string body)
+    {
+        if (string.IsNullOrEmpty(body) || !body.Contains("SRC_ALPHA", StringComparison.OrdinalIgnoreCase))
+        {
+            return body;
+        }
+
+        var lines = body.Split(["\r\n", "\n"], StringSplitOptions.None);
+        var changed = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            var trimmed = line.TrimStart();
+            if (trimmed.StartsWith(';'))
+            {
+                continue;
+            }
+
+            if (UnsafeCallerSrcAlphaBlendRegex.IsMatch(line)
+                && !line.Contains("BLEND_FACTOR", StringComparison.OrdinalIgnoreCase))
+            {
+                var indent = line[..(line.Length - trimmed.Length)];
+                lines[i] = $"{indent}; [PB] stripped unsafe caller-PSO SRC_ALPHA blend (causes overworld translucency/DLSS ghosting): {trimmed}";
+                changed = true;
+            }
+        }
+
+        return changed ? string.Join(Environment.NewLine, lines) : body;
+    }
+
     public static BuiltPackageInfo EmitPackage(
         ModSourceVfs vfs,
         Dx11MatchedModIr analysis,
@@ -2702,6 +2742,7 @@ internal static class V3ScheduleEmitter
                 enableRabbitFxRouting: modUsesRabbitFx,
                 ttlDrawingHelpers: ttlDrawingHelpers,
                 ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers);
+            rewritten = SanitizeCallerBlendCustomShader(rewritten);
             sb.AppendLine($"[{csName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();

@@ -2671,4 +2671,32 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.Contains("$attack = 0", joined);
         Assert.Contains("$attack_geo = 0", joined);
     }
+
+    [Fact]
+    public void SanitizeCallerBlendCustomShader_StripsSrcAlphaBlendAndPreservesBlendFactor()
+    {
+        var unsafeBody = string.Join("\n", [
+            "blend = ADD SRC_ALPHA INV_SRC_ALPHA",
+            "alpha[0] = ADD SRC_ALPHA INV_SRC_ALPHA",
+            "if $Body == 0",
+            "    drawindexed = 3432, 156567, 0",
+            "endif"
+        ]);
+        var sanitizedUnsafe = V3ScheduleEmitter.SanitizeCallerBlendCustomShader(unsafeBody).Replace("\r\n", "\n");
+        Assert.Contains("; [PB] stripped unsafe caller-PSO SRC_ALPHA blend", sanitizedUnsafe);
+        Assert.DoesNotContain("\nblend = ADD SRC_ALPHA", "\n" + sanitizedUnsafe);
+        Assert.DoesNotContain("\nalpha[0] = ADD SRC_ALPHA", "\n" + sanitizedUnsafe);
+        Assert.Contains("drawindexed = 3432, 156567, 0", sanitizedUnsafe);
+
+        var safeBlendFactorBody = string.Join("\n", [
+            "blend = ADD BLEND_FACTOR INV_BLEND_FACTOR",
+            "blend_factor[0] = 0.65",
+            "blend_factor[1] = 0.65",
+            "blend_factor[2] = 0.65",
+            "blend_factor[3] = 1",
+            "drawindexed = 1200, 0, 0"
+        ]);
+        var sanitizedSafe = V3ScheduleEmitter.SanitizeCallerBlendCustomShader(safeBlendFactorBody);
+        Assert.Equal(safeBlendFactorBody, sanitizedSafe);
+    }
 }
