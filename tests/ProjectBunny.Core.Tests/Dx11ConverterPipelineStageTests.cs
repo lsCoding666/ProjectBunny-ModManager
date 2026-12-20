@@ -2472,4 +2472,203 @@ public sealed class Dx11ConverterPipelineStageTests
         Assert.Contains("drawindexed = 300, 900, 0", optimized);
         Assert.Contains("drawindexed = 300, 1500, 0", optimized);
     }
+
+    [Fact]
+    public void EnforceCharacterActiveKeyGating_ReplacesDeadPositiveActiveConditionsWithPbActive()
+    {
+        const string ini = """
+            [Constants]
+            global $active = 0
+            global persist $Body = 0
+
+            [Present]
+            post $active = 0
+
+            [KeySwapEars]
+            condition = $active == 1
+            key = 0
+            type = cycle
+            $Body = 0,1
+
+            [KeySwapWithSubCond]
+            condition = $active == 1 && $menu == 0
+            key = 8
+            type = cycle
+            $Body = 0,1
+
+            [KeyBareActive]
+            condition = $active
+            key = 9
+            type = cycle
+            $Body = 0,1
+
+            [CommandList_PreSkin_Body]
+            run = CustomShader_Body_Skin
+
+            [TextureOverride_Body_BodyA_1Draw]
+            hash = 484dc6ff
+            handling = skip
+            drawindexed = 100, 0, 0
+            """;
+
+        var gated = V3ScheduleEmitter.EnforceCharacterActiveKeyGating(ini).Replace("\r\n", "\n");
+        Assert.Contains("[KeySwapEars]\ncondition = $pb_active > 0\nkey = 0", gated);
+        Assert.Contains("[KeySwapWithSubCond]\ncondition = $pb_active > 0 && $menu == 0\nkey = 8", gated);
+        Assert.Contains("[KeyBareActive]\ncondition = $pb_active > 0\nkey = 9", gated);
+        Assert.DoesNotContain("$pb_active > 0 && $active", gated);
+    }
+
+    [Fact]
+    public void TranslateDrawBody_ReEmitsPersistentTtlMaskAcrossMultipleDrawsAndHelpers()
+    {
+        var body = string.Join("\n", [
+            @"Resource\TTL\TransparencyTex = ResourceBodyDiff",
+            @"if $Ears == 0",
+            @"    run = CustomShaderTtlSelf",
+            @"endif",
+            @"if $Body == 0",
+            @"    run = CustomShaderTtlSkirt",
+            @"    run = CustomShaderTtlStockings",
+            @"endif",
+            @"$\TTL\mask_channel = 3",
+            @"$\TTL\mask_invert = 1",
+            @"$\TTL\_1 = 600",
+            @"$\TTL\_2 = 0",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw",
+            @"$\TTL\mask_channel = 3",
+            @"$\TTL\mask_invert = 1",
+            @"$\TTL\_1 = 300",
+            @"$\TTL\_2 = 600",
+            @"$\TTL\_3 = 0",
+            @"run = CommandList\TTL\Draw"
+        ]);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceBodyDiff" },
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true,
+            ttlDrawingHelpers: new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "CustomShaderTtlSelf", "CustomShaderTtlSkirt", "CustomShaderTtlStockings"
+            },
+            ttlNeedsCallerMaskHelpers: new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "CustomShaderTtlSkirt", "CustomShaderTtlStockings"
+            }).Replace("\r\n", "\n");
+
+        Assert.Contains("Resource\\PB\\TTLMaskTex = ref ResourceBodyDiff\n    $\\PB\\ttl_has_mask = 1\n    run = CustomShaderTtlSkirt", translated);
+        Assert.Contains("Resource\\PB\\TTLMaskTex = ref ResourceBodyDiff\n    $\\PB\\ttl_has_mask = 1\n    run = CustomShaderTtlStockings", translated);
+        // Initial assignment + Skirt + Stockings + 2 direct TTL draws = 5 mask bindings
+        Assert.Equal(5, System.Text.RegularExpressions.Regex.Matches(translated, System.Text.RegularExpressions.Regex.Escape(@"Resource\PB\TTLMaskTex = ref ResourceBodyDiff")).Count);
+    }
+
+    [Fact]
+    public void TranslateDrawBody_PromotesOrphanedTopLevelElifAndDropsMalformedDrawAndSeparators()
+    {
+        var body = string.Join("\n", [
+            "Hands-------------------------------------------------------------------------------------",
+            " elif $DecorHand == 0",
+            "drawindexed = 300, 0, 0",
+            " elif $DecorHand == 1",
+            "drawindexed = 600, 300, 0",
+            "endif",
+            "drawindexed = , , 0"
+        ]);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true);
+        var sanitized = Dx11IniSyntax.SanitizeUnbalancedControlFlow(translated).Replace("\r\n", "\n");
+
+        Assert.Contains("if $DecorHand == 0", sanitized);
+        Assert.Contains("elif $DecorHand == 1", sanitized);
+        Assert.Contains("endif", sanitized);
+        Assert.DoesNotContain("Hands---", sanitized);
+        Assert.DoesNotContain("drawindexed = , , 0", sanitized);
+    }
+
+    [Fact]
+    public void TranslateDrawBody_PreservesDeclaredAuxiliaryPsSlots8To15WithWidthGuardAndDropsHighFxSlots()
+    {
+        var body = string.Join("\n", [
+            "if $hb == 0",
+            "    ps-t9 = ResourceGlowMap",
+            "elif $hb == 1",
+            "    ps-t13 = ResourceGlowMap",
+            "endif",
+            "ps-t11 = ResourceNullTexture",
+            "ps-t10 = ResourceUndeclaredExtra",
+            "ps-t19 = ResourceGlowMap"
+        ]);
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var translated = V3ScheduleEmitter.TranslateDrawBody(
+            body,
+            slotMap: null,
+            drawRemap: null,
+            referencedResources: refs,
+            knownResourceNames: new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "ResourceGlowMap",
+                "ResourceNullTexture"
+            },
+            is3dDrawSection: true,
+            useSharedCoreFallbackResources: true).Replace("\r\n", "\n");
+
+        Assert.Contains("if ps != 2 && ps-t9->width > 0\n        ps-t9 = ResourceGlowMap\n    endif", translated);
+        Assert.Contains("if ps != 2 && ps-t13->width > 0\n        ps-t13 = ResourceGlowMap\n    endif", translated);
+        Assert.Contains("if ps != 2 && ps-t11->width > 0\n    ps-t11 = ResourceNullTexture\nendif", translated);
+        Assert.DoesNotContain("ps-t10 =", translated);
+        Assert.DoesNotContain("ps-t19 =", translated);
+        Assert.Contains("ResourceGlowMap", refs);
+        Assert.Contains("ResourceNullTexture", refs);
+    }
+
+    [Fact]
+    public void DebouncePresentFrameLatches_AddsGraceWindowForPulseLatchesWithoutTouchingKeyOrPersistVars()
+    {
+        var presentLines = new List<string>
+        {
+            "post $active = 0",
+            "$hb = $attack",
+            "$attack = 0",
+            "$hb_geo = $attack_geo",
+            "$hb_other = $persist_flag",
+            "$attack_geo = 0",
+            "$persist_flag = 0",
+            "$key_mirror = $key_var",
+            "$key_var = 0"
+        };
+        var keyWritten = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "$key_var" };
+        var persistVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "$persist_flag", "$hb", "$hb_geo" };
+        var extraConstants = new List<string>();
+        var seenGlobals = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "$hb", "$attack", "$hb_geo", "$attack_geo" };
+
+        var debounced = V3ScheduleEmitter.DebouncePresentFrameLatches(
+            presentLines,
+            keyWritten,
+            persistVars,
+            extraConstants,
+            seenGlobals,
+            graceFrames: 8);
+        var joined = string.Join("\n", debounced);
+
+        Assert.Contains("global $__pb_latch_hb = 0", extraConstants);
+        Assert.Contains("global $__pb_latch_hb_geo = 0", extraConstants);
+        Assert.Equal(2, extraConstants.Count);
+        Assert.Contains("if $attack != 0\n    $hb = $attack\n    $__pb_latch_hb = 8\nelif $__pb_latch_hb > 0\n    $__pb_latch_hb = $__pb_latch_hb - 1\nelse\n    $hb = 0\nendif", joined);
+        Assert.Contains("if $attack_geo != 0\n    $hb_geo = $attack_geo\n    $__pb_latch_hb_geo = 8", joined);
+        Assert.Contains("$hb_other = $persist_flag", joined);
+        Assert.Contains("$key_mirror = $key_var", joined);
+        Assert.Contains("$attack = 0", joined);
+        Assert.Contains("$attack_geo = 0", joined);
+    }
 }

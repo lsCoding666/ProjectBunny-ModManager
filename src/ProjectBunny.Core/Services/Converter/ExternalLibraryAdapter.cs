@@ -38,15 +38,15 @@ internal static class ExternalLibraryAdapter
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalShaderEqRegex = new(
-        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*==[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL)\\[A-Za-z0-9_.-]+",
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*==[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix)\\[A-Za-z0-9_.-]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalShaderNeqRegex = new(
-        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*!=[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL)\\[A-Za-z0-9_.-]+",
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*!=[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix)\\[A-Za-z0-9_.-]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalVarExprRegex = new(
-        @"(?:\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL)\\[A-Za-z0-9_.-]+|@Resource\\(?:TTL|RabbitFX|TexFx)\\[A-Za-z0-9_.-]+)",
+        @"(?:\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix)\\[A-Za-z0-9_.-]+|@Resource\\(?:TTL|RabbitFX|TexFx)\\[A-Za-z0-9_.-]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static IReadOnlyList<ExternalLibraryDescriptor> Registry { get; } =
@@ -75,6 +75,15 @@ internal static class ExternalLibraryAdapter
             Disposition: ExternalLibraryDisposition.SafeDegraded,
             RunTargetPattern: new Regex(@"^(?:BuiltInCommandList|CommandListSkinTexture\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             StatementLinePattern: new Regex(@"^(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*(?:BuiltInCommandList|CommandListSkinTexture\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            PreflightDetectPattern: null,
+            PreflightWarningMessage: null),
+
+        new(
+            LibraryId: "3dmigoto-help-ini",
+            DisplayName: "3DMigoto ShaderFixes help.ini Notifications",
+            Disposition: ExternalLibraryDisposition.SafeDegraded,
+            RunTargetPattern: new Regex(@"^CustomShader\\ShaderFixes\\help\.ini\\", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            StatementLinePattern: new Regex(@"^(?:(?:pre|post)[ \t]+)?(?:run[ \t]*=[ \t]*CustomShader\\ShaderFixes\\help\.ini\\|Resource\\ShaderFixes\\help\.ini\\|\$\\ShaderFixes\\help\.ini\\)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             PreflightDetectPattern: null,
             PreflightWarningMessage: null),
 

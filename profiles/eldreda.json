@@ -105,7 +105,8 @@
           "knownDx11VbHashes": [
             "d26c106c",
             "ef3b8813",
-            "11fbb629"
+            "11fbb629",
+            "5efba8f8"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -207,7 +208,9 @@
             "boneCount": null,
             "originalVertexCount": null
           },
-          "knownDx11Hashes": null,
+          "knownDx11Hashes": [
+            "d64c8a36"
+          ],
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -415,7 +418,9 @@
             "boneCount": null,
             "originalVertexCount": null
           },
-          "knownDx11Hashes": null,
+          "knownDx11Hashes": [
+            "e9ec2588"
+          ],
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -427,6 +432,51 @@
           ],
           "knownDx12T1Hashes": [
             "bf18fea7"
+          ],
+          "dx12Vb1Hash": null
+        },
+        {
+          "partId": "HairDecorX",
+          "displayName": "\u53D1\u9970 (HairDecorX)",
+          "dx12IbHash": "962edc10",
+          "ranges": [
+            {
+              "subpartName": "HairDecorXA",
+              "firstIndex": 0,
+              "indexCount": 858,
+              "instances": 1,
+              "notes": null,
+              "materialGroup": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0ddfde86216bfbee",
+            "t0PositionHash": "999ac3f8",
+            "t1BlendHash": "fbf3936e",
+            "paletteSrvSlot": 2,
+            "blendStride": 16,
+            "threadsX": 64,
+            "boneCount": 2,
+            "originalVertexCount": 360
+          },
+          "knownDx11Hashes": [
+            "f22a9f08"
+          ],
+          "knownDx11VbHashes": [
+            "260dbf32",
+            "949cf282",
+            "9925c5ac"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "962edc10"
+          ],
+          "knownDx12T0Hashes": [
+            "999ac3f8"
+          ],
+          "knownDx12T1Hashes": [
+            "fbf3936e"
           ],
           "dx12Vb1Hash": null
         }

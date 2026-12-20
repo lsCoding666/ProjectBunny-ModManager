@@ -158,7 +158,7 @@ internal sealed record BuiltPackageInfo(string ModId, string EntryIniPath);
 internal static class Dx11IniSyntax
 {
     public static readonly Regex SectionRegex = new(
-        @"^\[[ \t]*([^\]\r\n]+)[ \t]*\][ \t]*\r?\n(.*?)(?=^(?:\[|[ \t]*//+[ \t]*\[)|\z)",
+        @"^[ \t]*\[[ \t]*([^\]\r\n]+)[ \t]*\][ \t]*\r?\n(.*?)(?=^(?:[ \t]*\[|[ \t]*//+[ \t]*\[)|\z)",
         RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.Compiled);
 
     public static readonly Regex AssignmentRegex = new(
@@ -178,16 +178,16 @@ internal static class Dx11IniSyntax
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex ZzmiSlotRegex = new(
-        @"^([ \t]*)(?!Resource\\RabbitFX\\GlowMap\b)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)(.*)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        @"^([ \t]*)(?!Resource\\RabbitFX\\GlowMap\b)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)[ \t]*=[ \t]*(?:ref[ \t]+|copy[ \t]+)?([^\s;]+)([^\r\n]*)$",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex TtlDrawRunRegex = new(
         @"^([ \t]*)(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\TTL\\(?:Draw|D|Transparency|T|Component|C)\b",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex TtlDirectiveRegex = new(
         @"^[ \t]*(?:\$\\TTL\\|Resource\\TTL\\|(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\TTL\\)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex TtlUsageRegex = new(
         @"(?:\$\\TTL\\|Resource\\TTL\\|CommandList\\TTL\\)",
@@ -202,11 +202,11 @@ internal static class Dx11IniSyntax
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex ActiveSetRegex = new(
-        @"^[ \t]*(\$[A-Za-z0-9_]*active[A-Za-z0-9_]*)[ \t]*=[ \t]*[1-9]\d*\b",
+        @"^[ \t]*(?:(?:pre|post)[ \t]+)?(\$[A-Za-z0-9_]*active[A-Za-z0-9_]*)[ \t]*=[ \t]*[1-9]\d*\b",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static readonly Regex TopLevelFlagSetRegex = new(
-        @"^[ \t]*(\$[A-Za-z0-9_]+)[ \t]*=[ \t]*([0-9]+)\b",
+        @"^[ \t]*(?:(?:pre|post)[ \t]+)?(\$[A-Za-z0-9_]+)[ \t]*=[ \t]*([0-9]+)\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static List<(string Name, string Body)> ParseSections(string iniText)
@@ -294,7 +294,7 @@ internal static class Dx11IniSyntax
 
     public static readonly Regex PsFilterSlotRegex = new(
         @"^([ \t]*)(?:(?:pre|post)[ \t]+)?ps-t\[([^\]]+)\][ \t]*=[ \t]*(?:(?:ref|copy)[ \t]+)?([^\s;]+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static bool TryInferSemanticFromFilterName(string filterName, out string semanticKind)
     {
@@ -460,7 +460,24 @@ internal static class Dx11IniSyntax
                 depth++;
                 outLines.Add(raw);
             }
-            else if (Regex.IsMatch(t, @"^(?:elif|else\s+if|else)\b", RegexOptions.IgnoreCase))
+            else if (Regex.IsMatch(t, @"^(?:elif|else\s+if)\b", RegexOptions.IgnoreCase))
+            {
+                if (depth > 0)
+                {
+                    outLines.Add(raw);
+                }
+                else
+                {
+                    // Mod authors occasionally write `elif $var == 0 ... elif $var == 1 ... endif`
+                    // without a leading `if`. Promote an orphaned depth-0 `elif`/`else if` with a
+                    // condition to `if` instead of stripping the entire branch header (which would
+                    // otherwise execute all mutually-exclusive variants simultaneously).
+                    var promoted = Regex.Replace(raw, @"^([ \t]*)(?:elif|else[ \t]+if)\b", "$1if", RegexOptions.IgnoreCase);
+                    depth++;
+                    outLines.Add(promoted);
+                }
+            }
+            else if (Regex.IsMatch(t, @"^else\b", RegexOptions.IgnoreCase))
             {
                 if (depth > 0) outLines.Add(raw);
             }

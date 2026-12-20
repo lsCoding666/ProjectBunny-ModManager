@@ -2778,8 +2778,23 @@ public sealed class Dx11AutoConverterTests : IDisposable
         var portIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
         Assert.DoesNotContain("CustomShaderHairJiggle", portIni);
         Assert.DoesNotContain("ps-cb3", portIni);
-        Assert.DoesNotContain("Resource_Body_BodyA_1_v2_Index", portIni);
-        Assert.Contains("ib = Resource_Body_BodyA_1_Index", portIni);
+        Assert.DoesNotContain("@ps-t3", portIni);
+        Assert.DoesNotContain("DRAW_TYPE", portIni);
+        var bodySectionIdx = portIni.IndexOf("[TextureOverride_Body_BodyA_", StringComparison.Ordinal);
+        Assert.True(bodySectionIdx >= 0, "Expected Body draw section in port_v2.ini");
+        var bodySection = portIni[bodySectionIdx..].Split("\n[")[0];
+        Assert.Contains("ib = Resource_Body_BodyA_1_v1_Index", bodySection);
+        Assert.Contains("ib = Resource_Body_BodyA_1_v2_Index", bodySection);
+        Assert.Contains("vb0 = Resource_Hair_SkinnedOut", bodySection);
+        Assert.Contains("vb3 = Resource_Hair_SkinnedOut", bodySection);
+        Assert.Contains("vb1 = Resource_Hair_Texcoord", bodySection);
+        Assert.Contains("vb2 = Resource_Hair_Blend", bodySection);
+        Assert.Contains("if $hairso == 1 && ps-t3->width > 0", bodySection);
+        var hairSectionIdx = portIni.IndexOf("[TextureOverride_Hair_HairA_", StringComparison.Ordinal);
+        Assert.True(hairSectionIdx >= 0, "Expected Hair draw section in port_v2.ini");
+        var hairSection = portIni[hairSectionIdx..].Split("\n[")[0];
+        Assert.Contains("if $hairso == 1 && ps-t3->width > 0", hairSection);
+        Assert.Contains("drawindexed = 6, 0, 0", hairSection);
     }
 
     [Fact]
@@ -3247,6 +3262,430 @@ public sealed class Dx11AutoConverterTests : IDisposable
         File.WriteAllText(Path.Combine(g, "d3d12.dll"), "stub");
         File.WriteAllText(Path.Combine(g, "d3dx.ini"), "[System]\nreserve_direct_draw_slots = 1\n[DX12Gates]\ndescriptor_native_palette_views = 1\n[Include]\n");
         return g;
+    }
+
+    [Fact]
+    public void ConvertToDx12Zip_HandlesIndentedDuplicateCustomShader_HelpIniInTextureOverride_AndSlotFixVar()
+    {
+        var ini = """
+            [Constants]
+            global $active = 0
+            global $creditinfo = 0
+
+            [TextureOverrideBodyBlend]
+            hash = eff05950
+            handling = skip
+            vb2 = ResourceBodyBlend
+            if DRAW_TYPE == 1
+                vb0 = ResourceBodyPos
+                draw = 4, 0
+                $active = 1
+            endif
+            if $creditinfo == 0 && $active == 1
+                pre Resource\ShaderFixes\help.ini\Notification = ResourceCreditInfo
+                pre run = CustomShader\ShaderFixes\help.ini\FormatText
+                pre $\ShaderFixes\help.ini\notification_timeout = time + 5.0
+                $creditinfo = 1
+            endif
+
+            [TextureOverrideBodyTexcoord]
+            hash = 2abc67fb
+            vb1 = ResourceBodyTex
+
+            [TextureOverrideBodyA]
+            hash = 12251f42
+            match_first_index = 0
+            ib = ResourceBodyIB
+            Resource\ZZMI\Diffuse = ref ResourceBodyDiff
+            run = CommandList\ZZMI\SetTextures
+            run = CustomShaderTransparencyDup
+            if $\SlotFix\is_color_shader
+                run = CustomShaderTransparencyDup
+            else
+                drawindexed = 6, 0, 0
+            endif
+
+             [CustomShaderTransparencyDup]
+            Resource\TTL\TransparencyTex = ref ResourceBodyDiff
+            $\TTL\mask_channel = 3
+            $\TTL\mask_invert = 1
+            $\TTL\alpha = 1
+            $\TTL\_1 = 6
+            $\TTL\_2 = 0
+            $\TTL\_3 = 0
+            run = CommandList\TTL\Draw
+
+             [CustomShaderTransparencyDup]
+            $\TTL\mask_channel = 3
+            $\TTL\mask_invert = 1
+            $\TTL\alpha = 0.5
+            $\TTL\_1 = 6
+            $\TTL\_2 = 0
+            $\TTL\_3 = 0
+            run = CommandList\TTL\Draw
+
+            [ResourceBodyPos]
+            type = Buffer
+            stride = 40
+            filename = pos.buf
+
+            [ResourceBodyBlend]
+            type = Buffer
+            stride = 32
+            filename = blend.buf
+
+            [ResourceBodyTex]
+            type = Buffer
+            stride = 20
+            filename = tex.buf
+
+            [ResourceBodyIB]
+            type = Buffer
+            format = DXGI_FORMAT_R32_UINT
+            filename = body.ib
+
+            [ResourceBodyDiff]
+            filename = diff.dds
+            """;
+
+        var zipPath = Path.Combine(_tempRoot, "three-fixes.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "test.ini", ini);
+            AddBytes(z, "pos.buf", new byte[160]);
+            AddBytes(z, "blend.buf", new byte[128]);
+            AddBytes(z, "tex.buf", new byte[80]);
+            AddBytes(z, "body.ib", MakeUint32Ib([0, 1, 2, 1, 3, 2]));
+            AddBytes(z, "diff.dds", new byte[64]);
+        }
+
+        var outZip = Path.Combine(_tempRoot, "three-fixes-out.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var portIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+        Assert.DoesNotContain(@"ShaderFixes\help.ini", portIni, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"\SlotFix\", portIni, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[CustomShaderTransparencyDup]", portIni);
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(portIni, @"^\[CustomShaderTransparencyDup\]", System.Text.RegularExpressions.RegexOptions.Multiline).Count);
+    }
+
+    [Fact]
+    public void ConvertToDx12Zip_PropagatesCallerTtlMaskToMasklessCustomShaderHelpersAfterEarlierTtlDraw()
+    {
+        const string ini = """
+            [Constants]
+            global $active = 0
+            global persist $Body = 0
+
+            [Present]
+            post $active = 0
+
+            [KeySwapBody]
+            condition = $active == 1
+            key = U
+            type = cycle
+            $Body = 0,1
+
+            [TextureOverrideBodyBlend]
+            hash = 7eb4b9a1
+            handling = skip
+            vb2 = ResourceBodyBlend
+            if DRAW_TYPE == 1
+                vb0 = ResourceBodyPos
+                draw = 4, 0
+                pre $active = 1
+            endif
+
+            [TextureOverrideBodyTexcoord]
+            hash = 2abc67fb
+            vb1 = ResourceBodyTex
+
+            [TextureOverrideBodyA]
+            hash = 12251f42
+            match_first_index = 0
+            ib = ResourceBodyIB
+            Resource\ZZMI\Diffuse = ref ResourceBodyDiff
+            run = CommandList\ZZMI\SetTextures
+            Resource\TTL\TransparencyTex = ResourceBodyDiff
+            if $Body == 0
+                run = CustomShaderTtlSelf
+            endif
+            run = CustomShaderTtlSkirt
+            run = CustomShaderTtlStockings
+
+            [CustomShaderTtlSelf]
+            Resource\TTL\TransparencyTex = ref ResourceBodyDiff
+            $\TTL\mask_channel = 3
+            $\TTL\mask_invert = 1
+            $\TTL\alpha = 1
+            $\TTL\_1 = 6
+            $\TTL\_2 = 0
+            $\TTL\_3 = 0
+            run = CommandList\TTL\Draw
+
+            [CustomShaderTtlSkirt]
+            $\TTL\mask_channel = 3
+            $\TTL\mask_invert = 1
+            $\TTL\alpha = 0.9
+            $\TTL\_1 = 6
+            $\TTL\_2 = 0
+            $\TTL\_3 = 0
+            run = CommandList\TTL\Draw
+
+            [CustomShaderTtlStockings]
+            $\TTL\mask_channel = 3
+            $\TTL\mask_invert = 1
+            $\TTL\alpha = 0.9
+            $\TTL\_1 = 6
+            $\TTL\_2 = 0
+            $\TTL\_3 = 0
+            run = CommandList\TTL\Draw
+
+            [ResourceBodyPos]
+            type = Buffer
+            stride = 40
+            filename = pos.buf
+
+            [ResourceBodyBlend]
+            type = Buffer
+            stride = 32
+            filename = blend.buf
+
+            [ResourceBodyTex]
+            type = Buffer
+            stride = 20
+            filename = tex.buf
+
+            [ResourceBodyIB]
+            type = Buffer
+            format = DXGI_FORMAT_R32_UINT
+            filename = body.ib
+
+            [ResourceBodyDiff]
+            filename = diff.dds
+            """;
+
+        var zipPath = Path.Combine(_tempRoot, "ttl-helper-carry.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "test.ini", ini);
+            AddBytes(z, "pos.buf", new byte[160]);
+            AddBytes(z, "blend.buf", new byte[128]);
+            AddBytes(z, "tex.buf", new byte[80]);
+            AddBytes(z, "body.ib", MakeUint32Ib([0, 1, 2, 1, 3, 2]));
+            AddBytes(z, "diff.dds", new byte[64]);
+        }
+
+        var outZip = Path.Combine(_tempRoot, "ttl-helper-carry-out.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var outIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+        var compactIni = string.Join("\n", outIni.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim()));
+        Assert.Contains("Resource\\PB\\TTLMaskTex = ref ResourceBodyDiff\n$\\PB\\ttl_has_mask = 1\nrun = CustomShaderTtlSkirt", compactIni);
+        Assert.Contains("Resource\\PB\\TTLMaskTex = ref ResourceBodyDiff\n$\\PB\\ttl_has_mask = 1\nrun = CustomShaderTtlStockings", compactIni);
+        Assert.DoesNotContain("$pb_active > 0 && $active == 1", compactIni);
+    }
+
+    [Fact]
+    public void ConvertToDx12Zip_SkipsEmptyOrDeadTextureSubpartWhenPartPreSkinIsReplaced()
+    {
+        // Uses bundled Remielle default profile: BodyA (0, 59094) + BodyB (59094, 984) sharing PreSkin t0=58dc44f8.
+        const string dx11Ini = """
+            [Constants]
+            global $active = 0
+            [Present]
+            post $active = 0
+            [TextureOverrideBodyBlend]
+            hash = da54a57a
+            handling = skip
+            if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                vb1 = ResourceBodyTex
+                vb2 = ResourceBodyBlend
+                checktextureoverride = ib
+            elif DRAW_TYPE == 1
+                vb0 = ResourceBodyPos
+                vb2 = ResourceBodyBlend
+                draw = 12, 0
+                $active = 1
+            endif
+            [TextureOverrideBodyTexcoord]
+            hash = b943ec9e
+            vb1 = ResourceBodyTex
+            [TextureOverrideBodyA]
+            hash = 28e05a59
+            match_first_index = 0
+            match_index_count = 59094
+            handling = skip
+            ib = ResourceBodyAIB
+            Resource\ZZMI\Diffuse = ref ResourceBodyADiff
+            run = CommandList\ZZMI\SetTextures
+            drawindexed = 6, 0, 0
+            [TextureOverrideBodyB]
+            hash = 28e05a59
+            match_first_index = 59094
+            match_index_count = 984
+            Resource\ZZMI\Diffuse = ref ResourceBodyBDiff
+            run = CommandList\ZZMI\SetTextures
+            [ResourceBodyPos]
+            type = Buffer
+            stride = 40
+            filename = p.buf
+            [ResourceBodyBlend]
+            type = Buffer
+            stride = 32
+            filename = b.buf
+            [ResourceBodyTex]
+            type = Buffer
+            stride = 24
+            filename = t.buf
+            [ResourceBodyAIB]
+            type = Buffer
+            format = DXGI_FORMAT_R32_UINT
+            filename = a.ib
+            [ResourceBodyADiff]
+            filename = a.dds
+            [ResourceBodyBDiff]
+            filename = b.dds
+            """;
+
+        var zipPath = Path.Combine(_tempRoot, "remielle-bodyb-empty.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/mod.ini", dx11Ini);
+            AddBytes(z, "Mod/p.buf", new byte[12 * 40]);
+            AddBytes(z, "Mod/b.buf", new byte[12 * 32]);
+            AddBytes(z, "Mod/t.buf", new byte[12 * 24]);
+            AddBytes(z, "Mod/a.ib", MakeUint32Ib([0, 1, 2, 1, 3, 2]));
+            AddBytes(z, "Mod/a.dds", new byte[64]);
+            AddBytes(z, "Mod/b.dds", new byte[64]);
+        }
+
+        var outZip = Path.Combine(_tempRoot, "remielle-bodyb-empty-v3.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var outIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+        Assert.Contains("[TextureOverride_Body_BodyB_2Draw]", outIni);
+        Assert.Contains("match_first_index = 59094", outIni);
+        Assert.Contains("match_index_count = 984", outIni);
+        Assert.DoesNotContain("drawindexed = 984, 59094, 0", outIni);
+        Assert.DoesNotContain("ResourceBodyBDiff", outIni);
+    }
+
+    [Fact]
+    public void ConvertToDx12Zip_FlushesSetTexturesAfterMultilineZzmiHelperCommandLists()
+    {
+        var dx11Ini = """
+            [Constants]
+            global $active = 0
+            global persist $tan = 0
+            global persist $gloves = 0
+            [Present]
+            post $active = 0
+            [CommandListBodyADiffuse]
+            if $tan == 0
+                Resource\ZZMI\Diffuse = ref ResourceBodyDark
+            else
+                Resource\ZZMI\Diffuse = ref ResourceBodyFair
+            endif
+            [CommandListBodyAWrapper]
+            run = CommandListBodyADiffuse
+            [TextureOverrideMiyabiLegsBlend]
+            hash = bc586fd9
+            $active = 1
+            handling = skip
+            vb2 = ResourceLegsBlend
+            if DRAW_TYPE == 1
+                vb0 = ResourceLegsPos
+                draw = 12, 0
+            endif
+            [TextureOverrideMiyabiLegsTexcoord]
+            hash = fb94d66c
+            vb1 = ResourceLegsTex
+            [TextureOverrideMiyabiLegsIB]
+            hash = d8003df3
+            handling = skip
+            [TextureOverrideMiyabiLegsA]
+            hash = d8003df3
+            match_first_index = 0
+            ib = ResourceLegsIB
+            run = CommandListBodyAWrapper
+            run = CommandList\ZZMI\SetTextures
+            if $gloves == 0
+                drawindexed = 6, 0, 0
+            endif
+            [ResourceLegsPos]
+            type = Buffer
+            stride = 40
+            filename = p.buf
+            [ResourceLegsBlend]
+            type = Buffer
+            stride = 32
+            filename = b.buf
+            [ResourceLegsTex]
+            type = Buffer
+            stride = 20
+            filename = t.buf
+            [ResourceLegsIB]
+            type = Buffer
+            format = DXGI_FORMAT_R32_UINT
+            filename = a.ib
+            [ResourceBodyDark]
+            filename = dark.dds
+            [ResourceBodyFair]
+            filename = fair.dds
+            """;
+
+        var zipPath = Path.Combine(_tempRoot, "miyabi-multiline-cmdlist-settex.zip");
+        using (var z = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            AddText(z, "Mod/mod.ini", dx11Ini);
+            AddBytes(z, "Mod/p.buf", new byte[12 * 40]);
+            AddBytes(z, "Mod/b.buf", new byte[12 * 32]);
+            AddBytes(z, "Mod/t.buf", new byte[12 * 20]);
+            AddBytes(z, "Mod/a.ib", MakeUint32Ib([0, 1, 2, 1, 3, 2]));
+            AddBytes(z, "Mod/dark.dds", new byte[64]);
+            AddBytes(z, "Mod/fair.dds", new byte[64]);
+        }
+
+        var outZip = Path.Combine(_tempRoot, "miyabi-multiline-cmdlist-settex-v3.zip");
+        var res = _converter.ConvertToDx12Zip(zipPath, outZip);
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+        using var outArchive = ZipFile.OpenRead(outZip);
+        var outIni = new StreamReader(outArchive.GetEntry("port_v2.ini")!.Open()).ReadToEnd();
+        var bodyDrawIdx = outIni.IndexOf("[TextureOverride_Body_BodyA_", StringComparison.Ordinal);
+        Assert.True(bodyDrawIdx >= 0, "Expected BodyA draw section in port_v2.ini");
+        var bodyDrawSection = outIni[bodyDrawIdx..].Split("\n[")[0];
+        Assert.Contains("run = CommandListBodyAWrapper", bodyDrawSection);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", bodyDrawSection);
+    }
+
+    [Fact]
+    public void RewriteDx11DrawConditionPredicates_RewritesAtPsTAndDrawTypeInIfConditions()
+    {
+        var input = """
+            [TextureOverride_Body_BodyA_1Draw]
+            if $flag == 1 && @ps-t3 && (DRAW_TYPE == 2 || DRAW_TYPE == 4)
+                drawindexed = 6, 0, 0
+            elif DRAW_TYPE == 1
+                drawindexed = 3, 0, 0
+            endif
+            """;
+        var output = ProjectBunny.Core.Services.Converter.V3ScheduleEmitter.RewriteDx11DrawConditionPredicates(input);
+        Assert.Contains("if $flag == 1 && ps-t3->width > 0", output);
+        Assert.Contains("elif 0", output);
+        Assert.DoesNotContain("@ps-t3", output);
+        Assert.DoesNotContain("DRAW_TYPE", output);
     }
 
     private static byte[] MakeUint32Ib(uint[] values)
