@@ -39,11 +39,13 @@ public partial class UpdateNotesDialog : FluentWindow
             ? update.ReleaseNotesFull
             : update.ReleaseNotesPreview;
 
-        NotesTextBox.Text = string.IsNullOrWhiteSpace(notes)
+        var markdown = string.IsNullOrWhiteSpace(notes)
             ? Loc.Pick(
-                "当前受 GitHub API 匿名限流限制，未能直接拉取完整更新说明文本。\n\n你可以点击左下角「在浏览器中打开 GitHub」查看完整更新日志，或直接点击右侧「一键自动更新」升级至最新版本。",
-                "Release notes text could not be fetched directly due to GitHub API rate limiting.\n\nClick 'Open on GitHub' below to view the full changelog in your browser, or click 'Update Now' to upgrade automatically.")
+                "> 当前受 GitHub API 匿名限流限制，未能直接拉取完整更新说明文本。\n\n你可以点击左下角 **「在浏览器中打开 GitHub」** 查看完整更新日志，或直接点击右侧 **「一键自动更新」** 升级至最新版本。",
+                "> Release notes text could not be fetched directly due to GitHub API rate limiting.\n\nClick **Open on GitHub** below to view the full changelog in your browser, or click **Update Now** to upgrade automatically.")
             : notes;
+
+        NotesViewer.Document = MarkdownFlowDocumentBuilder.Build(markdown, AppState.OpenUrl, this);
 
         OpenBrowserButton.Content = Loc.Pick("在浏览器中打开 GitHub", "Open on GitHub");
         AutoUpdateButton.Content = Loc.Pick("一键自动更新", "Update Now");
