@@ -1,0 +1,354 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
+using ProjectBunny.Core.Services.Converter;
+using ProjectBunny.Core.Services.ConverterV4.Emit;
+using ProjectBunny.Core.Services.ConverterV4.Graph;
+
+namespace ProjectBunny.Core.Services.ConverterV4;
+
+/// <summary>
+/// Converter V4 Graph Compiler orchestrator (<c>ProjectBunny.Core.Services.ConverterV4</c>).
+/// Executes lossless AST parsing, multi-INI namespace flattening, HLSL bytecode reflection + DXC SM6 verification,
+/// ShaderRegex intent lowering, ModExecutionGraph optimization passes, DX12 Native 2.0 emission, and offline self-diagnostics.
+/// </summary>
+public sealed class V4ConverterService
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    private readonly CharacterProfileService _profileService;
+    private readonly string? _shadersDirectoryOverride;
+
+    public V4ConverterService(
+        CharacterProfileService? profileService = null,
+        string? shadersDirectoryOverride = null)
+    {
+        _profileService = profileService ?? new CharacterProfileService();
+        _shadersDirectoryOverride = shadersDirectoryOverride;
+    }
+
+    public AutoConvertPreflightReport AnalyzePreflight(
+        string sourcePath,
+        string? characterOverride = null,
+        string? skinOverride = null)
+    {
+        using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: false);
+        var (_, analysis) = BuildGraphAndMatch(vfs, sourcePath, characterOverride, skinOverride);
+        return analysis.Report;
+    }
+
+    public AutoConvertResult ConvertToDx12Zip(
+        string sourcePath,
+        string outputZipPath,
+        AutoConvertOptions? options = null)
+    {
+        options ??= new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4);
+        using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: false);
+        var (meg, analysis) = BuildGraphAndMatch(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
+        var report = analysis.Report;
+
+        if (report.Readiness == AutoConvertReadiness.AlreadyDx12)
+        {
+            return new AutoConvertResult(false, "该压缩包已经是 DX12 Mod，无需转换，可直接安装。", null, report.MatchedSkin, report, null, []);
+        }
+
+        if (report.Readiness == AutoConvertReadiness.NeedsManualOrAi)
+        {
+            return new AutoConvertResult(
+                false,
+                "无法自动转换（需抓帧或 AI 介入）：" + string.Join("；", report.BlockingReasons),
+                null,
+                report.MatchedSkin,
+                report,
+                null,
+                report.Warnings);
+        }
+
+        if (report.UnmatchedMeshCount > 0 && !options.AllowPartialUnmatchedMeshes)
+        {
+            return new AutoConvertResult(
+                false,
+                $"存在 {report.UnmatchedMeshCount} 个未命中皮肤指纹的网格，已中止严格模式转换。",
+                null,
+                report.MatchedSkin,
+                report,
+                null,
+                report.Warnings);
+        }
+
+        var skin = analysis.SelectedSkin!;
+        var profile = analysis.SelectedProfile!;
+        var shadersDir = ResolveBundledShadersDirectory();
+
+        var outZipFull = Path.GetFullPath(outputZipPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(outZipFull)!);
+
+        var tempWork = Path.Combine(Path.GetTempPath(), "pbmm-autoconvert-v4-" + Guid.NewGuid().ToString("N"));
+        var pkgRoot = Path.Combine(tempWork, "pkg");
+        Directory.CreateDirectory(pkgRoot);
+
+        try
+        {
+            using var overlayVfs = V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
+            var (generatedIni, v4Report) = V4IniCodeGenerator.EmitPackage(
+                meg,
+                overlayVfs,
+                analysis,
+                pkgRoot,
+                shadersDir,
+                options);
+
+            // Offline self-validation via ModDiagnosticService + strict PortIniValidator.
+            var diag = RunOfflineDiagnostics(tempWork, pkgRoot, generatedIni.ModId, profile.DisplayName);
+            var generatedIniText = File.ReadAllText(generatedIni.EntryIniPath);
+            var strictVarErrors = PortIniValidator.Validate(generatedIni.EntryIniPath, strictVariables: true)
+                .Where(f => f.Code == "v3-undeclared-variable" && f.Severity == "error")
+                .ToList();
+
+            var expectsPreSkin = analysis.MatchedDraws.Any(m =>
+                !m.Draw.IsNullIb
+                && m.Part.PreSkin is not null
+                && m.VbGroup is not null
+                && (!string.IsNullOrEmpty(m.Draw.IndexResource)
+                    || Regex.IsMatch(m.Draw.Body, @"^[ \t]*ib[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase)));
+            var expectsReplacementIb = analysis.MatchedDraws.Any(m =>
+                !m.Draw.IsNullIb
+                && !m.Draw.IsSkipOnlyPreSkinProducer
+                && (!string.IsNullOrEmpty(m.Draw.IndexResource)
+                    || Regex.IsMatch(m.Draw.Body, @"^[ \t]*ib[ \t]*=[ \t]*(?!null\b)\S+", RegexOptions.Multiline | RegexOptions.IgnoreCase)));
+            var hasEmittedReplacementIb = Regex.IsMatch(
+                generatedIniText,
+                @"^[ \t]*ib[ \t]*=[ \t]*(?:ref[ \t]+)?(?!null\b)\S+",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if ((expectsPreSkin && !diag.IsV3PreSkin) || (expectsReplacementIb && !hasEmittedReplacementIb))
+            {
+                return new AutoConvertResult(
+                    false,
+                    "V4 转换产物未通过诊断校验：检测到 3D 网格替换但产物未生成完整的 PreSkin 或替换 IB（已阻断缺少 IB 导致实机爆面或退化为原版透传）。",
+                    null,
+                    report.MatchedSkin,
+                    report,
+                    diag,
+                    report.Warnings);
+            }
+
+            if (diag.ErrorCount > 0 || strictVarErrors.Count > 0)
+            {
+                var allErrors = diag.Findings.Where(f => f.Severity == "error").Concat(strictVarErrors);
+                var errText = string.Join("；", allErrors.Select(f => f.Message).Distinct());
+                return new AutoConvertResult(
+                    false,
+                    $"V4 转换产物未通过诊断校验：{errText}",
+                    null,
+                    report.MatchedSkin,
+                    report,
+                    diag,
+                    report.Warnings);
+            }
+
+            var tmpZip = outZipFull + ".tmp";
+            if (File.Exists(tmpZip)) File.Delete(tmpZip);
+            using (var zip = ZipFile.Open(tmpZip, ZipArchiveMode.Create))
+            {
+                foreach (var file in Directory.EnumerateFiles(pkgRoot, "*", SearchOption.AllDirectories)
+                             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    var rel = Path.GetRelativePath(pkgRoot, file).Replace('\\', '/');
+                    zip.CreateEntryFromFile(file, rel, CompressionLevel.Optimal);
+                }
+            }
+            File.Move(tmpZip, outZipFull, overwrite: true);
+
+            var learnedCount = 0;
+            if (options.EnableProfileAutoLearn)
+            {
+                try
+                {
+                    var learnedMappings = Dx11ProfileMatcher.CollectLearnedMappings(analysis);
+                    if (learnedMappings.Count > 0)
+                    {
+                        learnedCount = _profileService.LearnDx11Mappings(profile.Id, skin.SkinId, learnedMappings);
+                    }
+                }
+                catch (IOException)
+                {
+                    // Best-effort profile enrichment; conversion output is already verified and sealed on disk.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Best-effort profile enrichment under read-only test profile directories.
+                }
+            }
+
+            var warnings = report.Warnings.ToList();
+            foreach (var w in diag.Findings.Where(f => f.Severity == "warning"))
+            {
+                if (!warnings.Contains(w.Message, StringComparer.Ordinal))
+                {
+                    warnings.Add(w.Message);
+                }
+            }
+
+            var v4Summary = v4Report.PrecompiledSm6ShaderCount > 0
+                ? $"，预编译 {v4Report.PrecompiledSm6ShaderCount} 个签名 SM6 着色器"
+                : string.Empty;
+            var learnedHint = learnedCount > 0
+                ? $" 已自动学习 {learnedCount} 个 DX11→DX12 哈希映射写入本地指纹库。"
+                : string.Empty;
+
+            return new AutoConvertResult(
+                true,
+                $"已通过 V4 图编译器转换为 DX12 安装包（命中 {profile.DisplayName} / {skin.DisplayName}，共转换 {report.MatchedMeshCount} 个网格{v4Summary}，通过零错误自检）。{learnedHint}",
+                outZipFull,
+                report.MatchedSkin,
+                report,
+                diag,
+                warnings);
+        }
+        finally
+        {
+            if (Directory.Exists(tempWork))
+            {
+                try
+                {
+                    Directory.Delete(tempWork, recursive: true);
+                }
+                catch (IOException)
+                {
+                    // Temporary directory cleanup is best-effort if Windows Defender holds an ephemeral scan handle.
+                }
+            }
+        }
+    }
+
+    internal (ModExecutionGraph Graph, Dx11MatchedModIr Analysis) BuildGraphAndMatch(
+        ModSourceVfs vfs,
+        string sourcePath,
+        string? characterOverride,
+        string? skinOverride)
+    {
+        var meg = ModExecutionGraph.Build(vfs, sourcePath);
+        if (!meg.HasActiveInis || meg.AnyDx12)
+        {
+            var rawFrontend = Dx11ModFrontend.Parse(vfs);
+            var profiles = ResolveCandidateProfiles(characterOverride);
+            var rawMatched = Dx11ProfileMatcher.Match(vfs, rawFrontend, sourcePath, profiles, characterOverride, skinOverride);
+            return (meg, rawMatched);
+        }
+
+        // Execute V4 ModExecutionGraph passes in deterministic compiler order:
+        UnsupportedEffectPruner.Apply(meg);
+        PreSkinChainBuilder.Apply(meg);
+        OffscreenBakeBuilder.Apply(meg);
+        TemporalLatchPass.Apply(meg);
+
+        using var overlayVfs = V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
+        var frontend = Dx11ModFrontend.Parse(overlayVfs);
+        var candidateProfiles = ResolveCandidateProfiles(characterOverride);
+        var matched = Dx11ProfileMatcher.Match(overlayVfs, frontend, sourcePath, candidateProfiles, characterOverride, skinOverride);
+
+        // Merge V4 structured compiler warnings into the preflight report without duplication.
+        var mergedWarnings = matched.Report.Warnings.ToList();
+        foreach (var w in meg.Diagnostics.GetUserFacingWarnings())
+        {
+            if (!mergedWarnings.Contains(w, StringComparer.Ordinal))
+            {
+                mergedWarnings.Add(w);
+            }
+        }
+
+        var newReadiness = matched.Report.Readiness switch
+        {
+            AutoConvertReadiness.Ready when mergedWarnings.Count > 0 => AutoConvertReadiness.ReadyWithWarnings,
+            _ => matched.Report.Readiness
+        };
+
+        var enrichedReport = matched.Report with
+        {
+            Readiness = newReadiness,
+            Warnings = mergedWarnings
+        };
+
+        return (meg, matched with { Report = enrichedReport });
+    }
+
+    private IReadOnlyList<CharacterProfile> ResolveCandidateProfiles(string? characterOverride)
+    {
+        if (string.IsNullOrWhiteSpace(characterOverride))
+        {
+            return _profileService.LoadAllProfiles();
+        }
+        return _profileService.GetProfile(characterOverride) is { } single ? [single] : [];
+    }
+
+    private ModDiagnosticReport RunOfflineDiagnostics(string tempWork, string pkgRoot, string modId, string characterName)
+    {
+        var stubGame = Path.Combine(tempWork, "stub-game");
+        var stubModDir = Path.Combine(stubGame, Dx12ModService.StoreFolder, "mods", modId);
+        Directory.CreateDirectory(stubGame);
+        File.WriteAllText(Path.Combine(stubGame, GameLauncherService.GameExeName), "stub");
+        File.WriteAllText(Path.Combine(stubGame, "d3d12.dll"), "stub");
+        File.WriteAllText(Path.Combine(stubGame, "d3dx.ini"), "[System]\nreserve_direct_draw_slots = 1\n[DX12Gates]\ndescriptor_native_palette_views = 1\n[Include]\n");
+
+        Directory.CreateDirectory(stubModDir);
+        foreach (var file in Directory.EnumerateFiles(pkgRoot, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(pkgRoot, file);
+            var dest = Path.Combine(stubModDir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(file, dest, overwrite: true);
+        }
+
+        File.WriteAllText(
+            Path.Combine(stubModDir, Dx12ModService.InstallRecordName),
+            JsonSerializer.Serialize(new { name = modId, entry = "port_v2.ini", character = characterName }, JsonOptions),
+            new UTF8Encoding(false));
+
+        var modSvc = new Dx12ModService(characterCatalogPath: Path.Combine(tempWork, "no-cat.json"), profileService: _profileService);
+        var diagSvc = new ModDiagnosticService(modSvc, _profileService);
+        return diagSvc.Diagnose(stubGame, modId);
+    }
+
+    private string ResolveBundledShadersDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(_shadersDirectoryOverride) && Directory.Exists(_shadersDirectoryOverride))
+        {
+            return _shadersDirectoryOverride;
+        }
+
+        var candidates = new List<string>
+        {
+            Path.Combine(AppContext.BaseDirectory, "bundled-skills", "port-dx12-mods", "shaders")
+        };
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            candidates.Add(Path.Combine(home, ".agents", "skills", "port-dx12-mods", "shaders"));
+        }
+
+        var probe = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var depth = 0; depth < 6 && probe is not null; depth++)
+        {
+            candidates.Add(Path.Combine(probe.FullName, "bundled-skills", "port-dx12-mods", "shaders"));
+            probe = probe.Parent;
+        }
+
+        foreach (var dir in candidates)
+        {
+            if (Directory.Exists(dir) && File.Exists(Path.Combine(dir, "generic_lbs_skin_dx12.cso")))
+            {
+                return dir;
+            }
+        }
+
+        throw new InvalidOperationException("找不到内置的 DX12 通用蒙皮着色器目录（shaders/generic_lbs_skin_dx12.cso）。");
+    }
+}

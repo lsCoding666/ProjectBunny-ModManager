@@ -15,6 +15,7 @@ namespace ProjectBunny.App.ViewModels;
 
 public sealed record LanguageOption(string Key, string Label);
 public sealed record ProxyModeOption(string Key, string Label);
+public sealed record ConverterEngineOption(string Key, string Label, string ShortLabel);
 
 public sealed partial class SettingsViewModel : ObservableObject
 {
@@ -29,6 +30,17 @@ public sealed partial class SettingsViewModel : ObservableObject
         CliExecutablePath = Path.Combine(AppContext.BaseDirectory, "pbmm.exe");
         RefreshCliPathState();
         Loc.LanguageChanged += OnLanguageChanged;
+        _state.SettingsChanged += SyncConverterEngineFromState;
+    }
+
+    private void SyncConverterEngineFromState()
+    {
+        var resolvedEngineMode = _state.Settings.ResolvedConverterEngineMode;
+        if (!string.Equals(SelectedConverterEngineOption?.Key, resolvedEngineMode, StringComparison.OrdinalIgnoreCase))
+        {
+            SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == resolvedEngineMode)
+                                            ?? ConverterEngineOptions.FirstOrDefault();
+        }
     }
 
     public IReadOnlyList<string> ThemeOptions { get; } = ["Dark", "Light", "System"];
@@ -37,7 +49,25 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private LanguageOption? _selectedLanguageOption;
     [ObservableProperty] private IReadOnlyList<ProxyModeOption> _proxyModeOptions = [];
     [ObservableProperty] private ProxyModeOption? _selectedProxyModeOption;
+    [ObservableProperty] private IReadOnlyList<ConverterEngineOption> _converterEngineOptions = [];
+    [ObservableProperty] private ConverterEngineOption? _selectedConverterEngineOption;
     [ObservableProperty] private IReadOnlyList<GbSortOption> _sortOptions = GameBananaConstants.SortOptions;
+
+    public static IReadOnlyList<ConverterEngineOption> BuildConverterEngineOptions() =>
+    [
+        new(
+            AppSettings.EngineModeV4,
+            Loc.Pick("V4 图编译引擎（默认 · 支持自定义 HLSL / ShaderRegex / SM6 DXIL）", "V4 Graph Compiler (Default · Custom HLSL / ShaderRegex / SM6 DXIL)"),
+            Loc.Pick("引擎：V4 图编译", "Engine: V4 Graph")),
+        new(
+            AppSettings.EngineModeAuto,
+            Loc.Pick("智能双引擎（V3 极速优先，遇自定义 HLSL / 阻断项自动升级 V4）", "Smart Dual-Engine (V3 fast path, auto-upgrades complex HLSL to V4)"),
+            Loc.Pick("引擎：智能双擎 (V3→V4)", "Engine: Smart Auto")),
+        new(
+            AppSettings.EngineModeV3,
+            Loc.Pick("V3 经典转换引擎（仅基础网格与贴图替换）", "V3 Classic Converter (Standard mesh & texture mods only)"),
+            Loc.Pick("引擎：V3 经典", "Engine: V3 Classic"))
+    ];
 
     [ObservableProperty] private string _gameDirectory = string.Empty;
     [ObservableProperty] private string _pendingModsDirectory = string.Empty;
@@ -134,6 +164,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         var currentLangKey = SelectedLanguageOption?.Key ?? _state.Settings.Language;
         var currentSortKey = SelectedDefaultSort?.Key ?? _state.Settings.DefaultSort;
         var currentProxyModeKey = SelectedProxyModeOption?.Key ?? _state.Settings.ResolvedProxyMode;
+        var currentEngineModeKey = SelectedConverterEngineOption?.Key ?? _state.Settings.ResolvedConverterEngineMode;
 
         _suppressLanguageApply = true;
         try
@@ -155,6 +186,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             ];
             var normalizedProxyMode = NetworkProxyHelper.NormalizeProxyMode(currentProxyModeKey, _state.Settings.HttpProxy);
             SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == normalizedProxyMode) ?? ProxyModeOptions[0];
+
+            ConverterEngineOptions = BuildConverterEngineOptions();
+            var normalizedEngineMode = AppSettings.NormalizeConverterEngineMode(currentEngineModeKey);
+            SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == normalizedEngineMode) ?? ConverterEngineOptions[0];
 
             SortOptions = Loc.GetSortOptions();
             SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == currentSortKey) ?? SortOptions[0];
@@ -197,6 +232,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             _suppressLanguageApply = false;
         }
         SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == s.DefaultSort) ?? SortOptions[0];
+        var resolvedEngineMode = s.ResolvedConverterEngineMode;
+        SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == resolvedEngineMode) ?? ConverterEngineOptions[0];
         HttpProxy = s.HttpProxy;
         var resolvedMode = s.ResolvedProxyMode;
         SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == resolvedMode) ?? ProxyModeOptions[0];
@@ -273,7 +310,8 @@ public sealed partial class SettingsViewModel : ObservableObject
                 : ProfileIndexUrl.Trim(),
             CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
             ItemsPerPage = _state.Settings.ItemsPerPage,
-            AutoCheckV3Gate = _state.Settings.AutoCheckV3Gate
+            AutoCheckV3Gate = _state.Settings.AutoCheckV3Gate,
+            ConverterEngineMode = AppSettings.NormalizeConverterEngineMode(SelectedConverterEngineOption?.Key)
         };
 
         _state.SaveSettings(updated, rebuildNetworkClient: proxyChanged);

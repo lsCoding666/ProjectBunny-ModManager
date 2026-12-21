@@ -74,12 +74,13 @@ internal static class V3ScheduleEmitter
         var modDisplayName = !string.IsNullOrWhiteSpace(options.ModName)
             ? options.ModName.Trim()
             : Path.GetFileNameWithoutExtension(analysis.Report.SourcePath);
+        var engineTag = options.EngineVersion == ConverterEngineVersion.V4 ? "v4" : "v3";
         var modId = !string.IsNullOrWhiteSpace(options.ModId)
             ? CharacterProfileService.NormalizeAsciiModId(options.ModId)
             : CharacterProfileService.NormalizeAsciiModId(
                 $"{profile.Id}-{modDisplayName}",
                 hashSeed: $"{profile.Id}:{modDisplayName}",
-                suffix: "v3");
+                suffix: engineTag);
 
         // Index all resources & non-HLSL CustomShaders & CommandLists across INIs.
         var allResources = new Dictionary<string, (string IniPath, string BaseDir, string OrigName, Dictionary<string, string> Kv)>(StringComparer.OrdinalIgnoreCase);
@@ -367,6 +368,7 @@ internal static class V3ScheduleEmitter
         var emittedFilterHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         sb.AppendLine("[ShaderOverride_PS_CharOutline]");
         sb.AppendLine("hash = 6ca74992200d35ca");
+        sb.AppendLine("allow_duplicate_hash = true");
         sb.AppendLine("filter_index = 2");
         sb.AppendLine();
         emittedFilterHashes.Add("6ca74992200d35ca");
@@ -380,6 +382,7 @@ internal static class V3ScheduleEmitter
                 if (!emittedFilterHashes.Add(sf.ShaderHash)) continue;
                 sb.AppendLine($"[{sf.Name}]");
                 sb.AppendLine($"hash = {sf.ShaderHash}");
+                sb.AppendLine("allow_duplicate_hash = true");
                 sb.AppendLine($"filter_index = {sf.FilterIndex}");
                 sb.AppendLine();
             }
@@ -397,6 +400,7 @@ internal static class V3ScheduleEmitter
                     if (!emittedFilterHashes.Add(owHash)) continue;
                     sb.AppendLine($"[{owName}]");
                     sb.AppendLine($"hash = {owHash}");
+                    sb.AppendLine("allow_duplicate_hash = true");
                     sb.AppendLine("filter_index = 3");
                     sb.AppendLine();
                 }
@@ -477,6 +481,7 @@ internal static class V3ScheduleEmitter
                 StringComparer.OrdinalIgnoreCase);
         var inlinedFlagDrawHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var emittedAuxVb1Resources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var emittedAuxIbResources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var allKnownVb1RenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var allKnownVb2RenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var neededShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2242,7 +2247,7 @@ internal static class V3ScheduleEmitter
             {
                 continue;
             }
-            if (!emittedPreSkins.ContainsKey(skinPart.PreSkin.T0PositionHash.ToLowerInvariant()))
+            if (!emittedPreSkins.TryGetValue(skinPart.PreSkin.T0PositionHash.ToLowerInvariant(), out var uncoveredPreSkin))
             {
                 continue;
             }
@@ -2257,6 +2262,14 @@ internal static class V3ScheduleEmitter
                 continue;
             }
             var isSiblingUnmatchedIb = !coveredDrawHashes.Contains(drawHash);
+            var preservesVanillaSubparts = !isSiblingUnmatchedIb
+                && PartPreservesVanillaUncoveredSubparts(
+                    drawHash,
+                    GetDrawMatchHash,
+                    analysis,
+                    callableBodiesForDraws,
+                    allResources,
+                    vfs);
             foreach (var rng in skinPart.Ranges)
             {
                 if (rng.IndexCount <= 0) continue;
@@ -2267,10 +2280,34 @@ internal static class V3ScheduleEmitter
                 var rangeKey = $"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}";
                 if (!emittedDrawRangeKeys.Add(rangeKey)) continue;
                 var safeSub = Regex.Replace(rng.SubpartName ?? $"R{rng.FirstIndex}", @"[^A-Za-z0-9_]", "_");
-                sb.AppendLine($"[TextureOverride_{skinPart.PartId}_{safeSub}_UncoveredSkip]");
-                EmitDrawMatchHeaders(sb, skinPart, rng);
-                sb.AppendLine("handling = skip");
-                sb.AppendLine();
+                if (preservesVanillaSubparts)
+                {
+                    // Append-only / vanilla-preserving mesh on this IB without an IB-wide `handling = skip` wrapper
+                    // (e.g. custom hair IB indexing vertices >= 10000 while leaving vanilla bangs at first_index = 33363 un-skipped):
+                    // bind the part's PreSkin Texcoord + Blend VBs without `handling = skip` so the vanilla subpart renders natively!
+                    sb.AppendLine($"[TextureOverride_{skinPart.PartId}_{safeSub}_VanillaSubpart]");
+                    EmitDrawMatchHeaders(sb, skinPart, rng);
+                    foreach (var flag in analysis.ActiveFlagsToInject)
+                    {
+                        sb.AppendLine($"{flag} = 1");
+                    }
+                    if (!string.IsNullOrEmpty(uncoveredPreSkin.TexcoordBlock))
+                    {
+                        sb.AppendLine(uncoveredPreSkin.TexcoordBlock);
+                    }
+                    if (!string.IsNullOrEmpty(uncoveredPreSkin.BlendBlock))
+                    {
+                        sb.AppendLine(uncoveredPreSkin.BlendBlock);
+                    }
+                    sb.AppendLine();
+                }
+                else
+                {
+                    sb.AppendLine($"[TextureOverride_{skinPart.PartId}_{safeSub}_UncoveredSkip]");
+                    EmitDrawMatchHeaders(sb, skinPart, rng);
+                    sb.AppendLine("handling = skip");
+                    sb.AppendLine();
+                }
             }
         }
 
@@ -2617,11 +2654,59 @@ internal static class V3ScheduleEmitter
                     cmdVb1RenameMap = cmdMap;
                 }
             }
+            Dictionary<string, string>? cmdIbRenameMap = null;
+            var cmdIbMatches = Regex.Matches(cmdBody, @"^[ \t]*ib[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if (cmdIbMatches.Count > 0)
+            {
+                var ibMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Match cim in cmdIbMatches)
+                {
+                    var srcIb = cim.Groups[1].Value.Trim();
+                    if (srcIb.Equals("null", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (emittedAuxIbResources.TryGetValue(srcIb, out var existingAuxIb))
+                    {
+                        ibMap[srcIb] = existingAuxIb;
+                        continue;
+                    }
+                    if (!allResources.TryGetValue(srcIb, out var auxIbRes)
+                        || !auxIbRes.Kv.TryGetValue("filename", out var auxIbRawFile))
+                    {
+                        continue;
+                    }
+                    var auxIbFormat = auxIbRes.Kv.TryGetValue("format", out var rawFmt) ? rawFmt.Trim() : string.Empty;
+                    var isIbRes = auxIbFormat.Contains("R32_UINT", StringComparison.OrdinalIgnoreCase)
+                        || auxIbFormat.Contains("R16_UINT", StringComparison.OrdinalIgnoreCase)
+                        || auxIbRawFile.EndsWith(".ib", StringComparison.OrdinalIgnoreCase)
+                        || (auxIbRes.Kv.TryGetValue("type", out var auxIbType)
+                            && auxIbType.Equals("Buffer", StringComparison.OrdinalIgnoreCase)
+                            && auxIbRawFile.EndsWith(".buf", StringComparison.OrdinalIgnoreCase));
+                    if (!isIbRes) continue;
+                    var auxIbVfs = vfs.ResolvePath(auxIbRes.BaseDir, auxIbRawFile);
+                    if (auxIbVfs is null) continue;
+                    var auxIbRel = CopyAsset(auxIbVfs, "PortMeshes", meshesDir);
+                    var normIbFmt = auxIbFormat.Contains("R16_UINT", StringComparison.OrdinalIgnoreCase)
+                        ? "DXGI_FORMAT_R16_UINT"
+                        : "DXGI_FORMAT_R32_UINT";
+                    var outAuxIbName = auxIbRes.OrigName;
+                    sb.AppendLine($"[{outAuxIbName}]");
+                    sb.AppendLine("type = Buffer");
+                    sb.AppendLine($"format = {normIbFmt}");
+                    sb.AppendLine($"filename = {auxIbRel}");
+                    sb.AppendLine();
+                    emittedAuxIbResources[srcIb] = outAuxIbName;
+                    ibMap[srcIb] = outAuxIbName;
+                }
+                if (ibMap.Count > 0)
+                {
+                    cmdIbRenameMap = ibMap;
+                }
+            }
             var rewritten = TranslateDrawBody(
                 cmdBody,
                 null,
                 null,
                 referencedTextureResources,
+                ibRenameMap: cmdIbRenameMap,
                 knownResourceNames: knownResNames,
                 is3dDrawSection: useFaceRoutingInCmd || useRfxRoutingInCmd,
                 strippedSections: analysis.StrippedSectionNames,
@@ -2769,7 +2854,7 @@ internal static class V3ScheduleEmitter
         }
 
         // Emit all referenced texture / auxiliary / persistent RWTexture2D resources and copy their files into PortTextures\.
-        var emittedResourceNames = new HashSet<string>(emittedAuxVb1Resources.Values, StringComparer.OrdinalIgnoreCase);
+        var emittedResourceNames = new HashSet<string>(emittedAuxVb1Resources.Values.Concat(emittedAuxIbResources.Values), StringComparer.OrdinalIgnoreCase);
         foreach (var resName in referencedTextureResources.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
         {
             if (!emittedResourceNames.Add(resName)) continue;
@@ -2888,7 +2973,7 @@ internal static class V3ScheduleEmitter
         {
             format = Dx12ModService.FormatId,
             id = modId,
-            name = modDisplayName + " (DX12 v3)",
+            name = $"{modDisplayName} (DX12 {engineTag})",
             entry = "port_v2.ini",
             character = profile.DisplayName,
             sourceUrl = options.SourceUrl,
@@ -3142,7 +3227,32 @@ internal static class V3ScheduleEmitter
                 }
                 continue;
             }
-            var ttlAlphaMatch = Regex.Match(rawLine, @"^([ \t]*)\$\\TTL\\(enabled|alpha|mask_channel|mask_invert|v|mask_discard_threshold)[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
+            var ttlCutoutTexMatch = Regex.Match(rawLine, @"^([ \t]*)Resource\\TTL\\CutoutTex[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
+            if (ttlCutoutTexMatch.Success)
+            {
+                if (useSharedCoreFallbackResources)
+                {
+                    var cutoutIndent = ttlCutoutTexMatch.Groups[1].Value;
+                    var cutoutExpr = ttlCutoutTexMatch.Groups[2].Value.Trim();
+                    if (!string.IsNullOrEmpty(cutoutExpr))
+                    {
+                        foreach (Match rm in Regex.Matches(cutoutExpr, @"\b(Resource[A-Za-z0-9_.-]+)\b"))
+                        {
+                            referencedResources.Add(rm.Groups[1].Value);
+                        }
+                        var isNullCutout = cutoutExpr.Equals("null", StringComparison.OrdinalIgnoreCase);
+                        var normalizedCutoutExpr = isNullCutout
+                            || cutoutExpr.StartsWith("ref ", StringComparison.OrdinalIgnoreCase)
+                            || cutoutExpr.StartsWith("copy", StringComparison.OrdinalIgnoreCase)
+                            ? cutoutExpr
+                            : $"ref {cutoutExpr}";
+                        sb.AppendLine($"{cutoutIndent}{Dx12ModService.SharedTtlCutoutTexResourceName} = {normalizedCutoutExpr}");
+                        sb.AppendLine($"{cutoutIndent}{Dx12ModService.SharedTtlHasCutoutVarName} = {(isNullCutout ? "0" : "1")}");
+                    }
+                }
+                continue;
+            }
+            var ttlAlphaMatch = Regex.Match(rawLine, @"^([ \t]*)\$\\TTL\\(enabled|alpha|mask_channel|mask_invert|split_sheer|v|mask_discard_threshold)[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
             if (ttlAlphaMatch.Success)
             {
                 if (useSharedCoreFallbackResources)
@@ -3167,6 +3277,7 @@ internal static class V3ScheduleEmitter
                             "alpha" => Dx12ModService.SharedTtlAlphaVarName,
                             "mask_channel" => paramExpr == "-1" ? null : Dx12ModService.SharedTtlMaskChannelVarName,
                             "mask_invert" => paramExpr == "-1" ? null : Dx12ModService.SharedTtlMaskInvertVarName,
+                            "split_sheer" => Dx12ModService.SharedTtlSplitSheerVarName,
                             "v" => Dx12ModService.SharedTtlVVarName,
                             "mask_discard_threshold" => Dx12ModService.SharedTtlThresholdVarName,
                             _ => null,
@@ -5768,6 +5879,164 @@ internal static class V3ScheduleEmitter
         }
 
         return modified ? string.Join(lineEnding, lines) : text;
+    }
+
+    private static readonly Regex DrawIndexedAutoLineRegex = new(
+        @"^[ \t]*drawindexed[ \t]*=[ \t]*auto\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex IbResourceAssignLineRegex = new(
+        @"^[ \t]*ib[ \t]*=[ \t]*(?:ref[ \t]+)?(Resource[^\s;]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HelperRunLineRegex = new(
+        @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*((?:CommandList|CustomShader)[^\s;]+)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static bool PartPreservesVanillaUncoveredSubparts(
+        string drawHash,
+        Func<CharacterPartProfile, string> getDrawMatchHash,
+        Dx11MatchedModIr analysis,
+        Dictionary<string, string> callableBodies,
+        Dictionary<string, (string IniPath, string BaseDir, string OrigName, Dictionary<string, string> Kv)> allResources,
+        ModSourceVfs vfs)
+    {
+        var partDraws = analysis.MatchedDraws
+            .Where(m => !m.Draw.IsNullIb
+                        && !m.Draw.IsSkipOnlyPreSkinProducer
+                        && getDrawMatchHash(m.Part).Equals(drawHash, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (partDraws.Count == 0)
+        {
+            return false;
+        }
+
+        // If DX11 had an IB-wide `[TextureOverride*IB] handling = skip` wrapper on this IB hash,
+        // DX11 unconditionally skipped all uncovered subparts of this IB.
+        if (analysis.IbWrapperHasUnconditionalSkipHashes is not null
+            && partDraws.Any(m => analysis.IbWrapperHasUnconditionalSkipHashes.Contains(m.Draw.Dx11Hash)))
+        {
+            return false;
+        }
+
+        // Proof 1: A sibling draw on this IB transitively executes `drawindexed = auto` against the game's original IB.
+        if (partDraws.Any(m => HasTransitiveDrawIndexedAuto(m.Draw.Body, callableBodies, new HashSet<string>(StringComparer.OrdinalIgnoreCase))))
+        {
+            return true;
+        }
+
+        // Proof 2: Every file-backed custom IB bound on this IB (top-level or in helper CommandLists) is append-only (minVertexIndex > 0),
+        // proving indices 0..N-1 in the part's PreSkin VB preserve the original vanilla vertices.
+        var customIbNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in partDraws)
+        {
+            if (!string.IsNullOrWhiteSpace(m.Draw.IndexResource)
+                && !m.Draw.IndexResource.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                customIbNames.Add(m.Draw.IndexResource);
+            }
+            CollectTransitiveIbBindings(m.Draw.Body, callableBodies, customIbNames, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        }
+
+        if (customIbNames.Count == 0)
+        {
+            return false;
+        }
+
+        var checkedAnyFileIb = false;
+        foreach (var ibName in customIbNames)
+        {
+            if (!allResources.TryGetValue(ibName, out var ibInfo)
+                || !ibInfo.Kv.TryGetValue("filename", out var rawFile))
+            {
+                continue;
+            }
+            var ibVfs = vfs.ResolvePath(ibInfo.BaseDir, rawFile);
+            if (ibVfs is null)
+            {
+                return false;
+            }
+            var ibBytes = vfs.ReadBytes(ibVfs);
+            if (ibBytes.Length == 0)
+            {
+                continue;
+            }
+            var isR16 = ibInfo.Kv.TryGetValue("format", out var fmt)
+                        && fmt.Contains("16", StringComparison.OrdinalIgnoreCase);
+            if (ComputeMinVertexIndex(ibBytes, isR16) <= 0)
+            {
+                return false;
+            }
+            checkedAnyFileIb = true;
+        }
+
+        return checkedAnyFileIb;
+    }
+
+    private static bool HasTransitiveDrawIndexedAuto(
+        string body,
+        Dictionary<string, string> callableBodies,
+        HashSet<string> visited)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        if (DrawIndexedAutoLineRegex.IsMatch(body)) return true;
+
+        foreach (Match rm in HelperRunLineRegex.Matches(body))
+        {
+            var target = rm.Groups[1].Value.Trim();
+            if (visited.Add(target)
+                && callableBodies.TryGetValue(target, out var subBody)
+                && HasTransitiveDrawIndexedAuto(subBody, callableBodies, visited))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void CollectTransitiveIbBindings(
+        string body,
+        Dictionary<string, string> callableBodies,
+        HashSet<string> outIbNames,
+        HashSet<string> visited)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return;
+        foreach (Match im in IbResourceAssignLineRegex.Matches(body))
+        {
+            outIbNames.Add(im.Groups[1].Value.Trim());
+        }
+        foreach (Match rm in HelperRunLineRegex.Matches(body))
+        {
+            var target = rm.Groups[1].Value.Trim();
+            if (visited.Add(target) && callableBodies.TryGetValue(target, out var subBody))
+            {
+                CollectTransitiveIbBindings(subBody, callableBodies, outIbNames, visited);
+            }
+        }
+    }
+
+    private static int ComputeMinVertexIndex(byte[] ibBytes, bool isR16)
+    {
+        var minIdx = int.MaxValue;
+        if (isR16)
+        {
+            for (var o = 0; o + 2 <= ibBytes.Length; o += 2)
+            {
+                var v = BitConverter.ToUInt16(ibBytes, o);
+                if (v < minIdx) minIdx = v;
+                if (minIdx == 0) return 0;
+            }
+        }
+        else
+        {
+            for (var o = 0; o + 4 <= ibBytes.Length; o += 4)
+            {
+                var v = BitConverter.ToUInt32(ibBytes, o);
+                if (v < (uint)minIdx) minIdx = (int)Math.Min(v, int.MaxValue);
+                if (minIdx == 0) return 0;
+            }
+        }
+        return minIdx == int.MaxValue ? 0 : minIdx;
     }
 
     /// <summary>

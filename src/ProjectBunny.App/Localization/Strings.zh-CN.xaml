@@ -21,12 +21,12 @@
     <!-- InstalledModsView -->
     <sys:String x:Key="Loc_InstalledHeader">已安装 DX12 Mod</sys:String>
     <sys:String x:Key="Loc_SelectGameDir">选择游戏目录</sys:String>
-    <sys:String x:Key="Loc_InstallDx12Zip">安装 DX12 ZIP</sys:String>
+    <sys:String x:Key="Loc_InstallDx12Zip">安装 / 转换 Mod 包</sys:String>
     <sys:String x:Key="Loc_RefreshTooltip">刷新列表</sys:String>
     <sys:String x:Key="Loc_IsolateModsBtn">暂挂 Mod 安全隔离</sys:String>
     <sys:String x:Key="Loc_ExitCaptureBtn">关闭抓帧并恢复 Mod</sys:String>
     <sys:String x:Key="Loc_RepairV3Btn">一键修复 v3 门控</sys:String>
-    <sys:String x:Key="Loc_InstalledSearchPlaceholder">搜索 Mod 名称、角色、ID 或路径…（支持直接拖拽 DX12 ZIP 到窗口安装）</sys:String>
+    <sys:String x:Key="Loc_InstalledSearchPlaceholder">搜索 Mod 名称、角色、ID 或路径…（支持直接拖拽 DX12 / DX11 压缩包自动转换并安装）</sys:String>
     <sys:String x:Key="Loc_PreviewTooltip">点击查看 Mod 详情、封面与完整热键表</sys:String>
     <sys:String x:Key="Loc_OpenSourceUrlTooltip">打开原 Mod 链接</sys:String>
     <sys:String x:Key="Loc_HotkeysDetailsBtn">热键/详情</sys:String>
@@ -119,6 +119,8 @@
     <sys:String x:Key="Loc_AutoRestoreVanillaOff">保持当前 DLL 状态（退游不自动还原）</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">导入游戏后自动删除 PendingMods 原包</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">导入后移入「已导入归档」保留原包</sys:String>
+    <sys:String x:Key="Loc_ConverterEngineLabel">DX11 → DX12 自动移植引擎（V4 图编译器支持自定义 HLSL / ShaderRegex / SM6 DXIL）</sys:String>
+    <sys:String x:Key="Loc_StagingEngineTooltip">切换免 AI 自动转换引擎（V4 图编译 / 智能双擎 / V3 经典）</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOn">游戏崩溃时提示上报脱敏摘要</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">关闭游戏崩溃自动检测提示</sys:String>
     <sys:String x:Key="Loc_CrashReportSectionTitle">崩溃检测与诊断日志上报</sys:String>

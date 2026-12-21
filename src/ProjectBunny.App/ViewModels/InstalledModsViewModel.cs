@@ -37,6 +37,8 @@ public sealed partial class InstalledModCardVm : InstalledListRowVm
         _isEnabled = model.Enabled;
         Hotkeys = model.Hotkeys ?? [];
         PreviewHotkeys = Hotkeys.Take(4).ToList();
+        IsV4Compiled = !string.IsNullOrWhiteSpace(model.InstalledDirectory)
+                       && File.Exists(Path.Combine(model.InstalledDirectory, ".conversion-report.json"));
     }
 
     public Dx12ModItem Model { get; }
@@ -78,6 +80,7 @@ public sealed partial class InstalledModCardVm : InstalledListRowVm
     public string ExtraHotkeysLabel => Hotkeys.Count > 4 ? Loc.Pick($"+{Hotkeys.Count - 4} 更多热键", $"+{Hotkeys.Count - 4} more") : string.Empty;
     public bool HasExtraHotkeys => Hotkeys.Count > 4;
     public bool IsV3PreSkin => Model.IsV3PreSkin;
+    public bool IsV4Compiled { get; }
     public bool IsManualOrLegacy => Model.IsManual || Model.IsLegacy;
     public bool IsNonDefaultSkin =>
         !string.IsNullOrWhiteSpace(Model.SkinId)
@@ -93,7 +96,9 @@ public sealed partial class InstalledModCardVm : InstalledListRowVm
         : string.Empty;
     public string BadgeText => Model.IsLegacy
         ? Loc.Pick("旧版 port.ini", "Legacy port.ini")
-        : (Model.IsManual ? Loc.Pick("手动挂载", "Manual") : (Model.IsV3PreSkin ? "v3 PreSkin" : "DX12"));
+        : (Model.IsManual
+            ? Loc.Pick("手动挂载", "Manual")
+            : (IsV4Compiled ? Loc.Pick("v4 图编译", "v4 Graph") : (Model.IsV3PreSkin ? "v3 PreSkin" : "DX12")));
     public string DeleteTooltip => Model.IsLegacy
         ? Loc.Pick("删除游戏根目录的旧版 port.ini", "Delete legacy port.ini from game root")
         : (Model.IsManual ? Loc.Pick("从 d3dx.ini 移除此手动挂载项", "Remove manual include from d3dx.ini") : Loc.Pick("卸载 Mod", "Uninstall Mod"));
@@ -852,23 +857,29 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         if (dialog.ShowDialog() == true)
         {
             var converter = new Dx11AutoConverterService();
+            var engineMode = _state.Settings.ResolvedConverterEngineMode;
             foreach (var file in dialog.FileNames)
             {
-                AutoConvertPreflightReport? preflight = null;
+                ResolvedAutoConvertPreflight? resolved = null;
                 try
                 {
-                    preflight = await Task.Run(() => converter.AnalyzePreflight(file));
+                    resolved = await Task.Run(() => converter.AnalyzePreflightWithMode(file, engineMode));
                 }
                 catch
                 {
                     // Fall back to standard ZIP installer if preflight fails.
                 }
 
+                var preflight = resolved?.Report;
                 if (preflight is null || preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
                 {
                     await InstallZipFileAsync(file);
                     continue;
                 }
+
+                var selectedEngine = resolved!.SelectedEngine;
+                var engineLabelZh = selectedEngine == ConverterEngineVersion.V4 ? "DX12 V4 图编译" : "DX12 V3";
+                var engineLabelEn = selectedEngine == ConverterEngineVersion.V4 ? "DX12 V4 Graph Compiler" : "DX12 V3";
 
                 if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
                 {
@@ -880,13 +891,14 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                             $"\n\n⚠ Note: This mod ONLY applies when wearing the \"{preflight.MatchedSkin.SkinName}\" outfit in-game!")
                         : string.Empty;
                     var preflightWarnBlock = preflight.Warnings.Count > 0
-                        ? $"\n\n⚠ {string.Join("\n⚠ ", preflight.Warnings)}"
+                        ? $"\n\n⚠ {string.Join("\n⚠ ", preflight.Warnings.Take(5))}"
+                          + (preflight.Warnings.Count > 5 ? $"\n⚠ …(+{preflight.Warnings.Count - 5})" : string.Empty)
                         : string.Empty;
                     var ask = MessageBox.Show(
                         Loc.Pick(
-                            $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个{skinNoticeBlock}{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 DX12 v3 并安装？",
-                            $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}{skinNoticeBlock}{preflightWarnBlock}\n\nAuto-convert to DX12 v3 and install now?"),
-                        Loc.Pick("免 AI 自动转换 DX12 v3", "Auto-Convert to DX12 v3"),
+                            $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个\n  转换引擎：{engineLabelZh}{skinNoticeBlock}{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 {engineLabelZh} 并安装？",
+                            $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}\n  Engine: {engineLabelEn}{skinNoticeBlock}{preflightWarnBlock}\n\nAuto-convert via {engineLabelEn} and install now?"),
+                        Loc.Pick($"免 AI 自动转换 ({engineLabelZh})", $"Auto-Convert ({engineLabelEn})"),
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Question);
 
@@ -894,8 +906,13 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
                     var outDir = Path.Combine(Path.GetTempPath(), "pbmm-drop-convert");
                     Directory.CreateDirectory(outDir);
-                    var outZip = Path.Combine(outDir, $"{CharacterProfileService.NormalizeId(Path.GetFileNameWithoutExtension(file))}-DX12-v3.zip");
-                    var conv = await Task.Run(() => converter.ConvertToDx12Zip(file, outZip));
+                    var outZip = Path.Combine(
+                        outDir,
+                        Dx11AutoConverterService.BuildOutputZipFileName(Path.GetFileNameWithoutExtension(file), selectedEngine));
+                    var conv = await Task.Run(() => converter.ConvertToDx12Zip(
+                        file,
+                        outZip,
+                        new AutoConvertOptions(EngineVersion: selectedEngine)));
                     if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                     {
                         await InstallZipFileAsync(conv.OutputDx12ZipPath, overwriteExisting: true);

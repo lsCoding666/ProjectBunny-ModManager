@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
@@ -87,11 +88,7 @@ public partial class ModDetailsDialog : FluentWindow
         NotesBox.Text = mod.Notes ?? string.Empty;
         PathHintText.Text = Loc.Pick($"入口：{mod.IncludePath}", $"Entry: {mod.IncludePath}");
 
-        if (!string.IsNullOrWhiteSpace(mod.SkinName))
-        {
-            SkinBadge.Visibility = Visibility.Visible;
-            SkinBadgeText.Text = Loc.Pick($"识别皮肤：{mod.SkinName}", $"Matched Skin: {mod.SkinName}");
-        }
+        PopulateSkinAndCompilerBadge(mod);
 
         var isManaged = !mod.IsManual && !mod.IsLegacy;
         NameBox.IsEnabled = isManaged;
@@ -119,6 +116,90 @@ public partial class ModDetailsDialog : FluentWindow
     public string EditedSourceUrl => SourceUrlBox.Text.Trim();
     public string EditedNotes => NotesBox.Text.Trim();
     public string? SelectedPreviewPath { get; private set; }
+
+    private void PopulateSkinAndCompilerBadge(Dx12ModItem mod)
+    {
+        var hasV4Report = false;
+        var matchedMeshes = 0;
+        var sm6Count = 0;
+        var compilerVer = "4.0";
+        var sourcePkg = string.Empty;
+        var tipDiagnostics = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(mod.InstalledDirectory))
+        {
+            var reportPath = Path.Combine(mod.InstalledDirectory, ".conversion-report.json");
+            if (File.Exists(reportPath))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllBytes(reportPath));
+                    var root = doc.RootElement;
+                    if (root.ValueKind == JsonValueKind.Object)
+                    {
+                        hasV4Report = true;
+                        if (root.TryGetProperty("compilerVersion", out var cv) && cv.ValueKind == JsonValueKind.String)
+                            compilerVer = cv.GetString() ?? compilerVer;
+                        if (root.TryGetProperty("sourcePackage", out var sp) && sp.ValueKind == JsonValueKind.String)
+                            sourcePkg = sp.GetString() ?? string.Empty;
+                        if (root.TryGetProperty("matchedMeshCount", out var mc) && mc.TryGetInt32(out var mcVal))
+                            matchedMeshes = mcVal;
+                        if (root.TryGetProperty("precompiledSm6ShaderCount", out var sc) && sc.TryGetInt32(out var scVal))
+                            sm6Count = scVal;
+                        if (root.TryGetProperty("diagnostics", out var diags) && diags.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var d in diags.EnumerateArray().Take(6))
+                            {
+                                var code = d.TryGetProperty("code", out var ce) && ce.ValueKind == JsonValueKind.String ? ce.GetString() : null;
+                                var msg = d.TryGetProperty("message", out var me) && me.ValueKind == JsonValueKind.String ? me.GetString() : null;
+                                if (!string.IsNullOrWhiteSpace(msg))
+                                {
+                                    tipDiagnostics.Add(!string.IsNullOrWhiteSpace(code) ? $"[{code}] {msg}" : msg);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (IOException)
+                {
+                    // Optional diagnostic badge remains safe if .conversion-report.json is locked during inspection.
+                }
+                catch (JsonException)
+                {
+                    // Optional diagnostic badge remains safe if a hand-edited .conversion-report.json is malformed.
+                }
+            }
+        }
+
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(mod.SkinName))
+        {
+            parts.Add(Loc.Pick($"识别皮肤：{mod.SkinName}", $"Matched Skin: {mod.SkinName}"));
+        }
+
+        if (hasV4Report)
+        {
+            var sm6Note = sm6Count > 0
+                ? Loc.Pick($" / {sm6Count} SM6", $" / {sm6Count} SM6")
+                : string.Empty;
+            parts.Add(Loc.Pick(
+                $"V4 图编译（{matchedMeshes} 网格{sm6Note}）",
+                $"V4 Graph ({matchedMeshes} meshes{sm6Note})"));
+
+            var tipHeader = string.IsNullOrWhiteSpace(sourcePkg)
+                ? $"Converter V4 ({compilerVer})"
+                : $"Converter V4 ({compilerVer}) · {sourcePkg}";
+            var tipLines = new List<string> { tipHeader };
+            tipLines.AddRange(tipDiagnostics);
+            SkinBadge.ToolTip = string.Join("\n", tipLines);
+        }
+
+        if (parts.Count > 0)
+        {
+            SkinBadge.Visibility = Visibility.Visible;
+            SkinBadgeText.Text = string.Join(" · ", parts);
+        }
+    }
 
     private void PopulateCharacterOptions(string? currentCharacter)
     {

@@ -1,0 +1,795 @@
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Reflection;
+
+namespace ProjectBunny.Core.Services.ConverterV4.Graph;
+
+/// <summary>
+/// Graph Pass 4:
+/// 1) Audits all surviving <see cref="HlslSemanticCategory.SelfContainedOffscreenBake"/> and
+///    <see cref="HlslSemanticCategory.UiOverlay2D"/> shaders.
+/// 2) Performs dead-render-target elimination on Graphics MRT offscreen bakers (dropping mip-atlas passes whose
+///    RT outputs had only pruned <c>ShaderRegex</c> consumers, saving tens of MB of VRAM).
+/// 3) Precompiles live Graphics MRT offscreen bakers (<c>vs</c> + <c>ps</c>) to retail-signed SM6 <c>.cso</c>
+///    with <c>cache_on_iniparams = auto</c>, cleans up DX11 <c>o0..o7 / ps-t*</c> game-RT capture wrappers,
+///    and hoists mid-3D-draw invocations into <c>[Present]</c>.
+/// </summary>
+internal static class OffscreenBakeBuilder
+{
+    private static readonly Regex RenderTargetSlotRegex = new(
+        @"^o(?:[0-7]|D)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex PsSrvSlotRegex = new(
+        @"^ps-t\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static void Apply(ModExecutionGraph meg)
+    {
+        if (!meg.HasActiveInis || meg.AnyDx12)
+        {
+            return;
+        }
+
+        // Record UiOverlay2D shaders & retain their referenced texture resources.
+        foreach (var (secName, info) in meg.ClassifiedShaders)
+        {
+            if (meg.PrunedSectionNames.Contains(secName)) continue;
+
+            if (info.Category == HlslSemanticCategory.UiOverlay2D)
+            {
+                var foundUi = meg.FindSection(secName);
+                if (foundUi is not null)
+                {
+                    foreach (var res in CollectReferencedResources(foundUi.Value.Section.Statements))
+                    {
+                        meg.RetainedExtraResourceNames.Add(res);
+                    }
+                }
+                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "NativePresent2dUiOverlay", info.Sm6SignedDxil, info.Reason);
+                continue;
+            }
+
+            if (info.Category == HlslSemanticCategory.CustomLbsSkinning)
+            {
+                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "UpgradedToNativePreSkinLbs", true, info.Reason);
+                continue;
+            }
+        }
+
+        // Partition surviving SelfContainedOffscreenBake shaders into Graphics MRT vs Compute RWTexture2D.
+        var graphicsBakers = new List<(ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section, HashSet<string> OutputRts)>();
+        foreach (var (secName, info) in meg.ClassifiedShaders)
+        {
+            if (meg.PrunedSectionNames.Contains(secName) || info.Category != HlslSemanticCategory.SelfContainedOffscreenBake)
+            {
+                continue;
+            }
+
+            var found = meg.FindSection(secName);
+            if (found is null) continue;
+
+            var hasPs = info.StageReflections.Any(r => r.Stage == HlslStageKind.Pixel);
+            if (!hasPs)
+            {
+                // Compute RWTexture2D baker: retain resources and keep for PreSkin compute scheduling.
+                foreach (var res in CollectReferencedResources(found.Value.Section.Statements))
+                {
+                    meg.RetainedExtraResourceNames.Add(res);
+                }
+                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "NativePreSkinComputeTextureBake", info.Sm6SignedDxil, info.Reason);
+                continue;
+            }
+
+            var outRts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in EnumerateAllAssignments(found.Value.Section.Statements))
+            {
+                if (RenderTargetSlotRegex.IsMatch(a.LeftTarget.Trim()))
+                {
+                    var rtRes = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                    if (rtRes is not null)
+                    {
+                        outRts.Add(rtRes);
+                    }
+                }
+            }
+            graphicsBakers.Add((info, found.Value.Doc, found.Value.Section, outRts));
+        }
+
+        if (graphicsBakers.Count == 0)
+        {
+            return;
+        }
+
+        var graphicsBakerNames = graphicsBakers.Select(g => g.Section.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var allBakerOutputRts = graphicsBakers.SelectMany(g => g.OutputRts).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Identify & prune double-buffer RT ping-pong exchange CommandLists (e.g. `CommandListNvExchange`:
+        // `Resource101 = ref ResourceNvExchange`) that swap live baker RTs with unbaked zero/black spare RTs
+        // during DX11 transition cross-fades. Once offscreen baking is hoisted to `[Present]` and transition
+        // dissolve shaders are pruned, leaving an exchange active swaps live baked textures to pure black on toggle!
+        var rtExchangeCmdNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind != IniSectionKind.CommandList || meg.PrunedSectionNames.Contains(sec.Name)) continue;
+                var writesBakerRt = EnumerateAllAssignments(sec.Statements).Any(a =>
+                    allBakerOutputRts.Contains(a.LeftTarget.Trim())
+                    && a.Modifier == IniBindModifier.Ref);
+                if (writesBakerRt)
+                {
+                    rtExchangeCmdNames.Add(sec.Name);
+                }
+            }
+        }
+
+        if (rtExchangeCmdNames.Count > 0)
+        {
+            foreach (var exName in rtExchangeCmdNames)
+            {
+                meg.PrunedSectionNames.Add(exName);
+            }
+            meg.RemoveSectionsWhere(s => s.Kind == IniSectionKind.CommandList && rtExchangeCmdNames.Contains(s.Name));
+            foreach (var doc in meg.Documents.ToList())
+            {
+                foreach (var sec in doc.Sections.Where(s => s.Kind is IniSectionKind.CommandList or IniSectionKind.TextureOverride or IniSectionKind.Present).ToList())
+                {
+                    var strippedEx = StripCallsToHoistedWrappers(sec.Statements, rtExchangeCmdNames, out var exChanged);
+                    if (exChanged)
+                    {
+                        meg.ReplaceSectionStatements(sec.Name, strippedEx);
+                    }
+                }
+            }
+        }
+
+        // Identify wrapper CommandLists that directly call any Graphics MRT baker (`CommandList088`).
+        var wrapperCmdNames = meg.CallGraph
+            .Where(kv => kv.Key.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                         && kv.Value.Overlaps(graphicsBakerNames))
+            .Select(kv => kv.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Collect sections transitively reachable from active entry points (Present, Key*, Preset*, TextureOverride*, ShaderOverride*)
+        // excluding the graphics bakers and their wrapper CommandLists, so dead uncalled CommandLists cannot keep dead mip-atlas bakers alive!
+        var reachableOutsideBakers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reachQueue = new Queue<string>();
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind is IniSectionKind.Present
+                    or IniSectionKind.Key
+                    or IniSectionKind.Preset
+                    or IniSectionKind.TextureOverride
+                    or IniSectionKind.ShaderOverride)
+                {
+                    if (reachableOutsideBakers.Add(sec.Name))
+                    {
+                        reachQueue.Enqueue(sec.Name);
+                    }
+                }
+            }
+        }
+
+        while (reachQueue.Count > 0)
+        {
+            var cur = reachQueue.Dequeue();
+            if (!meg.CallGraph.TryGetValue(cur, out var callees)) continue;
+            foreach (var callee in callees)
+            {
+                if (graphicsBakerNames.Contains(callee)
+                    || wrapperCmdNames.Contains(callee)
+                    || meg.PrunedSectionNames.Contains(callee))
+                {
+                    continue;
+                }
+                if (reachableOutsideBakers.Add(callee))
+                {
+                    reachQueue.Enqueue(callee);
+                }
+            }
+        }
+
+        // Collect all resources consumed by actual GPU/library slots OUTSIDE the graphics bakers and their wrapper CommandLists,
+        // then propagate liveness transitively across `ResourceAlias = ref ResourceTarget` pointer/swap edges.
+        var externallyConsumedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var aliasDependencies = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.Resource
+                    || !reachableOutsideBakers.Contains(sec.Name)
+                    || graphicsBakerNames.Contains(sec.Name)
+                    || wrapperCmdNames.Contains(sec.Name)
+                    || meg.PrunedSectionNames.Contains(sec.Name))
+                {
+                    continue;
+                }
+
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhsRes = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                    if (rhsRes is null) continue;
+
+                    // Any library-namespaced slot (`Resource\ZZMI\Diffuse`, `Resource\PB\Diffuse`, `Resource\TTL\TransparencyTex`,
+                    // `Resource\RabbitFX\*`) is a live external texture consumer, whereas bare `ResourceFoo = ref ResourceBar`
+                    // without a namespace separator is a mod-local resource alias edge.
+                    var isLocalResourceAlias = lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                                               && !lhs.Contains('\\');
+                    if (isLocalResourceAlias)
+                    {
+                        if (!aliasDependencies.TryGetValue(lhs, out var targets))
+                        {
+                            targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            aliasDependencies[lhs] = targets;
+                        }
+                        targets.Add(rhsRes);
+                    }
+                    else
+                    {
+                        externallyConsumedResources.Add(rhsRes);
+                    }
+                }
+            }
+        }
+
+        var aliasQueue = new Queue<string>(externallyConsumedResources);
+        while (aliasQueue.Count > 0)
+        {
+            var liveAlias = aliasQueue.Dequeue();
+            if (!aliasDependencies.TryGetValue(liveAlias, out var targets)) continue;
+            foreach (var t in targets)
+            {
+                if (externallyConsumedResources.Add(t))
+                {
+                    aliasQueue.Enqueue(t);
+                }
+            }
+        }
+
+        // Dead-output elimination: keep Graphics MRT bakers whose outputs are externally consumed (or transitively feed a live baker).
+        var liveGraphicsBakers = new Dictionary<string, (ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section, HashSet<string> OutputRts)>(StringComparer.OrdinalIgnoreCase);
+        var neededByLiveBakers = new HashSet<string>(externallyConsumedResources, StringComparer.OrdinalIgnoreCase);
+        var addedLive = true;
+        while (addedLive)
+        {
+            addedLive = false;
+            foreach (var gb in graphicsBakers)
+            {
+                if (liveGraphicsBakers.ContainsKey(gb.Section.Name)) continue;
+                if (gb.OutputRts.Overlaps(neededByLiveBakers))
+                {
+                    liveGraphicsBakers[gb.Section.Name] = gb;
+                    foreach (var srv in CollectInputSrvResources(gb.Section.Statements))
+                    {
+                        neededByLiveBakers.Add(srv);
+                    }
+                    addedLive = true;
+                }
+            }
+        }
+
+        // Prune dead MRT mip-atlas bakers (`CustomShader029`) whose outputs had only pruned ShaderRegex consumers.
+        var deadBakerRts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var gb in graphicsBakers)
+        {
+            if (!liveGraphicsBakers.ContainsKey(gb.Section.Name))
+            {
+                meg.PrunedSectionNames.Add(gb.Section.Name);
+                foreach (var deadRt in gb.OutputRts)
+                {
+                    if (!neededByLiveBakers.Contains(deadRt))
+                    {
+                        deadBakerRts.Add(deadRt);
+                    }
+                }
+                meg.Diagnostics.RecordShaderDecision(
+                    gb.Section.Name,
+                    gb.Info.Category,
+                    "PrunedDeadMrtMipAtlasBake",
+                    gb.Info.Sm6SignedDxil,
+                    "All output render targets had zero surviving consumers after ShaderRegex lowering");
+                meg.Diagnostics.AddInfo(
+                    "V4_BAKE_DEAD_MIP_PRUNED",
+                    nameof(OffscreenBakeBuilder),
+                    gb.Section.Name,
+                    $"已自动裁减无下游消费者的多级 Mip 离屏烘焙段 [{gb.Section.Name}]，大幅节省显存与烘焙开销。");
+            }
+        }
+
+        if (deadBakerRts.Count > 0)
+        {
+            foreach (var r in deadBakerRts)
+            {
+                meg.PrunedSectionNames.Add(r);
+            }
+
+            meg.RemoveSectionsWhere(s => s.Kind == IniSectionKind.Resource && deadBakerRts.Contains(s.Name));
+
+            var sectionsToPatch = new List<(string Name, List<IniStmtNode> NewStmts)>();
+            foreach (var doc in meg.Documents)
+            {
+                foreach (var sec in doc.Sections)
+                {
+                    var stripped = StripDeadResourceAliases(sec.Statements, deadBakerRts, out var secChanged);
+                    if (secChanged)
+                    {
+                        sectionsToPatch.Add((sec.Name, stripped));
+                    }
+                }
+            }
+
+            foreach (var (secName, newStmts) in sectionsToPatch)
+            {
+                meg.ReplaceSectionStatements(secName, newStmts);
+            }
+        }
+
+        meg.RemoveSectionsWhere(s =>
+            s.Kind == IniSectionKind.CustomShader
+            && graphicsBakerNames.Contains(s.Name)
+            && !liveGraphicsBakers.ContainsKey(s.Name));
+
+        if (liveGraphicsBakers.Count == 0)
+        {
+            return;
+        }
+
+        // Precompile each live Graphics MRT baker (`vs` + `ps`) to retail-signed SM6 `.cso` with `cache_on_iniparams = auto`.
+        var compiledBakerSections = new Dictionary<string, (IniSectionNode EmittedSection, List<string> Rts, List<string> Srvs)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (bakerName, gb) in liveGraphicsBakers)
+        {
+            var vsAssign = gb.Section.Statements.OfType<IniAssignmentStmt>()
+                .FirstOrDefault(a => a.LeftTarget.Equals("vs", StringComparison.OrdinalIgnoreCase));
+            var psAssign = gb.Section.Statements.OfType<IniAssignmentStmt>()
+                .FirstOrDefault(a => a.LeftTarget.Equals("ps", StringComparison.OrdinalIgnoreCase));
+            if (vsAssign is null || psAssign is null) continue;
+
+            var safeStem = Regex.Replace(bakerName, @"[^A-Za-z0-9_]", "_");
+            var vsRel = meg.TryPrecompileShaderToSm6Cso(
+                gb.Doc.BaseDirPosix,
+                (vsAssign.CleanTargetExpr ?? vsAssign.RightRawValue).Trim(),
+                HlslStageKind.Vertex,
+                $"v4_vs_{safeStem}");
+            var psRel = meg.TryPrecompileShaderToSm6Cso(
+                gb.Doc.BaseDirPosix,
+                (psAssign.CleanTargetExpr ?? psAssign.RightRawValue).Trim(),
+                HlslStageKind.Pixel,
+                $"v4_ps_{safeStem}");
+            if (vsRel is null || psRel is null)
+            {
+                continue;
+            }
+
+            var sanitized = SanitizeGraphicsBakerSection(gb.Section, vsRel, psRel, out var rts, out var srvs);
+            foreach (var r in rts.Concat(srvs))
+            {
+                meg.RetainedExtraResourceNames.Add(r);
+            }
+
+            compiledBakerSections[bakerName] = (sanitized, rts, srvs);
+            meg.Diagnostics.RecordShaderDecision(
+                bakerName,
+                gb.Info.Category,
+                "HoistedPresentSm6MrtBake",
+                true,
+                $"Precompiled SM6 VS+PS ({rts.Count} MRT target(s), {srvs.Count} SRV input(s), cache_on_iniparams=auto)");
+            meg.Diagnostics.AddInfo(
+                "V4_OFFSCREEN_MRT_HOISTED",
+                nameof(OffscreenBakeBuilder),
+                bakerName,
+                $"已将离屏多渲染目标材质烘焙器 [{bakerName}]（{rts.Count} 路 MRT）预编译为签名 SM6 DXIL 并提升至 [Present] 按需缓存执行。");
+        }
+
+        // Sanitize wrapper CommandLists (`CommandList088`) and hoist them out of 3D RenderPass CommandLists into `[Present]`.
+        foreach (var wrapperName in wrapperCmdNames)
+        {
+            var foundWrapper = meg.FindSection(wrapperName);
+            if (foundWrapper is null) continue;
+
+            var calledLiveBakers = compiledBakerSections.Keys
+                .Where(b => meg.CallGraph.TryGetValue(wrapperName, out var c) && c.Contains(b))
+                .ToList();
+            if (calledLiveBakers.Count == 0)
+            {
+                meg.PrunedSectionNames.Add(wrapperName);
+                meg.RemoveSectionsWhere(s => s.Name.Equals(wrapperName, StringComparison.OrdinalIgnoreCase));
+                continue;
+            }
+
+            var (guardCond, cleanStmts) = SanitizeOffscreenWrapperCommandList(
+                foundWrapper.Value.Section.Statements,
+                liveGraphicsBakers.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                graphicsBakerNames);
+
+            var emittedBakers = calledLiveBakers.Select(b => compiledBakerSections[b].EmittedSection).ToList();
+            var allRts = calledLiveBakers.SelectMany(b => compiledBakerSections[b].Rts).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var allSrvs = calledLiveBakers.SelectMany(b => compiledBakerSections[b].Srvs).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            meg.HoistedOffscreenGraphicsBakes.Add(new V4OffscreenGraphicsBakePlan(
+                TriggerCommandListName: wrapperName,
+                GuardConditionExpr: guardCond,
+                SanitizedCommandListStatements: cleanStmts,
+                EmittedBakeShaderSections: emittedBakers,
+                RenderTargetResources: allRts,
+                InputSrvResources: allSrvs));
+
+            // Remove the raw wrapper & raw CustomShader sections from the intermediate AST so V3ScheduleEmitter doesn't double-emit or strip them;
+            // V4IniCodeGenerator injects the clean SM6 MRT baker sections + `[Present]` trigger deterministically!
+            meg.PrunedSectionNames.Add(wrapperName);
+            foreach (var b in calledLiveBakers) meg.PrunedSectionNames.Add(b);
+
+            meg.RemoveSectionsWhere(s =>
+                s.Name.Equals(wrapperName, StringComparison.OrdinalIgnoreCase)
+                || calledLiveBakers.Contains(s.Name, StringComparer.OrdinalIgnoreCase));
+        }
+
+        // Strip remaining mid-3D-draw `run = <wrapperName>` calls (e.g. inside `CommandList089` / `CommandList094`).
+        foreach (var doc in meg.Documents.ToList())
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind is IniSectionKind.CommandList or IniSectionKind.TextureOverride).ToList())
+            {
+                var stripped = StripCallsToHoistedWrappers(sec.Statements, wrapperCmdNames, out var changed);
+                if (changed)
+                {
+                    meg.ReplaceSectionStatements(sec.Name, stripped);
+                }
+            }
+        }
+    }
+
+    private static IniSectionNode SanitizeGraphicsBakerSection(
+        IniSectionNode sec,
+        string vsRel,
+        string psRel,
+        out List<string> rts,
+        out List<string> srvs)
+    {
+        rts = [];
+        srvs = [];
+
+        var slotBackupAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in EnumerateAllAssignments(sec.Statements))
+        {
+            var lhs = a.LeftTarget.Trim();
+            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                && (PsSrvSlotRegex.IsMatch(rhs) || RenderTargetSlotRegex.IsMatch(rhs)))
+            {
+                slotBackupAliases.Add(lhs);
+            }
+        }
+
+        var stmts = new List<IniStmtNode>
+        {
+            new IniAssignmentStmt(sec.StartLine, IniStmtPhase.Normal, "vs", vsRel, CleanTargetExpr: vsRel),
+            new IniAssignmentStmt(sec.StartLine, IniStmtPhase.Normal, "ps", psRel, CleanTargetExpr: psRel),
+            new IniAssignmentStmt(sec.StartLine, IniStmtPhase.Normal, "cache_on_iniparams", "auto", CleanTargetExpr: "auto")
+        };
+
+        var boundSrvSlots = new List<string>();
+        var boundRtSlots = new List<string>();
+        var lastDrawIdx = -1;
+        for (var idx = sec.Statements.Count - 1; idx >= 0; idx--)
+        {
+            if (sec.Statements[idx] is IniDrawStmt || StatementContainsDraw(sec.Statements[idx]))
+            {
+                lastDrawIdx = idx;
+                break;
+            }
+        }
+
+        for (var idx = 0; idx < sec.Statements.Count; idx++)
+        {
+            var st = sec.Statements[idx];
+            var afterFinalDraw = lastDrawIdx >= 0 && idx > lastDrawIdx;
+
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                var lowerLhs = lhs.ToLowerInvariant();
+                if (lowerLhs is "vs" or "ps" or "cs" or "gs" or "hs" or "ds") continue;
+                if (slotBackupAliases.Contains(lhs) || slotBackupAliases.Contains(rhs)) continue;
+
+                if (RenderTargetSlotRegex.IsMatch(lhs))
+                {
+                    if (afterFinalDraw) continue;
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!rts.Contains(rhs, StringComparer.OrdinalIgnoreCase)) rts.Add(rhs);
+                        if (!boundRtSlots.Contains(lhs, StringComparer.OrdinalIgnoreCase)) boundRtSlots.Add(lhs);
+                    }
+                    else
+                    {
+                        var trailingRt = ExtractTrailingResourceName(rhs);
+                        if (trailingRt is not null)
+                        {
+                            if (!rts.Contains(trailingRt, StringComparer.OrdinalIgnoreCase)) rts.Add(trailingRt);
+                            if (!boundRtSlots.Contains(lhs, StringComparer.OrdinalIgnoreCase)) boundRtSlots.Add(lhs);
+                        }
+                    }
+                    stmts.Add(a);
+                    continue;
+                }
+
+                if (PsSrvSlotRegex.IsMatch(lhs))
+                {
+                    if (afterFinalDraw) continue;
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!srvs.Contains(rhs, StringComparer.OrdinalIgnoreCase)) srvs.Add(rhs);
+                        if (!boundSrvSlots.Contains(lhs, StringComparer.OrdinalIgnoreCase)) boundSrvSlots.Add(lhs);
+                    }
+                    stmts.Add(a);
+                    continue;
+                }
+            }
+            else if (st is IniDrawStmt)
+            {
+                stmts.Add(st);
+                continue;
+            }
+
+            stmts.Add(st);
+        }
+
+        // Explicitly unbind high SRV slots & offscreen MRT targets after draw so no resource stays pinned in RTV state.
+        foreach (var srvSlot in boundSrvSlots)
+        {
+            stmts.Add(new IniAssignmentStmt(sec.EndLine, IniStmtPhase.Normal, srvSlot, "null", CleanTargetExpr: "null"));
+        }
+        foreach (var rtSlot in boundRtSlots)
+        {
+            stmts.Add(new IniAssignmentStmt(sec.EndLine, IniStmtPhase.Normal, rtSlot, "null", CleanTargetExpr: "null"));
+        }
+        stmts.Add(new IniRunStmt(sec.EndLine, IniStmtPhase.Post, "BuiltInCommandListUnbindAllRenderTargets"));
+
+        return sec with { Statements = stmts };
+    }
+
+    private static (string? GuardCondition, List<IniStmtNode> CleanStatements) SanitizeOffscreenWrapperCommandList(
+        IReadOnlyList<IniStmtNode> rawStmts,
+        HashSet<string> liveBakerNames,
+        HashSet<string> allBakerNames)
+    {
+        string? guardCond = null;
+        var body = rawStmts;
+
+        if (rawStmts.Count == 1
+            && rawStmts[0] is IniIfChainStmt topIf
+            && topIf.Branches.Count == 1
+            && topIf.Branches[0].ConditionRaw is not null)
+        {
+            guardCond = topIf.Branches[0].ConditionRaw;
+            body = topIf.Branches[0].Body;
+        }
+
+        // Collect game-RT / game-SRV backup resources (`Resource116 = ref o0`, `Resource125 = ref ps-t10`).
+        var backupAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in EnumerateAllAssignments(body))
+        {
+            var lhs = a.LeftTarget.Trim();
+            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                && (RenderTargetSlotRegex.IsMatch(rhs) || PsSrvSlotRegex.IsMatch(rhs)))
+            {
+                backupAliases.Add(lhs);
+            }
+        }
+
+        List<IniStmtNode> CleanList(IReadOnlyList<IniStmtNode> list)
+        {
+            var outList = new List<IniStmtNode>();
+            foreach (var st in list)
+            {
+                switch (st)
+                {
+                    case IniRunStmt r:
+                    {
+                        var tgt = r.TargetSection.Trim();
+                        if (allBakerNames.Contains(tgt) && !liveBakerNames.Contains(tgt))
+                        {
+                            continue;
+                        }
+                        outList.Add(r);
+                        break;
+                    }
+                    case IniAssignmentStmt a:
+                    {
+                        var lhs = a.LeftTarget.Trim();
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        if (backupAliases.Contains(lhs) || backupAliases.Contains(rhs)) continue;
+                        if (RenderTargetSlotRegex.IsMatch(lhs) || PsSrvSlotRegex.IsMatch(lhs)) continue;
+                        outList.Add(a);
+                        break;
+                    }
+                    case IniIfChainStmt ic:
+                    {
+                        // Drop post-bake DX11 `if ps-t10->Width != 4096 ... $v166 = 0` sanity probe blocks (ps-t10 was unbound).
+                        if (ic.Branches.Any(b => b.ConditionRaw?.Contains("ps-t", StringComparison.OrdinalIgnoreCase) == true))
+                        {
+                            continue;
+                        }
+
+                        // Collapse `if $ready { $prev = $cur; $retry = -1 } else { ... }` to its success branch.
+                        var rebuilt = ic.Branches
+                            .Select(b => b with { Body = CleanList(b.Body) })
+                            .Where(b => b.Body.Count > 0)
+                            .ToList();
+                        if (rebuilt.Count > 0)
+                        {
+                            outList.Add(ic with { Branches = rebuilt });
+                        }
+                        break;
+                    }
+                    default:
+                        outList.Add(st);
+                        break;
+                }
+            }
+            return outList;
+        }
+
+        return (guardCond, CleanList(body));
+    }
+
+    private static List<IniStmtNode> StripCallsToHoistedWrappers(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> wrapperNames,
+        out bool changed)
+    {
+        changed = false;
+        var outList = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            if (st is IniRunStmt r && wrapperNames.Contains(r.TargetSection.Trim()))
+            {
+                changed = true;
+                continue;
+            }
+            if (st is IniIfChainStmt ic)
+            {
+                var subChanged = false;
+                var newBranches = new List<IniIfBranch>(ic.Branches.Count);
+                foreach (var br in ic.Branches)
+                {
+                    var nb = StripCallsToHoistedWrappers(br.Body, wrapperNames, out var bc);
+                    subChanged |= bc;
+                    if (nb.Count > 0 || br.ConditionRaw is null)
+                    {
+                        newBranches.Add(br with { Body = nb });
+                    }
+                }
+                if (subChanged)
+                {
+                    changed = true;
+                    if (newBranches.All(b => b.Body.Count == 0)) continue;
+                    outList.Add(ic with { Branches = newBranches });
+                    continue;
+                }
+            }
+            outList.Add(st);
+        }
+        return outList;
+    }
+
+    private static HashSet<string> CollectInputSrvResources(IReadOnlyList<IniStmtNode> stmts)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in EnumerateAllAssignments(stmts))
+        {
+            if (!RenderTargetSlotRegex.IsMatch(a.LeftTarget.Trim()))
+            {
+                var res = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                if (res is not null)
+                {
+                    set.Add(res);
+                }
+            }
+        }
+        return set;
+    }
+
+    private static HashSet<string> CollectReferencedResources(IReadOnlyList<IniStmtNode> stmts)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in EnumerateAllAssignments(stmts))
+        {
+            var res = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+            if (res is not null)
+            {
+                set.Add(res);
+            }
+        }
+        return set;
+    }
+
+    private static string? ExtractTrailingResourceName(string? rawExpr)
+    {
+        if (string.IsNullOrWhiteSpace(rawExpr))
+        {
+            return null;
+        }
+
+        var trimmed = rawExpr.Trim();
+        if (trimmed.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !trimmed.Any(char.IsWhiteSpace))
+        {
+            return trimmed;
+        }
+
+        var m = Regex.Match(trimmed, @"(?:^|\s)(Resource[^\s;]+)$", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    private static List<IniStmtNode> StripDeadResourceAliases(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> deadResources,
+        out bool changed)
+    {
+        changed = false;
+        var outList = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhsRes = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                if (deadResources.Contains(lhs) || (rhsRes is not null && deadResources.Contains(rhsRes)))
+                {
+                    changed = true;
+                    continue;
+                }
+            }
+            else if (st is IniIfChainStmt ic)
+            {
+                var subChanged = false;
+                var newBranches = new List<IniIfBranch>(ic.Branches.Count);
+                foreach (var br in ic.Branches)
+                {
+                    var nb = StripDeadResourceAliases(br.Body, deadResources, out var bc);
+                    subChanged |= bc;
+                    newBranches.Add(br with { Body = nb });
+                }
+                if (subChanged)
+                {
+                    changed = true;
+                    outList.Add(ic with { Branches = newBranches });
+                    continue;
+                }
+            }
+            outList.Add(st);
+        }
+        return outList;
+    }
+
+    private static bool StatementContainsDraw(IniStmtNode stmt)
+    {
+        if (stmt is IniDrawStmt) return true;
+        if (stmt is IniIfChainStmt ic)
+        {
+            return ic.Branches.Any(b => b.Body.Any(StatementContainsDraw));
+        }
+        return false;
+    }
+
+    private static IEnumerable<IniAssignmentStmt> EnumerateAllAssignments(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var s in stmts)
+        {
+            if (s is IniAssignmentStmt a) yield return a;
+            else if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    foreach (var child in EnumerateAllAssignments(br.Body)) yield return child;
+                }
+            }
+        }
+    }
+}

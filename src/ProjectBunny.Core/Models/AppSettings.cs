@@ -8,6 +8,11 @@ public sealed class AppSettings
     public const string DefaultProfileIndexUrl = "https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json";
     public const string DefaultCrashReportEndpoint = "https://projectbunny.comitchat.xyz/v1/report";
 
+    public const string EngineModeV4 = "V4";
+    public const string EngineModeAuto = "Auto";
+    public const string EngineModeV3 = "V3";
+    public const string DefaultConverterEngineMode = EngineModeV4;
+
     public static string DefaultPendingModsDirectory => ResolveDefaultPendingModsDirectory();
     public static string DefaultCharacterCatalogPath => ResolveDefaultCharacterCatalogPath();
 
@@ -31,6 +36,24 @@ public sealed class AppSettings
     public string CharacterCatalogPath { get; set; } = DefaultCharacterCatalogPath;
     public int ItemsPerPage { get; set; } = 18;
     public bool AutoCheckV3Gate { get; set; } = true;
+    public string ConverterEngineMode { get; set; } = DefaultConverterEngineMode; // V4 | Auto | V3
+
+    [JsonIgnore]
+    public string ResolvedConverterEngineMode => NormalizeConverterEngineMode(ConverterEngineMode);
+
+    public static string NormalizeConverterEngineMode(string? raw)
+    {
+        var trimmed = raw?.Trim();
+        if (string.Equals(trimmed, EngineModeV3, StringComparison.OrdinalIgnoreCase))
+        {
+            return EngineModeV3;
+        }
+        if (string.Equals(trimmed, EngineModeAuto, StringComparison.OrdinalIgnoreCase))
+        {
+            return EngineModeAuto;
+        }
+        return EngineModeV4;
+    }
 
     [JsonIgnore]
     public string ResolvedProxyMode =>

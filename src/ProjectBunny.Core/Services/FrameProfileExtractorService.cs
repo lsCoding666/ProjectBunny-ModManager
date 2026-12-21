@@ -156,7 +156,9 @@ public sealed class FrameProfileExtractorService
                             GetInt(root, "reg"),
                             GetStr(root, "hash") ?? string.Empty,
                             GetInt(root, "structure_byte_stride"),
-                            GetStr(root, "dim") ?? string.Empty));
+                            GetStr(root, "dim") ?? string.Empty,
+                            GetInt(root, "num_elements"),
+                            root.TryGetProperty("buffer_view_bytes", out var bvb) && bvb.TryGetInt64(out var bvbVal) ? bvbVal : 0L));
                     }
                     else if (kind == "SRV" && root.TryGetProperty("draw_id", out _) && (GetStr(root, "dim") == "TEXTURE2D"))
                     {
@@ -298,18 +300,30 @@ public sealed class FrameProfileExtractorService
                 {
                     var t0 = csRows.FirstOrDefault(r => r.Kind == "SRV" && r.Reg == 0);
                     var t1 = csRows.FirstOrDefault(r => r.Kind == "SRV" && r.Reg == 1);
+                    var t2 = csRows.FirstOrDefault(r => r.Kind == "SRV" && r.Reg == 2);
                     if (t0 is not null && !string.IsNullOrWhiteSpace(t0.Hash) && t0.Hash != "-")
                     {
                         var stride = prodCs.Equals("943a90d03368f560", StringComparison.OrdinalIgnoreCase)
                             ? 4
                             : (t1 is not null && t1.Stride > 0 ? t1.Stride : 32);
+                        var posStride = t0.Stride > 0 ? t0.Stride : 40;
+                        int? origVerts = t0.NumElements > 0
+                            ? t0.NumElements
+                            : (t0.ViewBytes >= posStride ? (int)(t0.ViewBytes / posStride) : null);
+                        int? boneCount = t2 is null
+                            ? null
+                            : (t2.NumElements > 0
+                                ? t2.NumElements
+                                : (t2.Stride > 0 && t2.ViewBytes >= t2.Stride ? (int)(t2.ViewBytes / t2.Stride) : null));
                         acc.PreSkin = new PreSkinSignature(
                             prodCs.ToLowerInvariant(),
                             t0.Hash.ToLowerInvariant(),
                             (t1?.Hash ?? string.Empty).ToLowerInvariant(),
                             PaletteSrvSlot: 2,
                             BlendStride: stride,
-                            ThreadsX: 64);
+                            ThreadsX: 64,
+                            BoneCount: boneCount,
+                            OriginalVertexCount: origVerts);
                     }
                 }
             }
@@ -1108,7 +1122,7 @@ public sealed class FrameProfileExtractorService
     }
 
     private sealed record BindIaRow(string Role, int Slot, string Hash, int StartIndex, int IndexCount, string Ps, string ProducerCs, long ProducerCallIndex);
-    private sealed record BindResRow(string Kind, int Reg, string Hash, int Stride, string Dim);
+    private sealed record BindResRow(string Kind, int Reg, string Hash, int Stride, string Dim, int NumElements = 0, long ViewBytes = 0);
     private sealed record ProbePreSkinRow(
         int Id,
         string Cs,

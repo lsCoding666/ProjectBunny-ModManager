@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services.Converter;
+using ProjectBunny.Core.Services.ConverterV4;
 
 namespace ProjectBunny.Core.Services;
 
@@ -30,13 +31,69 @@ public sealed class Dx11AutoConverterService
     public AutoConvertPreflightReport AnalyzePreflight(
         string sourcePath,
         string? characterOverride = null,
-        string? skinOverride = null)
+        string? skinOverride = null,
+        ConverterEngineVersion engineVersion = ConverterEngineVersion.V3)
     {
+        if (engineVersion == ConverterEngineVersion.V4)
+        {
+            return new V4ConverterService(_profileService, _shadersDirectoryOverride)
+                .AnalyzePreflight(sourcePath, characterOverride, skinOverride);
+        }
+
         using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: true);
         return AnalyzeMod(vfs, sourcePath, characterOverride, skinOverride).Report;
     }
 
-    public LocalPackageStagingInspection InspectPackageForStaging(string sourcePath)
+    public ResolvedAutoConvertPreflight AnalyzePreflightWithMode(
+        string sourcePath,
+        string? engineMode,
+        string? characterOverride = null,
+        string? skinOverride = null)
+    {
+        var normalizedMode = AppSettings.NormalizeConverterEngineMode(engineMode);
+        if (normalizedMode == AppSettings.EngineModeV4)
+        {
+            var v4Only = AnalyzePreflight(sourcePath, characterOverride, skinOverride, ConverterEngineVersion.V4);
+            return new ResolvedAutoConvertPreflight(v4Only, ConverterEngineVersion.V4);
+        }
+
+        var v3Report = AnalyzePreflight(sourcePath, characterOverride, skinOverride, ConverterEngineVersion.V3);
+        if (normalizedMode == AppSettings.EngineModeV3 || v3Report.Readiness == AutoConvertReadiness.AlreadyDx12)
+        {
+            return new ResolvedAutoConvertPreflight(v3Report, ConverterEngineVersion.V3);
+        }
+
+        // Auto mode: escalate to V4 when V3 is blocked, has custom HLSL, or leaves unmatched meshes.
+        var shouldProbeV4 = v3Report.Readiness == AutoConvertReadiness.NeedsManualOrAi
+                            || v3Report.HasCustomHlslShader
+                            || v3Report.UnmatchedMeshCount > 0;
+        if (!shouldProbeV4)
+        {
+            return new ResolvedAutoConvertPreflight(v3Report, ConverterEngineVersion.V3);
+        }
+
+        var v4Report = AnalyzePreflight(sourcePath, characterOverride, skinOverride, ConverterEngineVersion.V4);
+        var v3Ready = v3Report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings;
+        var v4Ready = v4Report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings;
+
+        if ((v4Ready && !v3Ready)
+            || (v4Ready && v4Report.MatchedMeshCount > v3Report.MatchedMeshCount)
+            || (v4Ready && v4Report.MatchedMeshCount == v3Report.MatchedMeshCount && v4Report.UnmatchedMeshCount < v3Report.UnmatchedMeshCount))
+        {
+            return new ResolvedAutoConvertPreflight(v4Report, ConverterEngineVersion.V4, EscalatedFromV3: true);
+        }
+
+        return new ResolvedAutoConvertPreflight(v3Report, ConverterEngineVersion.V3);
+    }
+
+    public static string BuildOutputZipFileName(string rawStem, ConverterEngineVersion engineVersion)
+    {
+        var safeStem = CharacterProfileService.NormalizeId(rawStem);
+        var suffix = engineVersion == ConverterEngineVersion.V4 ? "v4" : "v3";
+        return $"{safeStem}-DX12-{suffix}.zip";
+    }
+
+    public LocalPackageStagingInspection InspectPackageForStaging(string sourcePath, string? engineMode = null)
     {
         var fullPath = Path.GetFullPath(sourcePath);
         var fileName = Path.GetFileName(fullPath);
@@ -48,6 +105,14 @@ public sealed class Dx11AutoConverterService
         ZzzCharacterRegistry.EnsureProfileCharactersRegistered(candidateProfiles);
         var analysis = Dx11ProfileMatcher.Match(vfs, frontend, fullPath, candidateProfiles, characterOverride: null, skinOverride: null);
         var report = analysis.Report;
+        var suggestedEngine = ConverterEngineVersion.V3;
+
+        if (!string.IsNullOrWhiteSpace(engineMode))
+        {
+            var resolved = AnalyzePreflightWithMode(fullPath, engineMode);
+            report = resolved.Report;
+            suggestedEngine = resolved.SelectedEngine;
+        }
 
         string? manifestName = null;
         string? manifestChar = null;
@@ -192,7 +257,8 @@ public sealed class Dx11AutoConverterService
             SuggestedNotes: manifestNotes,
             EmbeddedPreviewBytes: previewBytes,
             EmbeddedPreviewExtension: previewExt,
-            Preflight: report);
+            Preflight: report,
+            SuggestedEngine: suggestedEngine);
     }
 
     private static ZzzCharacterEntry? MatchBestRegistryCharacterFromCorpus(string rawCorpus)
@@ -238,6 +304,12 @@ public sealed class Dx11AutoConverterService
         AutoConvertOptions? options = null)
     {
         options ??= new AutoConvertOptions();
+        if (options.EngineVersion == ConverterEngineVersion.V4)
+        {
+            return new V4ConverterService(_profileService, _shadersDirectoryOverride)
+                .ConvertToDx12Zip(sourcePath, outputZipPath, options);
+        }
+
         using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: false);
         var analysis = AnalyzeMod(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
         var report = analysis.Report;

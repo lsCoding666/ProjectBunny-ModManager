@@ -8,6 +8,12 @@ public enum AutoConvertReadiness
     NeedsManualOrAi
 }
 
+public enum ConverterEngineVersion
+{
+    V3 = 3,
+    V4 = 4
+}
+
 public sealed record MatchedMeshPlan(
     string SourceIni,
     string SourceSection,
@@ -36,6 +42,11 @@ public sealed record AutoConvertPreflightReport(
     IReadOnlyList<string> Warnings,
     IReadOnlyList<MatchedMeshPlan> MeshPlans);
 
+public sealed record ResolvedAutoConvertPreflight(
+    AutoConvertPreflightReport Report,
+    ConverterEngineVersion SelectedEngine,
+    bool EscalatedFromV3 = false);
+
 public sealed record AutoConvertOptions(
     string? ModId = null,
     string? ModName = null,
@@ -45,7 +56,9 @@ public sealed record AutoConvertOptions(
     string? PreviewImagePath = null,
     string? Notes = null,
     bool AllowPartialUnmatchedMeshes = true,
-    bool UseSharedCoreFallbackResources = true);
+    bool UseSharedCoreFallbackResources = true,
+    ConverterEngineVersion EngineVersion = ConverterEngineVersion.V3,
+    bool EnableProfileAutoLearn = true);
 
 public sealed record AutoConvertResult(
     bool Success,
@@ -69,4 +82,5 @@ public sealed record LocalPackageStagingInspection(
     string? SuggestedNotes,
     byte[]? EmbeddedPreviewBytes,
     string? EmbeddedPreviewExtension,
-    AutoConvertPreflightReport Preflight);
+    AutoConvertPreflightReport Preflight,
+    ConverterEngineVersion SuggestedEngine = ConverterEngineVersion.V3);

@@ -1,0 +1,363 @@
+using ProjectBunny.Core.Services.Converter;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Contracts;
+using ProjectBunny.Core.Services.ConverterV4.Emit;
+using ProjectBunny.Core.Services.ConverterV4.Reflection;
+
+namespace ProjectBunny.Core.Services.ConverterV4.Graph;
+
+internal sealed record ResourceGraphNode(
+    string Name,
+    string SourceIniPath,
+    string BaseDirPosix,
+    string? ResolvedVfsPath,
+    long VfsByteLength,
+    IReadOnlyDictionary<string, string> Properties,
+    IniSectionNode Section);
+
+internal sealed record V4PrecompiledShaderArtifact(
+    string RelativePackagePath, // e.g. `shaders\v4_cs_CustomShader001.cso`
+    byte[] Bytecode,
+    bool IsSignedDxil);
+
+internal sealed record V4PreSkinMorphChain(
+    string VbSectionName,
+    string VbDx11Hash,
+    string BasePositionResource,
+    string MorphedOutputResource,
+    string BlendResource,
+    string? TexcoordResource,
+    bool UsesRaw40SkinShader,
+    IReadOnlyList<string> MorphCustomShaderNames,
+    IReadOnlyList<IniStmtNode> PreSkinDriverStatements,
+    IniSectionNode? EmittedMorphedBufferSection,
+    IReadOnlyList<IniSectionNode> EmittedMorphShaderSections,
+    IReadOnlyList<string> RequiredExtraResources);
+
+internal sealed record V4OffscreenGraphicsBakePlan(
+    string TriggerCommandListName,
+    string? GuardConditionExpr,
+    IReadOnlyList<IniStmtNode> SanitizedCommandListStatements,
+    IReadOnlyList<IniSectionNode> EmittedBakeShaderSections,
+    IReadOnlyList<string> RenderTargetResources,
+    IReadOnlyList<string> InputSrvResources);
+
+/// <summary>
+/// Unified Mod Execution Graph (MEG) for Converter V4.
+/// Owns parsed &amp; namespace-flattened AST documents, resource descriptors, call graph,
+/// HLSL bytecode reflection classifications, ShaderRegex intents, and V4 compiler lowering plans.
+/// </summary>
+internal sealed class ModExecutionGraph
+{
+    public ModSourceVfs Vfs { get; }
+    public string SourcePath { get; }
+    public bool HasActiveInis { get; }
+    public bool AnyDx12 { get; }
+    public List<IniDocumentNode> Documents { get; private set; }
+    public NamespaceResolutionResult NamespaceResolution { get; }
+    public HlslPackageFlowContext FlowContext { get; private set; }
+    public Dictionary<string, ResourceGraphNode> Resources { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ClassifiedCustomShaderInfo> ClassifiedShaders { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<MatchedShaderRegexIntent> ShaderRegexIntents { get; } = [];
+    public Dictionary<string, HashSet<string>> CallGraph { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public V4DiagnosticCollector Diagnostics { get; } = new();
+
+    // Cross-pass state & lowering plans
+    public HashSet<string> PrunedSectionNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> PrunedDynamicIbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> PrunedRuntimeVbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> RetainedExtraResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> MatCapArrayResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<V4PrecompiledShaderArtifact> PrecompiledShaders { get; } = [];
+    public Dictionary<string, V4PreSkinMorphChain> PreSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<V4OffscreenGraphicsBakePlan> HoistedOffscreenGraphicsBakes { get; } = [];
+
+    public bool RequiresCharColorFilterIndex1 { get; set; }
+    public bool SuppressEmptyGlowMapOnPsT7 { get; set; }
+    public int DebouncedLatchCount { get; set; }
+
+    private ModExecutionGraph(
+        ModSourceVfs vfs,
+        string sourcePath,
+        bool hasActiveInis,
+        bool anyDx12,
+        List<IniDocumentNode> documents,
+        NamespaceResolutionResult nsRes,
+        HlslPackageFlowContext flowContext)
+    {
+        Vfs = vfs;
+        SourcePath = sourcePath;
+        HasActiveInis = hasActiveInis;
+        AnyDx12 = anyDx12;
+        Documents = documents;
+        NamespaceResolution = nsRes;
+        FlowContext = flowContext;
+    }
+
+    public static ModExecutionGraph Build(ModSourceVfs vfs, string sourcePath)
+    {
+        var iniKeys = vfs.ListActiveIniPaths();
+        if (iniKeys.Count == 0)
+        {
+            var emptyNs = new NamespaceResolutionResult(
+                [],
+                new Dictionary<string, IniResolvedSymbol>(StringComparer.OrdinalIgnoreCase),
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            var emptyFlow = new HlslPackageFlowContext(
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            return new ModExecutionGraph(vfs, sourcePath, hasActiveInis: false, anyDx12: false, [], emptyNs, emptyFlow);
+        }
+
+        var anyDx12 = false;
+        var rawDocs = new List<IniDocumentNode>(iniKeys.Count);
+        foreach (var iniKey in iniKeys)
+        {
+            if (!vfs.HasBytes(iniKey)) continue;
+            var text = D3dxIniParser.DecodeUtf8(vfs.ReadBytes(iniKey));
+            if (D3dxIniParser.HasDx12Marker(text))
+            {
+                anyDx12 = true;
+            }
+            rawDocs.Add(IniParser.Parse(text, iniKey));
+        }
+
+        if (anyDx12)
+        {
+            var dx12Ns = new NamespaceResolutionResult(
+                rawDocs,
+                new Dictionary<string, IniResolvedSymbol>(StringComparer.OrdinalIgnoreCase),
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            var dx12Flow = HlslPackageFlowContext(rawDocs);
+            return new ModExecutionGraph(vfs, sourcePath, hasActiveInis: true, anyDx12: true, rawDocs, dx12Ns, dx12Flow);
+        }
+
+        var nsResolved = NamespaceResolver.ResolveAndFlatten(
+            rawDocs,
+            unwrapExternalManagerGuards: true,
+            isolateMultiIniCollisions: true);
+        var flatDocs = nsResolved.FlattenedDocuments.ToList();
+        var flowCtx = HlslSemanticClassifier.CollectPackageFlowContext(flatDocs);
+
+        var meg = new ModExecutionGraph(vfs, sourcePath, hasActiveInis: true, anyDx12: false, flatDocs, nsResolved, flowCtx);
+        if (nsResolved.UnwrappedExternalManagerGuards)
+        {
+            meg.Diagnostics.AddInfo(
+                "V4_UNWRAPPED_EXTERNAL_MANAGER_GUARDS",
+                "NamespaceResolver",
+                null,
+                "已自动剥离第三方 DX11 管理器槽位条件包装（managed_slot_id / modmanageragl），恢复独立运行与热键响应。");
+        }
+
+        var stageCache = new Dictionary<(string VfsPath, HlslStageKind Stage), HlslStageReflection>();
+        var sm6Cache = new Dictionary<(string VfsPath, HlslStageKind Stage), DxcSm6CompileResult>();
+
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.CustomShader)
+                {
+                    var classified = HlslSemanticClassifier.TryClassifySection(
+                        vfs,
+                        doc,
+                        sec,
+                        stageCache,
+                        sm6Cache,
+                        flowCtx.TaintedGameResources,
+                        verifySm6WithDxc: true,
+                        flowContext: flowCtx);
+                    if (classified is not null)
+                    {
+                        meg.ClassifiedShaders[sec.Name] = classified;
+                    }
+                }
+            }
+        }
+
+        meg.ShaderRegexIntents.AddRange(ShaderRegexIntentMatcher.AnalyzeDocuments(meg.Documents));
+        meg.RebuildIndices();
+        return meg;
+    }
+
+    private static HlslPackageFlowContext HlslPackageFlowContext(List<IniDocumentNode> rawDocs) =>
+        HlslSemanticClassifier.CollectPackageFlowContext(rawDocs);
+
+    public void UpdateDocuments(List<IniDocumentNode> newDocs)
+    {
+        Documents = newDocs;
+        RebuildIndices();
+    }
+
+    public void RebuildIndices()
+    {
+        Resources.Clear();
+        CallGraph.Clear();
+
+        foreach (var doc in Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.Resource)
+                {
+                    var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var stmt in sec.Statements)
+                    {
+                        if (stmt is IniAssignmentStmt a)
+                        {
+                            props[a.LeftTarget.Trim()] = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        }
+                    }
+
+                    string? resolvedVfs = null;
+                    long byteLen = 0;
+                    if (props.TryGetValue("filename", out var rawFile) && !string.IsNullOrWhiteSpace(rawFile))
+                    {
+                        resolvedVfs = Vfs.ResolvePath(doc.BaseDirPosix, rawFile);
+                        if (resolvedVfs is not null)
+                        {
+                            byteLen = Vfs.GetEntryLength(resolvedVfs);
+                        }
+                    }
+
+                    Resources[sec.Name] = new ResourceGraphNode(
+                        sec.Name,
+                        doc.SourcePath,
+                        doc.BaseDirPosix,
+                        resolvedVfs,
+                        byteLen,
+                        props,
+                        sec);
+                }
+                else
+                {
+                    var callees = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    CollectRunTargets(sec.Statements, callees);
+                    CallGraph[sec.Name] = callees;
+                }
+            }
+        }
+
+        FlowContext = HlslSemanticClassifier.CollectPackageFlowContext(Documents);
+    }
+
+    public (IniDocumentNode Doc, IniSectionNode Section)? FindSection(string sectionName)
+    {
+        foreach (var doc in Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Name.Equals(sectionName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return (doc, sec);
+                }
+            }
+        }
+        return null;
+    }
+
+    public void ReplaceSectionStatements(string sectionName, IReadOnlyList<IniStmtNode> newStatements)
+    {
+        var updatedDocs = new List<IniDocumentNode>(Documents.Count);
+        foreach (var doc in Documents)
+        {
+            var changed = false;
+            var newSecs = new List<IniSectionNode>(doc.Sections.Count);
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Name.Equals(sectionName, StringComparison.OrdinalIgnoreCase))
+                {
+                    newSecs.Add(sec with { Statements = newStatements });
+                    changed = true;
+                }
+                else
+                {
+                    newSecs.Add(sec);
+                }
+            }
+            updatedDocs.Add(changed ? doc with { Sections = newSecs } : doc);
+        }
+        UpdateDocuments(updatedDocs);
+    }
+
+    public void RemoveSectionsWhere(Func<IniSectionNode, bool> predicate)
+    {
+        var updatedDocs = new List<IniDocumentNode>(Documents.Count);
+        foreach (var doc in Documents)
+        {
+            var kept = doc.Sections.Where(s => !predicate(s)).ToList();
+            updatedDocs.Add(kept.Count == doc.Sections.Count ? doc : doc with { Sections = kept });
+        }
+        UpdateDocuments(updatedDocs);
+    }
+
+    public string? TryPrecompileShaderToSm6Cso(
+        string baseDirPosix,
+        string rawShaderRef,
+        HlslStageKind stage,
+        string artifactStem)
+    {
+        var vfsPath = Vfs.ResolvePath(baseDirPosix, rawShaderRef);
+        if (vfsPath is null || !Vfs.HasBytes(vfsPath))
+        {
+            return null;
+        }
+
+        var rawBytes = Vfs.ReadBytes(vfsPath);
+        if (DxcCompilerInterop.IsDxilContainer(rawBytes, out var existingSigned))
+        {
+            var relExisting = $@"shaders\{artifactStem}.cso";
+            RegisterPrecompiledArtifact(relExisting, rawBytes, existingSigned);
+            return relExisting;
+        }
+
+        var shaderDir = Dx11IniSyntax.GetPosixParent(vfsPath);
+        var res = DxcCompilerInterop.CompileToSm6(
+            rawBytes,
+            vfsPath,
+            stage,
+            entryPoint: "main",
+            includeResolver: incRel =>
+            {
+                var resolvedInc = Vfs.ResolvePath(shaderDir, incRel) ?? Vfs.ResolvePath(baseDirPosix, incRel);
+                return resolvedInc is not null && Vfs.HasBytes(resolvedInc) ? Vfs.ReadBytes(resolvedInc) : null;
+            });
+
+        if (!res.Succeeded || res.DxilBytecode is null)
+        {
+            return null;
+        }
+
+        var relOut = $@"shaders\{artifactStem}.cso";
+        RegisterPrecompiledArtifact(relOut, res.DxilBytecode, res.SignedDxil);
+        return relOut;
+    }
+
+    private void RegisterPrecompiledArtifact(string relPath, byte[] bytes, bool signed)
+    {
+        if (PrecompiledShaders.Any(x => x.RelativePackagePath.Equals(relPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+        PrecompiledShaders.Add(new V4PrecompiledShaderArtifact(relPath, bytes, signed));
+    }
+
+    public static void CollectRunTargets(IReadOnlyList<IniStmtNode> stmts, HashSet<string> targets)
+    {
+        foreach (var s in stmts)
+        {
+            if (s is IniRunStmt r)
+            {
+                targets.Add(r.TargetSection.Trim());
+            }
+            else if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    CollectRunTargets(br.Body, targets);
+                }
+            }
+        }
+    }
+}

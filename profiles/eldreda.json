@@ -285,7 +285,7 @@
             "paletteSrvSlot": 2,
             "blendStride": 4,
             "threadsX": 64,
-            "boneCount": null,
+            "boneCount": 1,
             "originalVertexCount": null
           },
           "knownDx11Hashes": [
@@ -415,8 +415,8 @@
             "paletteSrvSlot": 2,
             "blendStride": 4,
             "threadsX": 64,
-            "boneCount": null,
-            "originalVertexCount": null
+            "boneCount": 1,
+            "originalVertexCount": 38
           },
           "knownDx11Hashes": [
             "e9ec2588"
@@ -465,7 +465,8 @@
           "knownDx11VbHashes": [
             "260dbf32",
             "949cf282",
-            "9925c5ac"
+            "9925c5ac",
+            "63a4ca9c"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,

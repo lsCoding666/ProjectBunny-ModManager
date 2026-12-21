@@ -385,18 +385,20 @@ public partial class MainWindow : FluentWindow
 
         SelectTab(0);
         var converter = new Dx11AutoConverterService();
+        var engineMode = _state.Settings.ResolvedConverterEngineMode;
         foreach (var file in archives)
         {
-            AutoConvertPreflightReport? preflight = null;
+            ResolvedAutoConvertPreflight? resolved = null;
             try
             {
-                preflight = await Task.Run(() => converter.AnalyzePreflight(file));
+                resolved = await Task.Run(() => converter.AnalyzePreflightWithMode(file, engineMode));
             }
             catch
             {
                 // Fall back to standard ZIP installer if preflight fails.
             }
 
+            var preflight = resolved?.Report;
             if (preflight is null || preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
             {
                 if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
@@ -406,16 +408,21 @@ public partial class MainWindow : FluentWindow
                 continue;
             }
 
+            var selectedEngine = resolved!.SelectedEngine;
+            var engineLabelZh = selectedEngine == ConverterEngineVersion.V4 ? "DX12 V4 图编译" : "DX12 V3";
+            var engineLabelEn = selectedEngine == ConverterEngineVersion.V4 ? "DX12 V4 Graph Compiler" : "DX12 V3";
+
             if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
             {
                 var preflightWarnBlock = preflight.Warnings.Count > 0
-                    ? $"\n\n⚠ {string.Join("\n⚠ ", preflight.Warnings)}"
+                    ? $"\n\n⚠ {string.Join("\n⚠ ", preflight.Warnings.Take(5))}"
+                      + (preflight.Warnings.Count > 5 ? $"\n⚠ …(+{preflight.Warnings.Count - 5})" : string.Empty)
                     : string.Empty;
                 var ask = System.Windows.MessageBox.Show(
                     Loc.Pick(
-                        $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 DX12 v3 并安装？",
-                        $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}{preflightWarnBlock}\n\nAuto-convert to DX12 v3 and install now?"),
-                    Loc.Pick("免 AI 自动转换 DX12 v3", "Auto-Convert to DX12 v3"),
+                        $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个\n  转换引擎：{engineLabelZh}{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 {engineLabelZh} 并安装？",
+                        $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}\n  Engine: {engineLabelEn}{preflightWarnBlock}\n\nAuto-convert via {engineLabelEn} and install now?"),
+                    Loc.Pick($"免 AI 自动转换 ({engineLabelZh})", $"Auto-Convert ({engineLabelEn})"),
                     System.Windows.MessageBoxButton.YesNo,
                     System.Windows.MessageBoxImage.Question);
 
@@ -423,8 +430,13 @@ public partial class MainWindow : FluentWindow
 
                 var outDir = Path.Combine(Path.GetTempPath(), "pbmm-drop-convert");
                 Directory.CreateDirectory(outDir);
-                var outZip = Path.Combine(outDir, $"{CharacterProfileService.NormalizeId(Path.GetFileNameWithoutExtension(file))}-DX12-v3.zip");
-                var conv = await Task.Run(() => converter.ConvertToDx12Zip(file, outZip));
+                var outZip = Path.Combine(
+                    outDir,
+                    Dx11AutoConverterService.BuildOutputZipFileName(Path.GetFileNameWithoutExtension(file), selectedEngine));
+                var conv = await Task.Run(() => converter.ConvertToDx12Zip(
+                    file,
+                    outZip,
+                    new AutoConvertOptions(EngineVersion: selectedEngine)));
                 if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                 {
                     await _installedVm.InstallZipFileAsync(conv.OutputDx12ZipPath, overwriteExisting: true);

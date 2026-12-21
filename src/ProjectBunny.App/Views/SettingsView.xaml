@@ -60,6 +60,13 @@
                         <Run Text="{DynamicResource Loc_EffectiveLaunchPrefix}" /><Run Text="{Binding EffectiveLaunchCommandPreview, Mode=OneWay}" />
                     </TextBlock>
 
+                    <TextBlock Text="{DynamicResource Loc_ConverterEngineLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                    <ComboBox
+                        ItemsSource="{Binding ConverterEngineOptions}"
+                        SelectedItem="{Binding SelectedConverterEngineOption}"
+                        DisplayMemberPath="Label"
+                        Margin="0,0,0,12" />
+
                     <WrapPanel>
                         <ui:ToggleSwitch IsChecked="{Binding LaunchGameAsAdmin}" OnContent="{DynamicResource Loc_LaunchAdminOn}" OffContent="{DynamicResource Loc_LaunchAdminOff}" Margin="0,0,28,8" />
                         <ui:ToggleSwitch IsChecked="{Binding AutoRestoreVanillaOnExit}" OnContent="{DynamicResource Loc_AutoRestoreVanillaOn}" OffContent="{DynamicResource Loc_AutoRestoreVanillaOff}" Margin="0,0,28,8" />

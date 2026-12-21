@@ -112,9 +112,13 @@ public partial class ImportPendingModDialog : FluentWindow
         if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings
             && preflight.MatchedSkin is not null)
         {
+            var engineTagZh = inspection.SuggestedEngine == ConverterEngineVersion.V4 ? "[V4 图编译] " : "[V3] ";
+            var engineTagEn = inspection.SuggestedEngine == ConverterEngineVersion.V4 ? "[V4 Graph] " : "[V3] ";
+            var warnTagZh = preflight.Warnings.Count > 0 ? $"，含 {preflight.Warnings.Count} 条兼容提示" : string.Empty;
+            var warnTagEn = preflight.Warnings.Count > 0 ? $", {preflight.Warnings.Count} warning(s)" : string.Empty;
             return Loc.Pick(
-                $"✓ 已自动匹配指纹：{preflight.MatchedSkin.CharacterName} · {preflight.MatchedSkin.SkinName}（命中 {preflight.MatchedMeshCount} 个网格，导入后支持免 AI 一键转换）",
-                $"✓ Auto-matched profile: {preflight.MatchedSkin.CharacterName} · {preflight.MatchedSkin.SkinName} ({preflight.MatchedMeshCount} mesh(es), ready for 1-click auto-convert)");
+                $"✓ {engineTagZh}已自动匹配指纹：{preflight.MatchedSkin.CharacterName} · {preflight.MatchedSkin.SkinName}（命中 {preflight.MatchedMeshCount} 个网格{warnTagZh}，导入后支持免 AI 一键转换）",
+                $"✓ {engineTagEn}Auto-matched profile: {preflight.MatchedSkin.CharacterName} · {preflight.MatchedSkin.SkinName} ({preflight.MatchedMeshCount} mesh(es){warnTagEn}, ready for 1-click auto-convert)");
         }
 
         if (preflight.Readiness == AutoConvertReadiness.AlreadyDx12)

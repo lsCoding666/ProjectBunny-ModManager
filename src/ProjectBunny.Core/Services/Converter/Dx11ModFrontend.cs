@@ -178,8 +178,8 @@ internal static class Dx11ModFrontend
                 var effectiveVbBody = body;
 
                 // Resolve indirect VB overrides that delegate `vb0`/`vb1`/`vb2` into a local `CommandList_*`
-                // (e.g. `[TextureOverride_VB_7f32eeae_Position] run = CommandList_VB_7f32eeae_Position`).
-                if (!hasVb02 && !hasOnlyVb1 && string.IsNullOrEmpty(ibRes) && !isNullIb)
+                // (e.g. `[TextureOverride_VB_7f32eeae_Position] run = CommandList_VB_7f32eeae_Position`, or split top-level `vb2` + `CommandList` `vb0`).
+                if ((string.IsNullOrEmpty(vb0) || string.IsNullOrEmpty(vb2)) && !hasOnlyVb1 && string.IsNullOrEmpty(ibRes) && !isNullIb)
                 {
                     foreach (Match rm in Regex.Matches(body, @"^[ \t]*run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                     {

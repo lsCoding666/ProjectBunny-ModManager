@@ -7,7 +7,7 @@ This guide is written for **Zenless Zone Zero** DX12 players and mod porters. It
 ## Table of Contents
 
 - [1. Prerequisites & First-Time Setup](#1-prerequisites--first-time-setup)
-- [2. Two Ways to Port Character Mods: One-Click Auto-Port vs. AI-Assisted Port](#2-two-ways-to-port-character-mods-one-click-auto-port-vs-ai-assisted-port)
+- [2. Two Ways to Port Character Mods: V4 Graph One-Click Auto-Convert vs. AI-Assisted Port](#2-two-ways-to-port-character-mods-v4-graph-one-click-auto-convert-vs-ai-assisted-port)
 - [3. Managing Installed DX12 Mods, Launch Vanilla & Hotkey Cheat Sheet](#3-managing-installed-dx12-mods-launch-vanilla--hotkey-cheat-sheet)
 - [4. Using the Downloads & Conversion Library (`PendingMods`)](#4-using-the-downloads--conversion-library-pendingmods)
 - [5. `pbmm.exe` CLI & `--profile` Isolation Mode](#5-pbmmexe-cli--profile-isolation-mode)
@@ -47,51 +47,59 @@ This guide is written for **Zenless Zone Zero** DX12 players and mod porters. It
 
 ---
 
-## 2. Two Ways to Port Character Mods: One-Click Auto-Port vs. AI-Assisted Port
+## 2. Two Ways to Port Character Mods: V4 Graph One-Click Auto-Convert vs. AI-Assisted Port
 
-After downloading an original DX11 mod in **GameBanana**, the manager automatically runs preflight triage to show which method fits:
+After downloading an original DX11 mod in **GameBanana** or importing a local archive, the manager automatically runs preflight triage using the default **Converter V4 Graph Compiler**:
 
 | Porting Method | Best For | Frame Capture / AI Needed? |
 |---|---|---|
-| **Method 1: One-Click Auto-Port (Recommended)** | Most standard character meshes, outfits, textures, toggle menus & 2D HSL recolor mods (**66 characters / 86 official skins built-in**) | **No capture, no AI** — one click converts, imports, and hot-reloads |
-| **Method 2: AI-Assisted Port** | Complex custom HLSL (e.g. physics skirt solvers), legacy hash mods, or deep troubleshooting | Uses an AI assistant with the bundled `port-dx12-mods` skill |
+| **Method 1: V4 Graph One-Click Auto-Convert (Default & Recommended)** | Most DX11 character mods (outfits, multi-variant `merged.ini`, shared-namespace `include = DISABLED*.ini` split packs, morph/shapekey compute shaders, dual-channel sheer lace cutout, 4K offscreen PBR bakes, 14-layer stocking `Texture2DArray` & 2D UI menus; **68 characters / 100 official skins built-in**) | **No capture, no AI** — one click compiles a `(DX12 v4)` package, imports, and hot-reloads |
+| **Method 2: AI-Assisted Port** | Rare non-standard custom physics scripts, ancient unindexed hashes, or deep manual tuning | Uses an AI assistant with the bundled `port-dx12-mods` skill |
 
-> **Current Boundary**: Pure `RabbitFX` / `KatMatcapFX` shader-injection effect packs (which rely on DX11 `ShaderRegex` patching DXBC) are currently unsupported and automatically flagged in the queue.
+> **Current Boundary**: Pure `RabbitFX` / `KatMatcapFX` shader-injection effect packs (which rely on DX11 `ShaderRegex` patching DXBC without 3D meshes) are currently unsupported and automatically flagged in the queue.
 
-### Shared Step 1: Browse & Download an Original Mod on GameBanana
-1. Open **GameBanana** in the left rail. Use the character dropdown to filter by character (e.g. `Astra Yao`, `Ellen Joe`), sort by Newest / Recently Updated / Most Liked / Most Downloaded / Most Viewed, or search by keyword.
-2. Click any mod card to open the detail drawer, preview screenshots and notes, then click **Download to Queue** on the file you want (MD5 checksum and cover image are handled automatically):
+### Shared Step 1: Download from GameBanana or Import a Local DX11 Archive
+1. **Online Download**: Open **GameBanana** in the left rail, filter by character, open the detail drawer, and click **Download to Queue** (MD5 checksum and cover image are handled automatically):
 
 ![GameBanana detail drawer and download](screenshots/09-gb-detail-download.jpg)
+
+2. **Local Import**: Already have a DX11 archive (`.zip` / `.7z` / `.rar`) on disk? Click **+ Import DX11 Archive...** in **Downloads & Queue** (or drag & drop directly onto the window) to auto-detect the character/skin and convert with V4.
 
 > **NSFW Filter**: Cards tagged with content ratings are blurred by default. Click the cover inside the drawer to unblur temporarily, or toggle between `Blur / Hide / Show` using the top-right button or Settings.
 
 ---
 
-### Method 1: One-Click Auto-Port (Recommended, Zero Capture & Zero AI)
+### Method 1: V4 Graph One-Click Auto-Convert (Default & Recommended, Zero Capture & Zero AI)
 
-The manager ships with a complete **Character Profiles** library (66 characters, 86 official skins, and native `DX12 ↔ DX11` hash mappings), with one-click **Online Update** for future game patches:
+The manager enables the **Converter V4 Graph Compiler** by default and ships with a complete **Character Profiles** library (**68 characters, 100 official skins**, and native `DX12 ↔ DX11` hash mappings), with one-click **Online Update** for future game patches:
 
-![Character Profiles library](screenshots/15-character-profiles.jpg)
+![Converter V4 Graph Compiler and Downloads Queue](screenshots/convertv4.png)
 
-1. Once downloaded, open **Downloads & Queue → Pending Queue**. Eligible mods automatically display a **Zero-AI Auto-Convert** badge and the yellow **One-Click Auto-Convert & Import** button (while complex or unsupported mods are clearly triaged):
+> **3-Mode Engine Selector**: Switch engines anytime from the **Downloads & Queue** toolbar (or **Settings & DX12**):
+> - **`V4 Graph` (Default & Recommended)**: Typed INI AST, HLSL bytecode reflection + retail-signed SM6 DXIL precompilation, `ShaderRegex` intent lowering, and strict offline validation (including missing replacement IB guard `v3-missing-replacement-ib`), emitting **`(DX12 v4)`** packages and `.conversion-report.json`;
+> - **`Auto`**: Runs V3 on standard mods and automatically escalates to V4 when custom HLSL or unmatched meshes are detected;
+> - **`V3 Classic`**: Preserves the classic 4-stage converter for comparison.
+
+1. Open **Downloads & Queue → Pending Queue**. Eligible mods automatically display a **Zero-AI Auto-Convert** badge and the yellow **One-Click Auto-Convert & Import** button (while complex or unsupported mods are clearly triaged):
 
 ![Pending queue showing one-click auto-convert and triage](screenshots/16-one-click-convert.jpg)
 
-2. Click **One-Click Auto-Convert & Import**. Within seconds, the manager upgrades the DX11 assets to DX12 v3, runs diagnostics, imports & enables the mod, and triggers live F10 hot reload if the game is running:
+2. Click **One-Click Auto-Convert & Import**. Within seconds, the V4 compiler resolves cross-file namespaces, precompiles SM6 shaders, upgrades assets, runs zero-error offline diagnostics, imports & enables the mod (seamlessly upgrading legacy `-v3` installs to `-v4` while preserving `.wardrobe.json` presets), and triggers live F10 hot reload if the game is running:
 
 ![Astra Yao one-click auto-converted in-game](screenshots/17-ingame-astra-converted.jpg)
 
 3. **Profiling a brand-new character or official skin? (Restart-Free Live Skin Probe)**
    - No need to restart the game or disable v3 gates! Open the target character's Outfit Preview in-game, go to **Character Profiles → Capture / Complete Profile**, and click **Restart-Free Live Probe (`Ctrl+Alt+F9`)** to extract all clean character parts and DX11 bridge hashes in seconds, then click **Overwrite & Save**:
 
+![Character Profiles library](screenshots/15-character-profiles.jpg)
+
 ![Restart-Free Live Skin Probe dialog](screenshots/18-live-skin-probe.jpg)
 
 ---
 
-### Method 2: AI-Assisted Port (For Complex Custom-HLSL Mods)
+### Method 2: AI-Assisted Port (Only for Rare Complex Mods)
 
-When a mod is flagged as **AI Port Needed (Custom HLSL)** or needs deeper manual tuning:
+When a mod is flagged as **AI Port Needed** or needs deeper manual tuning:
 
 #### Step 1: Copy the AI Port Prompt & Send It to Your AI Assistant
 1. In **Downloads & Queue → Pending Queue**, click **Copy AI Port Prompt** and paste it into your AI assistant chat (the prompt includes the archive path, character name, GameBanana URL, and queue ID):
@@ -101,7 +109,7 @@ When a mod is flagged as **AI Port Needed (Custom HLSL)** or needs deeper manual
 2. Your AI assistant activates `port-dx12-mods` and inspects the archive (meshes, sub-parts, textures, toggle hotkeys, skinning layout, and custom HLSL shaders).
 
 #### Step 2: Reuse Built-in Profiles (No Game Restart Needed in Most Cases)
-- **Built-in profiles first**: Because 66 characters / 86 official skins are already bundled, AI porting reuses existing DX12/DX11 mappings directly — **no game restart or Capture Mode switch required**.
+- **Built-in profiles first**: Because **68 characters / 100 official skins** are already bundled, AI porting reuses existing DX12/DX11 mappings directly — **no game restart or Capture Mode switch required**.
 - **New character / skin**: Use **Restart-Free Live Probe (`Ctrl+Alt+F9`)** in **Character Profiles** to capture live without restarting the game.
 - **Optional fallback only**: Only if the AI explicitly asks for a full `FrameAnalysis` dump (e.g. debugging complex multi-pass texture slots) do you need to toggle the legacy cold-start **Capture Mode** under **Settings & DX12** (auto-suspends active mods → relaunch game → `pbmm capture` → exit game & turn off Capture Mode):
 
@@ -181,6 +189,8 @@ All commands support `--json` output and standard exit codes:
 | Task | Command Example |
 | --- | --- |
 | Health check & status | `pbmm status --json` |
+| V4 preflight & one-click convert | `pbmm convert check <dx11.7z> --converter v4 --json`<br>`pbmm convert run <dx11.7z> --converter v4 --install --enable --json` |
+| Mod diagnostics & corpus audit | `pbmm diagnose <modId> --json`<br>`pbmm corpus-audit <modsDir> --compare-v3-v4 --json` |
 | Runtime `d3d12.dll` management | `pbmm runtime status\|install --online\|install --bundled\|uninstall --json` |
 | Safe capture mode toggle | `pbmm capture-mode status\|on\|off --json` (add `--keep-mods` for advanced debugging) |
 | Trigger native frame capture | `pbmm capture --json` / `pbmm capture --metadata --json` |

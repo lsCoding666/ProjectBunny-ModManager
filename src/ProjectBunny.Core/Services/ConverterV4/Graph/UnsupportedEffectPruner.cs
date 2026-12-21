@@ -1,0 +1,1431 @@
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Contracts;
+using ProjectBunny.Core.Services.ConverterV4.Reflection;
+
+namespace ProjectBunny.Core.Services.ConverterV4.Graph;
+
+/// <summary>
+/// Graph Pass 1 &amp; 2:
+/// 1) Lowers <see cref="ShaderRegexIntentMatcher"/> intents (TTL alpha cutout, native <c>ps-t7</c> MatCap <c>Texture2DArray</c>,
+///    primary MRT bake routing) and <see cref="ZzzShaderContractCatalog"/> predicates (<c>$\SlotFix\is_*</c>).
+/// 2) Prunes DX11-only / non-portable <c>CustomShader</c> pipelines (<c>GeometryStageEffect</c>, <c>GameCbCoupledEffect</c>,
+///    <c>CompileFailed</c>, post-skin <c>copy vb0</c> physics, and GS-coupled <c>DynamicIbOrTopologyCompute</c> dissolve IBs).
+/// 3) Folds dead dynamic-IB / stripped-CBV branches cleanly to their static mesh draw paths and clamps pruned transition timers.
+/// </summary>
+internal static class UnsupportedEffectPruner
+{
+    private static readonly Regex HighPsSrvSlotRegex = new(
+        @"^ps-t(?<slot>\d+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex GsRegisterSlotRegex = new(
+        @"^gs-(?:t|cb|u)\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex VsPsCbSlotRegex = new(
+        @"^(?:vs|ps)-cb\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static void Apply(ModExecutionGraph meg)
+    {
+        if (!meg.HasActiveInis || meg.AnyDx12)
+        {
+            return;
+        }
+
+        // --- Phase A: Analyze ShaderRegex intents & collect shadow filter literals / MatCap / Cutout rules ---
+        var prunedShadowFilterLiterals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matCapHighSlotToNative = new Dictionary<int, int>();
+        var cutoutMaskInfoBySlot = new Dictionary<int, ShaderRegexMaskSlotInfo>();
+        var splitParamAlphaCompByBufferSlot = new Dictionary<int, int>();
+
+        foreach (var intent in meg.ShaderRegexIntents)
+        {
+            switch (intent.Kind)
+            {
+                case ShaderRegexIntentKind.NativeDrawChainArm:
+                    meg.Diagnostics.RecordRegexDecision(intent.BaseSectionName, intent.Kind, "PreservedNative", intent.Summary);
+                    break;
+
+                case ShaderRegexIntentKind.MatCapArrayOverride:
+                    meg.RequiresCharColorFilterIndex1 = true;
+                    meg.SuppressEmptyGlowMapOnPsT7 = true;
+                    if (intent.MatCapHighSlot is int highSlot && intent.TargetNativeMatCapSlot is int nativeSlot)
+                    {
+                        matCapHighSlotToNative[highSlot] = nativeSlot;
+                    }
+                    meg.Diagnostics.RecordRegexDecision(intent.BaseSectionName, intent.Kind, "LoweredToNativePsT7", intent.Summary);
+                    meg.Diagnostics.AddInfo(
+                        "V4_REGEX_MATCAP_LOWERED",
+                        nameof(UnsupportedEffectPruner),
+                        intent.BaseSectionName,
+                        $"已将 DX11 ShaderRegex MatCap 数组贴图段 [{intent.BaseSectionName}] 自动降维映射为 DX12 原生 ps-t7 Direct-Draw 贴图槽位。");
+                    break;
+
+                case ShaderRegexIntentKind.AlphaCutoutDiscard:
+                    meg.RequiresCharColorFilterIndex1 = true;
+                    if (!string.IsNullOrWhiteSpace(intent.FilterIndexLiteral))
+                    {
+                        prunedShadowFilterLiterals.Add(intent.FilterIndexLiteral);
+                    }
+                    foreach (var ms in intent.CutoutMaskSlots)
+                    {
+                        if (cutoutMaskInfoBySlot.TryGetValue(ms.SlotNumber, out var prevMs))
+                        {
+                            cutoutMaskInfoBySlot[ms.SlotNumber] = prevMs with
+                            {
+                                SampleChannel = prevMs.IsSplitSheerMask ? prevMs.SampleChannel : ms.SampleChannel,
+                                OpacityInvert = prevMs.IsSplitSheerMask ? prevMs.OpacityInvert : ms.OpacityInvert,
+                                IsSplitSheerMask = prevMs.IsSplitSheerMask || ms.IsSplitSheerMask,
+                                ThresholdLiteral = prevMs.ThresholdLiteral ?? ms.ThresholdLiteral
+                            };
+                        }
+                        else
+                        {
+                            cutoutMaskInfoBySlot[ms.SlotNumber] = ms;
+                        }
+                    }
+                    if (intent.SplitParamBufferSlot is int paramBufSlot)
+                    {
+                        splitParamAlphaCompByBufferSlot[paramBufSlot] = intent.SplitParamAlphaComponent;
+                    }
+                    meg.Diagnostics.RecordRegexDecision(intent.BaseSectionName, intent.Kind, "LoweredToTtlDraw", intent.Summary);
+                    meg.Diagnostics.AddInfo(
+                        "V4_REGEX_CUTOUT_TO_TTL",
+                        nameof(UnsupportedEffectPruner),
+                        intent.BaseSectionName,
+                        $"已将 DX11 ShaderRegex 镂空透明丢弃段 [{intent.BaseSectionName}] 自动转译为 DX12 原生 CommandList\\PB\\TTLDraw 半透明管线。");
+                    break;
+
+                case ShaderRegexIntentKind.BakedMrtSurfaceOverlay:
+                    meg.Diagnostics.RecordRegexDecision(intent.BaseSectionName, intent.Kind, "PrimaryMrtRoutedHighMipStripped", intent.Summary);
+                    meg.Diagnostics.AddInfo(
+                        "V4_REGEX_MRT_PRIMARY_ROUTED",
+                        nameof(UnsupportedEffectPruner),
+                        intent.BaseSectionName,
+                        $"已移除 DX11 SM5.0 多级 Mip 注入段 [{intent.BaseSectionName}]，其 4096x4096 主 PBR 烘焙贴图由 DX12 原生 ps-t3..6 承载。");
+                    break;
+
+                default:
+                    if (!string.IsNullOrWhiteSpace(intent.FilterIndexLiteral))
+                    {
+                        prunedShadowFilterLiterals.Add(intent.FilterIndexLiteral);
+                    }
+                    meg.Diagnostics.RecordRegexDecision(intent.BaseSectionName, intent.Kind, "PrunedDxbcAsmPatch", intent.Summary);
+                    meg.Diagnostics.AddWarning(
+                        "V4_REGEX_UNSUPPORTED_PRUNED",
+                        nameof(UnsupportedEffectPruner),
+                        intent.BaseSectionName,
+                        $"[V4 ShaderRegex 降级] 已安全剥离仅适用于 DX11 SM5.0 DXBC 汇编的 [{intent.BaseSectionName}] 注入补丁，保留主模型与材质管线。");
+                    break;
+            }
+        }
+
+        // Remove all non-native [ShaderRegex*] sections from AST.
+        var nativeArmRegexNames = meg.ShaderRegexIntents
+            .Where(i => i.Kind == ShaderRegexIntentKind.NativeDrawChainArm)
+            .Select(i => i.BaseSectionName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        meg.RemoveSectionsWhere(sec =>
+            sec.Kind is IniSectionKind.ShaderRegex
+                or IniSectionKind.ShaderRegexPattern
+                or IniSectionKind.ShaderRegexInsertDeclarations
+                or IniSectionKind.ShaderRegexReplace
+            && !nativeArmRegexNames.Contains(sec.Name));
+
+        // --- Phase B: Classify & prune unsupported CustomShaders + coupled runtime-vb0 / dynamic-IB compute ---
+        var runtimeCopiedVbResources = CollectRuntimeCopiedVbResources(meg.Documents);
+        foreach (var rv in runtimeCopiedVbResources)
+        {
+            meg.PrunedRuntimeVbResources.Add(rv);
+        }
+
+        // Identify CustomShaders that are directly non-portable.
+        var prunedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (secName, info) in meg.ClassifiedShaders)
+        {
+            switch (info.Category)
+            {
+                case HlslSemanticCategory.CompileFailed:
+                    prunedShaders.Add(secName);
+                    meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedMissingOrInvalidHlsl", false, info.Reason);
+                    meg.Diagnostics.AddWarning(
+                        "V4_SHADER_COMPILE_FAILED_PRUNED",
+                        nameof(UnsupportedEffectPruner),
+                        secName,
+                        $"[V4 着色器剥离] 已跳过源文件缺失或无法编译的着色器段 [{secName}]。");
+                    break;
+
+                case HlslSemanticCategory.GeometryStageEffect:
+                    prunedShaders.Add(secName);
+                    meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedGeometryStage", false, info.Reason);
+                    meg.Diagnostics.AddWarning(
+                        "V4_SHADER_GS_PRUNED",
+                        nameof(UnsupportedEffectPruner),
+                        secName,
+                        $"[V4 几何着色器降级] 已安全跳过 DX11 几何着色器特效段 [{secName}]，保留静态网格与交互菜单。");
+                    break;
+
+                case HlslSemanticCategory.GameCbCoupledEffect:
+                    prunedShaders.Add(secName);
+                    meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedGameCbCoupled", false, info.Reason);
+                    meg.Diagnostics.AddWarning(
+                        "V4_SHADER_GAMECB_PRUNED",
+                        nameof(UnsupportedEffectPruner),
+                        secName,
+                        $"[V4 引擎寄存器耦合降级] 已安全剥离耦合 DX11 引擎常量缓冲/寄存器的特效段 [{secName}]（{info.Reason}）。");
+                    break;
+
+                case HlslSemanticCategory.DynamicIbOrTopologyCompute:
+                    // Dynamic dissolve / topology IB generators coupled to DX11 transitions cannot run inside DX12 3D RenderPasses;
+                    // prune them and fold conditional dynamic-IB branches to their static base IB.
+                    prunedShaders.Add(secName);
+                    foreach (var uavRes in CollectWrittenUavResources(meg, secName))
+                    {
+                        meg.PrunedDynamicIbResources.Add(uavRes);
+                    }
+                    meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedDynamicIbTransition", info.Sm6SignedDxil, info.Reason);
+                    meg.Diagnostics.AddInfo(
+                        "V4_SHADER_DYNAMIC_IB_STATIC_FOLDED",
+                        nameof(UnsupportedEffectPruner),
+                        secName,
+                        $"已将动态过渡索引缓冲计算段 [{secName}] 折叠为静态无闪烁网格切换。");
+                    break;
+
+                case HlslSemanticCategory.VertexMorphCompute:
+                {
+                    var uavs = CollectWrittenUavResources(meg, secName);
+                    var touchesRuntimeVbCopy = uavs.Any(meg.PrunedRuntimeVbResources.Contains);
+                    var coInvokedWithGameCb = IsCoInvokedWithPrunedShader(meg, secName, prunedShaders);
+                    if (touchesRuntimeVbCopy || coInvokedWithGameCb)
+                    {
+                        prunedShaders.Add(secName);
+                        foreach (var u in uavs) meg.PrunedRuntimeVbResources.Add(u);
+                        meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedPostSkinPhysicsCompute", info.Sm6SignedDxil,
+                            "Coupled to post-skin copy vb0 / GameCb physics");
+                        meg.Diagnostics.AddWarning(
+                            "V4_SHADER_POSTSKIN_PHYSICS_PRUNED",
+                            nameof(UnsupportedEffectPruner),
+                            secName,
+                            $"[V4 后置物理降级] 已安全跳过后置蒙皮顶点物理着色器 [{secName}]，保持原生 PreSkin 蒙皮顶点流稳定。");
+                    }
+                    else if (!info.Sm6CompileSucceeded)
+                    {
+                        prunedShaders.Add(secName);
+                        meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedSm6CompileFailed", false, info.Sm6CompileError ?? "SM6 compile failed");
+                    }
+                    break;
+                }
+
+                default:
+                    if (ClassifiedCustomShaderInfo.IsPortableSelfContainedCategory(info.Category) && !info.Sm6CompileSucceeded)
+                    {
+                        prunedShaders.Add(secName);
+                        meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedSm6CompileFailed", false, info.Sm6CompileError ?? "SM6 compile failed");
+                    }
+                    break;
+            }
+        }
+
+        // Second pass check for VertexMorphCompute co-invoked with GameCbCoupledEffect (regardless of dictionary iteration order).
+        foreach (var (secName, info) in meg.ClassifiedShaders)
+        {
+            if (prunedShaders.Contains(secName) || info.Category != HlslSemanticCategory.VertexMorphCompute)
+            {
+                continue;
+            }
+            if (IsCoInvokedWithPrunedShader(meg, secName, prunedShaders))
+            {
+                prunedShaders.Add(secName);
+                foreach (var u in CollectWrittenUavResources(meg, secName))
+                {
+                    meg.PrunedRuntimeVbResources.Add(u);
+                }
+                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedPostSkinPhysicsCompute", info.Sm6SignedDxil,
+                    "Co-invoked with pruned GameCbCoupledEffect");
+            }
+        }
+
+        foreach (var p in prunedShaders)
+        {
+            meg.PrunedSectionNames.Add(p);
+        }
+
+        // Any non-file-backed RW*Buffer consumed on `ib = ResourceDynIb` without a surviving compute producer can never
+        // hold valid runtime indices in DX12; mark it pruned so `if ResourceDynIb->Size > 0` folds cleanly to static `else`.
+        var survivingWrittenUavs = meg.ClassifiedShaders.Keys
+            .Where(s => !meg.PrunedSectionNames.Contains(s))
+            .SelectMany(s => CollectWrittenUavResources(meg, s))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var ibRes in meg.FlowContext.IbConsumedResources)
+        {
+            if (meg.Resources.TryGetValue(ibRes, out var ibNode)
+                && ibNode.ResolvedVfsPath is null
+                && !ibNode.Properties.ContainsKey("filename")
+                && ibNode.Properties.TryGetValue("type", out var ibType)
+                && ibType.StartsWith("RW", StringComparison.OrdinalIgnoreCase)
+                && !survivingWrittenUavs.Contains(ibRes))
+            {
+                meg.PrunedDynamicIbResources.Add(ibRes);
+            }
+        }
+
+        // Collect UI-reachable sections (from [Present]/2D helpers) and dedicated offscreen-bake wrappers so high-slot
+        // `ps-t100 = ResourceAtlas` inside 2D UI CommandLists is NEVER stripped, while 3D character draw CommandLists
+        // that lazily trigger an offscreen baker in DX11 (e.g. `TextureOverride021 -> CommandList031 -> CommandList089 -> CommandList088`)
+        // are NEVER falsely classified as UI/bake context!
+        var uiShaders = meg.ClassifiedShaders.Values
+            .Where(s => !meg.PrunedSectionNames.Contains(s.SectionName)
+                        && s.Category == HlslSemanticCategory.UiOverlay2D)
+            .Select(s => s.SectionName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var bakeShaders = meg.ClassifiedShaders.Values
+            .Where(s => !meg.PrunedSectionNames.Contains(s.SectionName)
+                        && s.Category == HlslSemanticCategory.SelfContainedOffscreenBake)
+            .Select(s => s.SectionName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var uiOrBakeHelperCmdLists = CollectUiAndDedicatedBakeHelperCmdLists(meg, uiShaders, bakeShaders);
+
+        // --- Phase C: Lower Intent A Cutout Blend CustomShaders -> CommandList\PB\TTLDraw ---
+        if (cutoutMaskInfoBySlot.Count > 0)
+        {
+            LowerCutoutDiscardCommandListsToTtl(meg, cutoutMaskInfoBySlot, splitParamAlphaCompByBufferSlot);
+        }
+
+        // Remove pruned CustomShader sections from AST.
+        meg.RemoveSectionsWhere(sec =>
+            sec.Kind == IniSectionKind.CustomShader && meg.PrunedSectionNames.Contains(sec.Name));
+
+        // --- Phase D: Rewrite & fold AST statements across CommandLists, TextureOverrides, and Present ---
+        var preservedVsCb1RelocationAliases = CollectCrossPartVsCb1RelocationAliases(meg.Documents);
+        var capturedCbAliases = CollectCapturedCbResourceAliases(meg.Documents, preservedVsCb1RelocationAliases);
+        var highSlotBackupAliases = CollectHighSlotBackupResourceAliases(meg.Documents, uiOrBakeHelperCmdLists);
+
+        var changed = true;
+        var guard = 0;
+        while (changed && guard++ < 8)
+        {
+            changed = false;
+            var newDocs = new List<IniDocumentNode>(meg.Documents.Count);
+
+            foreach (var doc in meg.Documents)
+            {
+                var newSecs = new List<IniSectionNode>(doc.Sections.Count);
+                foreach (var sec in doc.Sections)
+                {
+                    if (sec.RawPayloadBody is not null
+                        || sec.Kind is IniSectionKind.Resource or IniSectionKind.Constants or IniSectionKind.Key)
+                    {
+                        newSecs.Add(sec);
+                        continue;
+                    }
+
+                    if (sec.Kind == IniSectionKind.CommandList && meg.PrunedSectionNames.Contains(sec.Name))
+                    {
+                        changed = true;
+                        continue;
+                    }
+
+                    var is3dContext = sec.Kind == IniSectionKind.TextureOverride
+                        || (sec.Kind == IniSectionKind.CommandList && !uiOrBakeHelperCmdLists.Contains(sec.Name));
+
+                    var rewritten = RewriteBlockStatements(
+                        sec.Statements,
+                        meg,
+                        is3dContext,
+                        isUiOrBakeContext: uiOrBakeHelperCmdLists.Contains(sec.Name) || sec.Kind == IniSectionKind.CustomShader,
+                        prunedShadowFilterLiterals,
+                        matCapHighSlotToNative,
+                        capturedCbAliases,
+                        preservedVsCb1RelocationAliases,
+                        highSlotBackupAliases);
+
+                    if (sec.Kind == IniSectionKind.CommandList && rewritten.Count == 0)
+                    {
+                        meg.PrunedSectionNames.Add(sec.Name);
+                        changed = true;
+                        continue;
+                    }
+
+                    newSecs.Add(sec with { Statements = rewritten });
+                }
+
+                newDocs.Add(doc with { Sections = newSecs });
+            }
+
+            meg.UpdateDocuments(newDocs);
+        }
+
+        // Clamp transition state-machine interpolators when DynamicIbOrTopologyCompute / GS transitions were pruned.
+        if (meg.PrunedDynamicIbResources.Count > 0)
+        {
+            ClampPrunedTransitionInterpolators(meg);
+        }
+    }
+
+    private readonly record struct CutoutLoweringState(
+        (string ResourceName, int Channel)? SplitMask,
+        (string ResourceName, int Channel, int OpacityInvert)? CutoutMask,
+        double? ParamAlpha)
+    {
+        public bool HasAnyMask => SplitMask is not null || CutoutMask is not null;
+    }
+
+    private static bool IsValidMaskTextureResource(ResourceGraphNode resNode) =>
+        resNode.ResolvedVfsPath is not null
+        || (resNode.Properties.TryGetValue("bind_flags", out var bf)
+            && bf.Contains("render_target", StringComparison.OrdinalIgnoreCase));
+
+    private static double? TryReadBufferFloatComponent(
+        ModExecutionGraph meg,
+        string resourceName,
+        int componentIndex)
+    {
+        if (componentIndex < 0
+            || !meg.Resources.TryGetValue(resourceName, out var resNode)
+            || !resNode.Properties.TryGetValue("data", out var rawData)
+            || string.IsNullOrWhiteSpace(rawData))
+        {
+            return null;
+        }
+
+        var parts = rawData.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries);
+        if (componentIndex >= parts.Length)
+        {
+            return null;
+        }
+
+        if (double.TryParse(
+                parts[componentIndex],
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var val)
+            && val > 0.0
+            && val <= 1.0)
+        {
+            return val;
+        }
+
+        return null;
+    }
+
+    private static CutoutLoweringState ApplySlotAssignmentToCutoutState(
+        CutoutLoweringState state,
+        IniAssignmentStmt assign,
+        ModExecutionGraph meg,
+        Dictionary<int, ShaderRegexMaskSlotInfo> cutoutMaskInfoBySlot,
+        Dictionary<int, int> splitParamAlphaCompByBufferSlot)
+    {
+        var slotM = HighPsSrvSlotRegex.Match(assign.LeftTarget.Trim());
+        if (!slotM.Success || !int.TryParse(slotM.Groups["slot"].Value, out var slot))
+        {
+            return state;
+        }
+
+        var rhs = (assign.CleanTargetExpr ?? assign.RightRawValue).Trim();
+        if (cutoutMaskInfoBySlot.TryGetValue(slot, out var maskInfo))
+        {
+            if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                return maskInfo.IsSplitSheerMask
+                    ? state with { SplitMask = null }
+                    : state with { CutoutMask = null };
+            }
+
+            if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                && meg.Resources.TryGetValue(rhs, out var texNode)
+                && IsValidMaskTextureResource(texNode))
+            {
+                return maskInfo.IsSplitSheerMask
+                    ? state with { SplitMask = (rhs, maskInfo.SampleChannel) }
+                    : state with { CutoutMask = (rhs, maskInfo.SampleChannel, maskInfo.OpacityInvert) };
+            }
+        }
+
+        if (splitParamAlphaCompByBufferSlot.TryGetValue(slot, out var alphaComp))
+        {
+            if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                return state with { ParamAlpha = null };
+            }
+
+            if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                && TryReadBufferFloatComponent(meg, rhs, alphaComp) is double parsedAlpha)
+            {
+                return state with { ParamAlpha = parsedAlpha };
+            }
+        }
+
+        return state;
+    }
+
+    private static void LowerCutoutDiscardCommandListsToTtl(
+        ModExecutionGraph meg,
+        Dictionary<int, ShaderRegexMaskSlotInfo> cutoutMaskInfoBySlot,
+        Dictionary<int, int> splitParamAlphaCompByBufferSlot)
+    {
+        // 1. Index non-HLSL blend-merge cutout CustomShaders (`blend[0] = ADD SRC_ALPHA INV_SRC_ALPHA`, `drawindexed = count, start, base`).
+        var blendCutoutDraws = new Dictionary<string, (string Count, string Start, string Base)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind != IniSectionKind.CustomShader || meg.ClassifiedShaders.ContainsKey(sec.Name))
+                {
+                    continue;
+                }
+
+                var hasSrcAlpha = sec.Statements.OfType<IniAssignmentStmt>().Any(a =>
+                    (a.LeftTarget.StartsWith("blend", StringComparison.OrdinalIgnoreCase)
+                     || a.LeftTarget.StartsWith("alpha", StringComparison.OrdinalIgnoreCase))
+                    && a.RightRawValue.Contains("SRC_ALPHA", StringComparison.OrdinalIgnoreCase));
+                var drawStmt = sec.Statements.OfType<IniDrawStmt>()
+                    .FirstOrDefault(d => d.ParsedIndexedArgs is not null);
+                if (hasSrcAlpha && drawStmt?.ParsedIndexedArgs is { } args)
+                {
+                    blendCutoutDraws[sec.Name] = (args.Count, args.Start, args.Base ?? "0");
+                }
+            }
+        }
+
+        // 2. Discover setup-only CommandLists that bind mask/param high SRV slots without drawing themselves
+        //    (e.g. `CommandList084`: `ps-t46 = ref Resource088`, `ps-t44 = ref Resource039`, `ps-t45 = ref Resource042`).
+        var stateByHelperCmd = new Dictionary<string, CutoutLoweringState>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.CommandList))
+            {
+                if (sec.Statements.OfType<IniDrawStmt>().Any())
+                {
+                    continue;
+                }
+                var helperState = default(CutoutLoweringState);
+                foreach (var a in sec.Statements.OfType<IniAssignmentStmt>())
+                {
+                    helperState = ApplySlotAssignmentToCutoutState(
+                        helperState,
+                        a,
+                        meg,
+                        cutoutMaskInfoBySlot,
+                        splitParamAlphaCompByBufferSlot);
+                }
+                if (helperState.HasAnyMask)
+                {
+                    stateByHelperCmd[sec.Name] = helperState;
+                }
+            }
+        }
+
+        // 3. Rewrite CommandLists (and inline TextureOverrides) that invoke either:
+        //    (a) two-pass opaque + blendCutoutDraws CustomShader (`CommandList071` -> `CustomShader031`), or
+        //    (b) single-pass direct ShaderRegex discard (`ps-t44 = ref ResourceLaceMask` -> `drawindexed = N, S, B`) when `blendCutoutDraws.Count == 0`.
+        var hasTwoPassBlendShaders = blendCutoutDraws.Count > 0;
+        var consumedBlendShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents.ToList())
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind is IniSectionKind.CommandList or IniSectionKind.TextureOverride).ToList())
+            {
+                var loweredAny = false;
+                List<IniStmtNode> RewriteCutoutStmts(IReadOnlyList<IniStmtNode> stmts, CutoutLoweringState inheritedState)
+                {
+                    var currentState = inheritedState;
+                    var outList = new List<IniStmtNode>(stmts.Count);
+                    for (var i = 0; i < stmts.Count; i++)
+                    {
+                        var st = stmts[i];
+
+                        if (st is IniRunStmt runHelper && stateByHelperCmd.TryGetValue(runHelper.TargetSection, out var helperBound))
+                        {
+                            currentState = new CutoutLoweringState(
+                                helperBound.SplitMask ?? currentState.SplitMask,
+                                helperBound.CutoutMask ?? currentState.CutoutMask,
+                                helperBound.ParamAlpha ?? currentState.ParamAlpha);
+                            outList.Add(st);
+                            continue;
+                        }
+
+                        if (st is IniAssignmentStmt inlineAssign)
+                        {
+                            currentState = ApplySlotAssignmentToCutoutState(
+                                currentState,
+                                inlineAssign,
+                                meg,
+                                cutoutMaskInfoBySlot,
+                                splitParamAlphaCompByBufferSlot);
+                        }
+
+                        if (st is IniIfChainStmt ic)
+                        {
+                            // Skip branches referencing pruned dynamic IBs (`ib = ref Resource085`); unwrap static else branch!
+                            var survivingBranches = ic.Branches
+                                .Where(b => !BranchReferencesAnyResource(b.Body, meg.PrunedDynamicIbResources))
+                                .ToList();
+                            if (survivingBranches.Count == 1 && survivingBranches[0].ConditionRaw is null)
+                            {
+                                outList.AddRange(RewriteCutoutStmts(survivingBranches[0].Body, currentState));
+                                continue;
+                            }
+                            outList.Add(ic with
+                            {
+                                Branches = survivingBranches
+                                    .Select(b => b with { Body = RewriteCutoutStmts(b.Body, currentState) })
+                                    .ToList()
+                            });
+                            continue;
+                        }
+
+                        // Match opaque `drawindexed = N, S, B` either paired with `run = CustomShaderBlend` (two-pass)
+                        // or directly under an active cutout mask slot binding (single-pass ShaderRegex discard).
+                        if (currentState.HasAnyMask && st is IniDrawStmt ds && ds.ParsedIndexedArgs is { } dArgs)
+                        {
+                            string? matchedBlendShader = null;
+                            var effectiveState = currentState;
+                            var nextIdx = i + 1;
+                            if (hasTwoPassBlendShaders)
+                            {
+                                while (nextIdx < stmts.Count
+                                       && stmts[nextIdx] is IniAssignmentStmt nextA
+                                       && HighPsSrvSlotRegex.IsMatch(nextA.LeftTarget.Trim()))
+                                {
+                                    effectiveState = ApplySlotAssignmentToCutoutState(
+                                        effectiveState,
+                                        nextA,
+                                        meg,
+                                        cutoutMaskInfoBySlot,
+                                        splitParamAlphaCompByBufferSlot);
+                                    nextIdx++;
+                                }
+
+                                if (nextIdx < stmts.Count)
+                                {
+                                    if (stmts[nextIdx] is IniRunStmt rs && blendCutoutDraws.ContainsKey(rs.TargetSection))
+                                    {
+                                        matchedBlendShader = rs.TargetSection;
+                                    }
+                                    else if (stmts[nextIdx] is IniIfChainStmt nextIf && nextIf.Branches.Count == 1)
+                                    {
+                                        var innerRun = nextIf.Branches[0].Body.OfType<IniRunStmt>()
+                                            .FirstOrDefault(r => blendCutoutDraws.ContainsKey(r.TargetSection));
+                                        if (innerRun is not null)
+                                        {
+                                            foreach (var innerAssign in nextIf.Branches[0].Body.OfType<IniAssignmentStmt>())
+                                            {
+                                                effectiveState = ApplySlotAssignmentToCutoutState(
+                                                    effectiveState,
+                                                    innerAssign,
+                                                    meg,
+                                                    cutoutMaskInfoBySlot,
+                                                    splitParamAlphaCompByBufferSlot);
+                                            }
+                                            matchedBlendShader = innerRun.TargetSection;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (matchedBlendShader is not null || !hasTwoPassBlendShaders)
+                            {
+                                if (matchedBlendShader is not null)
+                                {
+                                    consumedBlendShaders.Add(matchedBlendShader);
+                                }
+                                loweredAny = true;
+
+                                var ttlBody = new List<IniStmtNode>();
+                                if (effectiveState.SplitMask is { } splitMask && matchedBlendShader is not null)
+                                {
+                                    meg.RetainedExtraResourceNames.Add(splitMask.ResourceName);
+                                    if (effectiveState.CutoutMask is { } cutoutMask
+                                        && !cutoutMask.ResourceName.Equals(splitMask.ResourceName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        meg.RetainedExtraResourceNames.Add(cutoutMask.ResourceName);
+                                        ttlBody.Add(new IniAssignmentStmt(
+                                            ds.LineNumber,
+                                            IniStmtPhase.Normal,
+                                            @"Resource\TTL\CutoutTex",
+                                            $"ref {cutoutMask.ResourceName}",
+                                            IniBindModifier.Ref,
+                                            CleanTargetExpr: cutoutMask.ResourceName));
+                                    }
+
+                                    var sheerAlphaStr = (effectiveState.ParamAlpha ?? 0.6).ToString(
+                                        "0.###",
+                                        System.Globalization.CultureInfo.InvariantCulture);
+
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"Resource\TTL\TransparencyTex", $"ref {splitMask.ResourceName}", IniBindModifier.Ref, CleanTargetExpr: splitMask.ResourceName));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\mask_channel", splitMask.Channel.ToString(), CleanTargetExpr: splitMask.Channel.ToString()));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\mask_invert", "1", CleanTargetExpr: "1"));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\split_sheer", "1", CleanTargetExpr: "1"));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\alpha", sheerAlphaStr, CleanTargetExpr: sheerAlphaStr));
+                                }
+                                else
+                                {
+                                    var primary = effectiveState.CutoutMask
+                                        ?? (effectiveState.SplitMask!.Value.ResourceName, effectiveState.SplitMask!.Value.Channel, 1);
+                                    meg.RetainedExtraResourceNames.Add(primary.ResourceName);
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"Resource\TTL\TransparencyTex", $"ref {primary.ResourceName}", IniBindModifier.Ref, CleanTargetExpr: primary.ResourceName));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\mask_channel", primary.Channel.ToString(), CleanTargetExpr: primary.Channel.ToString()));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\mask_invert", primary.OpacityInvert.ToString(), CleanTargetExpr: primary.OpacityInvert.ToString()));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\split_sheer", "0", CleanTargetExpr: "0"));
+                                    ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\alpha", "1.0", CleanTargetExpr: "1.0"));
+                                }
+
+                                ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\_1", dArgs.Count, CleanTargetExpr: dArgs.Count));
+                                ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\_2", dArgs.Start, CleanTargetExpr: dArgs.Start));
+                                ttlBody.Add(new IniAssignmentStmt(ds.LineNumber, IniStmtPhase.Normal, @"$\TTL\_3", dArgs.Base ?? "0", CleanTargetExpr: dArgs.Base ?? "0"));
+                                ttlBody.Add(new IniRunStmt(ds.LineNumber, IniStmtPhase.Normal, @"CommandList\TTL\Draw"));
+                                outList.AddRange(ttlBody);
+                                if (matchedBlendShader is not null)
+                                {
+                                    i = nextIdx;
+                                }
+                                continue;
+                            }
+                        }
+
+                        outList.Add(st);
+                    }
+                    return outList;
+                }
+
+                var updatedStmts = RewriteCutoutStmts(sec.Statements, inheritedState: default);
+                if (loweredAny)
+                {
+                    meg.ReplaceSectionStatements(sec.Name, updatedStmts);
+                }
+            }
+        }
+
+        foreach (var bs in consumedBlendShaders)
+        {
+            meg.PrunedSectionNames.Add(bs);
+        }
+    }
+
+    private static List<IniStmtNode> RewriteBlockStatements(
+        IReadOnlyList<IniStmtNode> stmts,
+        ModExecutionGraph meg,
+        bool is3dContext,
+        bool isUiOrBakeContext,
+        HashSet<string> prunedShadowFilterLiterals,
+        Dictionary<int, int> matCapHighSlotToNative,
+        HashSet<string> capturedCbAliases,
+        HashSet<string> preservedVsCb1RelocationAliases,
+        HashSet<string> highSlotBackupAliases)
+    {
+        var list = new List<IniStmtNode>(stmts.Count);
+
+        foreach (var stmt in stmts)
+        {
+            switch (stmt)
+            {
+                case IniRunStmt r:
+                {
+                    var tgt = r.TargetSection.Trim();
+                    if (meg.PrunedSectionNames.Contains(tgt))
+                    {
+                        continue;
+                    }
+                    list.Add(r);
+                    break;
+                }
+
+                case IniAssignmentStmt a:
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhsClean = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+
+                    if (ZzzShaderContractCatalog.ContainsSlotFixShaderPredicate(a.RightRawValue))
+                    {
+                        meg.RequiresCharColorFilterIndex1 = true;
+                    }
+
+                    // Suppress EmptyGlowMap on ps-t7 when Intent B MatCapArrayOverride binds a custom Texture2DArray on ps-t7.
+                    if (meg.SuppressEmptyGlowMapOnPsT7
+                        && (lhs.Equals(@"Resource\ZZMI\GlowMap", StringComparison.OrdinalIgnoreCase)
+                            || lhs.Equals(@"Resource\ZZMI\GlowGradient", StringComparison.OrdinalIgnoreCase)
+                            || lhs.StartsWith(@"Resource\ZZMI\WengineFx", StringComparison.OrdinalIgnoreCase))
+                        && rhsClean.Equals(@"Resource\ZZMI\EmptyGlowMap", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    // Strip GS slot bindings, CBV captures/restores (except cross-part vs-cb1 SkinnedMeshRenderer relocation pairs
+                    // consumed downstream by V3ScheduleEmitter.RelocateCrossPartVsCb1BorrowedDraws), and pruned runtime-copied VB swaps.
+                    var isPreservedVsCb1Relocation =
+                        (lhs.Equals("vs-cb1", StringComparison.OrdinalIgnoreCase) && preservedVsCb1RelocationAliases.Contains(rhsClean))
+                        || (rhsClean.Equals("vs-cb1", StringComparison.OrdinalIgnoreCase) && preservedVsCb1RelocationAliases.Contains(lhs));
+                    if (!isPreservedVsCb1Relocation
+                        && (GsRegisterSlotRegex.IsMatch(lhs)
+                            || GsRegisterSlotRegex.IsMatch(rhsClean)
+                            || VsPsCbSlotRegex.IsMatch(lhs)
+                            || VsPsCbSlotRegex.IsMatch(rhsClean)
+                            || capturedCbAliases.Contains(lhs)
+                            || capturedCbAliases.Contains(rhsClean)))
+                    {
+                        continue;
+                    }
+
+                    if (meg.PrunedRuntimeVbResources.Contains(lhs)
+                        || (lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) && meg.PrunedRuntimeVbResources.Contains(rhsClean)))
+                    {
+                        continue;
+                    }
+
+                    // Intent B: `ps-t38 = ref Resource026` -> `if ps == 1 / ps-t7 = ref Resource026 / endif`
+                    var highPsM = HighPsSrvSlotRegex.Match(lhs);
+                    if (highPsM.Success && int.TryParse(highPsM.Groups["slot"].Value, out var psSlot))
+                    {
+                        if (matCapHighSlotToNative.TryGetValue(psSlot, out var nativeSlot)
+                            && rhsClean.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                            && !highSlotBackupAliases.Contains(rhsClean))
+                        {
+                            meg.RetainedExtraResourceNames.Add(rhsClean);
+                            meg.MatCapArrayResourceNames.Add(rhsClean);
+                            var bindStmt = new IniAssignmentStmt(
+                                a.LineNumber,
+                                IniStmtPhase.Normal,
+                                $"ps-t{nativeSlot}",
+                                $"ref {rhsClean}",
+                                IniBindModifier.Ref,
+                                CleanTargetExpr: rhsClean);
+                            list.Add(new IniIfChainStmt(a.LineNumber,
+                            [
+                                new IniIfBranch(a.LineNumber, "ps == 1", IniExprParser.TryParse("ps == 1", out _), [bindStmt])
+                            ]));
+                            continue;
+                        }
+
+                        if (!isUiOrBakeContext && psSlot >= 35)
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (!isUiOrBakeContext && highSlotBackupAliases.Contains(lhs))
+                    {
+                        continue;
+                    }
+
+                    // Rewrite RHS predicate expressions (`$\SlotFix\is_color_shader`, GBuffer pass probes in 3D sections).
+                    if (a.Modifier == IniBindModifier.Direct
+                        && (a.RightRawValue.Contains(@"\SlotFix\", StringComparison.OrdinalIgnoreCase)
+                            || (is3dContext && (a.RightRawValue.Contains("o3 ", StringComparison.OrdinalIgnoreCase)
+                                                || a.RightRawValue.Contains("oD ", StringComparison.OrdinalIgnoreCase)
+                                                || a.RightRawValue.Contains("->Array", StringComparison.OrdinalIgnoreCase)))))
+                    {
+                        var newRhs = ZzzShaderContractCatalog.RewritePredicateExpression(
+                            a.RightRawValue,
+                            prunedShadowFilterLiterals,
+                            neutralize3dGbufferPassProbes: is3dContext);
+                        list.Add(a with { RightRawValue = newRhs, CleanTargetExpr = newRhs });
+                        continue;
+                    }
+
+                    list.Add(a);
+                    break;
+                }
+
+                case IniIfChainStmt ic:
+                {
+                    // Fold `if Resource225M3->Size == ...` (captured CBV size dispatch) directly to its `else` fallback!
+                    if (ic.Branches.Any(b => b.ConditionRaw is not null && ReferencesCapturedCbProperty(b.ConditionRaw, capturedCbAliases)))
+                    {
+                        var elseBranch = ic.Branches.FirstOrDefault(b => b.ConditionRaw is null);
+                        if (elseBranch is not null)
+                        {
+                            list.AddRange(RewriteBlockStatements(
+                                elseBranch.Body, meg, is3dContext, isUiOrBakeContext,
+                                prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases));
+                        }
+                        continue;
+                    }
+
+                    var rebuiltBranches = new List<IniIfBranch>(ic.Branches.Count);
+                    var hitUnconditionalTrue = false;
+
+                    var hasMultipleDrawTypeBranches = ic.Branches.Count(b =>
+                        b.ConditionRaw?.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase) == true) > 1;
+                    var allowFoldDrawType = is3dContext && !hasMultipleDrawTypeBranches
+                        && !ic.Branches.Any(b => b.ConditionRaw is not null
+                                                 && Regex.IsMatch(b.ConditionRaw, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase));
+
+                    foreach (var br in ic.Branches)
+                    {
+                        // Drop branch if it binds a pruned Dynamic IB resource (`ib = ref Resource085` / `Resource229S`).
+                        if (meg.PrunedDynamicIbResources.Count > 0
+                            && BranchReferencesAnyResource(br.Body, meg.PrunedDynamicIbResources))
+                        {
+                            continue;
+                        }
+
+                        string? newCond = null;
+                        if (br.ConditionRaw is not null)
+                        {
+                            if (ZzzShaderContractCatalog.ContainsSlotFixShaderPredicate(br.ConditionRaw))
+                            {
+                                meg.RequiresCharColorFilterIndex1 = true;
+                            }
+                            newCond = ZzzShaderContractCatalog.RewritePredicateExpression(
+                                br.ConditionRaw,
+                                prunedShadowFilterLiterals,
+                                neutralize3dGbufferPassProbes: is3dContext,
+                                foldSkinnedDrawTypeToTrue: allowFoldDrawType);
+                        }
+
+                        if (newCond == "0")
+                        {
+                            continue;
+                        }
+
+                        var newBody = RewriteBlockStatements(
+                            br.Body, meg, is3dContext, isUiOrBakeContext,
+                            prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases);
+
+                        if (newCond is null || newCond == "1")
+                        {
+                            if (rebuiltBranches.Count == 0)
+                            {
+                                // Leading branch is unconditionally true (or only surviving `else` after dynamic-IB prune): unwrap!
+                                list.AddRange(newBody);
+                                hitUnconditionalTrue = true;
+                                break;
+                            }
+
+                            rebuiltBranches.Add(new IniIfBranch(br.LineNumber, null, null, newBody));
+                            break;
+                        }
+
+                        rebuiltBranches.Add(new IniIfBranch(
+                            br.LineNumber,
+                            newCond,
+                            IniExprParser.TryParse(newCond, out _),
+                            newBody));
+                    }
+
+                    if (hitUnconditionalTrue || rebuiltBranches.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    if (rebuiltBranches.All(b => b.Body.Count == 0))
+                    {
+                        continue;
+                    }
+
+                    list.Add(ic with { Branches = rebuiltBranches });
+                    break;
+                }
+
+                default:
+                    list.Add(stmt);
+                    break;
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// When GS dissolve / Dynamic-IB transition shaders are pruned, any transition state-machine CommandList
+    /// that interpolates <c>$curr</c> toward <c>$target</c> over <c>dt</c> and sets <c>$inTransition = $curr != $target</c>
+    /// would otherwise leave a 0.35s delay window. Clamping <c>if $init == 0 { instant snap } else { timer lerp }</c>
+    /// to always execute the instant-snap branch eliminates transition lag cleanly without guessing variable names!
+    /// </summary>
+    private static void ClampPrunedTransitionInterpolators(ModExecutionGraph meg)
+    {
+        foreach (var doc in meg.Documents.ToList())
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.CommandList).ToList())
+            {
+                var modified = false;
+                var newStmts = new List<IniStmtNode>(sec.Statements.Count);
+
+                foreach (var st in sec.Statements)
+                {
+                    if (st is IniIfChainStmt ic
+                        && ic.Branches.Count == 2
+                        && ic.Branches[0].ConditionRaw is { } c0
+                        && ic.Branches[1].ConditionRaw is null
+                        && Regex.IsMatch(c0.Trim(), @"^(?:!\s*\$[A-Za-z0-9_]+|\$[A-Za-z0-9_]+\s*==\s*0)(?:\s*\|\|\s*\$[A-Za-z0-9_]+\s*!=\s*0)?$")
+                        && BranchContainsInequalityFlagAssign(ic.Branches[1].Body))
+                    {
+                        // Unwrap the instant-initialization branch so state toggles snap immediately on every frame!
+                        newStmts.AddRange(ic.Branches[0].Body);
+                        modified = true;
+                        continue;
+                    }
+                    newStmts.Add(st);
+                }
+
+                if (modified)
+                {
+                    meg.ReplaceSectionStatements(sec.Name, newStmts);
+                }
+            }
+        }
+    }
+
+    private static bool BranchContainsInequalityFlagAssign(IReadOnlyList<IniStmtNode> body)
+    {
+        foreach (var s in body)
+        {
+            if (s is IniAssignmentStmt a
+                && a.LeftTarget.StartsWith('$')
+                && Regex.IsMatch(a.RightRawValue, @"^\$[A-Za-z0-9_]+\s*!=\s*\$[A-Za-z0-9_]+$"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool ReferencesCapturedCbProperty(string cond, HashSet<string> capturedCbAliases)
+    {
+        foreach (var alias in capturedCbAliases)
+        {
+            if (cond.Contains(alias + "->", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool BranchReferencesAnyResource(IReadOnlyList<IniStmtNode> stmts, HashSet<string> targetResources)
+    {
+        foreach (var s in stmts)
+        {
+            switch (s)
+            {
+                case IniAssignmentStmt a:
+                {
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (targetResources.Contains(rhs) || targetResources.Contains(a.LeftTarget.Trim()))
+                    {
+                        return true;
+                    }
+                    break;
+                }
+                case IniIfChainStmt ic:
+                    if (ic.Branches.Count > 0 && ic.Branches.All(b => BranchReferencesAnyResource(b.Body, targetResources)))
+                    {
+                        return true;
+                    }
+                    break;
+            }
+        }
+        return false;
+    }
+
+    private static HashSet<string> CollectRuntimeCopiedVbResources(IEnumerable<IniDocumentNode> docs)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in docs)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && (a.Modifier == IniBindModifier.Copy || a.Modifier == IniBindModifier.Ref)
+                        && rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Note: only treat as post-skin runtime copy when the section also restores `vb0` or runs inside a CommandList
+                        // (preserve cross-part `so0` alias captures on TextureOverride VB sections).
+                        if (sec.Kind == IniSectionKind.CommandList)
+                        {
+                            set.Add(lhs);
+                        }
+                    }
+                }
+            }
+        }
+        return set;
+    }
+
+    /// <summary>
+    /// Preserves cross-part <c>vs-cb1</c> SkinnedMeshRenderer root-matrix swap aliases inside <c>[TextureOverride*]</c>
+    /// (e.g. <c>ResourceEllenLegsCB1 = copy vs-cb1 unless_null</c> in <c>HairA</c> paired with <c>vs-cb1 = ResourceEllenLegsCB1</c>
+    /// and <c>ResourceEllenBodyCB1 = ref vs-cb1</c> in <c>BodyA</c>) so <c>V3ScheduleEmitter.RelocateCrossPartVsCb1BorrowedDraws</c>
+    /// relocates the borrowed sub-draws into the producer part's native <c>vs-cb1</c> draw pass instead of merging them under the wrong root matrix.
+    /// </summary>
+    private static HashSet<string> CollectCrossPartVsCb1RelocationAliases(IEnumerable<IniDocumentNode> docs)
+    {
+        var docList = docs.ToList();
+        var copiedInTextureOverride = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var savedOrCopiedFromVsCb1 = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assignedToVsCb1 = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var propertyOrSrvCoupled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var doc in docList)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+
+                    if (sec.Kind == IniSectionKind.TextureOverride
+                        && lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && rhs.Equals("vs-cb1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        savedOrCopiedFromVsCb1.Add(lhs);
+                        if (a.Modifier == IniBindModifier.Copy)
+                        {
+                            copiedInTextureOverride.Add(lhs);
+                        }
+                    }
+
+                    if (sec.Kind == IniSectionKind.TextureOverride
+                        && lhs.Equals("vs-cb1", StringComparison.OrdinalIgnoreCase)
+                        && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        assignedToVsCb1.Add(rhs);
+                    }
+
+                    if (Regex.IsMatch(lhs, @"^(?:cs|vs|ps|gs|hs|ds)-t\d+$", RegexOptions.IgnoreCase)
+                        && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        propertyOrSrvCoupled.Add(rhs);
+                    }
+
+                    foreach (Match pm in Regex.Matches(a.RightRawValue, @"\b(Resource[\p{L}\p{Nd}_.\-]+)->", RegexOptions.IgnoreCase))
+                    {
+                        propertyOrSrvCoupled.Add(pm.Groups[1].Value);
+                    }
+                }
+
+                foreach (var cond in EnumerateAllConditions(sec.Statements))
+                {
+                    foreach (Match pm in Regex.Matches(cond, @"\b(Resource[\p{L}\p{Nd}_.\-]+)->", RegexOptions.IgnoreCase))
+                    {
+                        propertyOrSrvCoupled.Add(pm.Groups[1].Value);
+                    }
+                }
+            }
+        }
+
+        var hasActiveCrossPartSwap = copiedInTextureOverride.Any(alias =>
+            assignedToVsCb1.Contains(alias) && !propertyOrSrvCoupled.Contains(alias));
+        if (!hasActiveCrossPartSwap)
+        {
+            return [];
+        }
+
+        var preserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var alias in savedOrCopiedFromVsCb1)
+        {
+            if (assignedToVsCb1.Contains(alias) && !propertyOrSrvCoupled.Contains(alias))
+            {
+                preserved.Add(alias);
+            }
+        }
+        return preserved;
+    }
+
+    private static IEnumerable<string> EnumerateAllConditions(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var s in stmts)
+        {
+            if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    if (!string.IsNullOrEmpty(br.ConditionRaw))
+                    {
+                        yield return br.ConditionRaw;
+                    }
+                    foreach (var child in EnumerateAllConditions(br.Body))
+                    {
+                        yield return child;
+                    }
+                }
+            }
+        }
+    }
+
+    private static HashSet<string> CollectCapturedCbResourceAliases(
+        IEnumerable<IniDocumentNode> docs,
+        HashSet<string> preservedVsCb1RelocationAliases)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in docs)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && VsPsCbSlotRegex.IsMatch(rhs)
+                        && !preservedVsCb1RelocationAliases.Contains(lhs))
+                    {
+                        set.Add(lhs);
+                    }
+                }
+            }
+        }
+        return set;
+    }
+
+    private static HashSet<string> CollectHighSlotBackupResourceAliases(
+        IEnumerable<IniDocumentNode> docs,
+        HashSet<string> uiOrBakeHelperCmdLists)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in docs)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.CustomShader || uiOrBakeHelperCmdLists.Contains(sec.Name))
+                {
+                    continue;
+                }
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    var m = HighPsSrvSlotRegex.Match(rhs);
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && m.Success
+                        && int.TryParse(m.Groups["slot"].Value, out var slot)
+                        && slot >= 35)
+                    {
+                        set.Add(lhs);
+                    }
+                }
+            }
+        }
+        return set;
+    }
+
+    private static List<string> CollectWrittenUavResources(ModExecutionGraph meg, string shaderSectionName)
+    {
+        var list = new List<string>();
+        var found = meg.FindSection(shaderSectionName);
+        if (found is null) return list;
+
+        foreach (var a in EnumerateAllAssignments(found.Value.Section.Statements))
+        {
+            if (a.Phase == IniStmtPhase.Post) continue;
+            var lhs = a.LeftTarget.Trim();
+            if (lhs.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase)
+                || lhs.StartsWith("ps-u", StringComparison.OrdinalIgnoreCase))
+            {
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !list.Contains(rhs, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(rhs);
+                }
+            }
+        }
+        return list;
+    }
+
+    private static bool IsCoInvokedWithPrunedShader(
+        ModExecutionGraph meg,
+        string candidateShaderName,
+        HashSet<string> prunedShaders)
+    {
+        foreach (var (_, callees) in meg.CallGraph)
+        {
+            if (callees.Contains(candidateShaderName) && callees.Any(prunedShaders.Contains))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static HashSet<string> CollectUiAndDedicatedBakeHelperCmdLists(
+        ModExecutionGraph meg,
+        HashSet<string> uiShaders,
+        HashSet<string> bakeShaders)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (uiShaders.Count == 0 && bakeShaders.Count == 0)
+        {
+            return result;
+        }
+
+        var cmdKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cmdWithDraws = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var textureOverrideReachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var threeDQueue = new Queue<string>();
+
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (meg.PrunedSectionNames.Contains(sec.Name))
+                {
+                    continue;
+                }
+
+                if (sec.Kind == IniSectionKind.CommandList)
+                {
+                    cmdKinds.Add(sec.Name);
+                    if (ContainsAnyDrawStmt(sec.Statements))
+                    {
+                        cmdWithDraws.Add(sec.Name);
+                    }
+                }
+                else if (sec.Kind == IniSectionKind.TextureOverride && textureOverrideReachable.Add(sec.Name))
+                {
+                    threeDQueue.Enqueue(sec.Name);
+                }
+            }
+        }
+
+        while (threeDQueue.Count > 0)
+        {
+            var cur = threeDQueue.Dequeue();
+            if (!meg.CallGraph.TryGetValue(cur, out var callees)) continue;
+            foreach (var callee in callees)
+            {
+                if (!meg.PrunedSectionNames.Contains(callee) && textureOverrideReachable.Add(callee))
+                {
+                    threeDQueue.Enqueue(callee);
+                }
+            }
+        }
+
+        // 1) 2D UI Overlay closure (restricted to sections NOT reachable from 3D [TextureOverride*] draws):
+        //    preserves `ps-t100 = ref ResourceAtlas` inside 2D UI helper CommandLists (`[Present] -> CommandList007 -> CommandList102`).
+        if (uiShaders.Count > 0)
+        {
+            var uiCallers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (var (caller, callees) in meg.CallGraph)
+                {
+                    if (textureOverrideReachable.Contains(caller) || uiCallers.Contains(caller))
+                    {
+                        continue;
+                    }
+                    if (callees.Any(c => uiShaders.Contains(c) || uiCallers.Contains(c)))
+                    {
+                        uiCallers.Add(caller);
+                        changed = true;
+                    }
+                }
+            }
+
+            var downQueue = new Queue<string>();
+            foreach (var s in uiCallers.Where(cmdKinds.Contains))
+            {
+                if (result.Add(s))
+                {
+                    downQueue.Enqueue(s);
+                }
+            }
+            foreach (var ui in uiShaders)
+            {
+                downQueue.Enqueue(ui);
+            }
+
+            while (downQueue.Count > 0)
+            {
+                var cur = downQueue.Dequeue();
+                if (!meg.CallGraph.TryGetValue(cur, out var callees)) continue;
+                foreach (var callee in callees)
+                {
+                    if (cmdKinds.Contains(callee)
+                        && !textureOverrideReachable.Contains(callee)
+                        && result.Add(callee))
+                    {
+                        downQueue.Enqueue(callee);
+                    }
+                }
+            }
+        }
+
+        // 2) Offscreen Bake helpers:
+        //    (a) any helper CommandList called downward BY a SelfContainedOffscreenBake CustomShader, and
+        //    (b) dedicated baker-only wrapper CommandLists (zero 3D draw statements, and every callee is either
+        //        a bakeShader or another dedicated baker-only wrapper, e.g. `CommandList088 -> CustomShader028/029`),
+        //        WITHOUT walking upward into 3D character draw callers (`CommandList089 -> CommandList031 -> CommandList017`).
+        if (bakeShaders.Count > 0)
+        {
+            var bakeDownQueue = new Queue<string>(bakeShaders);
+            while (bakeDownQueue.Count > 0)
+            {
+                var cur = bakeDownQueue.Dequeue();
+                if (!meg.CallGraph.TryGetValue(cur, out var callees)) continue;
+                foreach (var callee in callees)
+                {
+                    if (cmdKinds.Contains(callee) && result.Add(callee))
+                    {
+                        bakeDownQueue.Enqueue(callee);
+                    }
+                }
+            }
+
+            var addedWrapper = true;
+            while (addedWrapper)
+            {
+                addedWrapper = false;
+                foreach (var cmd in cmdKinds)
+                {
+                    if (result.Contains(cmd) || cmdWithDraws.Contains(cmd))
+                    {
+                        continue;
+                    }
+                    if (!meg.CallGraph.TryGetValue(cmd, out var callees) || callees.Count == 0)
+                    {
+                        continue;
+                    }
+                    var activeCallees = callees.Where(c => !meg.PrunedSectionNames.Contains(c)).ToList();
+                    if (activeCallees.Count > 0
+                        && activeCallees.Any(c => bakeShaders.Contains(c) || result.Contains(c))
+                        && activeCallees.All(c => bakeShaders.Contains(c) || result.Contains(c)))
+                    {
+                        result.Add(cmd);
+                        addedWrapper = true;
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static bool ContainsAnyDrawStmt(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var s in stmts)
+        {
+            if (s is IniDrawStmt) return true;
+            if (s is IniIfChainStmt ic && ic.Branches.Any(b => ContainsAnyDrawStmt(b.Body)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static IEnumerable<IniAssignmentStmt> EnumerateAllAssignments(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var s in stmts)
+        {
+            if (s is IniAssignmentStmt a) yield return a;
+            else if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    foreach (var child in EnumerateAllAssignments(br.Body)) yield return child;
+                }
+            }
+        }
+    }
+}

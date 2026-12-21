@@ -3369,7 +3369,7 @@ public sealed class Dx11AutoConverterTests : IDisposable
         Assert.DoesNotContain(@"ShaderFixes\help.ini", portIni, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(@"\SlotFix\", portIni, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("[CustomShaderTransparencyDup]", portIni);
-        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(portIni, @"^\[CustomShaderTransparencyDup\]", System.Text.RegularExpressions.RegexOptions.Multiline).Count);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(portIni, @"^\[CustomShaderTransparencyDup\]", System.Text.RegularExpressions.RegexOptions.Multiline));
     }
 
     [Fact]

@@ -62,18 +62,34 @@ public static class PortIniValidator
 
         var allDocs = LoadIniTree(Path.GetFullPath(entryIniPath));
         var allSections = new List<(string Name, string Body, string FileDir)>();
+        var definedSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (filePath, text) in allDocs)
         {
             var dir = Path.GetDirectoryName(filePath) ?? string.Empty;
+            var headerSliceEnd = text.IndexOf('[');
+            var headerText = headerSliceEnd >= 0 ? text[..headerSliceEnd] : text;
+            var nsMatch = Regex.Match(headerText, @"^[ \t]*namespace[ \t]*=[ \t]*([^\s;\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            var docNs = nsMatch.Success ? nsMatch.Groups[1].Value.Trim() : null;
+
             foreach (Match m in SectionRegex.Matches(text))
             {
-                allSections.Add((m.Groups[1].Value.Trim(), m.Groups[2].Value, dir));
+                var secName = m.Groups[1].Value.Trim();
+                allSections.Add((secName, m.Groups[2].Value, dir));
+                definedSections.Add(secName);
+                if (!string.IsNullOrEmpty(docNs))
+                {
+                    foreach (var prefix in new[] { "Resource", "CommandList", "CustomShader" })
+                    {
+                        if (secName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                            && secName.Length > prefix.Length
+                            && secName[prefix.Length] != '\\')
+                        {
+                            definedSections.Add($"{prefix}\\{docNs}\\{secName[prefix.Length..]}");
+                        }
+                    }
+                }
             }
         }
-
-        var definedSections = new HashSet<string>(
-            allSections.Select(s => s.Name),
-            StringComparer.OrdinalIgnoreCase);
 
         var dynamicPaletteResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var declaredGlobals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -243,6 +259,8 @@ public static class PortIniValidator
                     || rawCrossVar.Equals(Dx12ModService.SharedTtlBaseVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedTtlAutoVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedTtlHasMaskVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlHasCutoutVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedTtlSplitSheerVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedTtlMaskChannelVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedTtlMaskInvertVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedTtlVVarName, StringComparison.OrdinalIgnoreCase)
@@ -341,6 +359,33 @@ public static class PortIniValidator
                         $"3D 绘制段 [{name}] 设置了 handling = skip 且绑定了缓冲区/贴图，但未执行任何 drawindexed / draw，会导致该部位直接消失。",
                         name,
                         "补齐对应的 drawindexed 调用，或移除非预期的资源绑定。"));
+                }
+
+                // 4c. Custom VB stream override (`vb1`/`vb2`) with custom sub-mesh `drawindexed` ranges but missing replacement `ib =`:
+                //     Drawing custom vertex buffers with the vanilla game's Index Buffer scrambles triangles into exploded shards.
+                var hasCustomVb12 = Regex.IsMatch(
+                    stripped,
+                    @"^[ \t]*vb[12]\s*=\s*(?:ref\s+|copy\s+|unless_null\s+)*Resource",
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (hasSkip
+                    && hasCustomVb12
+                    && countMatch.Success
+                    && int.TryParse(countMatch.Groups[1].Value, out var vanillaIdxCount)
+                    && vanillaIdxCount > 0
+                    && !HasTransitiveIbBinding(stripped, callableBodies))
+                {
+                    var firstMatch = Regex.Match(stripped, @"^[ \t]*match_first_index\s*=\s*(\d+)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    var vanillaFirst = firstMatch.Success && int.TryParse(firstMatch.Groups[1].Value, out var vf) ? vf : 0;
+                    var (hasAutoDraw, maxDrawEnd, explicitDrawCount) = InspectTransitiveIndexedDrawBounds(stripped, callableBodies);
+                    if (!hasAutoDraw && explicitDrawCount > 0 && maxDrawEnd != vanillaFirst + vanillaIdxCount)
+                    {
+                        findings.Add(new DiagnosticFinding(
+                            "v3-missing-replacement-ib",
+                            "error",
+                            $"3D 绘制段 [{name}] 替换了自定义顶点流 (vb1/vb2) 并绘制了 {maxDrawEnd} 个索引（原版区间为 {vanillaFirst}..{vanillaFirst + vanillaIdxCount}），但未绑定替换索引缓冲 (ib = Resource...)，会导致使用原版 IB 索引自定义顶点引发全身爆面与贴图碎裂。",
+                            name,
+                            "请检查源 Mod 跨文件/跨命名空间 IB 资源引用是否完整，并用新版转换器重新转换。"));
+                    }
                 }
             }
         }
@@ -475,6 +520,79 @@ public static class PortIniValidator
         return false;
     }
 
+    private static bool HasTransitiveIbBinding(
+        string strippedBody,
+        IReadOnlyDictionary<string, string> callableBodies)
+    {
+        static bool HasNonNullIb(string text) =>
+            Regex.IsMatch(
+                text,
+                @"^[ \t]*(?:pre\s+|post\s+)?ib\s*=\s*(?:ref\s+|copy\s+|unless_null\s+)*(?!null\b)[^\s;\r\n]+",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+        if (HasNonNullIb(strippedBody)) return true;
+
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+        EnqueueRuns(strippedBody, queue);
+
+        while (queue.Count > 0)
+        {
+            var target = queue.Dequeue();
+            if (!visited.Add(target)) continue;
+            if (!callableBodies.TryGetValue(target, out var subBody)) continue;
+            var subStripped = StripIniComments(subBody);
+            if (HasNonNullIb(subStripped)) return true;
+            EnqueueRuns(subStripped, queue);
+        }
+
+        return false;
+    }
+
+    private static (bool HasAutoDraw, int MaxDrawEnd, int ExplicitDrawCount) InspectTransitiveIndexedDrawBounds(
+        string strippedBody,
+        IReadOnlyDictionary<string, string> callableBodies)
+    {
+        var hasAuto = false;
+        var maxEnd = 0;
+        var explicitCount = 0;
+
+        void ScanBody(string text)
+        {
+            if (Regex.IsMatch(text, @"^[ \t]*drawindexed\s*=\s*auto\b", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                || Regex.IsMatch(text, @"^[ \t]*\$\\PB\\(?:ttl|rfx)_auto\s*=\s*1\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                hasAuto = true;
+            }
+
+            foreach (Match dm in Regex.Matches(text, @"^[ \t]*drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                if (int.TryParse(dm.Groups[1].Value, out var cnt) && int.TryParse(dm.Groups[2].Value, out var start))
+                {
+                    explicitCount++;
+                    maxEnd = Math.Max(maxEnd, start + cnt);
+                }
+            }
+        }
+
+        ScanBody(strippedBody);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+        EnqueueRuns(strippedBody, queue);
+
+        while (queue.Count > 0)
+        {
+            var target = queue.Dequeue();
+            if (!visited.Add(target)) continue;
+            if (!callableBodies.TryGetValue(target, out var subBody)) continue;
+            var subStripped = StripIniComments(subBody);
+            ScanBody(subStripped);
+            EnqueueRuns(subStripped, queue);
+        }
+
+        return (hasAuto, maxEnd, explicitCount);
+    }
+
     private static void EnqueueRuns(string strippedBody, Queue<string> queue)
     {
         foreach (Match m in RunTargetRegex.Matches(strippedBody))
@@ -498,6 +616,7 @@ public static class PortIniValidator
         || token.Equals(Dx12ModService.SharedMaterialMapResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedGlowMapResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedTtlMaskTexResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedTtlCutoutTexResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedRfxPendingMaskResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedRfxPendingGlowResourceName, StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("ps-", StringComparison.OrdinalIgnoreCase)

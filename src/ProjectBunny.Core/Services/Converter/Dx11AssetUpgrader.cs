@@ -132,14 +132,22 @@ internal static class Dx11AssetUpgrader
                 if (w0 <= 1e-6f || float.IsNaN(w0) || float.IsInfinity(w0))
                 {
                     BinaryPrimitives.WriteSingleLittleEndian(dst.AsSpan(dstOff, 4), 1.0f);
-                    var b0 = BinaryPrimitives.ReadUInt32LittleEndian(dst.AsSpan(dstOff + 16, 4));
-                    if (liveBoneCount is int mb && mb > 0 && b0 >= (uint)mb)
-                    {
-                        BinaryPrimitives.WriteUInt32LittleEndian(dst.AsSpan(dstOff + 16, 4), 0u);
-                    }
+                }
+
+                var b0 = BinaryPrimitives.ReadUInt32LittleEndian(dst.AsSpan(dstOff + 16, 4));
+                if (liveBoneCount is int mb && mb > 0 && b0 >= (uint)mb)
+                {
+                    BinaryPrimitives.WriteUInt32LittleEndian(dst.AsSpan(dstOff + 16, 4), 0u);
                 }
             }
         }
+
+        if (blendStride == 16 && liveBoneCount is int mb16 && mb16 > 0)
+        {
+            var (sanitized, _) = SanitizeBlend32OutOfBounds(dst, mb16);
+            dst = sanitized;
+        }
+
         return dst;
     }
 

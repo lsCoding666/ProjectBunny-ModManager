@@ -2,77 +2,82 @@
 
 **简体中文** | [English](README.en.md)
 
-面向《绝区零》（Zenless Zone Zero, `-use-d3d12`）与 [Project Bunny DX12](https://github.com/StarBobis/ProjectBunny) v3 标准（`descriptor_native_palette_views = 1` + 单次 PreSkin）的桌面端 Mod 管理器、CLI 工具（`pbmm.exe`）与配套 AI 移植技能包（`port-dx12-mods`）。
+面向《绝区零》（Zenless Zone Zero, `-use-d3d12`）与 [Project Bunny DX12](https://github.com/StarBobis/ProjectBunny) 原生 2.0 / v3 单次 PreSkin 标准的桌面端 Mod 管理器、**Converter V4 图编译器**、CLI 工具（`pbmm.exe`）与配套 AI 移植技能包（`port-dx12-mods`）。
 
-> 底层 DX12 注入加载器基于 [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) 及 v3 PreSkin 分支（[lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)）。
+> 底层 DX12 注入加载器基于 [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) 及原生 2.0 / PreSkin 分支（[lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)）。
 >
-> 📖 **完整上手教程与常见问题请阅读：[使用说明文档（docs/USER_GUIDE.md）](docs/USER_GUIDE.md)**
+> 🚀 **核心亮点：内置全新 Converter V4 图编译器（默认启用）+ 68 角色 / 100 套官方皮肤指纹库**，绝大部分 DX11 角色 Mod（含多变体合集、形态键变形、双通道薄纱镂空、4K 离屏 PBR 烘焙与 2D 交互菜单）均可**免抓帧、免 AI 一键自动转换并实时热重载生效**！
+>
+> 📖 **完整上手教程与常见问题请阅读：[使用说明文档（docs/USER_GUIDE.md）](docs/USER_GUIDE.md)** · **了解技术演进：[V3 vs V4 技术路线对比（docs/CONVERTER_V3_VS_V4.md）](docs/CONVERTER_V3_VS_V4.md)**
 
 ---
 
 ## 界面与实机效果预览
 
-### 1. 实机 DX12 v3 渲染效果（一键自动转换 · 耀嘉音 / 星见雅）
+### 1. Converter V4 图编译 · 一键免 AI 自动转换中心（默认引擎）
+![Converter V4 图编译引擎与待转换队列](docs/screenshots/convertv4.png)
+> 支持顶部切换 **`引擎: V4 图编译（默认） / Auto / V3`**，一键导入本地 DX11 压缩包（`.zip` / `.7z` / `.rar`）或直接转换 GameBanana 下载队列，自动生成 `(DX12 v4)` 安装包、`.conversion-report.json` 转换报告并实时 F10 热重载；纯 DX11 特效包等边界场景自动清晰标注。
+
+### 2. 实机 DX12 渲染效果（一键自动转换 · 耀嘉音 / 星见雅）
 | 耀嘉音（免 AI 一键自动转换实机生效） | 星见雅 · General Miyabi |
 | --- | --- |
 | ![耀嘉音一键自动转换实机效果](docs/screenshots/17-ingame-astra-converted.jpg) | ![实机 DX12 v3 渲染效果](docs/screenshots/07-ingame-dx12-miyabi.jpg) |
 
-### 2. 已安装 DX12 Mod（按角色分组、混搭部件、原版启动与 F10 热重载）
+### 3. 已安装 DX12 Mod（按角色分组、混搭部件、原版启动与 F10 热重载）
 ![已安装 DX12 Mod](docs/screenshots/01-installed-mods.jpg)
 
-### 3. 角色皮肤指纹库 & 免重启极速探测建档（66 角色 · 86 官方皮肤）
+### 4. 角色皮肤指纹库 & 免重启极速探测建档（68 角色 · 100 官方皮肤）
 | 内置全量角色指纹库 & 在线更新 | 免重启极速探测建档（`Ctrl+Alt+F9`） |
 | --- | --- |
 | ![角色皮肤指纹库](docs/screenshots/15-character-profiles.jpg) | ![免重启极速探测建档](docs/screenshots/18-live-skin-probe.jpg) |
 
-### 4. 下载与转换库（一键自动转换 / AI 移植分流 & 已导入归档）
+### 5. 待转换队列一键转换 & 已导入归档
 | 待转换队列（一键自动转换 & 自动分流） | 已导入归档（自动归档与原包管理） |
 | --- | --- |
 | ![待转换队列](docs/screenshots/16-one-click-convert.jpg) | ![已导入归档](docs/screenshots/04-imported-archive.jpg) |
 
-### 5. GameBanana Mod 浏览器（API 直连、角色筛选与 NSFW 模糊遮罩）
+### 6. GameBanana Mod 浏览器（API 直连、角色筛选与 NSFW 模糊遮罩）
 ![GameBanana Mod 浏览器](docs/screenshots/02-gamebanana-browser.jpg)
 
-### 6. 设置与 DX12 诊断（自动检测系统代理、免重启蒙皮探针提示与 v3 门控体检）
+### 7. 设置与 DX12 诊断（转换引擎切换、自动代理检测、免重启探针与门控体检）
 ![设置与 DX12 诊断](docs/screenshots/06-settings-diagnostics.jpg)
 
 ---
 
 ## 核心特性
 
-- **ZZMI 核心渲染机制 DX12 原生对齐（v1.7.0）**
-  - **TTLib 逐像素半透明材质支持**：配套 `d3d12.dll` 通用 Pass 末尾延迟绘制（`defer = end_render_pass`）与 `DX12ModManager\core\pb_core.ini` 共享遮罩捕获/合成着色器，原生还原薄纱、蕾丝、丝袜等半透明材质；
-  - **动态贴图槽位路由与共享兜底库**：通过 `CommandList\PB\SetTextures` 按纹理格式/尺寸/Mip 实时识别 Diffuse/NormalMap/LightMap/MaterialMap 槽位，自动补绑全局共享 `FlatNormalMap` / `EmptyGlowMap`，并支持多材质 IB `MaterialGroup` 精确继承防串台；
-  - **原生 `F6` 全局总开关 + 轻量 OSD 提示**：游戏内按 **`F6`** 可一键无闪烁切换原版与全部已启用 Mod（同步门控 PreSkin 杜绝炸模），并在画面角落弹出简短状态提示；
-  - **统一外部库适配器（`ExternalLibraryAdapter`）**：对 `ZZMI\SetTextures`、`TTL`、`RabbitFX`、旧版 `Shapekeys` 残留等外部库调用执行统一分级路由、安全降级与预检告警。
-- **内置 66 角色 / 86 官方皮肤指纹库 & 一键免 AI 自动移植（v1.4.0+）**
+- **全新 Converter V4 图编译器 × DX12 原生 2.0 运行时（默认开启，免 AI 一键自动转换）**
+  - **强类型 INI AST + 跨文件符号消解**：彻底告别脆弱的行级正则，自动容错修复社区野生 INI 语法，完整支持多文件共享命名空间（含 `include = DISABLED*.ini` 拆分包）、中文标识符与早期 `merged.ini` 多变体异构顶点数合集包；
+  - **HLSL 字节码反射 + 零售签名 SM6 预编译**：离线调用 `d3dcompiler_47` + `dxcompiler/dxil` 按纯数据流拓扑识别着色器语义（100% 免疫文件名混淆），自动串联形态键/表情变形 CS 与零拷贝 `raw40` 单次 PreSkin，并将 4K 离屏 MRT PBR 烘焙提升至 `[Present]` 按需脏缓存执行（`cache_on_iniparams = auto`，参数未变帧零 GPU 开销）；
+  - **`ShaderRegex` 意图降维 & 材质防错配**：自动将双通道硬镂空 + 半透明薄纱降维至零 DLSS 残影延迟管线，原生支持 ZZZ 3.4+ `ps-t7` 14 层丝袜 `Texture2DArray` 替换并自动保护原生丝袜 LUT 不被 2D `EmptyGlowMap` 覆盖，自动重定位跨部位 `vs-cb1` 光腿子绘制与钳制单骨刚体越界权重；
+  - **三档引擎切换 + 严格离线门禁**：支持 **V4 图编译（默认） / Auto 智能升级 / V3 经典** 实时切换，V4 产物自动带 `-v4` / `(DX12 v4)` 标识（覆盖安装自动平滑升级旧 `-v3` 目录并继承衣橱预设），每次转换输出 `.conversion-report.json` 并强制通过变量与替换 IB 完整性自检（`v3-missing-replacement-ib`），阻断坏包进游戏；
+  - **配套 `d3d12.dll` 五大零热路径劣化原语（P1–P5）**：保持 `descriptor_native_palette_views = 1` 满血帧率的同时，原生支持图形管线 `Buffer<T>` SRV、`[Present]` 多渲染目标离屏烘焙、`Texture2DArray` 直驱替换、Compute 脏缓存与 Windows 11 SwapChain 生命周期保护。
+- **内置 68 角色 / 100 官方皮肤指纹库 & 免重启实时建档**
   - 内置全量角色皮肤指纹库与原生 `DX12 ↔ DX11` 哈希桥接，支持随时点击 **「在线更新指纹库」**；
-  - 四阶段模块化 DX11 → DX12 自动转换管线，常规模型、材质、热键菜单与 2D HSL 换色 Mod 在待转换队列中点一下 **「一键自动转换并导入」** 即可实机生效，**免抓帧、免 AI**；
-  - 含复杂自定义 HLSL（如物理裙摆）的 Mod 自动标记为 **「需 AI 移植」** 并提供一键复制指令，无缝衔接内置 `port-dx12-mods` AI Skill；预检结果支持本地磁盘缓存，打开队列零卡顿。
-- **免重启运行时蒙皮探针建档（Live Skin Probe）**
-  - 遇到新角色或新官方皮肤时，无需重启游戏关闭 v3 门控；在游戏内切出角色后按 **`Ctrl+Alt+F9`**（或点「免重启极速探测建档」）即可秒级提取纯净角色部件与 DX11 桥接哈希并覆盖入库；
-  - 保留传统冷启动安全隔离抓帧模式作为复杂多 Pass 深度排障兜底。
-- **原版启动 & DX12 v3 Mod 生命周期管理**
-  - 新增 **「原版启动」** 按钮：一键暂存代理 `d3d12.dll` 还原纯净无 Mod 状态启动游戏（适合版本更新或排查原生问题），下次点「启动游戏」自动恢复加载器；
-  - 拖拽或选择 DX12 ZIP 安装包，按角色分组展示预览图、来源链接、混搭部件与 INI 热键表；写入 `d3dx.ini` 强制使用 Windows 反斜杠 `\`，自动互斥停用同角色冲突项，并通过命名管道支持运行中 F10 热重载。
-- **网络代理自动检测与实时热切换**
-  - 默认启用 **「自动检测系统代理（推荐）」**，自动读取 Windows 系统代理并在运行中实时生效（开关代理软件无需重启管理器），同时支持手动 HTTP / SOCKS5 代理、一键重新检测与连通性测试。
-- **初次启动自动引导、`d3d12.dll` 四件套部署与 `--profile` 隔离模式**
-  - 自动检测并一键部署最新版 Project Bunny DX12 v3 运行时（含 `d3d12.dll`、`dxcompiler.dll`、`dxil.dll`）与标准 `d3dx.ini`；
-  - 内置 GameBanana API v11 浏览器（角色筛选、NSFW 模糊遮罩、MD5 校验与自动归档），支持 `--profile <name> [--reset-profile] [--isolated-skills]` 隔离配置档。
-- **双语界面与零本机路径硬编码（开箱可移植）**
-  - 原生支持**简体中文 / English** 实时切换（默认跟随操作系统语言），自动登记本机路径至 `%LOCALAPPDATA%\DX12ModManager\runtime.json`，并支持一键将 `pbmm.exe` 加入当前用户 `PATH`。
+  - 遇到新角色或新官方皮肤时，无需重启游戏关闭门控；在游戏内切出角色后按 **`Ctrl+Alt+F9`**（或点「免重启极速探测建档」）即可秒级提取纯净角色部件与 DX11 桥接哈希并覆盖入库；
+  - 仅极少数无法自动处理的复杂包（如纯 DX11 外部特效或特殊物理脚本）才会标记为 **「需 AI 移植」** 并提供一键复制指令，无缝衔接内置 `port-dx12-mods` AI Skill。
+- **ZZMI 核心渲染机制 DX12 原生对齐**
+  - **TTLib 双阶段硬镂空 + 逐像素半透明材质**：通过 `d3d12.dll` Pass 末尾延迟绘制（`defer = end_render_pass`）与 `DX12ModManager\core\pb_core.ini` 共享着色器，原生还原薄纱、蕾丝、丝袜等半透明材质且无 DLSS 动态拖影；
+  - **动态贴图槽位路由与共享兜底库**：对齐 ZZMI `SlotFix` 优先级，通过 `CommandList\PB\SetTextures` 精准区分面部主色/刘海阴影深度/身体描边与 2D/Array 槽位，自动补绑共享 `FlatNormalMap` / `EmptyGlowMap`；
+  - **原生 `F6` 全局总开关 + 轻量 OSD 提示**：游戏内按 **`F6`** 可一键无闪烁切换原版与全部已启用 Mod（同步门控 PreSkin 杜绝炸模），并在画面角落弹出简短状态提示。
+- **原版启动 & DX12 Mod 生命周期管理**
+  - **「原版启动」**：一键暂存代理 `d3d12.dll` 还原纯净无 Mod 状态启动游戏（适合版本更新或排查原生问题），下次点「启动游戏」自动恢复加载器；
+  - 拖拽 DX11 或 DX12 压缩包均可直接识别处理（DX11 包自动走 V4 转换导入），按角色分组展示预览图、来源链接、混搭部件与 INI 热键表；写入 `d3dx.ini` 强制使用 Windows 反斜杠 `\`，自动互斥停用同角色冲突项，并通过命名管道支持运行中 F10 热重载。
+- **网络代理自动检测、运行时四件套部署与 `--profile` 隔离模式**
+  - 默认启用 **「自动检测系统代理（推荐）」**，自动读取 Windows 系统代理并在运行中实时热切换（开关代理软件无需重启管理器）；
+  - 自动检测并一键部署最新版 Project Bunny DX12 运行时四件套（`d3d12.dll`、`dxcompiler.dll`、`dxil.dll`、`runtime-meta.json`）与标准 `d3dx.ini`；
+  - 内置 GameBanana API v11 浏览器（角色筛选、NSFW 模糊遮罩、MD5 校验与自动归档），原生支持**简体中文 / English** 双语切换与 `--profile <name> [--reset-profile] [--isolated-skills]` 隔离配置档。
 
 ---
 
 ## 快速上手（普通用户）
 
-> 详细图文步骤、安全抓帧与 AI 移植全流程、以及常见报错排查请见 **[完整使用说明文档](docs/USER_GUIDE.md)**。
+> 详细图文步骤、V4 引擎说明、免重启建档与常见报错排查请见 **[完整使用说明文档](docs/USER_GUIDE.md)**。
 
 1. 前往本仓库 [Releases](https://github.com/lsCoding666/ProjectBunny-ModManager/releases/latest) 下载 `ProjectBunny-ModManager-*-win-x64.zip` 并解压到任意英文路径（需系统已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)）；
 2. 双击运行 **`ProjectBunnyModManager.exe`**（启动时会请求一次管理员权限，点「是」即可）；
-3. 按初次启动引导选择《绝区零》游戏目录（包含 `ZenlessZoneZero.exe`），确认自动安装 Project Bunny DX12 v3 运行时（`d3d12.dll` 与 `d3dx.ini`）；
-4. 在 **「GameBanana 浏览」** 下载喜欢的 DX11 Mod，切到 **「下载与转换库」** 点击 **「一键自动转换并导入」** 即可直接进游戏体验（仅含自定义 HLSL 等复杂 Mod 时，才需在 **「AI Skill 管理」** 安装 `port-dx12-mods` 并交给 AI 辅助移植）。
+3. 按初次启动引导选择《绝区零》游戏目录（包含 `ZenlessZoneZero.exe`），确认自动安装最新版 Project Bunny DX12 运行时（`d3d12.dll` 四件套与 `d3dx.ini`）；
+4. 在 **「GameBanana 浏览」** 下载 DX11 Mod（或在 **「下载与转换库」** 点击 **「+ 导入 DX11 压缩包...」** / 直接将 DX11 压缩包拖进窗口），确认顶部引擎为 **`V4 图编译`**，点一下 **「一键自动转换并导入」** 即可直接进游戏体验（运行中自动 F10 热重载生效）。
 
 ---
 
@@ -83,6 +88,14 @@
 ```powershell
 # 查看环境健康状态、v3 门控、运行 PID 与待转换队列统计
 pbmm status --json
+
+# Converter V4 一键预检、自动转换并安装启用（支持 .zip / .7z / .rar / 目录 / PendingId）
+pbmm convert check <dx11-mod.7z> --converter v4 --json
+pbmm convert run <dx11-mod.7z> --converter v4 --install --enable --json
+
+# 已装 Mod 离线诊断（含变量声明与替换 IB 完整性检查）与批量语料回归对账
+pbmm diagnose <modId> --json
+pbmm corpus-audit <modsDir> --compare-v3-v4 --json
 
 # Project Bunny DX12 运行时（d3d12.dll）检测 / 安装 / 卸载
 pbmm runtime status --json

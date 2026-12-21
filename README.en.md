@@ -2,9 +2,11 @@
 
 [简体中文](README.md) | **English**
 
-Desktop Mod Manager, CLI tool (`pbmm.exe`), and bundled AI porting skill (`port-dx12-mods`) built for **Zenless Zone Zero** (`-use-d3d12`) and the [Project Bunny DX12](https://github.com/StarBobis/ProjectBunny) v3 standard (`descriptor_native_palette_views = 1` + single-pass PreSkin).
+Desktop Mod Manager, **Converter V4 Graph Compiler**, CLI tool (`pbmm.exe`), and bundled AI porting skill (`port-dx12-mods`) built for **Zenless Zone Zero** (`-use-d3d12`) and the [Project Bunny DX12](https://github.com/StarBobis/ProjectBunny) Native 2.0 / single-pass PreSkin standard.
 
-> The underlying DX12 loader is based on [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) and the v3 PreSkin fork ([lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)).
+> The underlying DX12 loader is based on [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) and the Native 2.0 / PreSkin fork ([lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)).
+>
+> 🚀 **Headline Feature: Built-in Converter V4 Graph Compiler (Default) + 68 Characters / 100 Official Skin Profiles** — convert most DX11 character mods (including multi-variant `merged.ini` packs, morph/shapekey compute shaders, dual-channel sheer lace cutout, 4K offscreen PBR bakes, and 2D UI menus) to native DX12 in **one click with zero manual capture and zero AI**!
 >
 > 📖 **Full step-by-step walkthrough & FAQ: [User Guide (docs/USER_GUIDE.en.md)](docs/USER_GUIDE.en.md)**
 
@@ -12,67 +14,70 @@ Desktop Mod Manager, CLI tool (`pbmm.exe`), and bundled AI porting skill (`port-
 
 ## Screenshots & In-Game Preview
 
-### 1. In-Game DX12 v3 Rendering (One-Click Auto-Converted Astra Yao & Hoshimi Miyabi)
+### 1. Converter V4 Graph Compiler · Zero-AI One-Click Auto-Conversion Hub (Default Engine)
+![Converter V4 Graph Compiler & Pending Queue](docs/screenshots/convertv4.png)
+> Switch engines anytime between **`V4 Graph (Default) / Auto / V3`** right from the toolbar, import local DX11 archives (`.zip` / `.7z` / `.rar`) or convert GameBanana downloads in one click, emit `(DX12 v4)` packages with `.conversion-report.json` diagnostics, and apply live via F10 hot reload.
+
+### 2. In-Game DX12 Rendering (One-Click Auto-Converted Astra Yao & Hoshimi Miyabi)
 | Astra Yao (Zero-AI One-Click Auto-Convert) | Hoshimi Miyabi · General Miyabi |
 | --- | --- |
 | ![In-Game Astra Yao Auto-Converted](docs/screenshots/17-ingame-astra-converted.jpg) | ![In-Game DX12 v3 Rendering](docs/screenshots/07-ingame-dx12-miyabi.jpg) |
 
-### 2. Installed DX12 Mods (Character Grouping, Mix-and-Match, Launch Vanilla & F10 Hot Reload)
+### 3. Installed DX12 Mods (Character Grouping, Mix-and-Match, Launch Vanilla & F10 Hot Reload)
 ![Installed DX12 Mods](docs/screenshots/01-installed-mods.jpg)
 
-### 3. Character Profiles & Restart-Free Live Skin Probe (66 Characters · 86 Official Skins)
+### 4. Character Profiles & Restart-Free Live Skin Probe (68 Characters · 100 Official Skins)
 | Built-in Character Profiles & Online Sync | Restart-Free Live Skin Probe (`Ctrl+Alt+F9`) |
 | --- | --- |
 | ![Character Profiles](docs/screenshots/15-character-profiles.jpg) | ![Live Skin Probe](docs/screenshots/18-live-skin-probe.jpg) |
 
-### 4. Downloads & Conversion Library (One-Click Auto-Convert / AI Triage & Imported Archive)
+### 5. Pending Queue One-Click Convert & Imported Archive
 | Pending Queue (One-Click Auto-Convert & Triage) | Imported Archive (Auto-Archived Source Packages) |
 | --- | --- |
 | ![Pending Queue](docs/screenshots/16-one-click-convert.jpg) | ![Imported Archive](docs/screenshots/04-imported-archive.jpg) |
 
-### 5. Built-in GameBanana Mod Browser (Direct API v11, Character Filter & NSFW Blur Overlay)
+### 6. Built-in GameBanana Mod Browser (Direct API v11, Character Filter & NSFW Blur Overlay)
 ![GameBanana Mod Browser](docs/screenshots/02-gamebanana-browser.jpg)
 
-### 6. Settings & DX12 Diagnostics (Auto System Proxy Detection, Live Skin Probe & v3 Gate Check)
+### 7. Settings & DX12 Diagnostics (Engine Selector, Auto Proxy Detection, Live Probe & Gate Check)
 ![Settings & DX12 Diagnostics](docs/screenshots/06-settings-diagnostics.jpg)
 
 ---
 
 ## Key Features
 
-- **Native ZZMI Rendering Parity on DX12 (v1.7.0)**
-  - **TTLib Per-Pixel Translucency**: Paired with `d3d12.dll` pass-end draw deferral (`defer = end_render_pass`) and shared mask capture/composite shaders in `DX12ModManager\core\pb_core.ini` to faithfully render sheer veils, lace, and translucent fabrics;
-  - **Dynamic Texture Slot Routing & Shared Fallback Core**: Routes Diffuse/NormalMap/LightMap/MaterialMap dynamically via `CommandList\PB\SetTextures` using native texture format/dimensions/mips, shares global `FlatNormalMap` / `EmptyGlowMap` fallbacks, and uses `MaterialGroup` inheritance to prevent multi-material IB texture bleed;
-  - **Native `F6` Global Mod Toggle & OSD Toast**: Press **`F6`** in-game to toggle all enabled mods on/off cleanly (gating PreSkin buffers simultaneously to prevent mesh corruption) with a lightweight corner OSD toast;
-  - **Unified External Library Adapter (`ExternalLibraryAdapter`)**: Centralizes classification, translation, safe degradation, and preflight warnings for `ZZMI\SetTextures`, `TTL`, `RabbitFX`, and legacy `Shapekeys` references.
-- **66 Characters / 86 Official Skin Profiles & Zero-AI One-Click Auto-Conversion (v1.4.0+)**
+- **Converter V4 Graph Compiler × DX12 Native 2.0 Runtime (Default, Zero-AI One-Click Auto-Convert)**
+  - **Typed INI AST & Cross-File Namespace Resolution**: Replaces fragile line-by-line regexes with a fault-tolerant parser and two-pass symbol table — cleanly handles multi-INI shared namespaces (`include = DISABLED*.ini`), Unicode identifiers, and legacy `merged.ini` multi-variant heterogeneous vertex-count packs;
+  - **HLSL Bytecode Reflection & Retail-Signed SM6 DXIL Precompilation**: Uses `d3dcompiler_47` + `dxcompiler/dxil` to classify shaders strictly by dataflow topology (100% immune to filename obfuscation), chains vertex morph compute shaders directly into zero-copy `raw40` PreSkin, and hoists 4K offscreen MRT PBR bakes to `[Present]` with dirty-checked caching (`cache_on_iniparams = auto`, zero GPU cost on unchanged frames);
+  - **`ShaderRegex` Intent Lowering & Material Safety**: Lowers dual-channel hard cutout + sheer fabric to a zero-DLSS-ghosting deferred pass, natively supports ZZZ 3.4+ `ps-t7` 14-layer stocking `Texture2DArray` overrides while protecting native stocking LUTs from 2D `EmptyGlowMap` overwrites, relocates cross-part `vs-cb1` bare-leg sub-draws to their native root matrix, and clamps 1-bone rigid-body indices;
+  - **3-Mode Engine Selector & Strict Offline Validation**: Switch between **V4 Graph (Default) / Auto / V3 Classic** anytime; V4 packages carry `-v4` / `(DX12 v4)` identity (seamlessly upgrading legacy `-v3` installs while preserving `.wardrobe.json` presets) and must pass `.conversion-report.json` + `PortIniValidator` checks (including missing replacement IB guard `v3-missing-replacement-ib`);
+  - **5 Zero-Hot-Path-Overhead Runtime Primitives (`d3d12.dll` P1–P5)**: Preserves full `descriptor_native_palette_views = 1` performance while adding graphics-stage `Buffer<T>` SRVs, `[Present]` MRT offscreen rendering, `Texture2DArray` direct-draw replacement, dirty compute caching, and Win11 SwapChain lifetime protection.
+- **68 Characters / 100 Official Skin Profiles & Restart-Free Live Skin Probe (`Ctrl+Alt+F9`)**
   - Ships with built-in character skin fingerprints and native `DX12 ↔ DX11` CRC32 hash bridging, with one-click **Online Profile Update**;
-  - Modular 4-stage DX11 → DX12 compiler pipeline converts standard character meshes, materials, hotkey menus, and 2D HSL recolor shaders in one click (**no manual capture, no AI needed**);
-  - Complex mods with custom HLSL (e.g. physics skirts) are automatically triaged as **AI Port Needed** with a one-click prompt copy for the bundled `port-dx12-mods` skill; disk-backed preflight caching keeps the queue instant.
-- **Restart-Free Live Skin Probe (`Ctrl+Alt+F9`)**
   - Profile new characters or official skins live in-game without restarting or disabling v3 gates — extracts clean character parts and DX11 bridge hashes in seconds;
-  - Traditional cold-start Safe Capture Mode remains available as an optional fallback for deep multi-pass debugging.
-- **Launch Vanilla & DX12 v3 Mod Lifecycle Management**
+  - Only rare non-standard packs (e.g. pure DX11 shader-injection FX or custom physics scripts) are triaged as **AI Port Needed** with a one-click prompt copy for the bundled `port-dx12-mods` skill.
+- **Native ZZMI Rendering Parity on DX12**
+  - **TTLib Split-Sheer & Per-Pixel Translucency**: Paired with `d3d12.dll` pass-end deferral (`defer = end_render_pass`) and shared shaders in `DX12ModManager\core\pb_core.ini` to faithfully render sheer veils, lace, and stockings without DLSS motion ghosting;
+  - **Dynamic Texture Slot Routing & Shared Fallback Core**: Aligns with ZZMI `SlotFix` priority to route Face color / hair shadow depth / outlines / 2D-vs-Array slots cleanly via `CommandList\PB\SetTextures` with shared `FlatNormalMap` / `EmptyGlowMap` fallbacks;
+  - **Native `F6` Global Mod Toggle & OSD Toast**: Press **`F6`** in-game to toggle all enabled mods on/off cleanly (gating PreSkin buffers simultaneously to prevent mesh corruption) with a lightweight corner OSD toast.
+- **Launch Vanilla & DX12 Mod Lifecycle Management**
   - **Launch Vanilla** safely stashes the proxy `d3d12.dll` to launch a clean, unmodded game for updates or troubleshooting, and automatically restores the loader on the next normal launch;
-  - Drag & drop DX12 ZIP install, character grouping, parsed `[Key*]` hotkey cheat sheets, backslash `\` normalization in `d3dx.ini`, conflict auto-disable, and live F10 hot reload via Named Pipe.
-- **Automatic System Proxy Detection (Live Hot-Switch)**
-  - Defaults to **Auto-detect System Proxy (Recommended)**, dynamically following Windows system proxy changes without restarting the manager, alongside manual HTTP/SOCKS5 proxy, re-detect, and connection test controls.
-- **First-Run Onboarding, Complete DX12 Runtime Bundle & `--profile` Isolation**
-  - Detects and installs the Project Bunny DX12 v3 runtime bundle (`d3d12.dll`, `dxcompiler.dll`, `dxil.dll`) and clean v3 `d3dx.ini`;
-  - Built-in GameBanana API v11 browser with character filter, NSFW blur overlay, MD5 verification, and `--profile <name> [--reset-profile] [--isolated-skills]` isolation.
-- **Bilingual UI (Auto-Follow System) & Zero Hardcoded Paths**
-  - Full **English / 简体中文** UI with live switching, automatic `runtime.json` path registration for cross-drive `pbmm.exe` discovery, and one-click **Add to User PATH**.
+  - Drag & drop either DX11 or DX12 archives (DX11 archives auto-route through V4 conversion), character grouping, parsed `[Key*]` hotkey cheat sheets, backslash `\` normalization in `d3dx.ini`, conflict auto-disable, and live F10 hot reload via Named Pipe.
+- **Auto System Proxy Detection, Complete Runtime Bundle & `--profile` Isolation**
+  - Defaults to **Auto-detect System Proxy (Recommended)**, dynamically following Windows system proxy changes without restarting the manager;
+  - Detects and installs the complete Project Bunny DX12 runtime bundle (`d3d12.dll`, `dxcompiler.dll`, `dxil.dll`, `runtime-meta.json`) and clean `d3dx.ini`;
+  - Built-in GameBanana API v11 browser with character filter, NSFW blur overlay, MD5 verification, full **English / 简体中文** live switching, and `--profile <name> [--reset-profile] [--isolated-skills]` isolation.
 
 ---
 
 ## Quick Start
 
-> For the full illustrated walkthrough (including safe frame capture, AI porting, and troubleshooting), read the **[User Guide](docs/USER_GUIDE.en.md)**.
+> For the full illustrated walkthrough (including V4 engine options, Live Skin Probe, AI porting, and troubleshooting), read the **[User Guide](docs/USER_GUIDE.en.md)**.
 
 1. Download the latest `ProjectBunny-ModManager-*-win-x64.zip` from [Releases](https://github.com/lsCoding666/ProjectBunny-ModManager/releases/latest) and extract it to an ASCII path (requires [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)).
 2. Double-click **`ProjectBunnyModManager.exe`** (accept the UAC prompt once so it can safely write to `Program Files`, `d3dx.ini`, and `~/.agents/skills`).
-3. Follow the first-run prompt to pick your Zenless Zone Zero folder (containing `ZenlessZoneZero.exe`) and install the Project Bunny DX12 v3 runtime (`d3d12.dll` + `d3dx.ini`).
-4. Download your favorite DX11 mod in the **GameBanana Browser**, then click **One-Click Auto-Convert & Import** in **PendingMods** to play immediately (only complex custom-HLSL mods require deploying `port-dx12-mods` in **AI Skills** for AI-assisted porting).
+3. Follow the first-run prompt to pick your Zenless Zone Zero folder (containing `ZenlessZoneZero.exe`) and install the latest Project Bunny DX12 runtime (`d3d12.dll` bundle + `d3dx.ini`).
+4. Download a DX11 mod in the **GameBanana Browser** (or click **+ Import DX11 Archive...** / drag & drop a local DX11 `.zip`/`.7z`/`.rar` into **PendingMods**), ensure the engine is set to **`V4 Graph`**, and click **One-Click Auto-Convert & Import** to play immediately with live F10 hot reload.
 
 ---
 
@@ -83,6 +88,14 @@ All commands support `--json` structured output and standard exit codes for scri
 ```powershell
 # Inspect environment health, v3 gates, running PIDs & pending queue stats
 pbmm status --json
+
+# Converter V4 preflight, one-click convert & install (.zip / .7z / .rar / folder / pendingId)
+pbmm convert check <dx11-mod.7z> --converter v4 --json
+pbmm convert run <dx11-mod.7z> --converter v4 --install --enable --json
+
+# Offline mod diagnostics (variables & replacement IB validation) & corpus regression audit
+pbmm diagnose <modId> --json
+pbmm corpus-audit <modsDir> --compare-v3-v4 --json
 
 # Project Bunny DX12 runtime (d3d12.dll) status / install / uninstall
 pbmm runtime status --json

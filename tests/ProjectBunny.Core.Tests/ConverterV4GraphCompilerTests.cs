@@ -1,0 +1,1861 @@
+using System.IO.Compression;
+using System.Text;
+using ProjectBunny.Core.Models;
+using ProjectBunny.Core.Services;
+using ProjectBunny.Core.Services.Converter;
+using ProjectBunny.Core.Services.ConverterV4;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Contracts;
+using ProjectBunny.Core.Services.ConverterV4.Graph;
+using ProjectBunny.Core.Services.ConverterV4.Reflection;
+using Xunit;
+
+namespace ProjectBunny.Core.Tests;
+
+public sealed class ConverterV4GraphCompilerTests
+{
+    [Fact]
+    public void ZzzShaderContractCatalog_RewritesSlotFixAndShadowPredicates_Deterministically()
+    {
+        var shadowSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "9988.0" };
+        const string expr = @"!$\SlotFix\is_outline_shader && $\SlotFix\is_color_shader && (DRAW_TYPE == 2 || DRAW_TYPE == 4) && ps != 9988.0 && o3 !== null && ps-t7->Array > 1";
+
+        var rewritten = ZzzShaderContractCatalog.RewritePredicateExpression(
+            expr,
+            prunedShadowFilterLiterals: shadowSet,
+            neutralize3dGbufferPassProbes: true,
+            foldSkinnedDrawTypeToTrue: true);
+
+        Assert.Contains("(ps != 2 && ps != 4)", rewritten);
+        Assert.Contains("(ps == 1 || ps == 3)", rewritten);
+        Assert.Contains("(ps == 1)", rewritten);
+        Assert.DoesNotContain("DRAW_TYPE", rewritten);
+        Assert.DoesNotContain("9988.0", rewritten);
+        Assert.DoesNotContain("o3", rewritten);
+        Assert.DoesNotContain("Array", rewritten);
+    }
+
+    [Fact]
+    public void ShaderRegexIntentMatcher_ClassifiesAllFiveIntents_WithSurfaceOverlayPriority()
+    {
+        const string iniText = """
+            [ShaderRegexArm]
+            shader_model = ps_5_0
+            filter_index = 1001
+            checktextureoverride = ib
+
+            [ShaderRegexMatCap]
+            shader_model = ps_5_0
+
+            [ShaderRegexMatCap.Pattern]
+            sample_indexable(texture2darray)(float,float,float,float) r1.xyzw, r0.xyzx, t7.xyzw, s1
+
+            [ShaderRegexMatCap.InsertDeclarations]
+            dcl_resource_texture2darray (float,float,float,float) t38
+
+            [ShaderRegexMatCap.Replace]
+            sample_indexable(texture2darray)(float,float,float,float) r1.xyzw, r0.xyzx, t38.xyzw, s1
+
+            [ShaderRegexSurfaceOverlay]
+            shader_model = ps_5_0
+
+            [ShaderRegexSurfaceOverlay.Pattern]
+            dcl_output o0.xyzw
+
+            [ShaderRegexSurfaceOverlay.InsertDeclarations]
+            dcl_resource_texture2d (float,float,float,float) t41
+            dcl_resource_texture2d (float,float,float,float) t42
+            dcl_resource_texture2d (float,float,float,float) t43
+            dcl_resource_texture2d (float,float,float,float) t48
+
+            [ShaderRegexSurfaceOverlay.Replace]
+            deriv_rtx_coarse r0.xy, v1.xyxx
+            sample_d_indexable(texture2d)(float,float,float,float) r1.xyzw, v1.xyxx, t41.xyzw, s0, r0.xyxx, r0.xyxx
+            discard_nz r1.w
+
+            [ShaderRegexCutout]
+            shader_model = ps_5_0
+
+            [ShaderRegexCutout.Pattern]
+            dcl_output o0.xyzw
+
+            [ShaderRegexCutout.InsertDeclarations]
+            dcl_resource_texture2d (float,float,float,float) t44
+
+            [ShaderRegexCutout.Replace]
+            sample_indexable(texture2d)(float,float,float,float) r2.x, v1.xyxx, t44.wxyz, s0
+            lt r2.y, r2.x, l(0.5)
+            discard_nz r2.y
+
+            [ShaderRegexProcedural]
+            shader_model = ps_5_0
+
+            [ShaderRegexProcedural.Pattern]
+            dcl_output o0.xyzw
+
+            [ShaderRegexProcedural.InsertDeclarations]
+            dcl_resource_texture2d (float,float,float,float) t50
+
+            [ShaderRegexProcedural.Replace]
+            sample_indexable(texture2d)(float,float,float,float) r3.xyzw, v1.xyxx, t50.xyzw, s0
+            """;
+
+        var doc = IniParser.Parse(iniText, "Mod/regex.ini");
+        var intents = ShaderRegexIntentMatcher.AnalyzeDocuments([doc]);
+
+        Assert.Equal(5, intents.Count);
+        Assert.Equal(ShaderRegexIntentKind.NativeDrawChainArm, intents.Single(i => i.BaseSectionName == "ShaderRegexArm").Kind);
+
+        var matCap = intents.Single(i => i.BaseSectionName == "ShaderRegexMatCap");
+        Assert.Equal(ShaderRegexIntentKind.MatCapArrayOverride, matCap.Kind);
+        Assert.Equal(38, matCap.MatCapHighSlot);
+        Assert.Equal(7, matCap.TargetNativeMatCapSlot);
+
+        var overlay = intents.Single(i => i.BaseSectionName == "ShaderRegexSurfaceOverlay");
+        Assert.Equal(ShaderRegexIntentKind.BakedMrtSurfaceOverlay, overlay.Kind);
+
+        var cutout = intents.Single(i => i.BaseSectionName == "ShaderRegexCutout");
+        Assert.Equal(ShaderRegexIntentKind.AlphaCutoutDiscard, cutout.Kind);
+        var maskSlot = Assert.Single(cutout.CutoutMaskSlots);
+        Assert.Equal(44, maskSlot.SlotNumber);
+        Assert.Equal(3, maskSlot.SampleChannel);
+
+        var proc = intents.Single(i => i.BaseSectionName == "ShaderRegexProcedural");
+        Assert.Equal(ShaderRegexIntentKind.CustomProceduralInjection, proc.Kind);
+    }
+
+    [Fact]
+    public void NamespaceResolver_HandlesSpacesInIniPaths_ArrowPropertySyntax_AndExternalManagerGuards()
+    {
+        var docMain = IniParser.Parse("""
+            namespace = mods\night vine eldreda full ver 4.0\a.ini
+
+            [Constants]
+            global persist $v001 = 0
+            global $active = 0
+
+            [Present]
+            if $\modmanageragl\agl\managed_slot_id == $\modmanageragl\mods\nightvine\assigned_slot_id
+                $active = 1
+            endif
+
+            [CommandListRosterSawSmall]
+            $v001 = 1
+
+            [CommandListCheckProp]
+            if Resource225M3->Size > 0
+                run = CommandListRosterSawSmall
+            endif
+
+            [Resource225M3]
+            type = Buffer
+            """, "Night Vine/a.ini");
+
+        var docRoster = IniParser.Parse("""
+            [Constants]
+            global $active = 0
+
+            [TextureOverrideIcon]
+            hash = 12345678
+            run = CommandList\mods\night vine eldreda full ver 4.0\a.ini\RosterSawSmall
+            $active = 1
+            """, "Night Vine/b.ini");
+
+        var res = NamespaceResolver.ResolveAndFlatten(
+            [docMain, docRoster],
+            unwrapExternalManagerGuards: true,
+            isolateMultiIniCollisions: true);
+
+        Assert.True(res.UnwrappedExternalManagerGuards);
+
+        var flatA = IniParser.FormatDocument(res.FlattenedDocuments[0]);
+        var flatB = IniParser.FormatDocument(res.FlattenedDocuments[1]);
+
+        // 1. Self `.ini` namespace leaves `$v001` clean and unprefixed when non-colliding.
+        Assert.Contains("global persist $v001 = 0", flatA);
+
+        // 2. `Resource225M3->Size` preserves `->` intact (regression guard against `-` consumption).
+        Assert.Contains("Resource225M3->Size > 0", flatA);
+
+        // 3. External mod-manager slot wrapper unwrapped cleanly.
+        Assert.DoesNotContain("managed_slot_id", flatA);
+
+        // 4. Cross-INI path target with spaces resolved to `CommandListRosterSawSmall`.
+        Assert.Contains("run = CommandListRosterSawSmall", flatB);
+
+        // 5. Colliding un-namespaced user variables (`$swapState`) across two un-namespaced `.ini` files are isolated automatically.
+        var unnsA = IniParser.Parse("[Constants]\nglobal $swapState = 0\n[Present]\n$swapState = 1\n", "PartA/mod1.ini");
+        var unnsB = IniParser.Parse("[Constants]\nglobal $swapState = 0\n[TextureOverrideIcon]\nhash = 12345678\n$swapState = 1\n", "PartB/mod2.ini");
+        var unnsRes = NamespaceResolver.ResolveAndFlatten([unnsA, unnsB], isolateMultiIniCollisions: true);
+        Assert.NotEqual(
+            ExtractFirstAssignLhs(unnsRes.FlattenedDocuments[0], "Present"),
+            ExtractLastAssignLhs(unnsRes.FlattenedDocuments[1], "TextureOverrideIcon"));
+    }
+
+    [Fact]
+    public void TemporalLatchPass_DetectsSingleFramePulseLatches_InPresent()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pbmm_v4_latch_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "mod.ini"), """
+                [Constants]
+                global $pulse = 0
+                global $latch = 0
+
+                [Present]
+                $latch = $pulse
+                post $pulse = 0
+                """, Encoding.UTF8);
+
+            using var vfs = ModSourceVfs.Open(tempDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tempDir);
+            TemporalLatchPass.Apply(meg);
+
+            Assert.Equal(1, meg.DebouncedLatchCount);
+            Assert.Contains(meg.Diagnostics.Entries, d => d.Code == "V4_TEMPORAL_LATCH_DEBOUNCED");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void V4ConverterService_EndToEnd_CompilesMorphMrtMatCapCutoutMod_PrunesDeadMip_AndPassesStrictValidator()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pbmm_v4_e2e_" + Guid.NewGuid().ToString("N"));
+        var modDir = Path.Combine(tempRoot, "Synthetic_Eldreda_V4_Mod");
+        var outZip = Path.Combine(tempRoot, "synthetic-eldreda-dx12.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(Path.Combine(modDir, "res"));
+        Directory.CreateDirectory(extractDir);
+
+        try
+        {
+            // 64 vertices: Position = 40B/v, Blend = 32B/v, Texcoord = 20B/v, Index = 12 indices (48B)
+            const int vertexCount = 64;
+            File.WriteAllBytes(Path.Combine(modDir, "res", "pos.buf"), new byte[vertexCount * 40]);
+            File.WriteAllBytes(Path.Combine(modDir, "res", "morph_delta.buf"), new byte[vertexCount * 40]);
+            File.WriteAllBytes(Path.Combine(modDir, "res", "blend.buf"), CreateValidBlendBuffer(vertexCount));
+            File.WriteAllBytes(Path.Combine(modDir, "res", "tex.buf"), new byte[vertexCount * 20]);
+            File.WriteAllBytes(Path.Combine(modDir, "res", "body.ib"), new byte[12 * 4]);
+            File.WriteAllBytes(Path.Combine(modDir, "res", "base_diff.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(modDir, "res", "matcap_arr.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(modDir, "res", "lace_mask.dds"), CreateMinimalDdsBytes());
+
+            // 1) Raw 40B R32_UINT vertex morph CS (`cs_5_0`)
+            File.WriteAllText(Path.Combine(modDir, "res", "morph.hlsl"), """
+                Texture1D<float4> IniParams : register(t120);
+                Buffer<uint> BasePos : register(t0);
+                Buffer<uint> DeltaPos : register(t1);
+                RWBuffer<uint> OutPos : register(u0);
+
+                [numthreads(64, 1, 1)]
+                void main(uint3 dtid : SV_DispatchThreadID)
+                {
+                    uint v = dtid.x;
+                    if (v >= 64) return;
+                    uint baseOff = v * 10;
+                    float w = IniParams.Load(int2(91, 0)).x;
+                    [unroll]
+                    for (uint k = 0; k < 3; ++k)
+                    {
+                        float p = asfloat(BasePos[baseOff + k]) + w * asfloat(DeltaPos[baseOff + k]);
+                        OutPos[baseOff + k] = asuint(p);
+                    }
+                    [unroll]
+                    for (uint j = 3; j < 10; ++j)
+                    {
+                        OutPos[baseOff + j] = BasePos[baseOff + j];
+                    }
+                }
+                """, Encoding.UTF8);
+
+            // 2) Self-contained 2-MRT Graphics offscreen baker (`vs_5_0` + `ps_5_0`)
+            File.WriteAllText(Path.Combine(modDir, "res", "bake_vs.hlsl"), """
+                struct VSOut
+                {
+                    float4 pos : SV_Position;
+                    float2 uv  : TEXCOORD0;
+                };
+                VSOut main(uint vid : SV_VertexID)
+                {
+                    VSOut o;
+                    float2 uv = float2((vid << 1) & 2, vid & 2);
+                    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+                    o.uv = uv;
+                    return o;
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(modDir, "res", "bake_ps.hlsl"), """
+                Texture1D<float4> IniParams : register(t120);
+                Texture2D<float4> SrcTex : register(t10);
+                struct PSIn
+                {
+                    float4 pos : SV_Position;
+                    float2 uv  : TEXCOORD0;
+                };
+                struct PSOut
+                {
+                    float4 rt0 : SV_Target0;
+                    float4 rt1 : SV_Target1;
+                };
+                PSOut main(PSIn i)
+                {
+                    PSOut o;
+                    float tint = IniParams.Load(int2(182, 0)).x;
+                    int3 coord = int3((int2)(i.uv * 4.0), 0);
+                    float4 c = SrcTex.Load(coord);
+                    o.rt0 = float4(c.rgb * (0.5 + 0.5 * tint), 1.0);
+                    o.rt1 = float4(0.5, 0.5, 1.0, 1.0);
+                    return o;
+                }
+                """, Encoding.UTF8);
+
+            // 3) Synthetic multi-pass INI referencing Eldreda Default Body hashes (`31c1e79c`, VLR `72328ad0`, Pos `2cab3bb8`, Tex `03f36789`)
+            File.WriteAllText(Path.Combine(modDir, "mod.ini"), """
+                [Constants]
+                global persist $morphWeight = 0.5
+                global persist $tintState = 1
+                global $bakedTint = -1
+                global $prevMorph = -1
+
+                [KeyToggleMorph]
+                key = VK_DOWN
+                type = cycle
+                $morphWeight = 0, 0.5, 1.0
+
+                [TextureOverrideBodyVertexLimitRaise]
+                hash = 03f36789
+                override_vertex_count = 64
+                override_byte_stride = 40
+
+                [TextureOverrideBodyPosition]
+                hash = 72328ad0
+                vb2 = ResourceBlend
+                run = CommandListMorphAndBind
+
+                [CommandListMorphAndBind]
+                vb2 = ResourceBlend
+                if $morphWeight == 0
+                    vb0 = ResourcePos
+                else
+                    if $morphWeight != $prevMorph
+                        run = CustomShaderMorph
+                        $prevMorph = $morphWeight
+                    endif
+                    vb0 = ResourceMorphedPos
+                endif
+                handling = skip
+
+                [TextureOverrideBodyTexcoord]
+                hash = 2cab3bb8
+                vb1 = ResourceTex
+
+                [TextureOverrideBodyIB]
+                hash = 31c1e79c
+                match_first_index = 0
+                handling = skip
+                run = CommandListBakeWrapper
+                ib = ResourceBodyIb
+                ps-t3 = ref ResourceBakedDiff
+                ps-t4 = ref ResourceBakedNorm
+                run = CommandListApplyMatCap
+                drawindexed = 6, 0, 0
+                run = CommandListDrawLaceCutout
+
+                [CommandListApplyMatCap]
+                if !$\SlotFix\is_outline_shader
+                    if ResourceDynTransIb->Size > 0
+                        ib = ResourceDynTransIb
+                        ps-t38 = ref ResourceMatCap
+                        drawindexed = 6, 0, 0
+                    else
+                        ps-t38 = ref ResourceMatCap
+                    endif
+                endif
+
+                [CommandListDrawLaceCutout]
+                ps-t44 = ref ResourceLaceMask
+                drawindexed = 6, 6, 0
+                ps-t44 = null
+
+                [CommandListBakeWrapper]
+                if $tintState != $bakedTint
+                    x182 = $tintState
+                    run = CustomShaderLiveBake
+                    run = CustomShaderDeadMip
+                    $bakedTint = $tintState
+                endif
+
+                [CustomShaderMorph]
+                cs = res\morph.hlsl
+                x91 = $morphWeight
+                cs-t0 = ResourcePos
+                cs-t1 = ResourceMorphDelta
+                cs-u0 = ResourceMorphedPos
+                dispatch = 1, 1, 1
+                cs-u0 = null
+
+                [CustomShaderLiveBake]
+                vs = res\bake_vs.hlsl
+                ps = res\bake_ps.hlsl
+                blend = ADD ONE ZERO
+                cull = none
+                depth_enable = false
+                topology = triangle_list
+                o0 = set_viewport no_view_cache ResourceBakedDiff
+                o1 = ref ResourceBakedNorm
+                ps-t10 = ref ResourceBaseDiff
+                draw = 3, 0
+                o0 = null
+                o1 = null
+                ps-t10 = null
+
+                [CustomShaderDeadMip]
+                vs = res\bake_vs.hlsl
+                ps = res\bake_ps.hlsl
+                cull = none
+                depth_enable = false
+                topology = triangle_list
+                o0 = set_viewport no_view_cache ResourceDeadMip0
+                o1 = ref ResourceDeadMip1
+                ps-t10 = ref ResourceBakedDiff
+                draw = 3, 0
+                o0 = null
+                o1 = null
+                ps-t10 = null
+
+                [ShaderRegexMatCap]
+                shader_model = ps_5_0
+
+                [ShaderRegexMatCap.Pattern]
+                sample_indexable(texture2darray)(float,float,float,float) r1.xyzw, r0.xyzx, t7.xyzw, s1
+
+                [ShaderRegexMatCap.InsertDeclarations]
+                dcl_resource_texture2darray (float,float,float,float) t38
+
+                [ShaderRegexMatCap.Replace]
+                sample_indexable(texture2darray)(float,float,float,float) r1.xyzw, r0.xyzx, t38.xyzw, s1
+
+                [ShaderRegexCutout]
+                shader_model = ps_5_0
+
+                [ShaderRegexCutout.Pattern]
+                dcl_output o0.xyzw
+
+                [ShaderRegexCutout.InsertDeclarations]
+                dcl_resource_texture2d (float,float,float,float) t44
+
+                [ShaderRegexCutout.Replace]
+                sample_indexable(texture2d)(float,float,float,float) r2.x, v1.xyxx, t44.wxyz, s0
+                lt r2.y, r2.x, l(0.5)
+                discard_nz r2.y
+
+                [ResourcePos]
+                type = Buffer
+                format = R32_UINT
+                stride = 40
+                filename = res\pos.buf
+
+                [ResourceMorphDelta]
+                type = Buffer
+                format = R32_UINT
+                stride = 40
+                filename = res\morph_delta.buf
+
+                [ResourceMorphedPos]
+                type = RWBuffer
+                format = R32_UINT
+                stride = 40
+                array = 640
+
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = res\blend.buf
+
+                [ResourceTex]
+                type = Buffer
+                stride = 20
+                filename = res\tex.buf
+
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = res\body.ib
+
+                [ResourceDynTransIb]
+                type = RWBuffer
+                format = R32_UINT
+                array = 12
+
+                [ResourceBaseDiff]
+                filename = res\base_diff.dds
+
+                [ResourceMatCap]
+                filename = res\matcap_arr.dds
+
+                [ResourceLaceMask]
+                filename = res\lace_mask.dds
+
+                [ResourceBakedDiff]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                width = 64
+                height = 64
+                mips = 1
+
+                [ResourceBakedNorm]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                width = 64
+                height = 64
+                mips = 1
+
+                [ResourceDeadMip0]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                width = 32
+                height = 32
+                mips = 1
+
+                [ResourceDeadMip1]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                width = 32
+                height = 32
+                mips = 1
+                """, Encoding.UTF8);
+
+            var profilesDir = FindRepoProfilesDirectory();
+            var shadersDir = FindRepoBundledShadersDirectory();
+            var profileSvc = new CharacterProfileService([profilesDir]);
+
+            // V3 blocks on custom HLSL shaders:
+            var v3 = new Dx11AutoConverterService(profileSvc, shadersDir);
+            var v3Preflight = v3.AnalyzePreflight(modDir);
+            Assert.Equal(AutoConvertReadiness.NeedsManualOrAi, v3Preflight.Readiness);
+            Assert.True(v3Preflight.HasCustomHlslShader);
+
+            // Launcher engine-mode routing (V4 / Auto escalation / V3 classic / Staging inspection):
+            Assert.Equal(AppSettings.EngineModeV4, AppSettings.NormalizeConverterEngineMode(null));
+            Assert.Equal(AppSettings.EngineModeAuto, AppSettings.NormalizeConverterEngineMode("auto"));
+            Assert.Equal(AppSettings.EngineModeV3, AppSettings.NormalizeConverterEngineMode("v3"));
+            Assert.EndsWith("-DX12-v4.zip", Dx11AutoConverterService.BuildOutputZipFileName("Night Vine 4.2", ConverterEngineVersion.V4), StringComparison.Ordinal);
+
+            var modeV3 = v3.AnalyzePreflightWithMode(modDir, AppSettings.EngineModeV3);
+            Assert.Equal(ConverterEngineVersion.V3, modeV3.SelectedEngine);
+            Assert.Equal(AutoConvertReadiness.NeedsManualOrAi, modeV3.Report.Readiness);
+
+            var modeAuto = v3.AnalyzePreflightWithMode(modDir, AppSettings.EngineModeAuto);
+            Assert.Equal(ConverterEngineVersion.V4, modeAuto.SelectedEngine);
+            Assert.True(modeAuto.EscalatedFromV3);
+            Assert.True(modeAuto.Report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings);
+
+            var modeV4 = v3.AnalyzePreflightWithMode(modDir, AppSettings.EngineModeV4);
+            Assert.Equal(ConverterEngineVersion.V4, modeV4.SelectedEngine);
+            Assert.False(modeV4.EscalatedFromV3);
+            Assert.True(modeV4.Report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings);
+
+            var stagedV4 = v3.InspectPackageForStaging(modDir, AppSettings.EngineModeV4);
+            Assert.Equal(ConverterEngineVersion.V4, stagedV4.SuggestedEngine);
+            Assert.True(stagedV4.Preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings);
+
+            // V4 lowers the full graph and emits a zero-error DX12 package:
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var v4Result = v4.ConvertToDx12Zip(
+                modDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+
+            Assert.True(v4Result.Success, v4Result.Message);
+            Assert.NotNull(v4Result.Diagnostics);
+            Assert.Equal(0, v4Result.Diagnostics!.ErrorCount);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            Assert.True(File.Exists(portIniPath));
+            Assert.True(File.Exists(Path.Combine(extractDir, ".conversion-report.json")));
+
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+            var strictValidation = PortIniValidator.Validate(portIni, strictVariables: true);
+            Assert.DoesNotContain(strictValidation, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+
+            // Verify raw40 morph chain, native ps-t7 MatCap, native TTLib cutout, hoisted [Present] bake, and dead-MRT pruning:
+            Assert.Contains("generic_lbs_skin_raw40_dx12.cso", portIni);
+            Assert.Contains(@"CommandList\PB\TTLDraw", portIni);
+            Assert.Contains("ps-t7 = ref ResourceMatCap", portIni);
+            Assert.DoesNotContain("ResourceDynTransIb->Size", portIni);
+            Assert.DoesNotContain("[CustomShaderDeadMip]", portIni);
+            Assert.DoesNotContain("[ResourceDeadMip0]", portIni);
+            Assert.DoesNotContain("[ResourceDeadMip1]", portIni);
+
+            // Verify all emitted v4_*.cso shaders are valid retail-signed DXIL containers:
+            var v4Csos = Directory.GetFiles(Path.Combine(extractDir, "shaders"), "v4_*.cso");
+            Assert.Equal(3, v4Csos.Length); // morph CS + live bake VS + live bake PS (DeadMip pruned!)
+            foreach (var cso in v4Csos)
+            {
+                var bytes = File.ReadAllBytes(cso);
+                Assert.True(DxcCompilerInterop.IsDxilContainer(bytes, out var signed), $"Expected DXIL container: {cso}");
+                Assert.True(signed, $"Expected retail DXIL signature: {cso}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void HlslSemanticClassifier_NegativeControl_FlagsBrokenHlslSyntaxAsCompileFailed()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "pbmm_v4_neg_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "broken.hlsl"), "THIS IS NOT VALID HLSL @@@;", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(tempDir, "mod.ini"), """
+                [CustomShaderBroken]
+                cs = broken.hlsl
+                dispatch = 1, 1, 1
+                """, Encoding.UTF8);
+
+            using var vfs = ModSourceVfs.Open(tempDir, iniOnly: false);
+            var doc = IniParser.Parse(File.ReadAllText(Path.Combine(tempDir, "mod.ini")), "mod.ini");
+            var cache = new Dictionary<(string, HlslStageKind), HlslStageReflection>();
+            var classified = HlslSemanticClassifier.TryClassifySection(vfs, doc, doc.Sections[0], cache)!;
+
+            Assert.Equal(HlslSemanticCategory.CompileFailed, classified.Category);
+            Assert.False(classified.Sm6CompileSucceeded);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static string ExtractFirstAssignLhs(IniDocumentNode doc, string secName) =>
+        doc.Sections.Single(s => s.Name == secName).Statements.OfType<IniAssignmentStmt>().First().LeftTarget;
+
+    private static string ExtractLastAssignLhs(IniDocumentNode doc, string secName) =>
+        doc.Sections.Single(s => s.Name == secName).Statements.OfType<IniAssignmentStmt>().Last().LeftTarget;
+
+    private static byte[] CreateValidBlendBuffer(int vertexCount)
+    {
+        var buf = new byte[vertexCount * 32];
+        for (var v = 0; v < vertexCount; v++)
+        {
+            // w0 = 1.0f at byte offset 0..3, bone index 0 = 0
+            Buffer.BlockCopy(BitConverter.GetBytes(1.0f), 0, buf, v * 32, 4);
+        }
+        return buf;
+    }
+
+    private static byte[] CreateMinimalDdsBytes()
+    {
+        var dds = new byte[148];
+        dds[0] = (byte)'D';
+        dds[1] = (byte)'D';
+        dds[2] = (byte)'S';
+        dds[3] = (byte)' ';
+        BitConverter.GetBytes(124).CopyTo(dds, 4);
+        BitConverter.GetBytes(4).CopyTo(dds, 12); // height
+        BitConverter.GetBytes(4).CopyTo(dds, 16); // width
+        return dds;
+    }
+
+    [Fact]
+    public void IniParser_And_PassiveProbeNormalizer_PreserveCommentedOutSections_And_EmptySubpartRanges()
+    {
+        // 1. Regression guard for `//[DisabledSection]`: body inside `//[TextureOverrideDisabled]` must NOT leak into preceding section.
+        const string commentedSecIni = """
+            [TextureOverrideActive]
+            hash = 11112222
+            ib = ResourceActiveIb
+
+            //[TextureOverrideDisabled]
+            hash = 99998888
+            ib = ResourceMissingDisabledIb
+            drawindexed = auto
+
+            [ResourceActiveIb]
+            filename = active.ib
+            """;
+
+        var parsed = IniParser.Parse(commentedSecIni, "commented.ini");
+        Assert.Equal(2, parsed.Sections.Count);
+        var activeSec = parsed.Sections[0];
+        Assert.Equal("TextureOverrideActive", activeSec.Name);
+        Assert.Equal(2, activeSec.Statements.Count);
+        Assert.DoesNotContain(
+            activeSec.Statements.OfType<IniAssignmentStmt>(),
+            a => a.RightRawValue.Contains("ResourceMissingDisabledIb", StringComparison.OrdinalIgnoreCase));
+
+        // 2. Regression guard for empty ZZMI subpart slots (`[TextureOverrideLyndverneBodyB]` with only `hash` + `match_first_index` on active mesh hash):
+        var tempDir = Path.Combine(Path.GetTempPath(), "pbmm_v4_subpart_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "subpart.ini"), """
+                [TextureOverrideBodyIB]
+                hash = c0975bbf
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = c0975bbf
+                match_first_index = 0
+                ib = ResourceBodyAIb
+                drawindexed = auto
+
+                [TextureOverrideBodyB]
+                hash = c0975bbf
+                match_first_index = 64986
+
+                [TextureOverrideCrossCharProbe]
+                hash = deadbeef
+                match_first_index = 0
+                $teammateSeen = 1
+                """, Encoding.UTF8);
+
+            using var vfs = ModSourceVfs.Open(tempDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tempDir);
+            using var overlay = ProjectBunny.Core.Services.ConverterV4.Emit.V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
+            var normalizedText = Encoding.UTF8.GetString(overlay.ReadBytes("subpart.ini"));
+
+            // `BodyB` shares active hash `c0975bbf` -> `match_first_index = 64986` preserved!
+            Assert.Contains("match_first_index = 64986", normalizedText);
+            // `CrossCharProbe` on external hash `deadbeef` sets `$teammateSeen = 1` with zero render effects -> `match_first_index = 0` stripped!
+            var probeIdx = normalizedText.IndexOf("[TextureOverrideCrossCharProbe]", StringComparison.Ordinal);
+            Assert.True(probeIdx >= 0);
+            Assert.DoesNotContain("match_first_index", normalizedText[probeIdx..]);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void V4Compiler_PreservesVanillaBangsSubpart_Strips3dHighPsSlots_And_PrunesDeadMipAtlasBaker()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pbmm_v4_bangs_mrt_" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(Path.Combine(srcDir, "hlsl"));
+        Directory.CreateDirectory(outDir);
+
+        try
+        {
+            // Minimal valid SM5/SM6 VS + PS baker shaders (primary 1-MRT vs dead mip-atlas 1-MRT)
+            File.WriteAllText(Path.Combine(srcDir, "hlsl", "bake_vs.hlsl"), """
+                float4 main(uint vid : SV_VertexID) : SV_Position
+                {
+                    float2 uv = float2((vid << 1) & 2, vid & 2);
+                    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+                }
+                """, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(srcDir, "hlsl", "bake_ps.hlsl"), """
+                Texture2D<float4> t10 : register(t10);
+                Buffer<uint> t30 : register(t30);
+                float4 main(float4 pos : SV_Position) : SV_Target0
+                {
+                    uint w = t30.Load(0);
+                    return t10.Load(int3(0, 0, 0)) + float4(w * 0.001, 0, 0, 1);
+                }
+                """, Encoding.UTF8);
+
+            // Synthetic Eldreda mod reproducing:
+            // 1) Append-only Hair (`e12e13f8` -> `baf88643`) with NO IB-wide `handling = skip`, custom IB starting at vertex 10000,
+            //    leaving `first_index = 33363` (`LegsB` = Front Bangs) uncovered to render vanilla bangs natively.
+            // 2) Body (`31c1e79c` -> `484dc6ff`) WITH an IB-wide `[TextureOverrideBodyIB] handling = skip` (negative control)
+            //    and lazy mid-3D-draw call `CommandList088` -> `CustomShader028` (live) + `CustomShader029` (multi-draw dead mip-atlas only referenced on `ps-t48` in 3D `CommandList017`).
+            var posBytes = new byte[10003 * 40];
+            var blendBytes = CreateValidBlendBuffer(10003);
+            var tcBytes = new byte[10003 * 20];
+            File.WriteAllBytes(Path.Combine(srcDir, "hair_pos.buf"), posBytes);
+            File.WriteAllBytes(Path.Combine(srcDir, "hair_blend.buf"), blendBytes);
+            File.WriteAllBytes(Path.Combine(srcDir, "hair_tc.buf"), tcBytes);
+
+            var appendIb = new byte[3 * 4];
+            BitConverter.GetBytes(10000u).CopyTo(appendIb, 0);
+            BitConverter.GetBytes(10001u).CopyTo(appendIb, 4);
+            BitConverter.GetBytes(10002u).CopyTo(appendIb, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "hair_append.ib"), appendIb);
+
+            var zeroIb = new byte[3 * 4];
+            BitConverter.GetBytes(0u).CopyTo(zeroIb, 0);
+            BitConverter.GetBytes(1u).CopyTo(zeroIb, 4);
+            BitConverter.GetBytes(2u).CopyTo(zeroIb, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_zero.ib"), zeroIb);
+            File.WriteAllBytes(Path.Combine(srcDir, "lut.buf"), BitConverter.GetBytes(42u));
+            File.WriteAllBytes(Path.Combine(srcDir, "base.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global $bakeDirty = 1
+
+                [ShaderRegexMipOverlay]
+                shader_model = ps_5_0
+                [ShaderRegexMipOverlay.Pattern]
+                ret
+                [ShaderRegexMipOverlay.InsertDeclarations]
+                Texture2D<float4> t48 : register(t48);
+                Buffer<uint> t36 : register(t36);
+                [ShaderRegexMipOverlay.Pattern.Replace]
+                ret
+
+                [TextureOverrideBodyPos]
+                hash = 2cab3bb8
+                vb0 = ref ResourceHairPos
+                vb2 = ref ResourceHairBlend
+                handling = skip
+                draw = 10003, 0
+
+                [TextureOverrideBodyTc]
+                hash = 03f36789
+                vb1 = ref ResourceHairTc
+
+                [TextureOverrideBodyIB]
+                hash = 31c1e79c
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = 31c1e79c
+                match_first_index = 0
+                ib = ref ResourceBodyIb
+                run = CommandListBodyMat
+                drawindexed = 3, 0, 0
+
+                [CommandListBodyMat]
+                run = CommandListLazyBake
+                Resource\ZZMI\Diffuse = ref ResourceLiveRt
+                run = CommandList\ZZMI\SetTextures
+                run = CommandListRegexHighSlots
+
+                [CommandListRegexHighSlots]
+                ps-t36 = ref ResourceLutBuf
+                ps-t48 = ref ResourceDeadMipRt
+
+                [CommandListLazyBake]
+                if $bakeDirty == 1
+                    run = CustomShaderLiveBake
+                    run = CustomShaderDeadMultiDrawMipBake
+                    $bakeDirty = 0
+                endif
+
+                [CustomShaderLiveBake]
+                vs = hlsl/bake_vs.hlsl
+                ps = hlsl/bake_ps.hlsl
+                o0 = set_viewport no_view_cache ResourceLiveRt
+                ps-t10 = ref ResourceBaseTex
+                ps-t30 = ref ResourceLutBuf
+                draw = 3, 0
+
+                [CustomShaderDeadMultiDrawMipBake]
+                vs = hlsl/bake_vs.hlsl
+                ps = hlsl/bake_ps.hlsl
+                o0 = set_viewport no_view_cache ResourceDeadMipRt
+                ps-t10 = ref ResourceBaseTex
+                ps-t30 = ref ResourceLutBuf
+                draw = 3, 0
+                ps-t10 = ref ResourceLiveRt
+                draw = 3, 0
+
+                [TextureOverrideHairPos]
+                hash = d26c106c
+                vb0 = ref ResourceHairPos
+                vb2 = ref ResourceHairBlend
+                handling = skip
+                draw = 10003, 0
+
+                [TextureOverrideHairTc]
+                hash = ef3b8813
+                vb1 = ref ResourceHairTc
+
+                [TextureOverrideHairMain]
+                hash = e12e13f8
+                match_first_index = 0
+                handling = skip
+                ib = ref ResourceHairAppendIb
+                Resource\ZZMI\Diffuse = ref ResourceBaseTex
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [ResourceHairPos]
+                type = Buffer
+                stride = 40
+                filename = hair_pos.buf
+
+                [ResourceHairBlend]
+                type = Buffer
+                stride = 32
+                filename = hair_blend.buf
+
+                [ResourceHairTc]
+                type = Buffer
+                stride = 20
+                filename = hair_tc.buf
+
+                [ResourceHairAppendIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = hair_append.ib
+
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body_zero.ib
+
+                [ResourceLutBuf]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = lut.buf
+
+                [ResourceBaseTex]
+                filename = base.dds
+
+                [ResourceLiveRt]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                width = 64
+                height = 64
+
+                [ResourceDeadMipRt]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                width = 64
+                height = 64
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var outZip = Path.Combine(tempRoot, "eldreda_v4_out.zip");
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            Assert.True(File.Exists(portIniPath));
+            var iniText = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // 1) Uncovered `LegsB` (`first_index = 33363`, Front Bangs) on append-only Hair IB without IB-wide `handling = skip`
+            //    must emit `_VanillaSubpart` binding `vb1` + `vb2` WITHOUT `handling = skip`!
+            Assert.Contains("[TextureOverride_Legs_LegsB_VanillaSubpart]", iniText);
+            Assert.DoesNotContain("[TextureOverride_Legs_LegsB_UncoveredSkip]", iniText);
+            var vanillaSecStart = iniText.IndexOf("[TextureOverride_Legs_LegsB_VanillaSubpart]", StringComparison.Ordinal);
+            var vanillaSecEnd = iniText.IndexOf("\n[", vanillaSecStart + 1, StringComparison.Ordinal);
+            var vanillaSecText = vanillaSecEnd > vanillaSecStart ? iniText[vanillaSecStart..vanillaSecEnd] : iniText[vanillaSecStart..];
+            Assert.DoesNotContain("handling = skip", vanillaSecText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb1 = Resource_Legs_Texcoord", vanillaSecText);
+            Assert.Contains("vb2 = Resource_Legs_Blend", vanillaSecText);
+
+            // 2) Dead high-slot bindings (`ps-t36 = ref ResourceLutBuf`, `ps-t48 = ref ResourceDeadMipRt`) in 3D draw helper
+            //    CommandList must be stripped even though sibling `CommandListLazyBake` called an offscreen baker!
+            Assert.DoesNotContain("ps-t36", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ps-t48", iniText, StringComparison.OrdinalIgnoreCase);
+
+            // 3) Once `ps-t48` in 3D draw helper is stripped, `ResourceDeadMipRt` has zero external consumers so
+            //    `CustomShaderDeadMultiDrawMipBake` is pruned while `CustomShaderLiveBake` is hoisted to `[Present]`!
+            Assert.DoesNotContain("[CustomShaderDeadMultiDrawMipBake]", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("[ResourceDeadMipRt]", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CustomShaderLiveBake]", iniText);
+            Assert.Contains("post run = BuiltInCommandListUnbindAllRenderTargets", iniText);
+
+            var val = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(val, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_LowersDualMaskSplitSheerAndCompilesAllSharedCoreTtlShadersToSignedSm6()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pbmm_v4_splitsheer_" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        var fakeGameDir = Path.Combine(tempRoot, "game");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(outDir);
+        Directory.CreateDirectory(fakeGameDir);
+
+        try
+        {
+            var profilesDir = FindRepoProfilesDirectory();
+            var shadersDir = FindRepoBundledShadersDirectory();
+
+            File.WriteAllBytes(Path.Combine(srcDir, "body_pos.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_blend.buf"), CreateValidBlendBuffer(4));
+            File.WriteAllBytes(Path.Combine(srcDir, "body_tc.buf"), new byte[4 * 20]);
+
+            var ibBytes = new byte[6 * 4];
+            BitConverter.GetBytes(0u).CopyTo(ibBytes, 0);
+            BitConverter.GetBytes(1u).CopyTo(ibBytes, 4);
+            BitConverter.GetBytes(2u).CopyTo(ibBytes, 8);
+            BitConverter.GetBytes(1u).CopyTo(ibBytes, 12);
+            BitConverter.GetBytes(3u).CopyTo(ibBytes, 16);
+            BitConverter.GetBytes(2u).CopyTo(ibBytes, 20);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), ibBytes);
+            File.WriteAllBytes(Path.Combine(srcDir, "ribbon_diff.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "ribbon_split.dds"), CreateMinimalDdsBytes());
+
+            // Put shadow ShaderRegex BEFORE color ShaderRegex to verify order-independent IsSplitSheerMask merging!
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global $showRibbon = 1
+
+                [ShaderRegexRibbonShadow]
+                shader_model = ps_5_0
+                filter_index = 9257.0625
+                [ShaderRegexRibbonShadow.Pattern]
+                ret
+                [ShaderRegexRibbonShadow.InsertDeclarations]
+                dcl_resource_texture2d (float,float,float,float) t44
+                dcl_resource_texture2d (float,float,float,float) t45
+                dcl_resource_buffer (float,float,float,float) t46
+                [ShaderRegexRibbonShadow.Pattern.Replace]
+                sample_indexable(texture2d)(float,float,float,float) r0.x, v0.xyxx, t44.wwww, s0
+                lt r0.x, r0.x, r1.y
+                discard_nz r0.x
+                sample_indexable(texture2d)(float,float,float,float) r0.x, v0.xyxx, t45.xxxx, s0
+                lt r0.x, r0.x, l(0.18)
+                discard_nz r0.x
+
+                [ShaderRegexRibbonSplitColor]
+                shader_model = ps_5_0
+                [ShaderRegexRibbonSplitColor.Pattern]
+                dcl_output o3.xyzw
+                [ShaderRegexRibbonSplitColor.InsertDeclarations]
+                dcl_resource_texture2d (float,float,float,float) t44
+                dcl_resource_texture2d (float,float,float,float) t45
+                dcl_resource_buffer (float,float,float,float) t46
+                [ShaderRegexRibbonSplitColor.Pattern.Replace]
+                ld_indexable(buffer)(float,float,float,float) ${vc}.xyzw, l(0,0,0,0), t46.xyzw
+                sample_b_indexable(texture2d)(float,float,float,float) ${va}.x, r0.zwzz, t44.wwww, s0, cb0[199].x
+                lt ${va}.y, ${va}.x, ${vc}.y
+                discard_nz ${va}.y
+                sample_b_indexable(texture2d)(float,float,float,float) ${va}.y, r0.zwzz, t45.xxxx, s0, cb0[199].x
+                lt ${va}.y, ${va}.y, l(0.18)
+                if_nz ${vc}.w
+                    discard_z ${va}.y
+                    mul_sat ${va}.x, ${va}.x, ${vc}.z
+                else
+                    discard_nz ${va}.y
+                endif
+
+                [TextureOverrideBodyPos]
+                hash = 2cab3bb8
+                vb0 = ref ResourceBodyPos
+                vb2 = ref ResourceBodyBlend
+                handling = skip
+                draw = 4, 0
+
+                [TextureOverrideBodyTc]
+                hash = 03f36789
+                vb1 = ref ResourceBodyTc
+
+                [TextureOverrideBodyIB]
+                hash = 31c1e79c
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = 31c1e79c
+                match_first_index = 0
+                ib = ref ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceRibbonDiffuse
+                Resource\ZZMI\MaterialMap = ref ResourceRibbonSplitMask
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+                if $showRibbon == 1 && !$\SlotFix\is_outline_shader
+                    if $\SlotFix\is_color_shader
+                        run = CommandListRibbonDraw
+                    endif
+                endif
+
+                [CommandListRibbonSetup]
+                ps-t46 = ref ResourceOpaqueParamBuf
+                ps-t44 = ref ResourceRibbonDiffuse
+                ps-t45 = ref ResourceRibbonSplitMask
+
+                [CommandListRibbonDraw]
+                run = CommandListRibbonSetup
+                ib = ref ResourceBodyIb
+                ps-t46 = ref ResourceOpaqueParamBuf
+                drawindexed = 3, 3, 0
+                if ps != 9257.0625
+                    ps-t46 = ref ResourceSheerParamBuf
+                    run = CustomShaderRibbonSheer
+                endif
+
+                [CustomShaderRibbonSheer]
+                blend_state_merge = true
+                blend[0] = ADD SRC_ALPHA INV_SRC_ALPHA
+                mask[0] = 7
+                mask[1] = 0
+                depth_write_mask = ZERO
+                depth_func = GREATER_EQUAL
+                drawindexed = 3, 3, 0
+
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = body_pos.buf
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = body_blend.buf
+
+                [ResourceBodyTc]
+                type = Buffer
+                stride = 20
+                filename = body_tc.buf
+
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+
+                [ResourceRibbonDiffuse]
+                filename = ribbon_diff.dds
+
+                [ResourceRibbonSplitMask]
+                filename = ribbon_split.dds
+
+                [ResourceOpaqueParamBuf]
+                type = Buffer
+                format = R32G32B32A32_FLOAT
+                data = 1204.625 0.080 1.0 0.0
+
+                [ResourceSheerParamBuf]
+                type = Buffer
+                format = R32G32B32A32_FLOAT
+                data = 1204.625 0.080 0.57 1.0
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var outZip = Path.Combine(tempRoot, "splitsheer_out.zip");
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            var iniText = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.Contains(@"Resource\PB\TTLCutoutTex = ref ResourceRibbonDiffuse", iniText);
+            Assert.Contains(@"$\PB\ttl_has_cutout = 1", iniText);
+            Assert.Contains(@"Resource\PB\TTLMaskTex = ref ResourceRibbonSplitMask", iniText);
+            Assert.Contains(@"$\PB\ttl_has_mask = 1", iniText);
+            Assert.Contains(@"$\PB\ttl_mask_channel = 0", iniText);
+            Assert.Contains(@"$\PB\ttl_mask_invert = 1", iniText);
+            Assert.Contains(@"$\PB\ttl_split_sheer = 1", iniText);
+            Assert.Contains(@"$\PB\ttl_alpha = 0.57", iniText);
+            Assert.Contains(@"run = CommandList\PB\TTLDraw", iniText);
+            Assert.DoesNotContain("[CustomShaderRibbonSheer]", iniText, StringComparison.OrdinalIgnoreCase);
+
+            var portVal = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(portVal, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+
+            // Materialize shared pb_core.ini + core\shaders\*.hlsl and verify strict INI validation + SM6 DXIL compilation!
+            Dx12ModService.EnsureSharedCoreResources(fakeGameDir, mountInD3dxIni: false);
+            var pbCorePath = Path.Combine(fakeGameDir, Dx12ModService.CoreIniRelativePath);
+            Assert.True(File.Exists(pbCorePath));
+            var coreVal = PortIniValidator.Validate(pbCorePath, strictVariables: true);
+            Assert.DoesNotContain(coreVal, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+
+            var coreShadersDir = Path.Combine(fakeGameDir, Dx12ModService.StoreFolder, Dx12ModService.CoreFolderName, "shaders");
+            var hlslFiles = Directory.GetFiles(coreShadersDir, "*.hlsl");
+            Assert.True(hlslFiles.Length >= 20, $"Expected >= 20 core HLSL shaders, found {hlslFiles.Length}");
+            foreach (var hlsl in hlslFiles)
+            {
+                var fileName = Path.GetFileName(hlsl);
+                var stage = fileName.EndsWith("_vs.hlsl", StringComparison.OrdinalIgnoreCase)
+                    ? HlslStageKind.Vertex
+                    : HlslStageKind.Pixel;
+                var comp = DxcCompilerInterop.CompileToSm6(
+                    File.ReadAllBytes(hlsl),
+                    fileName,
+                    stage,
+                    entryPoint: "main",
+                    includeResolver: null);
+                Assert.True(comp.Succeeded, $"Core HLSL failed SM6 compilation ({fileName}): {comp.Diagnostics}");
+                Assert.True(DxcCompilerInterop.IsDxilContainer(comp.DxilBytecode!, out var signed), $"Expected DXIL container: {fileName}");
+                Assert.True(signed, $"Expected retail DXIL signature: {fileName}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_MergedMultiVariantCommandListVb_PreservesAllPositionAndBlendVariants()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-multivar-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(outDir);
+
+        try
+        {
+            // Variant 0: 4 vertices; Variant 1 (default $swapvar = 1): 3 vertices (distinct vertex count!)
+            File.WriteAllBytes(Path.Combine(srcDir, "v0_pos.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "v0_blend.buf"), new byte[4 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "v0_tc.buf"), new byte[4 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "v0.ib"), new byte[6 * 4]);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "v1_pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "v1_blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "v1_tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "v1.ib"), new byte[3 * 4]);
+
+            File.WriteAllText(Path.Combine(srcDir, "merged.ini"), """
+                [Constants]
+                global persist $swapvar = 1
+                global $active
+
+                [Present]
+                post $active = 0
+
+                [TextureOverrideZhuYuanBodyPosition]
+                hash = f595d24d
+                run = CommandListZhuYuanBodyPosition
+                $active = 1
+
+                [TextureOverrideZhuYuanBodyTexcoord]
+                hash = cb885260
+                run = CommandListZhuYuanBodyTexcoord
+
+                [TextureOverrideZhuYuanBodyVertexLimitRaise]
+                hash = 291f7f5a
+
+                [TextureOverrideZhuYuanBodyIB]
+                hash = 6619364f
+                run = CommandListZhuYuanBodyIB
+
+                [TextureOverrideZhuYuanBodyA]
+                hash = 6619364f
+                match_first_index = 0
+                run = CommandListZhuYuanBodyA
+
+                [CommandListZhuYuanBodyPosition]
+                if $swapvar == 0
+                    handling = skip
+                    vb0 = ResourceZhuYuanBodyPosition.0
+                    vb2 = ResourceZhuYuanBodyBlend.0
+                    draw = 4, 0
+                else if $swapvar == 1
+                    handling = skip
+                    vb0 = ResourceZhuYuanBodyPosition.1
+                    vb2 = ResourceZhuYuanBodyBlend.1
+                    draw = 3, 0
+                endif
+
+                [CommandListZhuYuanBodyTexcoord]
+                if $swapvar == 0
+                    vb1 = ResourceZhuYuanBodyTexcoord.0
+                else if $swapvar == 1
+                    vb1 = ResourceZhuYuanBodyTexcoord.1
+                endif
+
+                [CommandListZhuYuanBodyIB]
+                if $swapvar == 0
+                    handling = skip
+                    drawindexed = auto
+                else if $swapvar == 1
+                    handling = skip
+                    drawindexed = auto
+                endif
+
+                [CommandListZhuYuanBodyA]
+                if $swapvar == 0
+                    ib = ResourceZhuYuanBodyAIB.0
+                else if $swapvar == 1
+                    ib = ResourceZhuYuanBodyAIB.1
+                endif
+
+                [ResourceZhuYuanBodyPosition.0]
+                type = Buffer
+                stride = 40
+                filename = v0_pos.buf
+
+                [ResourceZhuYuanBodyBlend.0]
+                type = Buffer
+                stride = 32
+                filename = v0_blend.buf
+
+                [ResourceZhuYuanBodyTexcoord.0]
+                type = Buffer
+                stride = 24
+                filename = v0_tc.buf
+
+                [ResourceZhuYuanBodyAIB.0]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = v0.ib
+
+                [ResourceZhuYuanBodyPosition.1]
+                type = Buffer
+                stride = 40
+                filename = v1_pos.buf
+
+                [ResourceZhuYuanBodyBlend.1]
+                type = Buffer
+                stride = 32
+                filename = v1_blend.buf
+
+                [ResourceZhuYuanBodyTexcoord.1]
+                type = Buffer
+                stride = 24
+                filename = v1_tc.buf
+
+                [ResourceZhuYuanBodyAIB.1]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = v1.ib
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var outZip = Path.Combine(tempRoot, "merged_multivar_out.zip");
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            var iniText = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Both Position/Blend variants and per-variant skinning dispatches MUST be emitted!
+            Assert.Contains("[Resource_Body_v1_Position]", iniText);
+            Assert.Contains("[Resource_Body_v2_Position]", iniText);
+            Assert.Contains("[CustomShader_Body_Skin_v1]", iniText);
+            Assert.Contains("[CustomShader_Body_Skin_v2]", iniText);
+            Assert.Contains("run = CustomShader_Body_Skin_v1", iniText);
+            Assert.Contains("run = CustomShader_Body_Skin_v2", iniText);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_SharedNamespaceIncludedDisabledHelperIni_ResolvesCrossFileIbResources_AndValidatorCatchesMissingReplacementIb()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-sharedns-ib-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(outDir);
+
+        try
+        {
+            // Reproduces `艾莲-嗨丝JK.7z`:
+            // - `ellen.ini` declares `namespace = ellen_jk`, `[Include] include = DISABLEDellen_res0.ini`,
+            //   VB overrides, and `[ResourceellenhairAIB]` / `[Resourceellenbody_upAIB]`;
+            // - `DISABLEDellen_res0.ini` ALSO declares `namespace = ellen_jk`, `[TextureOverrideellenhairA]` / `[TextureOverrideellenbody_upA]`,
+            //   and references `ib = ResourceellenhairAIB` / `ib = Resourceellenbody_upAIB` unqualified while declaring texture `[Resource*]` locally.
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairPosition.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairBlend.buf"), CreateValidBlendBuffer(4));
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairTexcoord.buf"), new byte[4 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairA.ib"), new byte[6 * 4]);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenbody_upPosition.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenbody_upBlend.buf"), CreateValidBlendBuffer(4));
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenbody_upTexcoord.buf"), new byte[4 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenbody_upA.ib"), new byte[6 * 4]);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "hairD.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "clotheD.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "ellen.ini"), """
+                namespace = ellen_jk
+                [Include]
+                include = DISABLEDellen_res0.ini
+
+                [Constants]
+                persist $outfit = 0
+
+                [TextureOverrideellenhairBlend]
+                hash = e91c93e0
+                handling = skip
+                vb2 = ResourceellenhairBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceellenhairPosition
+                    draw = 4, 0
+                endif
+
+                [TextureOverrideellenhairTexcoord]
+                hash = a27a8e1a
+                vb1 = ResourceellenhairTexcoord
+
+                [TextureOverrideellenbody_upBlend]
+                hash = ed9cb852
+                handling = skip
+                vb2 = Resourceellenbody_upBlend
+                if DRAW_TYPE == 1
+                    vb0 = Resourceellenbody_upPosition
+                    draw = 4, 0
+                endif
+
+                [TextureOverrideellenbody_upTexcoord]
+                hash = 5ac6d5ee
+                vb1 = Resourceellenbody_upTexcoord
+
+                [TextureOverrideellenhairIB]
+                hash = d44a8015
+                handling = skip
+
+                [TextureOverrideellenbody_upIB]
+                hash = e30fae03
+                handling = skip
+
+                [ResourceellenhairPosition]
+                type = Buffer
+                stride = 40
+                filename = ellenhairPosition.buf
+
+                [ResourceellenhairBlend]
+                type = Buffer
+                stride = 32
+                filename = ellenhairBlend.buf
+
+                [ResourceellenhairTexcoord]
+                type = Buffer
+                stride = 24
+                filename = ellenhairTexcoord.buf
+
+                [Resourceellenbody_upPosition]
+                type = Buffer
+                stride = 40
+                filename = ellenbody_upPosition.buf
+
+                [Resourceellenbody_upBlend]
+                type = Buffer
+                stride = 32
+                filename = ellenbody_upBlend.buf
+
+                [Resourceellenbody_upTexcoord]
+                type = Buffer
+                stride = 24
+                filename = ellenbody_upTexcoord.buf
+
+                [ResourceellenhairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ellenhairA.ib
+
+                [Resourceellenbody_upAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ellenbody_upA.ib
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "DISABLEDellen_res0.ini"), """
+                namespace = ellen_jk
+
+                [TextureOverrideellenhairA]
+                hash = d44a8015
+                match_first_index = 0
+                ib = ResourceellenhairAIB
+                local $outfit = 1
+                if $outfit == 1
+                    ps-t3 = ResourcehairD
+                endif
+                drawindexed = 6, 0, 0
+
+                [TextureOverrideellenbody_upA]
+                hash = e30fae03
+                match_first_index = 0
+                ib = Resourceellenbody_upAIB
+                if $outfit == 0
+                    ps-t3 = ResourceclotheD
+                endif
+                drawindexed = 6, 0, 0
+
+                [ResourcehairD]
+                filename = hairD.dds
+
+                [ResourceclotheD]
+                filename = clotheD.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var outZip = Path.Combine(tempRoot, "ellen_shared_ns_out.zip");
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            var iniText = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Both cross-INI shared-namespace Index Buffers MUST be emitted and bound in their Draw sections!
+            Assert.Contains("ib = Resource_Hair_HairA_1_Index", iniText);
+            Assert.Contains("ib = Resource_Body_BodyA_2_Index", iniText);
+            Assert.Contains("[Resource_Hair_HairA_1_Index]", iniText);
+            Assert.Contains("[Resource_Body_BodyA_2_Index]", iniText);
+            Assert.True(File.Exists(Path.Combine(outDir, "PortMeshes", "Hair_HairA_1.ib")));
+            Assert.True(File.Exists(Path.Combine(outDir, "PortMeshes", "Body_BodyA_2.ib")));
+
+            // Section-local `local $outfit = 1` in HairA stays `$outfit` while non-local `$outfit == 0` in BodyA resolves to `$ns_ellen_jk_outfit`!
+            Assert.Contains("local $outfit = 1", iniText);
+            Assert.Contains("$ns_ellen_jk_outfit == 0", iniText);
+
+            var validFindings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(validFindings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+
+            // Negative control: removing `ib = Resource_Body_BodyA_2_Index` must trigger `v3-missing-replacement-ib` error!
+            var brokenIniPath = Path.Combine(tempRoot, "broken_no_ib.ini");
+            File.WriteAllText(
+                brokenIniPath,
+                iniText.Replace("ib = Resource_Body_BodyA_2_Index", "; stripped ib", StringComparison.Ordinal),
+                Encoding.UTF8);
+            var brokenFindings = PortIniValidator.Validate(brokenIniPath, strictVariables: true);
+            Assert.Contains(brokenFindings, f => f.Code == "v3-missing-replacement-ib" && f.Severity == "error");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_RelocatesCrossPartVsCb1BareLegs_Guards2dGlowMapAgainstMatCapArray_AndEmitsV4PackageIdentity()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-ellencb1-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outV3Dir = Path.Combine(tempRoot, "out-v3");
+        var outV4Dir = Path.Combine(tempRoot, "out-v4");
+        var gameDir = Path.Combine(tempRoot, "game");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(outV3Dir);
+        Directory.CreateDirectory(outV4Dir);
+        Directory.CreateDirectory(gameDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenBodyPosition.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenBodyBlend.buf"), CreateValidBlendBuffer(4));
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenBodyTexcoord.buf"), new byte[4 * 24]);
+            var bodyIb = new byte[6 * 4];
+            BitConverter.GetBytes(0u).CopyTo(bodyIb, 0);
+            BitConverter.GetBytes(1u).CopyTo(bodyIb, 4);
+            BitConverter.GetBytes(2u).CopyTo(bodyIb, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenBodyA.ib"), bodyIb);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenHairPosition.buf"), new byte[8 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenHairBlend.buf"), CreateValidBlendBuffer(8));
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenHairTexcoord.buf"), new byte[8 * 24]);
+            var hairIb = new byte[12 * 4];
+            BitConverter.GetBytes(0u).CopyTo(hairIb, 0);
+            BitConverter.GetBytes(1u).CopyTo(hairIb, 4);
+            BitConverter.GetBytes(2u).CopyTo(hairIb, 8);
+            BitConverter.GetBytes(4u).CopyTo(hairIb, 24);
+            BitConverter.GetBytes(5u).CopyTo(hairIb, 28);
+            BitConverter.GetBytes(6u).CopyTo(hairIb, 32);
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenHairA.ib"), hairIb);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenBodyADiffuse.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "EllenHairADiffuse.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "Ellen.ini"), """
+                [Constants]
+                global persist $legs = 1
+
+                [TextureOverrideEllenBodyBlend]
+                hash = ed9cb852
+                handling = skip
+                vb2 = ResourceEllenBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceEllenBodyPosition
+                    draw = 4, 0
+                endif
+
+                [TextureOverrideEllenBodyTexcoord]
+                hash = 5ac6d5ee
+                vb1 = ResourceEllenBodyTexcoord
+
+                [TextureOverrideEllenHairBlend]
+                hash = e91c93e0
+                handling = skip
+                vb2 = ResourceEllenHairBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceEllenHairPosition
+                    draw = 8, 0
+                endif
+
+                [TextureOverrideEllenHairTexcoord]
+                hash = a27a8e1a
+                vb1 = ResourceEllenHairTexcoord
+
+                [TextureOverrideEllenBodyIB]
+                hash = e30fae03
+                handling = skip
+
+                [TextureOverrideEllenBodyA]
+                hash = e30fae03
+                match_first_index = 0
+                ib = ResourceEllenBodyAIB
+                Resource\ZZMI\Diffuse = ref ResourceEllenBodyADiffuse
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                ib = ResourceEllenHairAIB
+                vb0 = ResourceEllenLegsVB
+                vb1 = ResourceEllenHairTexcoord
+                vb2 = ResourceEllenHairBlend
+                vb3 = ResourceEllenLegsVB
+                ResourceEllenBodyCB1 = ref vs-cb1
+                vs-cb1 = ResourceEllenLegsCB1
+                Resource\ZZMI\Diffuse = ref ResourceEllenHairADiffuse
+                run = CommandList\ZZMI\SetTextures
+                if $legs == 1
+                    drawindexed = 3, 6, 0
+                endif
+                vs-cb1 = ResourceEllenBodyCB1
+
+                [ResourceEllenBodyCB1]
+                [TextureOverrideEllenHairIB]
+                hash = d44a8015
+                handling = skip
+
+                [TextureOverrideEllenHairA]
+                hash = d44a8015
+                match_first_index = 0
+                ResourceEllenLegsVB = copy vb0
+                ResourceEllenLegsCB1 = copy vs-cb1 unless_null
+                ib = ResourceEllenHairAIB
+                Resource\ZZMI\Diffuse = ref ResourceEllenHairADiffuse
+                Resource\ZZMI\GlowMap = ref Resource\ZZMI\EmptyGlowMap
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+                if $legs == 3
+                    drawindexed = 3, 3, 0
+                endif
+
+                [ResourceEllenLegsVB]
+                [ResourceEllenLegsCB1]
+
+                [ResourceEllenBodyPosition]
+                type = Buffer
+                stride = 40
+                filename = EllenBodyPosition.buf
+
+                [ResourceEllenBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = EllenBodyBlend.buf
+
+                [ResourceEllenBodyTexcoord]
+                type = Buffer
+                stride = 24
+                filename = EllenBodyTexcoord.buf
+
+                [ResourceEllenBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = EllenBodyA.ib
+
+                [ResourceEllenHairPosition]
+                type = Buffer
+                stride = 40
+                filename = EllenHairPosition.buf
+
+                [ResourceEllenHairBlend]
+                type = Buffer
+                stride = 32
+                filename = EllenHairBlend.buf
+
+                [ResourceEllenHairTexcoord]
+                type = Buffer
+                stride = 24
+                filename = EllenHairTexcoord.buf
+
+                [ResourceEllenHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = EllenHairA.ib
+
+                [ResourceEllenBodyADiffuse]
+                filename = EllenBodyADiffuse.dds
+
+                [ResourceEllenHairADiffuse]
+                filename = EllenHairADiffuse.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var autoConv = new Dx11AutoConverterService(profileSvc, shadersDir);
+            var v3Zip = Path.Combine(tempRoot, "ellen-singer-v3.zip");
+            var v4Zip = Path.Combine(tempRoot, "ellen-singer-v4.zip");
+
+            var v3Res = autoConv.ConvertToDx12Zip(
+                srcDir,
+                v3Zip,
+                new AutoConvertOptions(ModName: "BassistEllen", EngineVersion: ConverterEngineVersion.V3, EnableProfileAutoLearn: false));
+            var v4Res = autoConv.ConvertToDx12Zip(
+                srcDir,
+                v4Zip,
+                new AutoConvertOptions(ModName: "BassistEllen", EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+
+            Assert.True(v3Res.Success, v3Res.Message);
+            Assert.True(v4Res.Success, v4Res.Message);
+
+            ZipFile.ExtractToDirectory(v3Zip, outV3Dir);
+            ZipFile.ExtractToDirectory(v4Zip, outV4Dir);
+
+            // 1. Verify V3 vs V4 package identity (`-v3` / `(DX12 v3)` vs `-v4` / `(DX12 v4)`):
+            var v3Manifest = File.ReadAllText(Path.Combine(outV3Dir, "dx12-mod.json"), Encoding.UTF8);
+            var v4Manifest = File.ReadAllText(Path.Combine(outV4Dir, "dx12-mod.json"), Encoding.UTF8);
+            Assert.Contains("-v3\"", v3Manifest);
+            Assert.Contains("(DX12 v3)", v3Manifest);
+            Assert.Contains("-v4\"", v4Manifest);
+            Assert.Contains("(DX12 v4)", v4Manifest);
+
+            // 2. Verify cross-part `vs-cb1` bare-leg draws were relocated into HairA (no `generic_concat_gather_vb40_dx12.cso` merge under Body's wrong vs-cb1!):
+            var v4Ini = File.ReadAllText(Path.Combine(outV4Dir, "port_v2.ini"), Encoding.UTF8);
+            Assert.DoesNotContain("generic_concat_gather_vb40_dx12.cso", v4Ini, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("MergedOut", v4Ini, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("vs-cb1", v4Ini, StringComparison.OrdinalIgnoreCase);
+
+            var hairDrawIdx = v4Ini.IndexOf("[TextureOverride_Hair_HairA_", StringComparison.Ordinal);
+            Assert.True(hairDrawIdx > 0);
+            var hairDrawText = v4Ini[hairDrawIdx..];
+            Assert.Contains("$legs == 1", hairDrawText);
+            Assert.Contains("drawindexed = 3, 6, 0", hairDrawText);
+
+            // 3. Verify `pb_core.ini` guards 2D `Resource\PB\GlowMap` (`EmptyGlowMap`) with `ps-t7->width > 0` + `ps-t8` fallback:
+            File.WriteAllText(Path.Combine(gameDir, GameLauncherService.GameExeName), "stub");
+            File.WriteAllText(Path.Combine(gameDir, "d3d12.dll"), "stub");
+            File.WriteAllText(Path.Combine(gameDir, "d3dx.ini"), "[System]\nreserve_direct_draw_slots = 1\n[DX12Gates]\ndescriptor_native_palette_views = 1\n[Include]\n");
+
+            var modSvc = new Dx12ModService(characterCatalogPath: Path.Combine(tempRoot, "no-cat.json"), profileService: profileSvc);
+            var instV3 = modSvc.InstallZip(gameDir, v3Zip, enableAfterInstall: true, overwriteExisting: true);
+            Assert.True(instV3.Success, instV3.Message);
+            Assert.EndsWith("-v3", instV3.InstalledModId, StringComparison.Ordinal);
+
+            var v3InstalledDir = Path.Combine(gameDir, Dx12ModService.StoreFolder, "mods", instV3.InstalledModId!);
+            File.WriteAllText(Path.Combine(v3InstalledDir, ".wardrobe.json"), "{\"legs\":3}", Encoding.UTF8);
+
+            // Installing `-v4` with `overwriteExisting: true` upgrades `-v3` -> `-v4` seamlessly, preserving `.wardrobe.json` and enabled state!
+            var instV4 = modSvc.InstallZip(gameDir, v4Zip, enableAfterInstall: true, overwriteExisting: true);
+            Assert.True(instV4.Success, instV4.Message);
+            Assert.EndsWith("-v4", instV4.InstalledModId, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(v3InstalledDir));
+
+            var v4InstalledDir = Path.Combine(gameDir, Dx12ModService.StoreFolder, "mods", instV4.InstalledModId!);
+            Assert.True(File.Exists(Path.Combine(v4InstalledDir, ".wardrobe.json")));
+            var d3dxAfter = File.ReadAllText(Path.Combine(gameDir, "d3dx.ini"), Encoding.UTF8);
+            Assert.DoesNotContain(instV3.InstalledModId!, d3dxAfter, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(instV4.InstalledModId!, d3dxAfter, StringComparison.OrdinalIgnoreCase);
+
+            var pbCoreText = File.ReadAllText(Path.Combine(gameDir, Dx12ModService.CoreIniRelativePath), Encoding.UTF8);
+            Assert.Contains("if ps-t7->width > 0 && ps-t7->format != 53", pbCoreText);
+            Assert.Contains("elif ps-t8->width > 0 && ps-t8->format != 53", pbCoreText);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static string FindRepoProfilesDirectory()
+    {
+        foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            if (string.IsNullOrWhiteSpace(seed) || !Directory.Exists(seed)) continue;
+            var cur = new DirectoryInfo(seed);
+            while (cur is not null)
+            {
+                var candidate = Path.Combine(cur.FullName, "profiles");
+                if (Directory.Exists(candidate) && File.Exists(Path.Combine(candidate, "eldreda.json")))
+                {
+                    return candidate;
+                }
+                cur = cur.Parent;
+            }
+        }
+        throw new DirectoryNotFoundException("Could not locate repo profiles/ directory.");
+    }
+
+    private static string FindRepoBundledShadersDirectory()
+    {
+        foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            if (string.IsNullOrWhiteSpace(seed) || !Directory.Exists(seed)) continue;
+            var cur = new DirectoryInfo(seed);
+            while (cur is not null)
+            {
+                var candidate = Path.Combine(cur.FullName, "bundled-skills", "port-dx12-mods", "shaders");
+                if (Directory.Exists(candidate) && File.Exists(Path.Combine(candidate, "generic_lbs_skin_raw40_dx12.cso")))
+                {
+                    return candidate;
+                }
+                cur = cur.Parent;
+            }
+        }
+        throw new DirectoryNotFoundException("Could not locate bundled-skills/port-dx12-mods/shaders directory.");
+    }
+}

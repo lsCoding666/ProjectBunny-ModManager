@@ -1403,6 +1403,90 @@ public sealed class Dx11ConverterPipelineStageTests
     }
 
     [Fact]
+    public void UpgradeCompactBlendTo32_NonZeroWeightOutOfBoundsAnd16ByteOob_ClampsAndSanitizesBoneIndices()
+    {
+        // 8-byte vertex with explicit w0=1.0f and out-of-bounds bone index 3 on a 2-bone palette -> clamped to bone 0
+        var raw8 = new byte[8];
+        BinaryPrimitives.WriteSingleLittleEndian(raw8.AsSpan(0, 4), 1.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw8.AsSpan(4, 4), 3u);
+        var up8 = Dx11AssetUpgrader.UpgradeCompactBlendTo32(raw8, 8, liveBoneCount: 2);
+        Assert.Equal(1.0f, BinaryPrimitives.ReadSingleLittleEndian(up8.AsSpan(0, 4)));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(up8.AsSpan(16, 4)));
+
+        // 16-byte vertex with valid bone 1 (w=0.75) + OOB bone 9 (w=0.25) on a 2-bone palette -> renormalized to bone 1 (w=1.0)
+        var raw16 = new byte[16];
+        BinaryPrimitives.WriteSingleLittleEndian(raw16.AsSpan(0, 4), 0.75f);
+        BinaryPrimitives.WriteSingleLittleEndian(raw16.AsSpan(4, 4), 0.25f);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw16.AsSpan(8, 4), 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw16.AsSpan(12, 4), 9u);
+        var up16 = Dx11AssetUpgrader.UpgradeCompactBlendTo32(raw16, 16, liveBoneCount: 2);
+        Assert.Equal(1.0f, BinaryPrimitives.ReadSingleLittleEndian(up16.AsSpan(0, 4)), precision: 5);
+        Assert.Equal(0.0f, BinaryPrimitives.ReadSingleLittleEndian(up16.AsSpan(4, 4)));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(up16.AsSpan(16, 4)));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(up16.AsSpan(20, 4)));
+    }
+
+    [Fact]
+    public void PbCoreSetTextures_RoutesFaceColorBeforeDepthOutlineAndValidatesCleanly()
+    {
+        var tempGameDir = Path.Combine(Path.GetTempPath(), "pb-slotfix-core-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempGameDir);
+        try
+        {
+            Dx12ModService.EnsureSharedCoreResources(tempGameDir, mountInD3dxIni: false);
+            var coreIniPath = Path.Combine(tempGameDir, Dx12ModService.CoreIniRelativePath);
+            var coreText = File.ReadAllText(coreIniPath);
+
+            var ps3Idx = coreText.IndexOf("elif ps == 3", StringComparison.Ordinal);
+            var dynFaceIdx = coreText.IndexOf("elif ps-t3->width > 0 && ps-t4->format == 10 && (ps-t4->height == 256 || ps-t4->height == 128)", StringComparison.Ordinal);
+            var t5DepthIdx = coreText.IndexOf("elif (ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10", StringComparison.Ordinal);
+
+            Assert.True(ps3Idx > 0, "Expected explicit ps == 3 Face Color branch in [CommandListSetTextures].");
+            Assert.True(dynFaceIdx > ps3Idx, "Expected dynamic ps-t4->format == 10 Face Color branch right after ps == 3.");
+            Assert.True(t5DepthIdx > dynFaceIdx, "Face Color branches must precede ps-t5 R16 depth outline check so Face hair-shadow depth never misroutes Face Diffuse to ps-t2.");
+
+            var findings = PortIniValidator.Validate(coreIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempGameDir)) Directory.Delete(tempGameDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FrameProfileExtractor_ExtractFromCaptureDirectory_PopulatesBoneCountAndOriginalVertexCount()
+    {
+        var capDir = Path.Combine(Path.GetTempPath(), "pb-cap-bone-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(capDir);
+        try
+        {
+            var lines = new[]
+            {
+                "{\"func\":\"BindResource\",\"call_index\":10,\"dispatch_id\":1,\"cs\":\"943a90d03368f560\",\"bind\":\"compute_cbv_srv_uav\",\"kind\":\"SRV\",\"reg\":0,\"hash\":\"94d17b1f\",\"structure_byte_stride\":40,\"dim\":\"BUFFER\",\"num_elements\":1675,\"buffer_view_bytes\":67000}",
+                "{\"func\":\"BindResource\",\"call_index\":10,\"dispatch_id\":1,\"cs\":\"943a90d03368f560\",\"bind\":\"compute_cbv_srv_uav\",\"kind\":\"SRV\",\"reg\":1,\"hash\":\"f8a38998\",\"structure_byte_stride\":4,\"dim\":\"BUFFER\",\"num_elements\":1675,\"buffer_view_bytes\":6700}",
+                "{\"func\":\"BindResource\",\"call_index\":10,\"dispatch_id\":1,\"cs\":\"943a90d03368f560\",\"bind\":\"compute_cbv_srv_uav\",\"kind\":\"SRV\",\"reg\":2,\"hash\":\"aaaa1111\",\"structure_byte_stride\":48,\"dim\":\"BUFFER\",\"num_elements\":1,\"buffer_view_bytes\":48}",
+                "{\"func\":\"BindIA\",\"call_index\":20,\"pso\":\"p1\",\"role\":\"IB\",\"slot\":0,\"hunt_hash\":\"be6e500b\",\"start_index\":0,\"index_count\":4908,\"ps\":\"36b2c3c37e57ca47\",\"producer_cs\":\"-\",\"producer_call_index\":-1}",
+                "{\"func\":\"BindIA\",\"call_index\":20,\"pso\":\"p1\",\"role\":\"VB\",\"slot\":0,\"hunt_hash\":\"11112222\",\"start_index\":0,\"index_count\":4908,\"ps\":\"36b2c3c37e57ca47\",\"producer_cs\":\"943a90d03368f560\",\"producer_call_index\":10}",
+                "{\"func\":\"DrawIndexedInstanced\",\"call_index\":20,\"pso\":\"p1\",\"instance_count\":1}"
+            };
+            File.WriteAllLines(Path.Combine(capDir, "log.jsonl"), lines);
+
+            var svc = new FrameProfileExtractorService();
+            var res = svc.ExtractFromCaptureDirectory(capDir);
+            var part = Assert.Single(res.Parts);
+            Assert.NotNull(part.PreSkin);
+            Assert.Equal(4, part.PreSkin!.BlendStride);
+            Assert.Equal(1, part.PreSkin.BoneCount);
+            Assert.Equal(1675, part.PreSkin.OriginalVertexCount);
+        }
+        finally
+        {
+            if (Directory.Exists(capDir)) Directory.Delete(capDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SanitizeBlend32OutOfBounds_ClearsDirtyOobSlots_WhilePreservingValidUnitWeights()
     {
         var raw = new byte[64];

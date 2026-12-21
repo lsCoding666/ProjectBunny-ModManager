@@ -21,12 +21,12 @@
     <!-- InstalledModsView -->
     <sys:String x:Key="Loc_InstalledHeader">Installed DX12 Mods</sys:String>
     <sys:String x:Key="Loc_SelectGameDir">Game Folder</sys:String>
-    <sys:String x:Key="Loc_InstallDx12Zip">Install DX12 ZIP</sys:String>
+    <sys:String x:Key="Loc_InstallDx12Zip">Install / Convert Mod</sys:String>
     <sys:String x:Key="Loc_RefreshTooltip">Refresh List</sys:String>
     <sys:String x:Key="Loc_IsolateModsBtn">Suspend Mods (Safe)</sys:String>
     <sys:String x:Key="Loc_ExitCaptureBtn">Exit Capture &amp; Restore</sys:String>
     <sys:String x:Key="Loc_RepairV3Btn">Fix v3 Gates</sys:String>
-    <sys:String x:Key="Loc_InstalledSearchPlaceholder">Search mod name, character, ID or path… (Drag &amp; drop DX12 ZIP anywhere to install)</sys:String>
+    <sys:String x:Key="Loc_InstalledSearchPlaceholder">Search mod name, character, ID or path… (Drag &amp; drop DX12 / DX11 archive to convert &amp; install)</sys:String>
     <sys:String x:Key="Loc_PreviewTooltip">Click to view mod details, cover &amp; full hotkey sheet</sys:String>
     <sys:String x:Key="Loc_OpenSourceUrlTooltip">Open original mod URL</sys:String>
     <sys:String x:Key="Loc_HotkeysDetailsBtn">Hotkeys / Info</sys:String>
@@ -119,6 +119,8 @@
     <sys:String x:Key="Loc_AutoRestoreVanillaOff">Keep current DLL state on game exit</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">Auto-delete PendingMods package after import</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">Move to "Imported Archive" after import</sys:String>
+    <sys:String x:Key="Loc_ConverterEngineLabel">DX11 → DX12 Auto-Convert Engine (V4 Graph Compiler supports custom HLSL / ShaderRegex / SM6 DXIL)</sys:String>
+    <sys:String x:Key="Loc_StagingEngineTooltip">Switch auto-convert engine (V4 Graph Compiler / Smart Auto / V3 Classic)</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOn">Prompt to send sanitized crash summary on game crash</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">Disable automatic game crash detection prompt</sys:String>
     <sys:String x:Key="Loc_CrashReportSectionTitle">Crash Detection &amp; Diagnostic Log Upload</sys:String>

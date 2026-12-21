@@ -23,6 +23,7 @@ public sealed class Dx12ModService
     public const string SharedTtlDrawCommandListName = @"CommandList\PB\TTLDraw";
     public const string SharedTtlBlendCustomShaderName = @"CustomShader\PB\TTLBlend";
     public const string SharedTtlMaskTexResourceName = @"Resource\PB\TTLMaskTex";
+    public const string SharedTtlCutoutTexResourceName = @"Resource\PB\TTLCutoutTex";
     public const string SharedTtlEnabledVarName = @"$\PB\ttl_enabled";
     public const string SharedTtlAlphaVarName = @"$\PB\ttl_alpha";
     public const string SharedTtlCountVarName = @"$\PB\ttl_count";
@@ -30,6 +31,8 @@ public sealed class Dx12ModService
     public const string SharedTtlBaseVarName = @"$\PB\ttl_base";
     public const string SharedTtlAutoVarName = @"$\PB\ttl_auto";
     public const string SharedTtlHasMaskVarName = @"$\PB\ttl_has_mask";
+    public const string SharedTtlHasCutoutVarName = @"$\PB\ttl_has_cutout";
+    public const string SharedTtlSplitSheerVarName = @"$\PB\ttl_split_sheer";
     public const string SharedTtlMaskChannelVarName = @"$\PB\ttl_mask_channel";
     public const string SharedTtlMaskInvertVarName = @"$\PB\ttl_mask_invert";
     public const string SharedTtlVVarName = @"$\PB\ttl_v";
@@ -326,7 +329,7 @@ public sealed class Dx12ModService
             "    return float4(glowRgb * a, a * interp);\r\n" +
             "}\r\n";
 
-        const string ttlDepthSolidPs =
+        string BuildTtlBilinearDiscardShader(string discardCondition) =>
             "Texture2D<float4> MaskTex : register(t3);\r\n" +
             "\r\n" +
             "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
@@ -348,73 +351,205 @@ public sealed class Dx12ModService
             "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
             "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
             "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
-            "    if (c.a < 0.85)\r\n" +
+            $"    if ({discardCondition})\r\n" +
             "        discard;\r\n" +
             "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
             "}\r\n";
 
-        const string ttlDepthMidPs =
-            "Texture2D<float4> MaskTex : register(t3);\r\n" +
-            "\r\n" +
+        const string ttlStencilClearPs =
             "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
             "{\r\n" +
-            "    uint w = 1, h = 1;\r\n" +
-            "    MaskTex.GetDimensions(w, h);\r\n" +
-            "    float2 uv = frac(uv0.xy);\r\n" +
-            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
-            "    int2 p0 = int2(floor(texel));\r\n" +
-            "    float2 f = frac(texel);\r\n" +
-            "    int iw = max((int)w, 1);\r\n" +
-            "    int ih = max((int)h, 1);\r\n" +
-            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
-            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
-            "    int x1 = (x0 + 1) % iw;\r\n" +
-            "    int y1 = (y0 + 1) % ih;\r\n" +
-            "    float4 c00 = MaskTex.Load(int3(x0, y0, 0));\r\n" +
-            "    float4 c10 = MaskTex.Load(int3(x1, y0, 0));\r\n" +
-            "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
-            "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
-            "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
-            "    if (c.a < 0.40 || c.a >= 0.85)\r\n" +
-            "        discard;\r\n" +
             "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
             "}\r\n";
 
-        const string ttlDepthLightPs =
-            "Texture2D<float4> MaskTex : register(t3);\r\n" +
-            "\r\n" +
-            "float4 main(float4 uv0 : TEXCOORD0) : SV_Target0\r\n" +
-            "{\r\n" +
-            "    uint w = 1, h = 1;\r\n" +
-            "    MaskTex.GetDimensions(w, h);\r\n" +
-            "    float2 uv = frac(uv0.xy);\r\n" +
-            "    float2 texel = uv * float2(w, h) - 0.5;\r\n" +
-            "    int2 p0 = int2(floor(texel));\r\n" +
-            "    float2 f = frac(texel);\r\n" +
-            "    int iw = max((int)w, 1);\r\n" +
-            "    int ih = max((int)h, 1);\r\n" +
-            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
-            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
-            "    int x1 = (x0 + 1) % iw;\r\n" +
-            "    int y1 = (y0 + 1) % ih;\r\n" +
-            "    float4 c00 = MaskTex.Load(int3(x0, y0, 0));\r\n" +
-            "    float4 c10 = MaskTex.Load(int3(x1, y0, 0));\r\n" +
-            "    float4 c01 = MaskTex.Load(int3(x0, y1, 0));\r\n" +
-            "    float4 c11 = MaskTex.Load(int3(x1, y1, 0));\r\n" +
-            "    float4 c = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
-            "    if (c.a < 0.05 || c.a >= 0.40)\r\n" +
-            "        discard;\r\n" +
-            "    return float4(0.0, 0.0, 0.0, 0.0);\r\n" +
-            "}\r\n";
+        foreach (var (ch, suffix) in new[] { ('r', "_r"), ('g', "_g"), ('b', "_b"), ('a', "") })
+        {
+            WriteIfDifferent(
+                Path.Combine(coreShadersDir, $"pb_ttl_depth_solid{suffix}.hlsl"),
+                utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.85")));
+            WriteIfDifferent(
+                Path.Combine(coreShadersDir, $"pb_ttl_depth_mid{suffix}.hlsl"),
+                utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.40 || c.{ch} >= 0.85")));
+            WriteIfDifferent(
+                Path.Combine(coreShadersDir, $"pb_ttl_depth_light{suffix}.hlsl"),
+                utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.05 || c.{ch} >= 0.40")));
+        }
 
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_depth_solid.hlsl"), utf8NoBom.GetBytes(ttlDepthSolidPs));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_depth_mid.hlsl"), utf8NoBom.GetBytes(ttlDepthMidPs));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_depth_light.hlsl"), utf8NoBom.GetBytes(ttlDepthLightPs));
+        WriteIfDifferent(
+            Path.Combine(coreShadersDir, "pb_ttl_cutout_keep_a.hlsl"),
+            utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader("c.a < 0.08")));
+        WriteIfDifferent(
+            Path.Combine(coreShadersDir, "pb_ttl_stencil_clear.hlsl"),
+            utf8NoBom.GetBytes(ttlStencilClearPs));
+
+        foreach (var ch in new[] { 'r', 'g', 'b', 'a' })
+        {
+            WriteIfDifferent(
+                Path.Combine(coreShadersDir, $"pb_ttl_split_solid_{ch}.hlsl"),
+                utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.18")));
+            WriteIfDifferent(
+                Path.Combine(coreShadersDir, $"pb_ttl_split_sheer_{ch}.hlsl"),
+                utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} >= 0.18")));
+        }
+
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_cutout_depth.hlsl"), utf8NoBom.GetBytes(rfxCutoutDepthPs));
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_capture.hlsl"), utf8NoBom.GetBytes(rfxGlowCapturePs));
         WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_composite_ps.hlsl"), utf8NoBom.GetBytes(rfxGlowCompositePs));
 
-        const string coreIniContent =
+        const string ttlDrawDispatchLines =
+            "if $ttl_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $ttl_count > 0\r\n" +
+            "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
+            "endif\r\n";
+
+        const string zeroWriteMasksAll8 =
+            "blend[0] = disable\r\n" +
+            "write_mask[0] = 0\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n";
+
+        static string BuildTtlMaskPassSection(
+            string sectionName,
+            string psRelPath,
+            bool deferEndRenderPass,
+            string depthWriteMask,
+            string? stencilFaceOp = null,
+            bool disableDepth = false) =>
+            $"[{sectionName}]\r\n" +
+            "scope = caller\r\n" +
+            (deferEndRenderPass ? "defer = end_render_pass\r\n" : string.Empty) +
+            $"ps = {psRelPath}\r\n" +
+            (disableDepth ? "depth_enable = false\r\n" : string.Empty) +
+            $"depth_write_mask = {depthWriteMask}\r\n" +
+            (stencilFaceOp is not null
+                ? "stencil_enable = true\r\n" +
+                  "stencil_read_mask = 0x40\r\n" +
+                  "stencil_write_mask = 0x40\r\n" +
+                  "stencil_ref = 64\r\n" +
+                  $"stencil_front = {stencilFaceOp}\r\n" +
+                  $"stencil_back = {stencilFaceOp}\r\n"
+                : string.Empty) +
+            zeroWriteMasksAll8 +
+            ttlDrawDispatchLines +
+            "\r\n";
+
+        var extraTtlShaderSections = new StringBuilder();
+        foreach (var (idx, ch) in new[] { (0, 'r'), (1, 'g'), (2, 'b') })
+        {
+            extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+                $"CustomShaderTTLDepthSolid{idx}",
+                $"shaders\\pb_ttl_depth_solid_{ch}.hlsl",
+                deferEndRenderPass: false,
+                depthWriteMask: "all"));
+            extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+                $"CustomShaderTTLDepthMid{idx}",
+                $"shaders\\pb_ttl_depth_mid_{ch}.hlsl",
+                deferEndRenderPass: true,
+                depthWriteMask: "zero",
+                stencilFaceOp: "always replace keep keep"));
+            extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+                $"CustomShaderTTLDepthLight{idx}",
+                $"shaders\\pb_ttl_depth_light_{ch}.hlsl",
+                deferEndRenderPass: true,
+                depthWriteMask: "zero",
+                stencilFaceOp: "always replace keep keep"));
+        }
+
+        extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+            "CustomShaderTTLSplitCutoutStencil",
+            "shaders\\pb_ttl_cutout_keep_a.hlsl",
+            deferEndRenderPass: false,
+            depthWriteMask: "zero",
+            stencilFaceOp: "always replace keep keep"));
+        extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+            "CustomShaderTTLSplitClearStencil",
+            "shaders\\pb_ttl_stencil_clear.hlsl",
+            deferEndRenderPass: false,
+            depthWriteMask: "zero",
+            stencilFaceOp: "always zero zero zero",
+            disableDepth: true));
+        extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+            "CustomShaderTTLSplitCutoutDeferred",
+            "shaders\\pb_ttl_cutout_keep_a.hlsl",
+            deferEndRenderPass: true,
+            depthWriteMask: "zero",
+            stencilFaceOp: "always replace keep keep"));
+
+        foreach (var (idx, ch) in new[] { (0, 'r'), (1, 'g'), (2, 'b'), (3, 'a') })
+        {
+            extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+                $"CustomShaderTTLSplitSolidDepth{idx}",
+                $"shaders\\pb_ttl_split_solid_{ch}.hlsl",
+                deferEndRenderPass: false,
+                depthWriteMask: "all"));
+            extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+                $"CustomShaderTTLSplitSolidDepthMasked{idx}",
+                $"shaders\\pb_ttl_split_solid_{ch}.hlsl",
+                deferEndRenderPass: false,
+                depthWriteMask: "all",
+                stencilFaceOp: "equal zero keep keep"));
+            extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+                $"CustomShaderTTLSplitClearSolidDeferred{idx}",
+                $"shaders\\pb_ttl_split_solid_{ch}.hlsl",
+                deferEndRenderPass: true,
+                depthWriteMask: "zero",
+                stencilFaceOp: "equal zero keep keep"));
+            extraTtlShaderSections.Append(BuildTtlMaskPassSection(
+                $"CustomShaderTTLSplitSheerDeferred{idx}",
+                $"shaders\\pb_ttl_split_sheer_{ch}.hlsl",
+                deferEndRenderPass: true,
+                depthWriteMask: "zero",
+                stencilFaceOp: "always replace keep keep"));
+        }
+
+        extraTtlShaderSections.Append(
+            "[CustomShaderTTLBlendSheer]\r\n" +
+            "scope = caller\r\n" +
+            "defer = end_render_pass\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "stencil_enable = true\r\n" +
+            "stencil_read_mask = 0x40\r\n" +
+            "stencil_write_mask = 0x40\r\n" +
+            "stencil_ref = 64\r\n" +
+            "stencil_front = equal zero keep keep\r\n" +
+            "stencil_back = equal zero keep keep\r\n" +
+            "blend[0] = add blend_factor inv_blend_factor\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "blend_factor[0] = $ttl_alpha\r\n" +
+            "blend_factor[1] = $ttl_alpha\r\n" +
+            "blend_factor[2] = $ttl_alpha\r\n" +
+            "blend_factor[3] = $ttl_alpha\r\n" +
+            ttlDrawDispatchLines +
+            "\r\n");
+
+        static string BuildChannelDispatchIfChain(string indent, string prefix, string ch3FallbackName) =>
+            $"{indent}if $ttl_mask_channel == 0\r\n" +
+            $"{indent}    run = CustomShader\\PB\\{prefix}0\r\n" +
+            $"{indent}elif $ttl_mask_channel == 1\r\n" +
+            $"{indent}    run = CustomShader\\PB\\{prefix}1\r\n" +
+            $"{indent}elif $ttl_mask_channel == 2\r\n" +
+            $"{indent}    run = CustomShader\\PB\\{prefix}2\r\n" +
+            $"{indent}else\r\n" +
+            $"{indent}    run = CustomShader\\PB\\{ch3FallbackName}\r\n" +
+            $"{indent}endif\r\n";
+
+        static string BuildRestoreT3Lines(string indent) =>
+            $"{indent}if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            $"{indent}    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            $"{indent}else\r\n" +
+            $"{indent}    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
+            $"{indent}endif\r\n";
+
+        var coreIniContent =
             "; Project Bunny DX12 Shared Core Resources & Dynamic Texture Slot Router (auto-managed by ProjectBunny Mod Manager)\r\n" +
             "namespace = PB\r\n" +
             "\r\n" +
@@ -428,6 +563,8 @@ public sealed class Dx12ModService
             "global $ttl_base = 0\r\n" +
             "global $ttl_auto = 0\r\n" +
             "global $ttl_has_mask = 0\r\n" +
+            "global $ttl_has_cutout = 0\r\n" +
+            "global $ttl_split_sheer = 0\r\n" +
             "global $ttl_mask_channel = 0\r\n" +
             "global $ttl_mask_invert = 0\r\n" +
             "global $ttl_v = 1.0\r\n" +
@@ -487,6 +624,9 @@ public sealed class Dx12ModService
             "[ResourceTTLMaskTex]\r\n" +
             "alias_scope = draw\r\n" +
             "\r\n" +
+            "[ResourceTTLCutoutTex]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
             "[ResourceTTLSavedT3]\r\n" +
             "alias_scope = draw\r\n" +
             "\r\n" +
@@ -534,19 +674,54 @@ public sealed class Dx12ModService
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "elif ps-t4->format == 53\r\n" +
+            "elif ps == 3\r\n" +
+            "    $pb_is_color_pass = 1\r\n" +
+            "    ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\NormalMap->width > 0\r\n" +
+            "        if ps-t4->width > 0\r\n" +
+            "            ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "elif ps-t3->width > 0 && ps-t4->format == 10 && (ps-t4->height == 256 || ps-t4->height == 128)\r\n" +
+            "    $pb_is_color_pass = 1\r\n" +
+            "    ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\NormalMap->width > 0\r\n" +
+            "        ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "    endif\r\n" +
+            "elif ps-t4->format == 53 || ps-t4->format == 54 || ps-t4->format == 56\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        if ps-t2->width > 0\r\n" +
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "elif ps-t5->format == 53\r\n" +
+            "    if Resource\\PB\\LightMap->width > 0\r\n" +
+            "        if ps-t3->width > 0\r\n" +
+            "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "elif (ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        if ps-t2->width > 0\r\n" +
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\LightMap->width > 0\r\n" +
+            "        if ps-t3->width > 0\r\n" +
+            "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "elif ps-t4->width == 0 && ps-t2->format == 99\r\n" +
+            "    $pb_is_outline_pass = 1\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "    endif\r\n" +
             "elif ps-t3->width > 0\r\n" +
             "    if ps-t4->width > 0\r\n" +
@@ -577,11 +752,23 @@ public sealed class Dx12ModService
             "                if $pb_censor == 1\r\n" +
             "                    ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "                    ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "                    ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
+            "                        if ps-t8->width > 0 && ps-t8->format != 53 && ps-t8->format != 54 && ps-t8->format != 56\r\n" +
+            "                            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        elif ps-t9->width > 0 && ps-t9->format != 53 && ps-t9->format != 54 && ps-t9->format != 56\r\n" +
+            "                            ps-t9 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                    endif\r\n" +
             "                else\r\n" +
             "                    ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "                    ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "                    ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
+            "                        if ps-t7->width > 0 && ps-t7->format != 53 && ps-t7->format != 54 && ps-t7->format != 56\r\n" +
+            "                            ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        elif ps-t8->width > 0 && ps-t8->format != 53 && ps-t8->format != 54 && ps-t8->format != 56\r\n" +
+            "                            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                    endif\r\n" +
             "                endif\r\n" +
             "            endif\r\n" +
             "        endif\r\n" +
@@ -934,44 +1121,61 @@ public sealed class Dx12ModService
             "    drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
             "endif\r\n" +
             "\r\n" +
+            extraTtlShaderSections +
             "[CommandListTTLDraw]\r\n" +
             "if $pb_is_outline_pass == 0 && $ttl_enabled != 0\r\n" +
             "  if ps != 2\r\n" +
             "    if $ttl_has_mask == 1 && Resource\\PB\\TTLMaskTex->width > 0\r\n" +
             "        if $pb_is_color_pass == 1\r\n" +
-            "          if o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
-            "            if $ttl_mask_channel == 3 && $ttl_mask_invert == 1\r\n" +
+            "          if o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26 || o0->format == 28 || o0->format == 29 || o0->format == 24)\r\n" +
+            "            if $ttl_split_sheer == 1\r\n" +
+            "                if Resource\\PB\\CurrentDiffuse->width == 0\r\n" +
+            "                    Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
+            "                endif\r\n" +
+            "                if $ttl_has_cutout == 1 && Resource\\PB\\TTLCutoutTex->width > 0\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLCutoutTex\r\n" +
+            "                    run = CustomShader\\PB\\TTLSplitCutoutStencil\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            BuildChannelDispatchIfChain("                    ", "TTLSplitSolidDepthMasked", "TTLSplitSolidDepthMasked3") +
+            "                    run = CustomShader\\PB\\TTLSplitClearStencil\r\n" +
+            "                else\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            BuildChannelDispatchIfChain("                    ", "TTLSplitSolidDepth", "TTLSplitSolidDepth3") +
+            "                endif\r\n" +
+            BuildRestoreT3Lines("                ") +
+            "                run = CustomShader\\PB\\TTLCutoutColor\r\n" +
+            "                if $ttl_alpha > 0.005\r\n" +
+            "                    if $ttl_has_cutout == 1 && Resource\\PB\\TTLCutoutTex->width > 0\r\n" +
+            "                        ps-t3 = ref Resource\\PB\\TTLCutoutTex\r\n" +
+            "                        run = CustomShader\\PB\\TTLSplitCutoutDeferred\r\n" +
+            "                        ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            BuildChannelDispatchIfChain("                        ", "TTLSplitClearSolidDeferred", "TTLSplitClearSolidDeferred3") +
+            "                    else\r\n" +
+            "                        ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            BuildChannelDispatchIfChain("                        ", "TTLSplitSheerDeferred", "TTLSplitSheerDeferred3") +
+            "                    endif\r\n" +
+            BuildRestoreT3Lines("                    ") +
+            "                    run = CustomShader\\PB\\TTLBlendSheer\r\n" +
+            "                endif\r\n" +
+            "            elif $ttl_mask_invert == 1\r\n" +
             "                $ttl_mid_alpha = 0.65 * $ttl_alpha\r\n" +
             "                $ttl_light_alpha = 0.30 * $ttl_alpha\r\n" +
-            "                if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\TTLDepthSolid\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
-            "                    run = CustomShader\\PB\\TTLCutoutColor\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\TTLDepthMid\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
-            "                    run = CustomShader\\PB\\TTLBlendMid\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\TTLDepthLight\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
-            "                    run = CustomShader\\PB\\TTLBlendLight\r\n" +
-            "                else\r\n" +
+            "                if Resource\\PB\\CurrentDiffuse->width == 0\r\n" +
             "                    Resource\\PB\\TTLSavedT3 = ref ps-t3\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\TTLDepthSolid\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
-            "                    run = CustomShader\\PB\\TTLCutoutColor\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\TTLDepthMid\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
-            "                    run = CustomShader\\PB\\TTLBlendMid\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
-            "                    run = CustomShader\\PB\\TTLDepthLight\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
-            "                    run = CustomShader\\PB\\TTLBlendLight\r\n" +
             "                endif\r\n" +
-            "            else\r\n" +
+            "                ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            BuildChannelDispatchIfChain("                ", "TTLDepthSolid", "TTLDepthSolid") +
+            BuildRestoreT3Lines("                ") +
+            "                run = CustomShader\\PB\\TTLCutoutColor\r\n" +
+            "                ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            BuildChannelDispatchIfChain("                ", "TTLDepthMid", "TTLDepthMid") +
+            BuildRestoreT3Lines("                ") +
+            "                run = CustomShader\\PB\\TTLBlendMid\r\n" +
+            "                ps-t3 = ref Resource\\PB\\TTLMaskTex\r\n" +
+            BuildChannelDispatchIfChain("                ", "TTLDepthLight", "TTLDepthLight") +
+            BuildRestoreT3Lines("                ") +
+            "                run = CustomShader\\PB\\TTLBlendLight\r\n" +
+            "            elif o0->format == 10 || o0->format == 26\r\n" +
             "                if Resource\\PB\\TTLColor->width != o0->width || Resource\\PB\\TTLColor->height != o0->height || Resource\\PB\\TTLColor->format != o0->format\r\n" +
             "                    Resource\\PB\\TTLColor = copy_desc o0\r\n" +
             "                endif\r\n" +
@@ -993,25 +1197,24 @@ public sealed class Dx12ModService
             "                    else\r\n" +
             "                        run = CustomShader\\PB\\TTLCaptureMask3\r\n" +
             "                    endif\r\n" +
-            "                    if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
-            "                        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
-            "                    else\r\n" +
-            "                        ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
-            "                    endif\r\n" +
+            BuildRestoreT3Lines("                    ") +
             "                    run = CustomShader\\PB\\TTLComposite\r\n" +
             "                else\r\n" +
             "                    $ttl_alpha = 0.45\r\n" +
             "                    run = CustomShader\\PB\\TTLBlend\r\n" +
             "                endif\r\n" +
+            "            else\r\n" +
+            "                $ttl_alpha = 0.45\r\n" +
+            "                run = CustomShader\\PB\\TTLBlend\r\n" +
             "            endif\r\n" +
-            "          elif o0->width > 0\r\n" +
+            "          elif $ttl_split_sheer == 0 && o0->width > 0\r\n" +
             "            if $ttl_auto == 1\r\n" +
             "                drawindexed = auto\r\n" +
             "            elif $ttl_count > 0\r\n" +
             "                drawindexed = $ttl_count, $ttl_start, $ttl_base\r\n" +
             "            endif\r\n" +
             "          endif\r\n" +
-            "        elif o0->width > 0\r\n" +
+            "        elif $ttl_split_sheer == 0 && o0->width > 0\r\n" +
             "            if $ttl_auto == 1\r\n" +
             "                drawindexed = auto\r\n" +
             "            elif $ttl_count > 0\r\n" +
@@ -1036,11 +1239,14 @@ public sealed class Dx12ModService
             "$ttl_base = 0\r\n" +
             "$ttl_auto = 0\r\n" +
             "$ttl_has_mask = 0\r\n" +
+            "$ttl_has_cutout = 0\r\n" +
+            "$ttl_split_sheer = 0\r\n" +
             "$ttl_mask_channel = 0\r\n" +
             "$ttl_mask_invert = 0\r\n" +
             "$ttl_v = 1.0\r\n" +
             "$ttl_threshold = 0.999\r\n" +
             "Resource\\PB\\TTLMaskTex = null\r\n" +
+            "Resource\\PB\\TTLCutoutTex = null\r\n" +
             "\r\n" +
             "[CustomShaderRFXCutoutDepth]\r\n" +
             "scope = caller\r\n" +
@@ -1983,6 +2189,22 @@ public sealed class Dx12ModService
                 throw new InvalidOperationException($"{pkg.Name} 已安装。可直接在列表中启用或禁用。");
             }
 
+            string? supersededDir = null;
+            if (overwriteExisting && !existingExists)
+            {
+                var oppositeId = pkg.Id.EndsWith("-v4", StringComparison.OrdinalIgnoreCase)
+                    ? pkg.Id[..^3] + "-v3"
+                    : (pkg.Id.EndsWith("-v3", StringComparison.OrdinalIgnoreCase) ? pkg.Id[..^3] + "-v4" : null);
+                if (oppositeId is not null)
+                {
+                    var candidateSuperseded = Path.Combine(storeMods, oppositeId);
+                    if (Directory.Exists(candidateSuperseded))
+                    {
+                        supersededDir = candidateSuperseded;
+                    }
+                }
+            }
+
             var entryBytes = ReadZipEntryBytes(pkg.Assets[pkg.EntryRelativePosix]);
             var entryHash = ComputeSha256Hex(entryBytes);
             var record = new InstallRecord
@@ -2000,6 +2222,7 @@ public sealed class Dx12ModService
             var mainText = D3dxIniParser.DecodeUtf8(mainBytes);
             var activeIncludeKeys = D3dxIniParser.GetActiveIncludeKeys(mainText);
             var wasAlreadyEnabled = false;
+            string? supersededIncluded = null;
             if (existingExists)
             {
                 var oldEntryRel = pkg.EntryRelativePosix;
@@ -2018,7 +2241,27 @@ public sealed class Dx12ModService
                 }
                 var oldDestEntry = Path.Combine(destination, oldEntryRel.Replace('/', Path.DirectorySeparatorChar));
                 var oldIncluded = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, oldDestEntry));
-                wasAlreadyEnabled = activeIncludeKeys.Contains(oldIncluded);
+                wasAlreadyEnabled = activeIncludeKeys.Contains(D3dxIniParser.NormalizeIncludeKey(oldIncluded));
+            }
+            else if (supersededDir is not null)
+            {
+                var supEntryRel = pkg.EntryRelativePosix;
+                var supRecordPath = Path.Combine(supersededDir, InstallRecordName);
+                if (File.Exists(supRecordPath))
+                {
+                    try
+                    {
+                        var supRec = JsonSerializer.Deserialize<InstallRecord>(File.ReadAllText(supRecordPath), JsonOptions);
+                        if (!string.IsNullOrWhiteSpace(supRec?.Entry))
+                        {
+                            supEntryRel = supRec.Entry;
+                        }
+                    }
+                    catch { }
+                }
+                var supDestEntry = Path.Combine(supersededDir, supEntryRel.Replace('/', Path.DirectorySeparatorChar));
+                supersededIncluded = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, supDestEntry));
+                wasAlreadyEnabled = activeIncludeKeys.Contains(D3dxIniParser.NormalizeIncludeKey(supersededIncluded));
             }
             var legacyPath = Path.Combine(game, LegacyIni);
             var adopt = !existingExists
@@ -2076,6 +2319,23 @@ public sealed class Dx12ModService
                     backupDir = Path.Combine(storeMods, ".overwrite-bak-" + Guid.NewGuid().ToString("N"));
                     Directory.Move(destination, backupDir);
                 }
+                else if (supersededDir is not null && Directory.Exists(supersededDir))
+                {
+                    foreach (var preservedFile in Directory.EnumerateFiles(supersededDir, ".*.json", SearchOption.TopDirectoryOnly))
+                    {
+                        var fName = Path.GetFileName(preservedFile);
+                        if (fName.Equals(InstallRecordName, StringComparison.OrdinalIgnoreCase)
+                            || fName.Equals(".conversion-report.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        var stageTarget = Path.Combine(stage, fName);
+                        if (!File.Exists(stageTarget))
+                        {
+                            File.Copy(preservedFile, stageTarget);
+                        }
+                    }
+                }
 
                 try
                 {
@@ -2093,6 +2353,18 @@ public sealed class Dx12ModService
                 if (backupDir is not null && Directory.Exists(backupDir))
                 {
                     try { Directory.Delete(backupDir, recursive: true); } catch { }
+                }
+
+                if (supersededDir is not null && Directory.Exists(supersededDir))
+                {
+                    if (!string.IsNullOrWhiteSpace(supersededIncluded) && wasAlreadyEnabled)
+                    {
+                        var cleanedBytes = D3dxIniParser.ChangeIncludeBytes(mainBytes, supersededIncluded, enabled: false);
+                        SaveD3dxConfig(game, mainBytes, cleanedBytes, allowLive: true);
+                        mainBytes = cleanedBytes;
+                        mainText = D3dxIniParser.DecodeUtf8(mainBytes);
+                    }
+                    try { Directory.Delete(supersededDir, recursive: true); } catch { }
                 }
 
                 if (adopt)
@@ -2129,7 +2401,7 @@ public sealed class Dx12ModService
                 warnings.Add("该 Mod 为 v3 单次 PreSkin 版本，请确认 d3dx.ini 已配置 [DX12Gates] descriptor_native_palette_views = 1。");
             }
 
-            var actionVerb = existingExists ? "已覆盖更新" : "已安装";
+            var actionVerb = (existingExists || supersededDir is not null) ? "已覆盖更新" : "已安装";
             if ((enableAfterInstall || wasAlreadyEnabled) && !adopt)
             {
                 var enableRes = SetModEnabledCore(game, pkg.Id, enabling: true);

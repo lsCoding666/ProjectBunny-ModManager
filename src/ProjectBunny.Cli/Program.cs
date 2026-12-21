@@ -91,6 +91,7 @@ internal static class Program
                 "explain" => HandleExplain(rest, settings, jsonMode),
                 "diagnose" => HandleDiagnose(rest, settings, jsonMode),
                 "mix" => await HandleMixAsync(rest, settings, jsonMode),
+                "corpus-audit" => HandleCorpusAudit(rest, settings, jsonMode),
                 _ => Fail($"未知命令：{cmd}。运行 pbmm --help 查看用法。", jsonMode)
             };
         }
@@ -1131,7 +1132,9 @@ internal static class Program
                     && !args[i].Equals("--save", StringComparison.OrdinalIgnoreCase)
                     && !args[i].Equals("--reload", StringComparison.OrdinalIgnoreCase)
                     && !args[i].Equals("--suppress-menu", StringComparison.OrdinalIgnoreCase)
-                    && !args[i].Equals("--install", StringComparison.OrdinalIgnoreCase))
+                    && !args[i].Equals("--install", StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--include-dx12", StringComparison.OrdinalIgnoreCase)
+                    && !args[i].Equals("--compare-v3-v4", StringComparison.OrdinalIgnoreCase))
                 {
                     i++; // skip option value
                 }
@@ -1452,6 +1455,7 @@ internal static class Program
                     if (!exts.Contains(Path.GetExtension(f))) continue;
                     var fn = Path.GetFileName(f);
                     if (fn.Contains("-DX12-v3", StringComparison.OrdinalIgnoreCase)
+                        || fn.Contains("-DX12-v4", StringComparison.OrdinalIgnoreCase)
                         || fn.Contains("_dx12", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -1589,18 +1593,22 @@ internal static class Program
 
         var charOpt = GetOption(args, "--character");
         var skinOpt = GetOption(args, "--skin");
+        var converterVerRaw = GetOption(args, "--converter") ?? "v3";
+        var engineVersion = converterVerRaw.Equals("v4", StringComparison.OrdinalIgnoreCase)
+            ? ConverterEngineVersion.V4
+            : ConverterEngineVersion.V3;
         var converter = new Dx11AutoConverterService();
 
         if (sub == "check")
         {
-            var report = converter.AnalyzePreflight(sourcePath, charOpt, skinOpt);
+            var report = converter.AnalyzePreflight(sourcePath, charOpt, skinOpt, engineVersion);
             if (jsonMode)
             {
-                WriteJson(new { success = report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings, preflight = report });
+                WriteJson(new { success = report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings, engine = engineVersion.ToString(), preflight = report });
             }
             else
             {
-                Console.WriteLine($"预检状态: {report.Readiness} | 命中网格: {report.MatchedMeshCount} | 未命中: {report.UnmatchedMeshCount} | 自定义HLSL: {report.HasCustomHlslShader}");
+                Console.WriteLine($"[{engineVersion}] 预检状态: {report.Readiness} | 命中网格: {report.MatchedMeshCount} | 未命中: {report.UnmatchedMeshCount} | 自定义HLSL: {report.HasCustomHlslShader}");
                 if (report.MatchedSkin is not null)
                 {
                     Console.WriteLine($"命中皮肤: {report.MatchedSkin.CharacterName} / {report.MatchedSkin.SkinName} (v{report.MatchedSkin.GameVersion})");
@@ -1618,7 +1626,8 @@ internal static class Program
             {
                 var baseDir = linkedPending?.FolderPath ?? Path.GetDirectoryName(Path.GetFullPath(sourcePath)) ?? Environment.CurrentDirectory;
                 var stem = CharacterProfileService.NormalizeId(linkedPending?.Name ?? Path.GetFileNameWithoutExtension(sourcePath));
-                outZip = Path.Combine(baseDir, $"{stem}-DX12-v3.zip");
+                var suffix = engineVersion == ConverterEngineVersion.V4 ? "v4" : "v3";
+                outZip = Path.Combine(baseDir, $"{stem}-DX12-{suffix}.zip");
             }
 
             var result = converter.ConvertToDx12Zip(
@@ -1630,7 +1639,8 @@ internal static class Program
                     SkinOverride: skinOpt,
                     SourceUrl: GetOption(args, "--source-url") ?? linkedPending?.ProfileUrl,
                     PreviewImagePath: GetOption(args, "--preview") ?? linkedPending?.PreviewImagePath,
-                    Notes: GetOption(args, "--notes")));
+                    Notes: GetOption(args, "--notes"),
+                    EngineVersion: engineVersion));
 
             if (!result.Success)
             {
@@ -1954,6 +1964,173 @@ AI Skill 管理 (~/.agents/skills):
   pbmm diagnose <modId> [--json]
   pbmm explain <modId> [--var $Skirt=0 ...] [--json]
   pbmm mix create --character <id> --skin <skinId> --part Hair=<modA> --part Body=<modB> [--name "<name>"] [--enable] [--json]
+  pbmm corpus-audit [dirOrArchive ...] [--out <report.json>] [--include-dx12] [--json]
 """);
+    }
+
+    private static int HandleCorpusAudit(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var includeDx12 = HasFlag(args, "--include-dx12");
+        var compareV3V4 = HasFlag(args, "--compare-v3-v4");
+        var outJsonPath = GetOption(args, "--out");
+        var targets = new List<string>();
+        for (var i = 0; ; i++)
+        {
+            var pos = GetPositional(args, i);
+            if (pos is null) break;
+            targets.Add(pos);
+        }
+
+        if (targets.Count == 0)
+        {
+            targets.Add(settings.ResolvedPendingModsDirectory);
+        }
+
+        if (compareV3V4)
+        {
+            var cmp = ProjectBunny.Core.Services.ConverterV4.V4CorpusAuditService.CompareV3AndV4Corpus(
+                targets,
+                includeConvertedDx12: includeDx12,
+                runFullV4Conversion: true,
+                progressCallback: jsonMode
+                    ? null
+                    : (idx, total, path) =>
+                    {
+                        Console.Error.Write($"\r[V3<->V4] {idx}/{total} {Path.GetFileName(path)}...            ");
+                    });
+            if (!jsonMode && cmp.TotalPackagesScanned > 0)
+            {
+                Console.Error.WriteLine();
+            }
+
+            if (!string.IsNullOrWhiteSpace(outJsonPath))
+            {
+                var fullOut = Path.GetFullPath(outJsonPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(fullOut)!);
+                File.WriteAllText(fullOut, JsonSerializer.Serialize(cmp, JsonOptions), new UTF8Encoding(false));
+            }
+
+            if (jsonMode)
+            {
+                WriteJson(new
+                {
+                    success = cmp.UnexpectedRegressionCount == 0 && cmp.V4FullConversionsFailed == 0,
+                    comparison = cmp
+                });
+            }
+            else
+            {
+                Console.WriteLine($"=== V3 <-> V4 真实语料库端到端语义对比与零错误诊断门禁报告 ({cmp.ElapsedMilliseconds} ms) ===");
+                Console.WriteLine($"扫描包总数        : {cmp.TotalPackagesScanned} (已是 DX12: {cmp.AlreadyDx12Count}, 缺指纹/缺源文件预期跳过: {cmp.ExpectedBlockedCount})");
+                Console.WriteLine($"常规包零回退一致  : {cmp.ParityMaintainedCount}");
+                Console.WriteLine($"V4 新解锁复杂包   : {cmp.NewlyUnlockedByV4Count}");
+                Console.WriteLine($"V4 网格覆盖率提升 : {cmp.ImprovedMeshCoverageByV4Count}");
+                Console.WriteLine($"V4 实包转换自检   : {cmp.V4FullConversionsPassedZeroErrors}/{cmp.V4FullConversionsAttempted} 零错误通过 (失败: {cmp.V4FullConversionsFailed})");
+                Console.WriteLine($"非预期回退 (GateC): {cmp.UnexpectedRegressionCount}");
+
+                foreach (var p in cmp.Packages.Where(x => x.OutcomeKind is "NewlyUnlockedByV4" or "ImprovedMeshCoverageByV4"))
+                {
+                    Console.WriteLine($"  [+] [{p.OutcomeKind}] {p.DisplayName} ({p.MatchedCharacterId}/{p.MatchedSkinId}): V3={p.V3Readiness}({p.V3MatchedMeshCount}网格) -> V4={p.V4Readiness}({p.V4MatchedMeshCount}网格)");
+                }
+
+                foreach (var p in cmp.Packages.Where(x => x.OutcomeKind == "UnexpectedRegression"))
+                {
+                    Console.WriteLine($"  [!] [REGRESSION] {p.DisplayName}: V3={p.V3Readiness}({p.V3MatchedMeshCount}) -> V4={p.V4Readiness}({p.V4MatchedMeshCount}), ConvOk={p.V4ConversionSucceeded}, DiagErr={p.V4DiagnosticErrorCount} | {p.Detail}");
+                }
+            }
+
+            return (cmp.UnexpectedRegressionCount == 0 && cmp.V4FullConversionsFailed == 0) ? 0 : 1;
+        }
+
+        var report = ProjectBunny.Core.Services.ConverterV4.V4CorpusAuditService.AuditCorpus(
+            targets,
+            includeConvertedDx12: includeDx12,
+            progressCallback: jsonMode
+                ? null
+                : (idx, total, path) =>
+                {
+                    Console.Error.Write($"\r[CorpusAudit] {idx}/{total} {Path.GetFileName(path)}...            ");
+                });
+        if (!jsonMode && report.TotalPackagesScanned > 0)
+        {
+            Console.Error.WriteLine();
+        }
+
+        if (!string.IsNullOrWhiteSpace(outJsonPath))
+        {
+            var fullOut = Path.GetFullPath(outJsonPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullOut)!);
+            File.WriteAllText(fullOut, JsonSerializer.Serialize(report, JsonOptions), new UTF8Encoding(false));
+        }
+
+        if (jsonMode)
+        {
+            WriteJson(new { success = report.PackagesFailedToOpen == 0 && report.PackagesRoundTripFailed == 0, report });
+        }
+        else
+        {
+            Console.WriteLine($"=== V4 真实语料库 AST + HLSL 字节码反射审计报告 ({report.ElapsedMilliseconds} ms) ===");
+            Console.WriteLine($"扫描包总数  : {report.TotalPackagesScanned} (成功打开: {report.PackagesOpenedOk}, 打开失败: {report.PackagesFailedToOpen})");
+            Console.WriteLine($"解析 INI 数 : {report.TotalActiveInisParsed} 份 | Section 总数: {report.TotalSectionsParsed} | 语句总数: {report.TotalStatementsParsed}");
+            Console.WriteLine($"ShaderRegex : {report.TotalShaderRegexSections} 组 | 未知语法行 (UnknownStmt): {report.TotalUnknownStatements}");
+            Console.WriteLine($"Round-Trip  : {report.PackagesRoundTripPassed}/{report.PackagesOpenedOk} 包 100% 语法树同构 (失败: {report.PackagesRoundTripFailed})");
+            Console.WriteLine($"DXC SM6 编译: {report.PortableShadersSm6Passed}/{report.PortableShadersSm6Checked} 自闭环段通过 (已签名 DXIL: {report.PortableShadersSm6Signed}, 自动规范化: {report.PortableShadersSm6Normalized}, 失败: {report.PortableShadersSm6Failed})");
+
+            if (report.AggregateDiagnosticCounts.Count > 0)
+            {
+                Console.WriteLine("\n[野生 INI 方言与容错诊断统计]:");
+                foreach (var (code, cnt) in report.AggregateDiagnosticCounts.OrderByDescending(kv => kv.Value))
+                {
+                    Console.WriteLine($"  - {code,-38} : {cnt}");
+                }
+            }
+
+            if (report.AggregateShaderCategoryCounts.Count > 0)
+            {
+                Console.WriteLine("\n[HLSL 字节码反射语义分类统计]:");
+                foreach (var (cat, cnt) in report.AggregateShaderCategoryCounts.OrderByDescending(kv => kv.Value))
+                {
+                    Console.WriteLine($"  - {cat,-38} : {cnt}");
+                }
+            }
+
+            foreach (var p in report.Packages.Where(x =>
+                         !x.OpenSucceeded
+                         || !x.RoundTripIsomorphic
+                         || x.UnknownStatementCount > 0
+                         || x.SampleUnknownOrErrorDiagnostics.Count > 0
+                         || x.ClassifiedShaders.Any(s => s.Sm6Checked && !s.Sm6CompileSucceeded)))
+            {
+                Console.WriteLine($"\n* 需关注包: {p.DisplayName} ({p.SourcePath})");
+                if (!p.OpenSucceeded)
+                {
+                    Console.WriteLine($"    [OPEN_FAIL] {p.OpenError}");
+                    continue;
+                }
+                if (!p.RoundTripIsomorphic)
+                {
+                    Console.WriteLine($"    [ROUNDTRIP_MISMATCH] {p.RoundTripMismatchDetail}");
+                }
+                foreach (var d in p.SampleUnknownOrErrorDiagnostics)
+                {
+                    Console.WriteLine($"    [{d.Code}] {d.SourceIni}:{d.LineNumber} -> {d.Message}");
+                }
+                foreach (var s in p.ClassifiedShaders.Where(s => s.Sm6Checked && !s.Sm6CompileSucceeded))
+                {
+                    Console.WriteLine($"    [SM6_FAIL] [{s.SectionName}] ({s.Category}) -> {s.Sm6CompileError}");
+                }
+            }
+
+            foreach (var p in report.Packages.Where(x => x.ClassifiedShaders.Any(s => s.Category == ProjectBunny.Core.Services.ConverterV4.Reflection.HlslSemanticCategory.CompileFailed)))
+            {
+                Console.WriteLine($"\n* HLSL 反射编译失败包: {p.DisplayName}");
+                foreach (var s in p.ClassifiedShaders.Where(s => s.Category == ProjectBunny.Core.Services.ConverterV4.Reflection.HlslSemanticCategory.CompileFailed))
+                {
+                    Console.WriteLine($"    [{s.SectionName}] {s.SourceIniPath} -> {s.Reason}");
+                }
+            }
+        }
+
+        return (report.PackagesFailedToOpen == 0 && report.PackagesRoundTripFailed == 0) ? 0 : 1;
     }
 }

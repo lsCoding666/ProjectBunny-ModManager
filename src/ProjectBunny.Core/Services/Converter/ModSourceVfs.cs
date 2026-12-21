@@ -267,6 +267,30 @@ internal sealed class ModSourceVfs : IDisposable
 
     public IReadOnlyList<string> AllKeys => _allKeys;
 
+    public ModSourceVfs CreateOverlay(IReadOnlyDictionary<string, byte[]> overrides)
+    {
+        var overlay = new ModSourceVfs();
+        overlay._allKeys.AddRange(_allKeys);
+        foreach (var (k, v) in _memoryEntries) overlay._memoryEntries[k] = v;
+        foreach (var (k, v) in _diskEntries) overlay._diskEntries[k] = v;
+        foreach (var (k, v) in _entrySizes) overlay._entrySizes[k] = v;
+
+        foreach (var (rawKey, bytes) in overrides)
+        {
+            var cleanKey = rawKey.Replace('\\', '/').TrimStart('/');
+            var existingKey = overlay._allKeys.FirstOrDefault(k => k.Equals(cleanKey, StringComparison.OrdinalIgnoreCase)) ?? cleanKey;
+            if (!overlay._allKeys.Contains(existingKey, StringComparer.OrdinalIgnoreCase))
+            {
+                overlay._allKeys.Add(existingKey);
+            }
+            overlay._diskEntries.Remove(existingKey);
+            overlay._memoryEntries[existingKey] = bytes;
+            overlay._entrySizes[existingKey] = bytes.LongLength;
+        }
+
+        return overlay;
+    }
+
     public string? FindPreviewImageEntry()
     {
         return _allKeys.FirstOrDefault(k =>

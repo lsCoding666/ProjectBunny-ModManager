@@ -341,8 +341,8 @@
             "paletteSrvSlot": 2,
             "blendStride": 4,
             "threadsX": 64,
-            "boneCount": null,
-            "originalVertexCount": null
+            "boneCount": 1,
+            "originalVertexCount": 84
           },
           "knownDx11Hashes": [
             "fcbae9a5"

@@ -1,0 +1,623 @@
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Services.Converter;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+
+namespace ProjectBunny.Core.Services.ConverterV4.Reflection;
+
+internal sealed record HlslPackageFlowContext(
+    HashSet<string> TaintedGameResources,
+    HashSet<string> CallerTaintedCustomShaders,
+    HashSet<string> IbConsumedResources);
+
+internal static class HlslSemanticClassifier
+{
+    // Only game graphics pipeline registers (vs/ps/gs/hs/ds cb* or t*) are live game state;
+    // cs-t* and cs-u* are Mod compute scratch/output slots (e.g. `ResourcePosRW = ref cs-u5`).
+    private static readonly Regex GameGraphicsRegisterSlotRegex = new(
+        @"^(?:vs|ps|gs|hs|ds)-(?:cb|t)\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex GameGraphicsCBufferSlotRegex = new(
+        @"^(?:vs|ps|gs|hs|ds)-cb\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static HashSet<string> CollectGameCapturedResources(IEnumerable<IniDocumentNode> docs) =>
+        CollectPackageFlowContext(docs).TaintedGameResources;
+
+    public static HlslPackageFlowContext CollectPackageFlowContext(IEnumerable<IniDocumentNode> docs)
+    {
+        var docList = docs.ToList();
+        var tainted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var writtenBackToGameCb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ibConsumed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var doc in docList)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                foreach (var a in CollectAllAssignments(sec.Statements))
+                {
+                    if (a.Phase == IniStmtPhase.Post) continue;
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && GameGraphicsRegisterSlotRegex.IsMatch(rhs))
+                    {
+                        tainted.Add(lhs);
+                    }
+                    else if (GameGraphicsCBufferSlotRegex.IsMatch(lhs)
+                             && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        writtenBackToGameCb.Add(rhs);
+                    }
+                    else if (lhs.Equals("ib", StringComparison.OrdinalIgnoreCase)
+                             && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ibConsumed.Add(rhs);
+                    }
+                }
+            }
+        }
+
+        // Any CustomShader that writes a UAV resource subsequently injected into `vs-cb*`/`ps-cb*`,
+        // or is invoked from a CommandList while a `cs-t*`/`cs-cb*` slot holds a tainted game resource, is coupled to game CBs.
+        var callerTaintedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in docList)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.CustomShader)
+                {
+                    foreach (var a in CollectPreExecutionAssignments(sec.Statements))
+                    {
+                        var lhs = a.LeftTarget.Trim();
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        if ((lhs.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase)
+                             || lhs.StartsWith("ps-u", StringComparison.OrdinalIgnoreCase))
+                            && writtenBackToGameCb.Contains(rhs))
+                        {
+                            callerTaintedShaders.Add(sec.Name);
+                        }
+                    }
+                }
+
+                ScanCallerTaintedRuns(sec.Statements, tainted, writtenBackToGameCb, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), callerTaintedShaders);
+            }
+        }
+
+        foreach (var cbRes in writtenBackToGameCb)
+        {
+            tainted.Add(cbRes);
+        }
+
+        return new HlslPackageFlowContext(tainted, callerTaintedShaders, ibConsumed);
+    }
+
+    private static void ScanCallerTaintedRuns(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> taintedResources,
+        HashSet<string> writtenBackToGameCb,
+        Dictionary<string, string> activeComputeSlots,
+        HashSet<string> callerTaintedShaders)
+    {
+        foreach (var s in stmts)
+        {
+            switch (s)
+            {
+                case IniAssignmentStmt a when a.Phase != IniStmtPhase.Post:
+                {
+                    var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+                    if (lhs.StartsWith("cs-t", StringComparison.Ordinal)
+                        || lhs.StartsWith("cs-cb", StringComparison.Ordinal)
+                        || lhs.StartsWith("cs-u", StringComparison.Ordinal))
+                    {
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        {
+                            activeComputeSlots.Remove(lhs);
+                        }
+                        else
+                        {
+                            activeComputeSlots[lhs] = rhs;
+                        }
+                    }
+                    break;
+                }
+                case IniRunStmt r when r.TargetSection.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase):
+                {
+                    if (activeComputeSlots.Values.Any(v =>
+                            GameGraphicsRegisterSlotRegex.IsMatch(v)
+                            || taintedResources.Contains(v)
+                            || writtenBackToGameCb.Contains(v)))
+                    {
+                        callerTaintedShaders.Add(r.TargetSection);
+                    }
+                    break;
+                }
+                case IniIfChainStmt ic:
+                {
+                    foreach (var br in ic.Branches)
+                    {
+                        var branchSlots = new Dictionary<string, string>(activeComputeSlots, StringComparer.OrdinalIgnoreCase);
+                        ScanCallerTaintedRuns(br.Body, taintedResources, writtenBackToGameCb, branchSlots, callerTaintedShaders);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    public static ClassifiedCustomShaderInfo? TryClassifySection(
+        ModSourceVfs vfs,
+        IniDocumentNode doc,
+        IniSectionNode section,
+        Dictionary<(string VfsPath, HlslStageKind Stage), HlslStageReflection>? stageCache = null,
+        Dictionary<(string VfsPath, HlslStageKind Stage), DxcSm6CompileResult>? sm6Cache = null,
+        IReadOnlySet<string>? gameCapturedResources = null,
+        bool verifySm6WithDxc = true,
+        HlslPackageFlowContext? flowContext = null)
+    {
+        if (section.Kind != IniSectionKind.CustomShader)
+        {
+            return null;
+        }
+
+        var taintedResources = flowContext?.TaintedGameResources ?? gameCapturedResources ?? CollectGameCapturedResources([doc]);
+        var assignments = CollectAllAssignments(section.Statements);
+        var preAssignments = CollectPreExecutionAssignments(section.Statements);
+        var stageBindings = new List<(HlslStageKind Stage, string RawPath)>();
+
+        foreach (var a in assignments)
+        {
+            var key = a.LeftTarget.ToLowerInvariant();
+            var val = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (string.IsNullOrEmpty(val) || val.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            HlslStageKind? stage = key switch
+            {
+                "vs" => HlslStageKind.Vertex,
+                "ps" => HlslStageKind.Pixel,
+                "cs" => HlslStageKind.Compute,
+                "gs" => HlslStageKind.Geometry,
+                "hs" => HlslStageKind.Hull,
+                "ds" => HlslStageKind.Domain,
+                _ => null
+            };
+            if (stage is not null)
+            {
+                stageBindings.Add((stage.Value, val));
+            }
+        }
+
+        if (stageBindings.Count == 0)
+        {
+            return null;
+        }
+
+        var reflections = new List<HlslStageReflection>(stageBindings.Count);
+        var resolvedStageFiles = new List<(HlslStageKind Stage, string? VfsPath, bool IsBinary)>(stageBindings.Count);
+
+        foreach (var (stage, rawPath) in stageBindings)
+        {
+            var vfsPath = vfs.ResolvePath(doc.BaseDirPosix, rawPath);
+            if (vfsPath is null || !vfs.HasBytes(vfsPath))
+            {
+                reflections.Add(new HlslStageReflection(
+                    stage, "main", rawPath,
+                    CompileSucceeded: false,
+                    CompileError: $"Missing shader file in package: {rawPath}",
+                    ThreadGroupSize: (0, 0, 0),
+                    InputParameterCount: 0,
+                    OutputParameterCount: 0,
+                    OutputSemantics: [],
+                    BoundResources: [],
+                    ConstantBuffers: []));
+                resolvedStageFiles.Add((stage, null, false));
+                continue;
+            }
+
+            var bytes = vfs.ReadBytes(vfsPath);
+            var isBinary = vfsPath.EndsWith(".cso", StringComparison.OrdinalIgnoreCase)
+                || vfsPath.EndsWith(".dxbc", StringComparison.OrdinalIgnoreCase)
+                || (bytes.Length >= 4 && bytes[0] == 'D' && bytes[1] == 'X' && bytes[2] == 'B' && bytes[3] == 'C');
+            resolvedStageFiles.Add((stage, vfsPath, isBinary));
+
+            var cacheKey = (vfsPath.ToLowerInvariant(), stage);
+            if (stageCache is not null && stageCache.TryGetValue(cacheKey, out var cachedRefl))
+            {
+                reflections.Add(cachedRefl);
+                continue;
+            }
+
+            var shaderDir = Dx11IniSyntax.GetPosixParent(vfsPath);
+            HlslStageReflection refl = isBinary
+                ? D3dCompilerInterop.ReflectPrecompiledDxbc(bytes, vfsPath, stage)
+                : D3dCompilerInterop.CompileAndReflect(
+                    bytes,
+                    vfsPath,
+                    stage,
+                    entryPoint: "main",
+                    includeResolver: incRel =>
+                    {
+                        var resolvedInc = vfs.ResolvePath(shaderDir, incRel) ?? vfs.ResolvePath(doc.BaseDirPosix, incRel);
+                        return resolvedInc is not null && vfs.HasBytes(resolvedInc) ? vfs.ReadBytes(resolvedInc) : null;
+                    });
+
+            if (stageCache is not null)
+            {
+                stageCache[cacheKey] = refl;
+            }
+            reflections.Add(refl);
+        }
+
+        var readCbs = reflections
+            .SelectMany(r => r.BoundResources)
+            .Where(b => b.Kind == HlslResourceKind.ConstantBuffer)
+            .Select(b => b.BindPoint)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToList();
+
+        var readSrvs = reflections
+            .SelectMany(r => r.BoundResources)
+            .Where(b => b.Kind is HlslResourceKind.Texture or HlslResourceKind.Structured or HlslResourceKind.ByteAddress)
+            .Select(b => b.BindPoint)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToList();
+
+        var writtenUavs = reflections
+            .SelectMany(r => r.BoundResources)
+            .Where(b => b.Kind is HlslResourceKind.UavRwTyped
+                or HlslResourceKind.UavRwStructured
+                or HlslResourceKind.UavRwByteAddress
+                or HlslResourceKind.UavAppendStructured
+                or HlslResourceKind.UavConsumeStructured
+                or HlslResourceKind.UavRwStructuredWithCounter)
+            .Select(b => b.BindPoint)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToList();
+
+        var readsIniParams = readSrvs.Contains(120u);
+        var targetsBackbuffer = preAssignments.Any(a =>
+            a.LeftTarget.Equals("o0", StringComparison.OrdinalIgnoreCase)
+            && (a.CleanTargetExpr ?? a.RightRawValue).Equals("bb", StringComparison.OrdinalIgnoreCase));
+
+        var targetsModRenderTargets = preAssignments.Any(a =>
+            a.LeftTarget.Length == 2
+            && (a.LeftTarget[0] is 'o' or 'O')
+            && char.IsAsciiDigit(a.LeftTarget[1])
+            && (a.CleanTargetExpr ?? a.RightRawValue).StartsWith("Resource", StringComparison.OrdinalIgnoreCase));
+
+        if (reflections.Any(r => !r.CompileSucceeded))
+        {
+            var err = string.Join(" | ", reflections.Where(r => !r.CompileSucceeded).Select(r => $"{r.Stage}:{r.CompileError}"));
+            return new ClassifiedCustomShaderInfo(
+                section.Name, doc.SourcePath, HlslSemanticCategory.CompileFailed, err,
+                reflections, readsIniParams, readCbs, readSrvs, writtenUavs, targetsBackbuffer);
+        }
+
+        if (reflections.Any(r => r.Stage == HlslStageKind.Geometry))
+        {
+            return new ClassifiedCustomShaderInfo(
+                section.Name, doc.SourcePath, HlslSemanticCategory.GeometryStageEffect,
+                "Uses Geometry Shader stage (GS particles / text printer)",
+                reflections, readsIniParams, readCbs, readSrvs, writtenUavs, targetsBackbuffer);
+        }
+
+        var modBoundCbSlots = new HashSet<uint>();
+        foreach (var a in preAssignments)
+        {
+            var k = a.LeftTarget.ToLowerInvariant();
+            foreach (var prefix in new[] { "vs-cb", "ps-cb", "cs-cb", "gs-cb" })
+            {
+                if (k.StartsWith(prefix, StringComparison.Ordinal) && uint.TryParse(k[prefix.Length..], out var slot))
+                {
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && !taintedResources.Contains(rhs))
+                    {
+                        modBoundCbSlots.Add(slot);
+                    }
+                }
+            }
+        }
+
+        var csRefl = reflections.FirstOrDefault(r => r.Stage == HlslStageKind.Compute);
+        var unboundGameCbs = readCbs.Where(cb => cb <= 13 && !modBoundCbSlots.Contains(cb)).ToList();
+
+        if (csRefl is not null && unboundGameCbs.Count == 0)
+        {
+            var uavs = csRefl.BoundResources
+                .Where(b => b.Kind is HlslResourceKind.UavRwTyped
+                    or HlslResourceKind.UavRwStructured
+                    or HlslResourceKind.UavRwByteAddress
+                    or HlslResourceKind.UavAppendStructured
+                    or HlslResourceKind.UavConsumeStructured
+                    or HlslResourceKind.UavRwStructuredWithCounter)
+                .ToList();
+            var srvs = csRefl.BoundResources
+                .Where(b => b.BindPoint != 120
+                    && b.Kind is HlslResourceKind.Texture or HlslResourceKind.Structured or HlslResourceKind.ByteAddress)
+                .ToList();
+
+            var has40ByteStructuredUav = uavs.Any(u =>
+                u.Kind == HlslResourceKind.UavRwStructured && u.NumSamplesOrStride == 40);
+            var hasFloat4TypedSrv0 = srvs.Any(s =>
+                s.BindPoint == 0 && s.Kind == HlslResourceKind.Texture && s.Dimension == HlslSrvDimension.Buffer);
+            var hasStructuredPosAndBlend = srvs.Count(s =>
+                s.Kind == HlslResourceKind.Structured && s.NumSamplesOrStride is 16 or 24 or 32 or 40) >= 2;
+
+            if (has40ByteStructuredUav && hasFloat4TypedSrv0 && hasStructuredPosAndBlend)
+            {
+                return new ClassifiedCustomShaderInfo(
+                    section.Name, doc.SourcePath, HlslSemanticCategory.CustomLbsSkinning,
+                    "DX11 custom LBS bone-matrix skinning CS (40B vertex output)",
+                    reflections, readsIniParams, readCbs, readSrvs, writtenUavs, targetsBackbuffer);
+            }
+        }
+
+        // Only inspect pre-draw / pre-dispatch slot assignments (`preAssignments`) so post-draw slot restores
+        // without the explicit `post` keyword (e.g. `draw = 6, 0` followed by `ps-t34 = ref ResourceBackup34`)
+        // never clobber the active pre-draw resource bindings.
+        var preBoundBySlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in preAssignments)
+        {
+            var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+            if (lhs.StartsWith("vs-t", StringComparison.Ordinal)
+                || lhs.StartsWith("ps-t", StringComparison.Ordinal)
+                || lhs.StartsWith("cs-t", StringComparison.Ordinal)
+                || lhs.StartsWith("vs-cb", StringComparison.Ordinal)
+                || lhs.StartsWith("ps-cb", StringComparison.Ordinal)
+                || lhs.StartsWith("cs-cb", StringComparison.Ordinal)
+                || lhs.StartsWith("cs-u", StringComparison.Ordinal)
+                || lhs.StartsWith("ps-u", StringComparison.Ordinal))
+            {
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                preBoundBySlot[lhs] = rhs;
+            }
+        }
+
+        string? capturedGameSource = null;
+        foreach (var (_, rhs) in preBoundBySlot)
+        {
+            if (GameGraphicsRegisterSlotRegex.IsMatch(rhs))
+            {
+                capturedGameSource = rhs;
+                break;
+            }
+            if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && taintedResources.Contains(rhs))
+            {
+                capturedGameSource = rhs;
+                break;
+            }
+        }
+
+        var isCallerTainted = flowContext?.CallerTaintedCustomShaders.Contains(section.Name) == true;
+        if (unboundGameCbs.Count > 0 || capturedGameSource is not null || isCallerTainted)
+        {
+            var cbReason = unboundGameCbs.Count > 0
+                ? $"Reads game native ConstantBuffer slot(s): cb{string.Join(", cb", unboundGameCbs)}"
+                : (capturedGameSource is not null
+                    ? $"Reads/rewrites captured game pipeline register ({capturedGameSource})"
+                    : "Reads/rewrites captured game ConstantBuffer or register via caller CommandList");
+            return new ClassifiedCustomShaderInfo(
+                section.Name, doc.SourcePath, HlslSemanticCategory.GameCbCoupledEffect,
+                cbReason, reflections, readsIniParams, readCbs, readSrvs, writtenUavs, targetsBackbuffer);
+        }
+
+        HlslSemanticCategory category = HlslSemanticCategory.SelfContainedAuxiliaryShader;
+        string reason = "Self-contained custom shader stage";
+
+        var hasPs = reflections.Any(r => r.Stage == HlslStageKind.Pixel);
+
+        if (hasPs && targetsModRenderTargets)
+        {
+            var mrtCount = reflections.First(r => r.Stage == HlslStageKind.Pixel).OutputParameterCount;
+            category = HlslSemanticCategory.SelfContainedOffscreenBake;
+            reason = $"Offscreen graphics MRT bake ({mrtCount} SV_Target output(s))";
+        }
+        else if (hasPs && targetsBackbuffer)
+        {
+            category = HlslSemanticCategory.UiOverlay2D;
+            reason = "Self-contained 2D UI overlay rendering to backbuffer";
+        }
+        else if (csRefl is not null)
+        {
+            var uavs = csRefl.BoundResources
+                .Where(b => b.Kind is HlslResourceKind.UavRwTyped
+                    or HlslResourceKind.UavRwStructured
+                    or HlslResourceKind.UavRwByteAddress
+                    or HlslResourceKind.UavAppendStructured
+                    or HlslResourceKind.UavConsumeStructured
+                    or HlslResourceKind.UavRwStructuredWithCounter)
+                .ToList();
+
+            if (uavs.Any(u => u.Kind == HlslResourceKind.UavRwTyped
+                              && u.Dimension is HlslSrvDimension.Texture2D or HlslSrvDimension.Texture2DArray))
+            {
+                category = HlslSemanticCategory.SelfContainedOffscreenBake;
+                reason = "Compute RWTexture2D/Array procedural/HSL texture bake";
+            }
+            else
+            {
+                var is1DThreadGroup = csRefl.ThreadGroupSize.X >= 1 && csRefl.ThreadGroupSize.Y == 1 && csRefl.ThreadGroupSize.Z == 1;
+                var writesBufferUav = uavs.Any(u =>
+                    u.Kind is HlslResourceKind.UavRwStructured or HlslResourceKind.UavRwByteAddress
+                    || (u.Kind == HlslResourceKind.UavRwTyped && u.Dimension == HlslSrvDimension.Buffer));
+
+                if (is1DThreadGroup && writesBufferUav)
+                {
+                    var hasCounterUav = uavs.Any(u => u.Kind is HlslResourceKind.UavAppendStructured
+                        or HlslResourceKind.UavConsumeStructured
+                        or HlslResourceKind.UavRwStructuredWithCounter);
+                    var allUavsAreVertexStride = uavs.All(u =>
+                        u.Kind == HlslResourceKind.UavRwStructured && u.NumSamplesOrStride is 12 or 24 or 32 or 40);
+                    var writesIbBuffer = flowContext is not null
+                        && preBoundBySlot.Any(kv =>
+                            kv.Key.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase)
+                            && flowContext.IbConsumedResources.Contains(kv.Value));
+
+                    if (writesIbBuffer || hasCounterUav || (uavs.Count >= 2 && !allUavsAreVertexStride))
+                    {
+                        category = HlslSemanticCategory.DynamicIbOrTopologyCompute;
+                        reason = writesIbBuffer
+                            ? "1D dynamic IndexBuffer generator compute"
+                            : $"1D topology/index-stream compute ({uavs.Count} buffer UAV(s))";
+                    }
+                    else
+                    {
+                        category = HlslSemanticCategory.VertexMorphCompute;
+                        reason = $"1D buffer deform/morph compute (numthreads={csRefl.ThreadGroupSize.X},1,1)";
+                    }
+                }
+            }
+        }
+
+        var sm6Checked = false;
+        var sm6Ok = false;
+        var sm6Signed = false;
+        var sm6Norm = false;
+        string? sm6Err = null;
+
+        if (verifySm6WithDxc && ClassifiedCustomShaderInfo.IsPortableSelfContainedCategory(category))
+        {
+            sm6Checked = true;
+            sm6Ok = true;
+            sm6Signed = true;
+            var sm6Errors = new List<string>();
+
+            foreach (var (stage, vfsPath, isBinary) in resolvedStageFiles)
+            {
+                if (vfsPath is null) continue;
+                if (isBinary)
+                {
+                    var raw = vfs.ReadBytes(vfsPath);
+                    if (DxcCompilerInterop.IsDxilContainer(raw, out var binSigned))
+                    {
+                        sm6Signed &= binSigned;
+                    }
+                    else
+                    {
+                        sm6Ok = false;
+                        sm6Signed = false;
+                        sm6Errors.Add($"{stage}: Precompiled DXBC binary without HLSL source ({vfsPath})");
+                    }
+                    continue;
+                }
+
+                var cacheKey = (vfsPath.ToLowerInvariant(), stage);
+                if (sm6Cache is null || !sm6Cache.TryGetValue(cacheKey, out var sm6Res))
+                {
+                    var shaderBytes = vfs.ReadBytes(vfsPath);
+                    var shaderDir = Dx11IniSyntax.GetPosixParent(vfsPath);
+                    sm6Res = DxcCompilerInterop.CompileToSm6(
+                        shaderBytes,
+                        vfsPath,
+                        stage,
+                        entryPoint: "main",
+                        includeResolver: incRel =>
+                        {
+                            var resolvedInc = vfs.ResolvePath(shaderDir, incRel) ?? vfs.ResolvePath(doc.BaseDirPosix, incRel);
+                            return resolvedInc is not null && vfs.HasBytes(resolvedInc) ? vfs.ReadBytes(resolvedInc) : null;
+                        });
+                    if (sm6Cache is not null)
+                    {
+                        sm6Cache[cacheKey] = sm6Res;
+                    }
+                }
+
+                if (!sm6Res.Succeeded)
+                {
+                    sm6Ok = false;
+                    sm6Signed = false;
+                    sm6Errors.Add($"{stage}({vfsPath}): {sm6Res.Diagnostics}");
+                }
+                else
+                {
+                    sm6Signed &= sm6Res.SignedDxil;
+                    sm6Norm |= sm6Res.UsedSourceNormalization;
+                }
+            }
+
+            if (sm6Errors.Count > 0)
+            {
+                sm6Err = string.Join(" | ", sm6Errors);
+            }
+        }
+
+        return new ClassifiedCustomShaderInfo(
+            section.Name,
+            doc.SourcePath,
+            category,
+            reason,
+            reflections,
+            readsIniParams,
+            readCbs,
+            readSrvs,
+            writtenUavs,
+            targetsBackbuffer,
+            Sm6Checked: sm6Checked,
+            Sm6CompileSucceeded: sm6Ok,
+            Sm6SignedDxil: sm6Signed,
+            Sm6UsedNormalization: sm6Norm,
+            Sm6CompileError: sm6Err);
+    }
+
+    private static List<IniAssignmentStmt> CollectPreExecutionAssignments(IReadOnlyList<IniStmtNode> stmts)
+    {
+        var list = new List<IniAssignmentStmt>();
+        CollectPreExecutionAssignmentsCore(stmts, list);
+        return list;
+    }
+
+    private static bool CollectPreExecutionAssignmentsCore(IReadOnlyList<IniStmtNode> stmts, List<IniAssignmentStmt> output)
+    {
+        foreach (var s in stmts)
+        {
+            if (s is IniDrawStmt)
+            {
+                return true; // Hit draw/dispatch boundary; subsequent statements are post-draw restores.
+            }
+            if (s is IniAssignmentStmt a)
+            {
+                if (a.Phase != IniStmtPhase.Post)
+                {
+                    output.Add(a);
+                }
+            }
+            else if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    CollectPreExecutionAssignmentsCore(br.Body, output);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static List<IniAssignmentStmt> CollectAllAssignments(IReadOnlyList<IniStmtNode> stmts)
+    {
+        var list = new List<IniAssignmentStmt>();
+        foreach (var s in stmts)
+        {
+            if (s is IniAssignmentStmt a)
+            {
+                list.Add(a);
+            }
+            else if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    list.AddRange(CollectAllAssignments(br.Body));
+                }
+            }
+        }
+        return list;
+    }
+}

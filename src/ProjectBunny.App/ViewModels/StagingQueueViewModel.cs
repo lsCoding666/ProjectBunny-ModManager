@@ -78,6 +78,7 @@ public sealed partial class PendingModItemVm : ObservableObject
 
     [ObservableProperty] private bool _canAutoConvert;
     [ObservableProperty] private bool _isConverting;
+    [ObservableProperty] private ConverterEngineVersion _resolvedEngine = ConverterEngineVersion.V4;
     [ObservableProperty] private string _autoConvertBadge = string.Empty;
     [ObservableProperty] private string _autoConvertTooltip = string.Empty;
     public bool HasAutoConvertBadge => !string.IsNullOrWhiteSpace(AutoConvertBadge);
@@ -115,7 +116,9 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         string BadgeEn,
         string TooltipZh,
         string TooltipEn,
-        long ConverterBuildTicks = 0);
+        long ConverterBuildTicks = 0,
+        string EngineMode = AppSettings.EngineModeV3,
+        ConverterEngineVersion SelectedEngine = ConverterEngineVersion.V3);
 
     private static readonly long CurrentConverterBuildTicks = ResolveConverterBuildTicks();
 
@@ -123,17 +126,24 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     {
         try
         {
-            var loc = typeof(Dx11AutoConverterService).Assembly.Location;
-            if (string.IsNullOrEmpty(loc)) loc = Environment.ProcessPath;
+            var coreDll = Path.Combine(AppContext.BaseDirectory, "ProjectBunny.Core.dll");
+            var loc = File.Exists(coreDll) ? coreDll : Environment.ProcessPath;
             return !string.IsNullOrEmpty(loc) && File.Exists(loc)
                 ? File.GetLastWriteTimeUtc(loc).Ticks
                 : 1L;
         }
-        catch
+        catch (IOException)
+        {
+            return 1L;
+        }
+        catch (UnauthorizedAccessException)
         {
             return 1L;
         }
     }
+
+    private static string BuildPreflightCacheKey(string archivePath, string engineMode) =>
+        $"{archivePath}||{AppSettings.NormalizeConverterEngineMode(engineMode)}";
 
     private static readonly JsonSerializerOptions CacheJsonOptions = new() { WriteIndented = true };
     private static readonly string PreflightCachePath = Path.Combine(
@@ -149,15 +159,52 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     private bool _isDirty;
     private bool _isRefreshing;
     private bool _refreshQueued;
+    private bool _suppressEngineModeSave;
+
+    [ObservableProperty] private IReadOnlyList<ConverterEngineOption> _converterEngineOptions = [];
+    [ObservableProperty] private ConverterEngineOption? _selectedConverterEngineOption;
 
     public StagingQueueViewModel(AppState state)
     {
         _state = state;
         LoadPreflightCache();
+        RebuildEngineOptions();
         _state.Downloads.DownloadCompleted += (_, _) => RequestRefresh();
-        _state.SettingsChanged += RequestRefresh;
+        _state.SettingsChanged += OnSettingsChanged;
         _state.ProfilesChanged += RequestRefresh;
         Loc.LanguageChanged += OnLanguageChanged;
+    }
+
+    private void RebuildEngineOptions()
+    {
+        _suppressEngineModeSave = true;
+        try
+        {
+            ConverterEngineOptions = SettingsViewModel.BuildConverterEngineOptions();
+            var mode = _state.Settings.ResolvedConverterEngineMode;
+            SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == mode) ?? ConverterEngineOptions[0];
+        }
+        finally
+        {
+            _suppressEngineModeSave = false;
+        }
+    }
+
+    private void OnSettingsChanged()
+    {
+        RebuildEngineOptions();
+        RequestRefresh();
+    }
+
+    partial void OnSelectedConverterEngineOptionChanged(ConverterEngineOption? value)
+    {
+        if (_suppressEngineModeSave || value is null) return;
+        var normalized = AppSettings.NormalizeConverterEngineMode(value.Key);
+        if (!string.Equals(_state.Settings.ResolvedConverterEngineMode, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            _state.Settings.ConverterEngineMode = normalized;
+            _state.SaveSettings(_state.Settings, rebuildNetworkClient: false);
+        }
     }
 
     public void SetViewActive(bool active, bool refreshIfDirty = true)
@@ -182,6 +229,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
 
     private void OnLanguageChanged()
     {
+        RebuildEngineOptions();
         OnPropertyChanged(nameof(PendingTabLabel));
         OnPropertyChanged(nameof(ArchivedTabLabel));
         OnPropertyChanged(nameof(EmptyHintText));
@@ -325,20 +373,24 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         try
         {
             var fi = new FileInfo(archivePath);
+            var activeMode = _state.Settings.ResolvedConverterEngineMode;
+            var cacheKey = BuildPreflightCacheKey(archivePath, activeMode);
             CachedPreflightEntry? cached;
             lock (_cacheLock)
             {
-                _preflightCache.TryGetValue(archivePath, out cached);
+                _preflightCache.TryGetValue(cacheKey, out cached);
             }
             if (cached is null
                 || cached.FileSize != fi.Length
                 || cached.LastWriteUtcTicks != fi.LastWriteTimeUtc.Ticks
-                || cached.ConverterBuildTicks != CurrentConverterBuildTicks)
+                || cached.ConverterBuildTicks != CurrentConverterBuildTicks
+                || !string.Equals(cached.EngineMode, activeMode, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
             item.CanAutoConvert = cached.CanAutoConvert;
+            item.ResolvedEngine = cached.SelectedEngine;
             item.AutoConvertBadge = Loc.Pick(cached.BadgeZh, cached.BadgeEn);
             item.AutoConvertTooltip = Loc.Pick(cached.TooltipZh, cached.TooltipEn);
             return true;
@@ -376,7 +428,12 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             lock (_cacheLock)
             {
                 snapshot = _preflightCache
-                    .Where(kv => File.Exists(kv.Key))
+                    .Where(kv =>
+                    {
+                        var sepIdx = kv.Key.IndexOf("||", StringComparison.Ordinal);
+                        var filePath = sepIdx >= 0 ? kv.Key[..sepIdx] : kv.Key;
+                        return File.Exists(filePath);
+                    })
                     .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
                 _preflightCache = snapshot;
             }
@@ -393,23 +450,27 @@ public sealed partial class StagingQueueViewModel : ObservableObject
     private async Task ProbeAutoConvertAsync(PendingModItemVm item)
     {
         var archivePath = item.Entry.ArchivePath!;
+        var activeMode = _state.Settings.ResolvedConverterEngineMode;
         try
         {
             var converter = new Dx11AutoConverterService();
-            var preflight = await Task.Run(() =>
+            var resolved = await Task.Run(() =>
             {
-                var initial = converter.AnalyzePreflight(archivePath);
-                if (initial.Readiness == AutoConvertReadiness.NeedsManualOrAi
+                var initial = converter.AnalyzePreflightWithMode(archivePath, activeMode);
+                if (initial.Report.Readiness == AutoConvertReadiness.NeedsManualOrAi
                     && ZzzCharacterRegistry.Resolve(item.Entry.Character) is { } confirmedChar)
                 {
-                    var withChar = converter.AnalyzePreflight(archivePath, characterOverride: confirmedChar.Id);
-                    if (withChar.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings)
+                    var withChar = converter.AnalyzePreflightWithMode(archivePath, activeMode, characterOverride: confirmedChar.Id);
+                    if (withChar.Report.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings)
                     {
                         return withChar;
                     }
                 }
                 return initial;
             });
+
+            var preflight = resolved.Report;
+            var selectedEngine = resolved.SelectedEngine;
             bool canConvert;
             string badgeZh;
             string badgeEn;
@@ -419,10 +480,19 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
             {
                 canConvert = true;
-                badgeZh = $"可免 AI 转换 · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
-                badgeEn = $"Auto-Convert Ready · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
-                tooltipZh = preflight.Warnings.Count > 0 ? string.Join("\n", preflight.Warnings) : badgeZh;
-                tooltipEn = preflight.Warnings.Count > 0 ? string.Join("\n", preflight.Warnings) : badgeEn;
+                var engTagZh = selectedEngine == ConverterEngineVersion.V4 ? "V4 图编译" : "V3";
+                var engTagEn = selectedEngine == ConverterEngineVersion.V4 ? "V4 Graph" : "V3";
+                badgeZh = $"可免 AI 转换 ({engTagZh}) · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
+                badgeEn = $"Auto-Convert Ready ({engTagEn}) · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
+
+                var headerZh = $"[{engTagZh}] 命中 {preflight.MatchedMeshCount} 个网格";
+                var headerEn = $"[{engTagEn}] Matched {preflight.MatchedMeshCount} mesh(es)";
+                tooltipZh = preflight.Warnings.Count > 0
+                    ? headerZh + "\n" + string.Join("\n", preflight.Warnings)
+                    : badgeZh + " · " + headerZh;
+                tooltipEn = preflight.Warnings.Count > 0
+                    ? headerEn + "\n" + string.Join("\n", preflight.Warnings)
+                    : badgeEn + " · " + headerEn;
             }
             else if (preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
             {
@@ -438,10 +508,14 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                 var isRabbitFx = preflight.BlockingReasons.Any(r => r.Contains("RabbitFX", StringComparison.OrdinalIgnoreCase));
                 badgeZh = isRabbitFx
                     ? "暂不支持（纯 RabbitFX 发光包）"
-                    : (preflight.HasCustomHlslShader ? "需 AI 移植（含自定义 HLSL）" : "需抓帧 / AI 介入");
+                    : (preflight.HasCustomHlslShader && activeMode == AppSettings.EngineModeV3
+                        ? "需切换 V4 或 AI 移植（含自定义 HLSL）"
+                        : "需抓帧 / AI 介入");
                 badgeEn = isRabbitFx
                     ? "Unsupported (Pure RabbitFX)"
-                    : (preflight.HasCustomHlslShader ? "Needs AI (Custom HLSL)" : "Needs Capture / AI");
+                    : (preflight.HasCustomHlslShader && activeMode == AppSettings.EngineModeV3
+                        ? "Switch to V4 or AI (Custom HLSL)"
+                        : "Needs Capture / AI");
                 tooltipZh = string.Join("\n", preflight.BlockingReasons);
                 tooltipEn = tooltipZh;
             }
@@ -455,15 +529,17 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             }
 
             item.CanAutoConvert = canConvert;
+            item.ResolvedEngine = selectedEngine;
             item.AutoConvertBadge = Loc.Pick(badgeZh, badgeEn);
             item.AutoConvertTooltip = Loc.Pick(tooltipZh, tooltipEn);
 
             try
             {
                 var fi = new FileInfo(archivePath);
+                var cacheKey = BuildPreflightCacheKey(archivePath, activeMode);
                 lock (_cacheLock)
                 {
-                    _preflightCache[archivePath] = new CachedPreflightEntry(
+                    _preflightCache[cacheKey] = new CachedPreflightEntry(
                         fi.Length,
                         fi.LastWriteTimeUtc.Ticks,
                         canConvert,
@@ -471,10 +547,15 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                         badgeEn,
                         tooltipZh,
                         tooltipEn,
-                        CurrentConverterBuildTicks);
+                        CurrentConverterBuildTicks,
+                        activeMode,
+                        selectedEngine);
                 }
             }
-            catch { }
+            catch (IOException)
+            {
+                // Best-effort in-memory cache update if source archive metadata is transiently unavailable.
+            }
         }
         catch (Exception ex)
         {
@@ -500,27 +581,52 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         item.IsConverting = true;
         try
         {
-            var safeStem = CharacterProfileService.NormalizeId(item.Name);
-            var outZip = Path.Combine(item.Entry.FolderPath, $"{safeStem}-DX12-v3.zip");
+            var activeMode = _state.Settings.ResolvedConverterEngineMode;
             var converter = new Dx11AutoConverterService();
             var conv = await Task.Run(() =>
             {
-                var baseOpts = new AutoConvertOptions(
-                    ModName: item.Name,
-                    SourceUrl: item.Entry.ProfileUrl,
-                    PreviewImagePath: item.Entry.PreviewImagePath,
-                    Notes: item.Entry.Notes);
-                var direct = converter.ConvertToDx12Zip(item.Entry.ArchivePath, outZip, baseOpts);
-                if (!direct.Success
-                    && ZzzCharacterRegistry.Resolve(item.Entry.Character) is { } confirmedChar)
+                var targetEngine = activeMode switch
                 {
-                    var retry = converter.ConvertToDx12Zip(
-                        item.Entry.ArchivePath,
-                        outZip,
-                        baseOpts with { CharacterOverride = confirmedChar.Id });
-                    if (retry.Success) return retry;
+                    AppSettings.EngineModeV4 => ConverterEngineVersion.V4,
+                    AppSettings.EngineModeV3 => ConverterEngineVersion.V3,
+                    _ => item.CanAutoConvert
+                        ? item.ResolvedEngine
+                        : converter.AnalyzePreflightWithMode(item.Entry.ArchivePath, activeMode).SelectedEngine
+                };
+
+                AutoConvertResult TryConvertWithEngine(ConverterEngineVersion eng)
+                {
+                    var outZip = Path.Combine(
+                        item.Entry.FolderPath,
+                        Dx11AutoConverterService.BuildOutputZipFileName(item.Name, eng));
+                    var baseOpts = new AutoConvertOptions(
+                        ModName: item.Name,
+                        SourceUrl: item.Entry.ProfileUrl,
+                        PreviewImagePath: item.Entry.PreviewImagePath,
+                        Notes: item.Entry.Notes,
+                        EngineVersion: eng);
+                    var direct = converter.ConvertToDx12Zip(item.Entry.ArchivePath, outZip, baseOpts);
+                    if (!direct.Success
+                        && ZzzCharacterRegistry.Resolve(item.Entry.Character) is { } confirmedChar)
+                    {
+                        var retry = converter.ConvertToDx12Zip(
+                            item.Entry.ArchivePath,
+                            outZip,
+                            baseOpts with { CharacterOverride = confirmedChar.Id });
+                        if (retry.Success) return retry;
+                    }
+                    return direct;
                 }
-                return direct;
+
+                var primary = TryConvertWithEngine(targetEngine);
+                if (!primary.Success
+                    && activeMode == AppSettings.EngineModeAuto
+                    && targetEngine == ConverterEngineVersion.V3)
+                {
+                    var escalated = TryConvertWithEngine(ConverterEngineVersion.V4);
+                    if (escalated.Success) return escalated;
+                }
+                return primary;
             });
 
             if (!conv.Success || string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
@@ -612,6 +718,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
 
         IsViewingArchived = false;
         var pendingDir = _state.Settings.ResolvedPendingModsDirectory;
+        var activeMode = _state.Settings.ResolvedConverterEngineMode;
         var converter = new Dx11AutoConverterService();
         var importedCount = 0;
         PendingModEntry? lastImported = null;
@@ -622,7 +729,7 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             try
             {
                 IsLoading = true;
-                inspection = await Task.Run(() => converter.InspectPackageForStaging(file));
+                inspection = await Task.Run(() => converter.InspectPackageForStaging(file, activeMode));
             }
             catch (Exception ex)
             {
