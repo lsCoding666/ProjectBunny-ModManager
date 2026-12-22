@@ -413,16 +413,22 @@ public partial class MainWindow : FluentWindow
             var engineLabelZh = selectedEngine == ConverterEngineVersion.V4 ? "DX12 V4 图编译" : "DX12 V3";
             var engineLabelEn = selectedEngine == ConverterEngineVersion.V4 ? "DX12 V4 Graph Compiler" : "DX12 V3";
 
-            if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
+            if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings
+                && (preflight.MatchedSkin is not null || preflight.IsUiTexturePack))
             {
                 var preflightWarnBlock = preflight.Warnings.Count > 0
                     ? $"\n\n⚠ {string.Join("\n⚠ ", preflight.Warnings.Take(5))}"
                       + (preflight.Warnings.Count > 5 ? $"\n⚠ …(+{preflight.Warnings.Count - 5})" : string.Empty)
                     : string.Empty;
+                var promptText = preflight.IsUiTexturePack
+                    ? Loc.Pick(
+                        $"检测到 DX11 UI / 2D 贴图包「{Path.GetFileName(file)}」：\n\n  类型：通用 UI / 2D 贴图替换（功能工具）\n  覆盖贴图：{preflight.PureTextureOverrideCount} 项（动态 {preflight.DynamicUiOverrideCount} 项）\n  转换引擎：{engineLabelZh}{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 {engineLabelZh} 并安装？",
+                        $"Detected DX11 UI / 2D Texture Pack \"{Path.GetFileName(file)}\":\n\n  Type: Global UI / 2D Texture Pack\n  Texture Overrides: {preflight.PureTextureOverrideCount} ({preflight.DynamicUiOverrideCount} dynamic)\n  Engine: {engineLabelEn}{preflightWarnBlock}\n\nAuto-convert via {engineLabelEn} and install now?")
+                    : Loc.Pick(
+                        $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin!.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个\n  转换引擎：{engineLabelZh}{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 {engineLabelZh} 并安装？",
+                        $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}\n  Engine: {engineLabelEn}{preflightWarnBlock}\n\nAuto-convert via {engineLabelEn} and install now?");
                 var ask = System.Windows.MessageBox.Show(
-                    Loc.Pick(
-                        $"检测到 DX11 Mod「{Path.GetFileName(file)}」命中内置皮肤指纹：\n\n  角色：{preflight.MatchedSkin.CharacterName}\n  皮肤：{preflight.MatchedSkin.SkinName}\n  命中网格：{preflight.MatchedMeshCount} 个\n  转换引擎：{engineLabelZh}{preflightWarnBlock}\n\n是否免 AI 一键自动转换为 {engineLabelZh} 并安装？",
-                        $"DX11 Mod \"{Path.GetFileName(file)}\" matched skin profile:\n\n  Character: {preflight.MatchedSkin.CharacterName}\n  Skin: {preflight.MatchedSkin.SkinName}\n  Matched Meshes: {preflight.MatchedMeshCount}\n  Engine: {engineLabelEn}{preflightWarnBlock}\n\nAuto-convert via {engineLabelEn} and install now?"),
+                    promptText,
                     Loc.Pick($"免 AI 自动转换 ({engineLabelZh})", $"Auto-Convert ({engineLabelEn})"),
                     System.Windows.MessageBoxButton.YesNo,
                     System.Windows.MessageBoxImage.Question);

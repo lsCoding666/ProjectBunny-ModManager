@@ -30,7 +30,7 @@ internal sealed record ExternalLibraryDescriptor(
 internal static class ExternalLibraryAdapter
 {
     private static readonly Regex ZzmiSetTexturesRunLineRegex = new(
-        @"^([ \t]*(?:pre[ \t]+|post[ \t]+)?)run[ \t]*=[ \t]*CommandList\\ZZMI\\SetTextures\b",
+        @"^([ \t]*(?:pre[ \t]+|post[ \t]+)?)run[ \t]*=[ \t]*CommandList\\(?:ZZMI|SlotFix)\\SetTextures\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex RabbitFxResourceLineRegex = new(
@@ -55,8 +55,17 @@ internal static class ExternalLibraryAdapter
             LibraryId: "zzmi-slotfix",
             DisplayName: "ZZMI SlotFix",
             Disposition: ExternalLibraryDisposition.NativeTranslated,
-            RunTargetPattern: new Regex(@"^CommandList\\ZZMI\\SetTextures\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
-            StatementLinePattern: new Regex(@"^(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\ZZMI\\SetTextures\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            RunTargetPattern: new Regex(@"^CommandList\\(?:ZZMI|SlotFix)\\SetTextures\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            StatementLinePattern: new Regex(@"^(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\(?:ZZMI|SlotFix)\\SetTextures\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            PreflightDetectPattern: null,
+            PreflightWarningMessage: null),
+
+        new(
+            LibraryId: "zzmi-slotfix-cleanup",
+            DisplayName: "ZZMI SlotFix CleanUp",
+            Disposition: ExternalLibraryDisposition.SafeDegraded,
+            RunTargetPattern: new Regex(@"^CommandList\\(?:SlotFix|ZZMI)\\(?:CleanUp|Reset|Clear)[A-Za-z0-9_.-]*\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            StatementLinePattern: new Regex(@"^(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\(?:SlotFix|ZZMI)\\(?:CleanUp|Reset|Clear)[A-Za-z0-9_.-]*\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             PreflightDetectPattern: null,
             PreflightWarningMessage: null),
 

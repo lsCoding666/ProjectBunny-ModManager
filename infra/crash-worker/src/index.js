@@ -1,4 +1,4 @@
-const MAX_BODY_BYTES = 65536; // 64 KB hard ceiling
+const MAX_BODY_BYTES = 524288; // 512 KB hard ceiling (decompressed JSON)
 const DAILY_CAP_PER_SIGNATURE = 20;
 const EXPECTED_CLIENT_HEADER = "ProjectBunnyModManager";
 
@@ -115,8 +115,11 @@ export default {
       customMetadata: {
         appVersion: String(payload.appVersion || "").slice(0, 32),
         faultModule: String(payload.faultModule || "").slice(0, 64),
+        faultModuleVersion: String(payload.faultModuleVersion || "").slice(0, 32),
         exceptionCode: String(payload.exceptionCode || "").slice(0, 32),
-        gpu: String(payload.gpuName || "").slice(0, 64)
+        gpu: String(payload.gpuName || "").slice(0, 64),
+        driverVersion: String(payload.gpus?.[0]?.driverVersion || "").slice(0, 32),
+        d3d12LogStatus: String(payload.d3d12LogStatus || "").slice(0, 24)
       }
     });
 

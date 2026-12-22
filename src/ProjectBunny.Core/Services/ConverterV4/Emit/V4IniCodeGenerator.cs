@@ -98,6 +98,20 @@ internal static class V4IniCodeGenerator
                 newlyReferencedResources);
         }
 
+        // 4b. Inject V4 Post-Skin VertexMorphCompute chains (`Skin_Raw` -> [Vb40ToU32] -> `PostMorphCS` -> [U32ToVb40] -> `SkinnedOut`).
+        if (meg.PostSkinMorphChainsByVbHash.Count > 0)
+        {
+            iniText = ApplyPostSkinMorphChains(
+                iniText,
+                meg,
+                analysis,
+                shadersDir,
+                outShadersDir,
+                extraInjectedBlocks,
+                newlyReferencedCallables,
+                newlyReferencedResources);
+        }
+
         // 5. Inject V4 hoisted `[Present]` Offscreen Graphics MRT Bakers (`CustomShader028` + `CommandList088`).
         if (meg.HoistedOffscreenGraphicsBakes.Count > 0)
         {
@@ -133,7 +147,11 @@ internal static class V4IniCodeGenerator
             iniText = iniText.TrimEnd() + Environment.NewLine + Environment.NewLine + extraInjectedBlocks.ToString().TrimEnd() + Environment.NewLine;
         }
 
-        // 8. Ensure `$pb_active` lifecycle & any newly referenced `$global` variables are declared in `[Constants]` for strict validation.
+        // 8. Guard shared PureTex sections (e.g. Face / Hair makeup) with `$pb_skin_active == 1` when this mod owns
+        //    skin-specific PreSkin meshes, enabling zero-conflict multi-skin coexistence on the same character.
+        iniText = ApplySkinActiveGuardToPureTex(iniText);
+
+        // 9. Ensure `$pb_active` lifecycle & any newly referenced `$global` variables are declared in `[Constants]` for strict validation.
         iniText = EnsurePbActiveAndDeclaredGlobals(iniText);
 
         // Re- stamp header comment to identify Converter V4 Graph Compiler provenance.
@@ -159,7 +177,8 @@ internal static class V4IniCodeGenerator
             DebouncedLatchCount: meg.DebouncedLatchCount,
             Shaders: meg.Diagnostics.ShaderDecisions,
             ShaderRegexes: meg.Diagnostics.RegexDecisions,
-            Diagnostics: meg.Diagnostics.Entries);
+            Diagnostics: meg.Diagnostics.Entries,
+            PostSkinMorphChainCount: meg.PostSkinMorphChainsByVbHash.Count);
 
         File.WriteAllText(
             Path.Combine(pkgRoot, ".conversion-report.json"),
@@ -455,6 +474,241 @@ internal static class V4IniCodeGenerator
         return iniText;
     }
 
+    private static string ApplyPostSkinMorphChains(
+        string iniText,
+        ModExecutionGraph meg,
+        Dx11MatchedModIr analysis,
+        string shadersDir,
+        string outShadersDir,
+        StringBuilder extraBlocks,
+        HashSet<string> newlyReferencedCallables,
+        HashSet<string> newlyReferencedResources)
+    {
+        foreach (var (vbHash, chain) in meg.PostSkinMorphChainsByVbHash)
+        {
+            var matched = analysis.MatchedDraws.FirstOrDefault(m =>
+                m.VbGroup is not null
+                && m.VbGroup.Dx11Hash.Equals(vbHash, StringComparison.OrdinalIgnoreCase));
+            if (matched.Part?.PreSkin is null)
+            {
+                continue;
+            }
+
+            var partId = matched.Part.PartId;
+            var skinSecName = $"CustomShader_{partId}_Skin";
+            var preSkinCmdName = $"CommandList_PreSkin_{partId}";
+            var preSkinTexOverrideName = $"TextureOverride_PreSkin_{partId}";
+
+            // Determine authoritative `cs_preskin_output_resource` name (normally `Resource_<Part>_SkinnedOut`).
+            var skinnedOutRes = $"Resource_{partId}_SkinnedOut";
+            var preSkinOvRx = new Regex(
+                $@"^\[{Regex.Escape(preSkinTexOverrideName)}\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var ovMatch = preSkinOvRx.Match(iniText);
+            if (ovMatch.Success)
+            {
+                var ovKv = Dx11IniSyntax.ParseAssignments(ovMatch.Groups["body"].Value);
+                if (ovKv.TryGetValue("cs_preskin_output_resource", out var outRes) && !string.IsNullOrWhiteSpace(outRes))
+                {
+                    skinnedOutRes = outRes.Trim();
+                }
+            }
+
+            // Determine authoritative vertex count from `[Resource_<Part>_SkinnedOut]` (`array = N`), falling back to chain.VertexCount.
+            var vertexCount = chain.VertexCount;
+            var outResRx = new Regex(
+                $@"^\[{Regex.Escape(skinnedOutRes)}\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var outResMatch = outResRx.Match(iniText);
+            if (outResMatch.Success)
+            {
+                var outKv = Dx11IniSyntax.ParseAssignments(outResMatch.Groups["body"].Value);
+                if (outKv.TryGetValue("array", out var arrStr) && int.TryParse(arrStr, out var arrCount) && arrCount > 0)
+                {
+                    vertexCount = arrCount;
+                }
+            }
+
+            if (vertexCount <= 0)
+            {
+                continue;
+            }
+
+            var dispatch64 = (vertexCount + 63) / 64;
+            var skinnedRawRes = $"Resource_{partId}_SkinnedRaw";
+            extraBlocks.AppendLine($"[{skinnedRawRes}]");
+            extraBlocks.AppendLine("type = RWStructuredBuffer");
+            extraBlocks.AppendLine("stride = 40");
+            extraBlocks.AppendLine($"array = {vertexCount}");
+            extraBlocks.AppendLine("compute_scope = command_list");
+            extraBlocks.AppendLine("compute_full_write = 1");
+            extraBlocks.AppendLine();
+
+            var postSteps = new List<string>();
+            string postMorphInRes;
+            if (chain.InputNeedsVb40ToU32Bridge)
+            {
+                const string bridgeInFile = "generic_vb40_to_u32_dx12.cso";
+                var srcIn = Path.Combine(shadersDir, bridgeInFile);
+                if (File.Exists(srcIn))
+                {
+                    File.Copy(srcIn, Path.Combine(outShadersDir, bridgeInFile), overwrite: true);
+                }
+
+                var skinnedU32Res = $"Resource_{partId}_SkinnedU32";
+                extraBlocks.AppendLine($"[{skinnedU32Res}]");
+                extraBlocks.AppendLine("type = RWBuffer");
+                extraBlocks.AppendLine("format = R32_UINT");
+                extraBlocks.AppendLine($"array = {vertexCount * 10}");
+                extraBlocks.AppendLine("compute_scope = command_list");
+                extraBlocks.AppendLine("compute_full_write = 1");
+                extraBlocks.AppendLine();
+
+                var bridgeInSec = $"CustomShader_{partId}_Vb40ToU32";
+                extraBlocks.AppendLine($"[{bridgeInSec}]");
+                extraBlocks.AppendLine($@"cs = shaders\{bridgeInFile}");
+                extraBlocks.AppendLine($"cs-t0 = {skinnedRawRes}");
+                extraBlocks.AppendLine($"cs-u0 = {skinnedU32Res}");
+                extraBlocks.AppendLine($"dispatch = {dispatch64}, 1, 1");
+                extraBlocks.AppendLine();
+
+                postSteps.Add($"run = {bridgeInSec}");
+                postMorphInRes = skinnedU32Res;
+            }
+            else
+            {
+                postMorphInRes = skinnedRawRes;
+            }
+
+            string postMorphOutRes;
+            string? bridgeOutSec = null;
+            if (chain.OutputNeedsU32ToVb40Bridge)
+            {
+                const string bridgeOutFile = "generic_u32_to_vb40_dx12.cso";
+                var srcOut = Path.Combine(shadersDir, bridgeOutFile);
+                if (File.Exists(srcOut))
+                {
+                    File.Copy(srcOut, Path.Combine(outShadersDir, bridgeOutFile), overwrite: true);
+                }
+
+                var postMorphU32Res = $"Resource_{partId}_PostMorphU32";
+                extraBlocks.AppendLine($"[{postMorphU32Res}]");
+                extraBlocks.AppendLine("type = RWBuffer");
+                extraBlocks.AppendLine("format = R32_UINT");
+                extraBlocks.AppendLine($"array = {vertexCount * 10}");
+                extraBlocks.AppendLine("compute_scope = command_list");
+                extraBlocks.AppendLine("compute_full_write = 1");
+                extraBlocks.AppendLine();
+
+                bridgeOutSec = $"CustomShader_{partId}_U32ToVb40";
+                extraBlocks.AppendLine($"[{bridgeOutSec}]");
+                extraBlocks.AppendLine($@"cs = shaders\{bridgeOutFile}");
+                extraBlocks.AppendLine($"cs-t0 = {postMorphU32Res}");
+                extraBlocks.AppendLine($"cs-u0 = {skinnedOutRes}");
+                extraBlocks.AppendLine($"dispatch = {dispatch64}, 1, 1");
+                extraBlocks.AppendLine();
+
+                postMorphOutRes = postMorphU32Res;
+            }
+            else
+            {
+                postMorphOutRes = skinnedOutRes;
+            }
+
+            // Emit the precompiled SM6 Post-Skin Morph CustomShader section with concrete input/output bindings.
+            var formattedMorphSec = FormatSingleSection(chain.EmittedMorphShaderSection)
+                .Replace("__PB_POSTMORPH_IN__", postMorphInRes, StringComparison.Ordinal)
+                .Replace("__PB_POSTMORPH_OUT__", postMorphOutRes, StringComparison.Ordinal);
+            extraBlocks.AppendLine(formattedMorphSec);
+            CollectReferencedSymbolsFromStatements(chain.EmittedMorphShaderSection.Statements, newlyReferencedCallables, newlyReferencedResources);
+            foreach (var reqRes in chain.RequiredExtraResources)
+            {
+                newlyReferencedResources.Add(reqRes);
+            }
+
+            postSteps.Add($"run = {chain.MorphCustomShaderName}");
+            if (bridgeOutSec is not null)
+            {
+                postSteps.Add($"run = {bridgeOutSec}");
+            }
+
+            var preSkinCmdRx = new Regex(
+                $@"^(\[{Regex.Escape(preSkinCmdName)}\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+                RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+
+            if (string.IsNullOrWhiteSpace(chain.GuardConditionExpr))
+            {
+                // Unconditional Post-Skin Morph: redirect all skin CS variants for this part (`CustomShader_<Part>_Skin*`)
+                // from `cs-u0 = Resource_<Part>_SkinnedOut` to `cs-u0 = Resource_<Part>_SkinnedRaw`, then append post-morph chain.
+                var anySkinSecRx = new Regex(
+                    $@"^(\[{Regex.Escape(skinSecName)}(?:_(?:Rest|Morphed))?\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+                    RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                iniText = anySkinSecRx.Replace(iniText, m =>
+                {
+                    var body = Regex.Replace(
+                        m.Groups["body"].Value,
+                        $@"^([ \t]*cs-u0[ \t]*=[ \t]*){Regex.Escape(skinnedOutRes)}\b",
+                        $"$1{skinnedRawRes}",
+                        RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    return m.Groups[1].Value + body;
+                });
+
+                iniText = preSkinCmdRx.Replace(iniText, m =>
+                {
+                    var body = m.Groups["body"].Value.TrimEnd();
+                    return m.Groups[1].Value + body + Environment.NewLine
+                           + string.Join(Environment.NewLine, postSteps) + Environment.NewLine + Environment.NewLine;
+                }, 1);
+            }
+            else
+            {
+                // Conditional Post-Skin Morph (user toggle): preserve direct `CustomShader_<Part>_Skin` for the `else` path
+                // and emit a raw-output twin `CustomShader_<Part>_Skin_Raw` for the guarded post-morph path.
+                var skinSecRx = new Regex(
+                    $@"^\[{Regex.Escape(skinSecName)}\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                    RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                var skinMatch = skinSecRx.Match(iniText);
+                if (!skinMatch.Success)
+                {
+                    continue;
+                }
+
+                var skinRawSecName = $"{skinSecName}_Raw";
+                var skinRawBody = Regex.Replace(
+                    skinMatch.Groups["body"].Value,
+                    $@"^([ \t]*cs-u0[ \t]*=[ \t]*){Regex.Escape(skinnedOutRes)}\b",
+                    $"$1{skinnedRawRes}",
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                extraBlocks.AppendLine($"[{skinRawSecName}]");
+                extraBlocks.AppendLine(skinRawBody.TrimEnd());
+                extraBlocks.AppendLine();
+
+                var conditionalSchedule = new StringBuilder();
+                conditionalSchedule.AppendLine($"if {chain.GuardConditionExpr}");
+                conditionalSchedule.AppendLine($"    run = {skinRawSecName}");
+                foreach (var step in postSteps)
+                {
+                    conditionalSchedule.AppendLine($"    {step}");
+                }
+                conditionalSchedule.AppendLine("else");
+                conditionalSchedule.AppendLine($"    run = {skinSecName}");
+                conditionalSchedule.Append("endif");
+
+                iniText = preSkinCmdRx.Replace(iniText, m =>
+                {
+                    var replacedBody = Regex.Replace(
+                        m.Groups["body"].Value,
+                        $@"^[ \t]*run[ \t]*=[ \t]*{Regex.Escape(skinSecName)}\b[^\r\n]*",
+                        conditionalSchedule.ToString(),
+                        RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    return m.Groups[1].Value + replacedBody;
+                }, 1);
+            }
+        }
+
+        return iniText;
+    }
+
     private static string ApplyHoistedOffscreenGraphicsBakes(
         string iniText,
         ModExecutionGraph meg,
@@ -639,6 +893,178 @@ internal static class V4IniCodeGenerator
             extraBlocks.AppendLine(FormatSingleSection(rNode.Section with { Statements = rebuiltStmts }));
             definedSections.Add(resName);
         }
+    }
+
+    internal static string UpgradeInstalledIniWithSkinActiveGuard(string iniText)
+    {
+        var guarded = ApplySkinActiveGuardToPureTex(iniText);
+        if (ReferenceEquals(guarded, iniText) || string.Equals(guarded, iniText, StringComparison.Ordinal))
+        {
+            return iniText;
+        }
+        return EnsurePbActiveAndDeclaredGlobals(guarded);
+    }
+
+    internal static string ApplySkinActiveGuardToPureTex(string iniText)
+    {
+        var preSkinCmdRx = new Regex(
+            @"^(\[CommandList_PreSkin_[^\]]+\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+            RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        var pureTexSecRx = new Regex(
+            @"^(\[TextureOverride_[^\]]*PureTex\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+            RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+
+        if (!preSkinCmdRx.IsMatch(iniText) || !pureTexSecRx.IsMatch(iniText))
+        {
+            return iniText;
+        }
+
+        var nl = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var guardedAny = false;
+
+        var headerDirectiveRx = new Regex(
+            @"^[ \t]*(?:hash|allow_duplicate_hash|match_[a-z0-9_]+|filter_index)[ \t]*=",
+            RegexOptions.IgnoreCase);
+
+        var work = pureTexSecRx.Replace(iniText, m =>
+        {
+            var header = m.Groups[1].Value;
+            var body = m.Groups["body"].Value;
+            if (Regex.IsMatch(body, @"^[ \t]*if[ \t]+\$pb_skin_active\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                return m.Value;
+            }
+
+            var headerLines = new List<string>();
+            var execLines = new List<string>();
+            var hasAllowDup = false;
+            var pastHeaders = false;
+
+            foreach (var rawLine in body.Split(["\r\n", "\n"], StringSplitOptions.None))
+            {
+                var trimmed = rawLine.Trim();
+                if (!pastHeaders && trimmed.Length == 0)
+                {
+                    continue;
+                }
+                if (!pastHeaders && headerDirectiveRx.IsMatch(rawLine))
+                {
+                    if (trimmed.StartsWith("allow_duplicate_hash", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasAllowDup = true;
+                    }
+                    headerLines.Add(rawLine);
+                    continue;
+                }
+                pastHeaders = true;
+                execLines.Add(rawLine);
+            }
+
+            while (execLines.Count > 0 && string.IsNullOrWhiteSpace(execLines[^1]))
+            {
+                execLines.RemoveAt(execLines.Count - 1);
+            }
+
+            if (execLines.Count == 0)
+            {
+                return m.Value;
+            }
+
+            if (!hasAllowDup)
+            {
+                // Insert right after `hash = ...` so runtime suppresses duplicate-hash warnings across coexisting skins.
+                var hashIdx = headerLines.FindIndex(l => l.TrimStart().StartsWith("hash", StringComparison.OrdinalIgnoreCase));
+                headerLines.Insert(hashIdx >= 0 ? hashIdx + 1 : 0, "allow_duplicate_hash = true");
+            }
+
+            var sb = new StringBuilder();
+            sb.Append(header);
+            foreach (var hl in headerLines)
+            {
+                sb.Append(hl).Append(nl);
+            }
+            sb.Append("if $pb_skin_active == 1").Append(nl);
+            foreach (var el in execLines)
+            {
+                if (string.IsNullOrWhiteSpace(el))
+                {
+                    sb.Append(nl);
+                }
+                else
+                {
+                    sb.Append("    ").Append(el).Append(nl);
+                }
+            }
+            sb.Append("endif").Append(nl).Append(nl);
+            guardedAny = true;
+            return sb.ToString();
+        });
+
+        if (!guardedAny)
+        {
+            return iniText;
+        }
+
+        // Set `$pb_skin_active = 1` in every skin-specific `[CommandList_PreSkin_*]` and non-PureTex `[TextureOverride_*Draw]`.
+        work = preSkinCmdRx.Replace(work, m =>
+        {
+            var body = m.Groups["body"].Value;
+            if (Regex.IsMatch(body, @"^[ \t]*\$pb_skin_active[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                return m.Value;
+            }
+            return m.Groups[1].Value + "$pb_skin_active = 1" + nl + body;
+        });
+
+        var drawSecRx = new Regex(
+            @"^(\[TextureOverride_[^\]]*Draw\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+            RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        work = drawSecRx.Replace(work, m =>
+        {
+            var body = m.Groups["body"].Value;
+            if (Regex.IsMatch(body, @"^[ \t]*\$pb_skin_active[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                return m.Value;
+            }
+            var lines = body.Split(["\r\n", "\n"], StringSplitOptions.None).ToList();
+            var insertAt = 0;
+            while (insertAt < lines.Count && (string.IsNullOrWhiteSpace(lines[insertAt]) || headerDirectiveRx.IsMatch(lines[insertAt])))
+            {
+                insertAt++;
+            }
+            lines.Insert(insertAt, "$pb_skin_active = 1");
+            return m.Groups[1].Value + string.Join(nl, lines);
+        });
+
+        // Ensure `post $pb_skin_active = 0` in `[Present]` (creating `[Present]` if absent).
+        var presentRx = new Regex(@"^(\[Present\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)", RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        if (presentRx.IsMatch(work))
+        {
+            work = presentRx.Replace(work, m =>
+            {
+                var body = m.Groups["body"].Value;
+                if (Regex.IsMatch(body, @"^[ \t]*post[ \t]+\$pb_skin_active[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    return m.Value;
+                }
+                return m.Groups[1].Value + "post $pb_skin_active = 0" + nl + body;
+            }, 1);
+        }
+        else
+        {
+            var constRx = new Regex(@"^(\[Constants\][ \t]*\r?\n.*?)(?=^\[|\z)", RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            if (constRx.IsMatch(work))
+            {
+                work = constRx.Replace(work, m =>
+                    m.Value.TrimEnd() + nl + nl + "[Present]" + nl + "post $pb_skin_active = 0" + nl + nl, 1);
+            }
+            else
+            {
+                work = "[Present]" + nl + "post $pb_skin_active = 0" + nl + nl + work;
+            }
+        }
+
+        return work;
     }
 
     private static string EnsurePbActiveAndDeclaredGlobals(string iniText)

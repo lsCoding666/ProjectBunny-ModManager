@@ -75,6 +75,8 @@ internal static class Program
                 "uninstall" => await HandleToggleStateAsync(rest, settings, "uninstall", jsonMode),
                 "repair-v3" => await HandleRepairV3Async(rest, settings, jsonMode),
                 "capture-mode" => await HandleCaptureModeAsync(rest, settings, jsonMode),
+                "lock-keys" => await HandleLockKeysAsync(rest, settings, jsonMode),
+                "foreground-guard" => await HandleForegroundGuardAsync(rest, settings, jsonMode),
                 "capture" => HandleCapture(rest, settings, jsonMode),
                 "skin-probe" => HandleSkinProbe(rest, settings, jsonMode),
                 "runtime" => await HandleRuntimeAsync(rest, settings, jsonMode),
@@ -140,6 +142,7 @@ internal static class Program
         {
             Console.WriteLine($"游戏目录: {(string.IsNullOrEmpty(health.GameDirectory) ? "(未配置)" : health.GameDirectory)}");
             Console.WriteLine($"目录有效: {health.IsValid} | v3 门控: {health.HasNativePaletteGate} | 免重启探针: {(health.LiveSkinProbeSupported?.ToString() ?? "未知")} | 抓帧模式配置: {health.IsCaptureModeConfigured} | 运行中可抓帧: {(health.LiveFrameCaptureReady?.ToString() ?? "未知")} | 热重载就绪: {health.IsHotReloadReady}");
+            Console.WriteLine($"Mod 按键锁定: {(health.LiveModKeysLocked ?? health.IsModKeysLockedConfigured)} (配置={health.IsModKeysLockedConfigured}) | 仅前台窗口响应按键: {(health.LiveCheckForegroundWindow ?? health.IsForegroundWindowGuardConfigured)} (配置={health.IsForegroundWindowGuardConfigured})");
             Console.WriteLine($"已安装 Mod: {installedCount}（已启用 {enabledCount}）");
             Console.WriteLine($"待转换目录: {pendingDir}（总计 {pendingAll.Count}，待转换 {pendingCount}）");
             if (health.Issues.Count > 0)
@@ -247,6 +250,108 @@ internal static class Program
             CharacterCatalogPath = settings.CharacterCatalogPath
         });
 
+        OutputResult(res, jsonMode);
+        return res.Success ? 0 : 1;
+    }
+
+    private static async Task<int> HandleLockKeysAsync(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var sub = (GetPositional(args, 0) ?? "status").ToLowerInvariant();
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+
+        if (sub is "status" or "get")
+        {
+            var health = modService.InspectHealth(gameDir);
+            var effectiveLocked = health.LiveModKeysLocked ?? health.IsModKeysLockedConfigured;
+            var payload = new
+            {
+                success = true,
+                gameDirectory = health.GameDirectory,
+                configuredLocked = health.IsModKeysLockedConfigured,
+                liveLocked = health.LiveModKeysLocked,
+                effectiveLocked,
+                runningGamePids = health.RunningGamePids
+            };
+            if (jsonMode)
+            {
+                WriteJson(payload);
+            }
+            else
+            {
+                Console.WriteLine($"Mod 按键锁定状态: {(effectiveLocked ? "已锁定" : "未锁定")} (d3dx.ini={health.IsModKeysLockedConfigured}, 运行中={health.LiveModKeysLocked?.ToString() ?? "未运行/未知"})");
+            }
+            return 0;
+        }
+
+        var enableLock = sub switch
+        {
+            "on" or "enable" or "lock" or "1" or "true" => (bool?)true,
+            "off" or "disable" or "unlock" or "0" or "false" => (bool?)false,
+            _ => null
+        };
+        if (enableLock is null)
+        {
+            return Fail("用法：pbmm lock-keys <status|on|off> [--game <dir>] [--json]", jsonMode);
+        }
+
+        var elevation = new ElevationService(modService);
+        var res = await elevation.ExecuteAsync(new WorkerRequest
+        {
+            Action = enableLock.Value ? "mod-keys-lock-on" : "mod-keys-lock-off",
+            GameDirectory = gameDir,
+            CharacterCatalogPath = settings.CharacterCatalogPath
+        });
+        OutputResult(res, jsonMode);
+        return res.Success ? 0 : 1;
+    }
+
+    private static async Task<int> HandleForegroundGuardAsync(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var sub = (GetPositional(args, 0) ?? "status").ToLowerInvariant();
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+
+        if (sub is "status" or "get")
+        {
+            var health = modService.InspectHealth(gameDir);
+            var payload = new
+            {
+                success = true,
+                gameDirectory = health.GameDirectory,
+                configured = health.IsForegroundWindowGuardConfigured,
+                live = health.LiveCheckForegroundWindow,
+                runningGamePids = health.RunningGamePids
+            };
+            if (jsonMode)
+            {
+                WriteJson(payload);
+            }
+            else
+            {
+                Console.WriteLine($"仅前台窗口响应按键: {(health.IsForegroundWindowGuardConfigured ? "已开启" : "未开启")} (运行中={health.LiveCheckForegroundWindow?.ToString() ?? "未运行/未知"})");
+            }
+            return 0;
+        }
+
+        var enable = sub switch
+        {
+            "on" or "enable" or "1" or "true" => (bool?)true,
+            "off" or "disable" or "0" or "false" => (bool?)false,
+            _ => null
+        };
+        if (enable is null)
+        {
+            return Fail("用法：pbmm foreground-guard <status|on|off> [--game <dir>] [--json]", jsonMode);
+        }
+
+        var elevation = new ElevationService(modService);
+        var res = await elevation.ExecuteAsync(new WorkerRequest
+        {
+            Action = enable.Value ? "foreground-guard-on" : "foreground-guard-off",
+            GameDirectory = gameDir,
+            CharacterCatalogPath = settings.CharacterCatalogPath
+        });
         OutputResult(res, jsonMode);
         return res.Success ? 0 : 1;
     }
@@ -1593,7 +1698,8 @@ internal static class Program
 
         var charOpt = GetOption(args, "--character");
         var skinOpt = GetOption(args, "--skin");
-        var converterVerRaw = GetOption(args, "--converter") ?? "v3";
+        var converterVerRaw = GetOption(args, "--converter")
+            ?? (settings.ResolvedConverterEngineMode == AppSettings.EngineModeV3 ? "v3" : "v4");
         var engineVersion = converterVerRaw.Equals("v4", StringComparison.OrdinalIgnoreCase)
             ? ConverterEngineVersion.V4
             : ConverterEngineVersion.V3;
@@ -1608,7 +1714,14 @@ internal static class Program
             }
             else
             {
-                Console.WriteLine($"[{engineVersion}] 预检状态: {report.Readiness} | 命中网格: {report.MatchedMeshCount} | 未命中: {report.UnmatchedMeshCount} | 自定义HLSL: {report.HasCustomHlslShader}");
+                if (report.IsUiTexturePack)
+                {
+                    Console.WriteLine($"[{engineVersion}] 预检状态: {report.Readiness} | UI / 2D 贴图替换包 | 贴图覆盖: {report.PureTextureOverrideCount} 项 (动态 {report.DynamicUiOverrideCount} 项, 3D 角色探针重映射 {report.RemappedCharacterProbeCount} 项)");
+                }
+                else
+                {
+                    Console.WriteLine($"[{engineVersion}] 预检状态: {report.Readiness} | 命中网格: {report.MatchedMeshCount} | 未命中: {report.UnmatchedMeshCount} | 自定义HLSL: {report.HasCustomHlslShader}");
+                }
                 if (report.MatchedSkin is not null)
                 {
                     Console.WriteLine($"命中皮肤: {report.MatchedSkin.CharacterName} / {report.MatchedSkin.SkinName} (v{report.MatchedSkin.GameVersion})");
@@ -1916,6 +2029,8 @@ Project Bunny DX12 Mod Manager CLI (pbmm)
   pbmm enable|disable|toggle|uninstall <modId> [--game <dir>] [--json]
   pbmm repair-v3 [--game <dir>] [--json]
   pbmm capture-mode <status|on|off> [--keep-mods] [--game <dir>] [--json]
+  pbmm lock-keys <status|on|off> [--game <dir>] [--json]
+  pbmm foreground-guard <status|on|off> [--game <dir>] [--json]
   pbmm capture [--metadata] [--timeout <sec>] [--game <dir>] [--json]
   pbmm skin-probe [--frames 2] [--out <skin_probe.json>] [--timeout <sec>] [--game <dir>] [--json]
   pbmm runtime <status|install|uninstall> [--bundled|--online|--source <dll/zip/url>] [--game <dir>] [--json]

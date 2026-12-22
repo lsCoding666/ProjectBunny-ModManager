@@ -10,11 +10,11 @@
 
 | 目录 | 职责 |
 |---|---|
-| `src/ProjectBunny.Core/` | 核心业务层：自动转换器管线（`Services/Converter/`）、角色指纹库（`CharacterProfileService`、`ZzzCharacterRegistry`）、Live Skin Probe / 抓帧桥接、GameBanana 下载、`d3dx.ini` 管理与诊断校验 |
-| `src/ProjectBunny.App/` | WPF 桌面端（`ProjectBunnyModManager.exe`）：已装 Mod 管理、GameBanana 浏览器、PendingMods 下载转换队列（含磁盘预检缓存）、角色指纹库 UI、热重载与设置 |
-| `src/ProjectBunny.Cli/` | 命令行工具（`pbmm.exe`）：供脚本/AI Skill 调用（`status`、`pending`、`capture`、`install`、`reload` 等） |
-| `tests/ProjectBunny.Core.Tests/` | xUnit 单元测试（当前基线 **112 项全通过**，含四阶段管线测试与 Golden Snapshot 回归） |
-| `profiles/` | 内置角色皮肤指纹库（唯一数据源 SSOT；当前 **68 标准角色 / 100 套皮肤 / 765 部位** + `index.json`，另保留旧格式参考 `eldreda-body.json`） |
+| `src/ProjectBunny.Core/` | 核心业务层：**Converter V4 图编译器（`Services/ConverterV4/`，默认引擎，含 3D 角色与 Tier-1/Tier-2 2D UI 贴图包自动转换）**、v3 四阶段管线（`Services/Converter/`）、角色指纹库（`CharacterProfileService`、`ZzzCharacterRegistry`）、Live Skin Probe / 抓帧桥接、GameBanana 下载、`d3dx.ini` 管理（含 `ShaderFixes\` `F9` 残留自动归档）与诊断校验 |
+| `src/ProjectBunny.App/` | WPF 桌面端（`ProjectBunnyModManager.exe`）：已装 Mod 管理（含置顶「功能工具（全局）」分类）、GameBanana 浏览器、PendingMods 下载转换队列（含磁盘预检缓存）、角色指纹库 UI、热重载与设置 |
+| `src/ProjectBunny.Cli/` | 命令行工具（`pbmm.exe`）：供脚本/AI Skill 调用（`status`、`convert --converter v4`、`pending`、`profile probe/learn/promote`、`capture`、`install`、`reload`、`skill` 等） |
+| `tests/ProjectBunny.Core.Tests/` | xUnit 单元测试（当前基线 **290 项全通过**，覆盖 Converter V4 图编译器、UI 贴图包转换、四阶段管线测试与 Golden Snapshot 回归） |
+| `profiles/` | 内置角色皮肤指纹库（唯一数据源 SSOT；当前 **68 标准角色 / 100 套皮肤 / 762 部位** + `index.json`，另保留旧格式参考 `eldreda-body.json`） |
 | `scripts/` | 维护与门禁脚本（含 `check-profiles-release-gate.ps1` 发版前指纹回流门禁） |
 | `bundled-skills/port-dx12-mods/` | 随发布包分发的 AI 移植技能与通用 DX12 着色器 |
 | `publish/` | 单文件发布产物与 4 件套运行时（`runtime/d3d12.dll`、`dxcompiler.dll`、`dxil.dll`、`runtime-meta.json`） |
@@ -42,7 +42,7 @@
    ```powershell
    dotnet test tests/ProjectBunny.Core.Tests/ProjectBunny.Core.Tests.csproj -c Release
    ```
-   确保 **112/112（或更多）全部通过、0 warnings、0 errors**。
+   确保 **290/290（或更多）全部通过、0 warnings、0 errors**。
 2. **权限与文件锁定**：
    - `ZenlessZoneZero.exe` 或 `ProjectBunnyModManager.exe` 运行时**严禁强杀或覆盖锁定的 `.exe`/`.dll`**，需请用户先关闭。
    - 若因历史管理员构建导致 `obj\` 无写权限，可用 `-p:IntermediateOutputPath=<临时目录>\` 绕过编译验证。
@@ -58,12 +58,16 @@
 
 ---
 
-## 4. 已知边界与后续路线图
+## 4. 已支持范围、已知边界与后续路线图
 
+- **Converter V4 默认已自动支持**：
+  - 常规与进阶 3D 角色皮肤 Mod：单次 PreSkin（1-Bone / 4-Bone）、多子网格拼接、**`ShapeKeys` / `LiveMorph` 形态键动画**、**附带模型的 `RabbitFX`（`FXMap` 镂空透明 + `GlowMap` HDR 发光与 HSV/插值）**、**`TransparentTexLib`（`TTLib` 丝袜/薄纱多通道遮罩合成）**、2D 交互调色面板与持久化 `RWTexture2D` HSL 实时换色；
+  - **2D UI / 贴图包（`V4UiTexturePackageConverter`）**：Tier-1 纯静态全局 UI 贴图替换（CPU Staging SRV 延迟回填，零每帧开销）与 Tier-2 动态条件 UI 主题包（自动重映射 3D 角色在场被动探针 + 注入 `[ShaderRegex_PbUiSpritePs]`，与同角色 3D 皮肤 Mod 共存不互斥）；
+  - **全局功能工具 Mod（`"Utility"` 分类）**：如通用 DX12 反虚化（Censor Remover）、隐藏 UID，独立置顶分组并豁免角色冲突。
 - **当前暂不支持**：
-  - 纯 `RabbitFX` / `KatMatcapFX` 外部发光/Matcap 特效包（依赖 DX11 `ShaderRegex` 注入 DXBC，DX12 需对应 DXIL 插件）；
-  - 含复杂非标准自定义 HLSL（如物理裙摆、特殊顶点变形）的 Mod 仍需 AI 手工介入移植。
+  - **无 3D 模型的纯独立 `KatMatcapFX` / 纯 `RabbitFX` 注入脚本包**（依赖 DX11 `ShaderRegex` 改写原生 DXBC，DX12 需专门编写对应 SM6 DXIL 规则）；
+  - 含非标准刚体碰撞/自定义物理骨骼解算 HLSL（如复杂物理裙摆）的 Mod 仍需通过 `port-dx12-mods` 技能由 AI 定制移植。
 - **待推进的 Runtime / 管理器方向**：
   1. `d3d12.dll` 64 MB Upload Heap 池化（缓解重度战斗 1% Low 微卡顿）；
-  2. 多 Mod 显存优化（只读贴图去重共享 `share_duplicate_resources`、空闲角色 `Evict`、预热缓存）；
-  3. 跟踪上游 `StarBobis/ProjectBunny` 的 DX12 `ShaderRegex` / DXIL 注入能力，探索 DX12 版 `RabbitFX` 兼容方案。
+  2. 多 Mod 显存进一步优化（只读贴图去重共享 `share_duplicate_resources`、预热缓存）；
+  3. 探索通用 SM6 DXIL Matcap/特效注入模板。

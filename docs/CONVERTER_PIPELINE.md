@@ -1,67 +1,79 @@
 # DX11 → DX12 自动转换器架构与排障速查 (`CONVERTER_PIPELINE.md`)
 
-本文档记录 v1.4.0 P2 编译器化重构后的四阶段管线架构、模块职责以及高频故障的精准定位表。
+本文档记录当前默认引擎 **Converter V4 图编译器（`Services/ConverterV4/`）**（含 3D 角色皮肤与 Tier-1/Tier-2 2D UI 贴图包自动转换）以及保留的 v3 四阶段回退管线（`Services/Converter/`）架构与高频故障定位表。
 
 ---
 
-## 1. 四阶段单向依赖管线
+## 1. 默认引擎：Converter V4 图编译器（`Services/ConverterV4/`）
 
-入口调度器：[Dx11AutoConverterService.cs](../src/ProjectBunny.Core/Services/Dx11AutoConverterService.cs)（~273 行），仅负责编排 4 个阶段，无耦合逻辑：
+入口调度器：[Dx11AutoConverterService.cs](../src/ProjectBunny.Core/Services/Dx11AutoConverterService.cs)（默认 `ConverterEngineVersion.V4`）──▶ [V4ConverterService.cs](../src/ProjectBunny.Core/Services/ConverterV4/V4ConverterService.cs)
 
 ```text
   原始 ZIP / RAR / 7z / 目录
             │
             ▼
-  [Stage 0] ModSourceVfs.cs (173 行)
-            统一只读虚拟文件系统（屏蔽压缩包与文件夹差异）
+  [VFS] ModSourceVfs.cs
+        统一只读虚拟文件系统（屏蔽压缩包与文件夹差异）
             │
             ▼
-  [Stage 1] Dx11ModFrontend.cs (1,243 行)  ──▶  Dx11ConverterIr.cs (452 行)
-            词法/INI 解析、命名空间扁平化、Wrapper/AGL 展开、提取 Draw/Resource/HLSL IR
+  [AST] Ast/IniParser.cs + IniExprParser.cs + NamespaceResolver.cs
+        保留行号/相位（Normal/Pre/Post）的结构化 AST 解析与跨文件命名空间限定消解
             │
-            ├──────────────────────────────┬──────────────────────────────┐
-            ▼                              ▼                              ▼
-  [Stage 2a] Dx11ProfileMatcher.cs   [Stage 2b] HlslDx12Shim.cs    [Stage 2c] Dx11AssetUpgrader.cs
-             (820 行)                           (598 行)                      (476 行)
-             DX11↔DX12 指纹匹配                 DX11 2D/HSL CS 垫片           IB/VB/Blend 资产升级
-             角色线索判定与拦截                 RWTexture2D 持久化            Merge CS 生成
-            │                              │                              │
-            └──────────────────────────────┴──────────────────────────────┘
-                                           │
-                                           ▼
-  [Stage 3] V3ScheduleEmitter.cs (1,969 行)
-            生成 v3 `port_v2.ini`（单次 PreSkin、材质槽绑定、热键菜单）+ v3 诊断校验 + 打包 DX12 ZIP
+            ├──▶ 若 LooksLikeUiOr2dTexturePack == true（无 3D 几何流、以 2D 贴图覆盖为主）：
+            │    ▼
+            │    V4UiTexturePackageConverter.cs
+            │    • Tier-1 纯静态全局 UI 包：剥离 `this = ref` 为 `this = Resource...`，零 ShaderRegex 静态 SRV 回填
+            │    • Tier-2 动态条件 UI 主题包：重映射 DX11 3D 角色 IB 被动在场探针（`$menu = 1`）+ 注入 `[ShaderRegex_PbUiSpritePs]`
+            │      （匹配 `ps_6_0..ps_6_7` 输入签名含 `; COLOR ` 的 2D UI PS，检查 `ps-t0/1/2`）+ 剥离 `help.ini` / `$ZzmiVersion`
+            │    • 输出 `"category": "Utility"` 的 DX12 v4 安装包（置顶「功能工具（全局）」，免角色互斥冲突）
+            │
+            └──▶ 常规 / 进阶 3D 角色皮肤 Mod：
+                 ▼
+  [Reflection & Contracts]
+        Reflection/ (D3dCompilerInterop, DxcCompilerInterop, HlslReflectionModel, HlslSemanticClassifier)
+        Contracts/  (ZzzShaderContractCatalog, ShaderRegexIntentMatcher)
+                 │
+                 ▼
+  [Graph Passes] Graph/ModExecutionGraph.cs
+        • PreSkinChainBuilder.cs      ── 单次 PreSkin（1-Bone/4-Bone）、多流拼接 Concat、`ShapeKeys`/`LiveMorph` 变形链
+        • OffscreenBakeBuilder.cs     ── 离屏 2D/HSL 换色 CS 垫片、持久化 `RWTexture2D` 与 2D 交互菜单编译
+        • TemporalLatchPass.cs        ── 跨帧状态变量锁存与 `[Present]` 时序整理
+        • UnsupportedEffectPruner.cs  ── 无损剪枝外部缺失通知（`ShaderFixes\help.ini`）与不支持的纯注入残留
+                 │
+                 ▼
+  [Codegen & Gate] Emit/V4IniCodeGenerator.cs + V4DiagnosticReport.cs + PortIniValidator.cs
+        生成挂载 `DX12ModManager\core\pb_core.ini` 的 `port_v2.ini`（含 `SetTextures`、`TTLib` 丝袜透明、`RabbitFX` 发光/镂空）
+        + 零错误静态诊断自检 + 打包 DX12 ZIP
 ```
+
+### 保留回退管线：v3 四阶段管线（`Services/Converter/`，`--converter v3`）
+
+`ModSourceVfs.cs` ──▶ `Dx11ModFrontend.cs` / `Dx11ConverterIr.cs` ──▶ `Dx11ProfileMatcher.cs` + `HlslDx12Shim.cs` + `Dx11AssetUpgrader.cs` ──▶ `V3ScheduleEmitter.cs`。
 
 ---
 
 ## 2. 症状 → 精准排查文件速查表
 
-遇到具体 Mod 转换报错、不生效或显示异常时，直接按现象定位文件：
-
 | 现象 / 症状 | 根因模式 | 优先排查文件与位置 |
 |---|---|---|
-| **Cosplay Mod 归错角色**（例如「薇薇安穿林德薇恩皮肤」命中到林德薇恩） | 外层压缩包标题干扰角色线索，或 0-hash 语义回退强行命中 | `Dx11ProfileMatcher.cs`（`DetectCharacterHints` 内部 INI 优先；禁止对已有已验证 DX11 哈希的部位做 0-hash fallback；非纯贴图 Mod 要求 `>= 1` 命中 3D 网格） |
-| **层级命名空间 `Author\Sub` 引用丢失 / 报未定义段落** | 命名空间扁平化正则未覆盖反斜杠 `\` 或跨命名空间限定名 | `Dx11ModFrontend.cs`（`FlattenModNamespaces` 与 `Resource\|CommandList\|CustomShader` 引用重写） |
-| **AGL / DMM 槽位包装段或 `drawindexed = auto` 导致原模型未隐藏 / 报错** | 包装段调用了外部 Helper 或无条件 `handling = skip` 被误归类为纯 skip | `Dx11ModFrontend.cs`（保留 `ibWrapperHasUnconditionalSkipHashes` 无条件记录，仅把 `drawindexed = auto` 存根排除出 `skipOnlyOverrides`） |
-| **Mod 导入成功但游戏里完全不生效（尤其纯贴图或 `Resource\ZZMI\<Slot>`）** | 外部 `Resource\ZZMI\Diffuse` 等内置槽位未映射，或纯贴图区间重绘未绑定 `ps-tN` | `Dx11ModFrontend.cs` + `V3ScheduleEmitter.cs`；运行时侧对应 `d3d12.dll` 的 `DX12ModPrepareIndependentIndexedDraw` |
-| **菜单换色（服装/头发/雨伞/内衣 HSL 调色）不生效或脸部发黑/异常** | 2D Compute Shader 烘焙输出未持久化 `RWTexture2D`，或面部主通道/阴影通道未用 `filter_index` 隔离 | `HlslDx12Shim.cs` + `V3ScheduleEmitter.cs`；确保 Runtime 为 v1.4.0+（含 `EnsurePersistentRwTexture` 与默认 Compute Sampler 回退） |
-| **纯 `RabbitFX` / `KatMatcapFX` 发光/材质包被拦截或无效果** | DX11 `ShaderRegex` 注入 DXBC，DX12 暂未内置对应 DXIL 插件 | `Dx11ProfileMatcher.cs`（`isPureRabbitFx` 拦截逻辑）；带模型的 Mod 仅跳过 FX 段落，模型主体正常转换 |
-| **自动转换 0 警告时 UI 报 `NullReferenceException`** | `AutoConvertResult.Warnings` 为 `null` 未判空 | `Dx11AutoConverterService.cs`（保证返回非空集合）+ `StagingQueueViewModel.cs` / `InstalledModsViewModel.cs` |
-| **打开「下载与转换库」界面卡顿** | 每次切页重复对整个 `PendingMods` 目录做全量解压预检 | `StagingQueueViewModel.cs`（已改为读取 `%LocalAppData%\DX12ModManager\preflight-cache.json`，仅在手动点刷新或文件变更时重算） |
+| **UI 贴图包 / 反虚化 / 角色 `ShaderRegex` 突然不生效** | `<游戏目录>\ShaderFixes\` 残留了按 `F9` 导出的原版 `<hash>-<stage>.bin + .asm.txt`（`explicitStages != 0` 屏蔽 `ShaderRegex`），或混合管线静态空模板冻结 | `Dx12ModService.cs`（`QuarantineF9ShaderDumpResidue` 已在热重载/启停/关抓帧时自动归档）；运行时侧 `DX12CommandListExecutor.h::FindTargetTextureOverride` & `DX12ShaderOverrideRuntime.cpp` |
+| **动态 UI 主题包在穿上同角色 3D 皮肤 Mod 后不切换** | 3D 皮肤走 `match_type = indexed_draw` 独立快路径及缓存命中时漏跑同 IB 上的被动 `$menu = 1` 探针，或原包 DX11 IB 哈希过时 | `V4UiTexturePackageConverter.cs`（角色 IB 探针重映射）+ 运行时 `DX12ShaderOverrideRuntime.cpp::DX12ModPrepareIndependentIndexedDraw`（`entry.writtenGlobals` 重放） |
+| **Cosplay Mod 归错角色**（如「薇薇安穿林德薇恩皮肤」命中到林德薇恩） | 外层压缩包标题干扰角色线索，或 0-hash 语义回退强行命中 | `Dx11ProfileMatcher.cs`（`DetectCharacterHints` 内部 INI 优先；非纯贴图 Mod 要求 `>= 1` 命中 3D 网格） |
+| **大世界角色躯干/双腿半透明且伴随 DLSS/TAA 运动虚影** | 原包 3D caller-PSO `[CustomShader*]` 写了裸 `blend = ADD SRC_ALPHA INV_SRC_ALPHA`，广播污染了 Motion Vector MRT | `V4IniCodeGenerator.cs` / `V3ScheduleEmitter.cs`（`SanitizeCallerBlendCustomShader` 自动剥离 3D caller-PSO 裸 `SRC_ALPHA`） |
+| **多套外观切换 Mod 首段贴图错乱** | `run = CommandList\PB\SetTextures` 错缩进到条件子分段内，首段 `drawindexed` 使用了上一帧槽位 | `V4IniCodeGenerator.cs` / `V3ScheduleEmitter.cs`（顶层 `drawindexed` 前强制先刷 `SetTextures`） |
+| **菜单换色（HSL 调色）不生效或脸部阴影异常** | 2D CS 烘焙输出未持久化 `RWTexture2D`，或面部主通道（`ps == 3`）/轮廓阴影通道（`ps == 4`）未按 `filter_index` 隔离 | `OffscreenBakeBuilder.cs` / `HlslDx12Shim.cs` + `pb_core.ini` 面部 `filter_index` |
+| **无 3D 模型的纯独立 `KatMatcapFX` / 纯 `RabbitFX` 脚本包被拦截** | 纯脚本包依赖 DX11 `ShaderRegex` 改写原生 DXBC（注：**带 3D 模型的 `RabbitFX` 发光/镂空已由 V4 + `pb_core.ini` 原生支持**） | `UnsupportedEffectPruner.cs` / `Dx11ProfileMatcher.cs` |
 
 ---
 
 ## 3. 回归验证标准
 
-修改转换器任何阶段后，按以下顺序验证：
+修改转换器任何模块后，按以下顺序验证：
 
-1. **阶段单测 + 全量单测**：
+1. **全量单元测试（必跑）**：
    ```powershell
    dotnet test tests/ProjectBunny.Core.Tests/ProjectBunny.Core.Tests.csproj -c Release
    ```
-   重点关注 `Dx11ConverterPipelineStageTests.cs` 及全部 112 项测试。
-2. **Golden Snapshot 字节级等价性**：
-   对重构类改动（不改变输出语义时），用 4 套覆盖复杂场景的典型 Mod（多变体菜单、2D HSL 换色、多子部位拼接、纯贴图覆写）比对全部生成文件（基线 311/311 文件 SHA256 一致）。
-3. **v3 诊断自检**：
-   `V3ScheduleEmitter` 输出的 `port_v2.ini` 会自动经过内置 v3 诊断校验（检查未定义段落引用、重复 `global` 变量、路径反斜杠规范等），报错即阻断坏包导入。
+   确保 **290+ 项测试全部通过（0 warnings, 0 errors）**，重点覆盖 `ConverterV4FoundationTests.cs`、`ConverterV4GraphCompilerTests.cs`、`V4UiTexturePackageConverterTests.cs`、`UtilityModCategoryTests.cs` 与 `Dx12ModServiceTests.cs`。
+2. **静态诊断门禁自检**：
+   所有 V4 / v3 输出的 `port_v2.ini` 均自动通过 `V4DiagnosticReport` / `PortIniValidator` 零错误校验（未定义段落引用、重复 `global`、反斜杠路径规范、禁止 PreSkin `handling = skip`、禁止 `a354e7dd` 全局四方片无界 skip）。

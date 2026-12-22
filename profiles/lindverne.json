@@ -301,7 +301,9 @@
             "boneCount": null,
             "originalVertexCount": null
           },
-          "knownDx11Hashes": null,
+          "knownDx11Hashes": [
+            "4d2e9e81"
+          ],
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,

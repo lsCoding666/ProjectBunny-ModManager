@@ -552,6 +552,102 @@ public sealed class Dx12ModServiceTests : IDisposable
         Assert.DoesNotContain(@"run = CommandList\PB\SetTextures", translatedEmpty, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void QuarantineF9ShaderDumpResidue_ArchivesRawF9PairsAndPreservesAuthoredShaderFixes()
+    {
+        var gameDir = Path.Combine(_tempRoot, "f9-game");
+        var sfDir = Path.Combine(gameDir, "ShaderFixes");
+        Directory.CreateDirectory(sfDir);
+
+        // 1. Raw F9 dump pairs (.bin + .asm.txt, no .txt / _replace.txt) -> must be quarantined
+        File.WriteAllBytes(Path.Combine(sfDir, "001daab473321d6e-ps.bin"), [1, 2, 3]);
+        File.WriteAllText(Path.Combine(sfDir, "001daab473321d6e-ps.asm.txt"), "; disasm");
+        File.WriteAllBytes(Path.Combine(sfDir, "0348309b4577c6b5-vs.bin"), [4, 5, 6]);
+        File.WriteAllText(Path.Combine(sfDir, "0348309b4577c6b5-vs.asm.txt"), "; disasm");
+        File.WriteAllText(Path.Combine(sfDir, "PsoResourceSummaryDX12.txt"), "summary");
+        File.WriteAllText(Path.Combine(sfDir, "ShaderAnalysis.txt"), "analysis");
+
+        // 2. Authored ASM ShaderFix (.txt + cached .bin + .asm.txt) -> must NOT be quarantined
+        File.WriteAllText(Path.Combine(sfDir, "1111222233334444-ps.txt"), "; edited asm");
+        File.WriteAllBytes(Path.Combine(sfDir, "1111222233334444-ps.bin"), [7, 8]);
+        File.WriteAllText(Path.Combine(sfDir, "1111222233334444-ps.asm.txt"), "; disasm");
+
+        // 3. Authored HLSL ShaderFix (_replace.txt) & standalone precompiled .bin (no .asm.txt) -> must NOT be quarantined
+        File.WriteAllText(Path.Combine(sfDir, "5555666677778888-vs_replace.txt"), "// hlsl");
+        File.WriteAllBytes(Path.Combine(sfDir, "5555666677778888-vs.bin"), [9]);
+        File.WriteAllText(Path.Combine(sfDir, "5555666677778888-vs.asm.txt"), "; disasm");
+        File.WriteAllBytes(Path.Combine(sfDir, "9999aaaabbbbcccc-cs.bin"), [10, 11]);
+
+        Assert.Equal(2, Dx12ModService.CountF9ShaderDumpResidue(gameDir));
+
+        var archived = Dx12ModService.QuarantineF9ShaderDumpResidue(gameDir);
+        Assert.Equal(2, archived);
+        Assert.Equal(0, Dx12ModService.CountF9ShaderDumpResidue(gameDir));
+
+        Assert.False(File.Exists(Path.Combine(sfDir, "001daab473321d6e-ps.bin")));
+        Assert.False(File.Exists(Path.Combine(sfDir, "001daab473321d6e-ps.asm.txt")));
+        Assert.False(File.Exists(Path.Combine(sfDir, "0348309b4577c6b5-vs.bin")));
+        Assert.False(File.Exists(Path.Combine(sfDir, "PsoResourceSummaryDX12.txt")));
+
+        // Authored fixes remain untouched in ShaderFixes
+        Assert.True(File.Exists(Path.Combine(sfDir, "1111222233334444-ps.txt")));
+        Assert.True(File.Exists(Path.Combine(sfDir, "1111222233334444-ps.bin")));
+        Assert.True(File.Exists(Path.Combine(sfDir, "5555666677778888-vs_replace.txt")));
+        Assert.True(File.Exists(Path.Combine(sfDir, "5555666677778888-vs.bin")));
+        Assert.True(File.Exists(Path.Combine(sfDir, "9999aaaabbbbcccc-cs.bin")));
+
+        var quarantineRoot = Path.Combine(gameDir, Dx12ModService.StoreFolder, "quarantine", "f9-shader-dumps");
+        Assert.True(Directory.Exists(quarantineRoot));
+        var archiveFolders = Directory.GetDirectories(quarantineRoot);
+        Assert.Single(archiveFolders);
+        Assert.True(File.Exists(Path.Combine(archiveFolders[0], "001daab473321d6e-ps.bin")));
+        Assert.True(File.Exists(Path.Combine(archiveFolders[0], "001daab473321d6e-ps.asm.txt")));
+        Assert.True(File.Exists(Path.Combine(archiveFolders[0], "PsoResourceSummaryDX12.txt")));
+    }
+
+    [Fact]
+    public void SetModKeysLocked_AndForegroundGuard_PersistInD3dxIniAndInspectHealth()
+    {
+        var gameDir = Path.Combine(_tempRoot, "lock-game");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllBytes(Path.Combine(gameDir, GameLauncherService.GameExeName), [0x4D, 0x5A]);
+        var fakeV3Dll = new byte[70000];
+        fakeV3Dll[0] = (byte)'M';
+        fakeV3Dll[1] = (byte)'Z';
+        Encoding.Unicode.GetBytes("ProjectBunny-DX12-").CopyTo(fakeV3Dll, 1024);
+        Encoding.ASCII.GetBytes("descriptor_native_palette_views").CopyTo(fakeV3Dll, 2048);
+        Encoding.Unicode.GetBytes("cs_preskin_command_list").CopyTo(fakeV3Dll, 4096);
+        File.WriteAllBytes(Path.Combine(gameDir, "d3d12.dll"), fakeV3Dll);
+        File.WriteAllText(
+            Path.Combine(gameDir, "d3dx.ini"),
+            "[Loader]\r\ntarget = ZenlessZoneZero.exe\r\n[System]\r\nmcp_enabled = 1\r\nreserve_direct_draw_slots = 1\r\n[DX12Gates]\r\ndescriptor_native_palette_views = 1\r\n[Include]\r\n",
+            new UTF8Encoding(false));
+
+        var svc = new Dx12ModService();
+        var initial = svc.InspectHealth(gameDir);
+        Assert.True(initial.IsValid);
+        Assert.False(initial.IsModKeysLockedConfigured);
+        Assert.False(initial.IsForegroundWindowGuardConfigured);
+
+        var lockRes = svc.SetModKeysLocked(gameDir, locked: true, applyLive: false);
+        Assert.True(lockRes.Success);
+        var afterLock = svc.InspectHealth(gameDir);
+        Assert.True(afterLock.IsModKeysLockedConfigured);
+        Assert.True(afterLock.HasNativePaletteGate);
+
+        var fgRes = svc.SetForegroundWindowGuard(gameDir, enabled: true, triggerHotReload: false);
+        Assert.True(fgRes.Success);
+        var afterFg = svc.InspectHealth(gameDir);
+        Assert.True(afterFg.IsForegroundWindowGuardConfigured);
+        Assert.True(afterFg.IsModKeysLockedConfigured);
+
+        var unlockRes = svc.SetModKeysLocked(gameDir, locked: false, applyLive: false);
+        Assert.True(unlockRes.Success);
+        var afterUnlock = svc.InspectHealth(gameDir);
+        Assert.False(afterUnlock.IsModKeysLockedConfigured);
+        Assert.True(afterUnlock.IsForegroundWindowGuardConfigured);
+    }
+
     private static void AddEntry(ZipArchive archive, string path, string content)
     {
         var entry = archive.CreateEntry(path);

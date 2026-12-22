@@ -286,6 +286,10 @@ internal static class PreSkinChainBuilder
         // and link obfuscated numeric VLR + VB + Texcoord triplets (`TextureOverride013/014/016`) by exact unique vertex count!
         InferStandaloneTexcoordStrides(meg, knownVertexCountsByPosRes);
         LinkObfuscatedNumericVbTripletsByUniqueVertexCount(meg);
+
+        // Third pass: discover & hoist Post-Skin VertexMorphCompute chains (`so0 -> copy -> PostMorphCS -> copy -> vb0`)
+        // from IB Draw sections into `[CommandList_PreSkin_<Part>]` so they execute cleanly in Compute scope before 3D RenderPasses.
+        DiscoverAndHoistPostSkinMorphChains(meg);
     }
 
     private static void LinkObfuscatedNumericVbTripletsByUniqueVertexCount(ModExecutionGraph meg)
@@ -744,6 +748,574 @@ internal static class PreSkinChainBuilder
                 }
             }
         }
+    }
+
+    private sealed record SoProducerInfo(
+        string VbSectionName,
+        string VbDx11Hash,
+        string SoResourceName,
+        int VertexCount,
+        HashSet<string> PreSkinAssignedVars);
+
+    private sealed record PostSkinCandidateShader(
+        ClassifiedCustomShaderInfo Info,
+        IniDocumentNode Doc,
+        IniSectionNode Section,
+        Dictionary<string, string> SrvBySlot,
+        Dictionary<string, string> UavBySlot);
+
+    private static readonly Regex VarTokenRegex = new(
+        @"\$[A-Za-z0-9_]+",
+        RegexOptions.Compiled);
+
+    private static void DiscoverAndHoistPostSkinMorphChains(ModExecutionGraph meg)
+    {
+        // 1. Collect all `so0 = [ref] <SoBuf>` producers from VB TextureOverride sections.
+        var soProducers = new Dictionary<string, SoProducerInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.TextureOverride))
+            {
+                var props = CollectTopLevelProperties(sec.Statements);
+                if (!props.TryGetValue("hash", out var dx11Hash) || string.IsNullOrWhiteSpace(dx11Hash))
+                {
+                    continue;
+                }
+                if (props.ContainsKey("ib") || props.ContainsKey("match_first_index") || props.ContainsKey("match_index_count"))
+                {
+                    continue;
+                }
+
+                dx11Hash = dx11Hash.Trim().ToLowerInvariant();
+                string? soBuf = null;
+                var vertexCount = 0;
+                var preSkinVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                    if (lhs.Equals("so0", StringComparison.OrdinalIgnoreCase) && rhs is not null)
+                    {
+                        soBuf ??= rhs;
+                    }
+                    else if (lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase)
+                             && rhs is not null
+                             && vertexCount == 0
+                             && meg.Resources.TryGetValue(rhs, out var posNode)
+                             && posNode.ResolvedVfsPath is not null
+                             && posNode.VfsByteLength >= 40)
+                    {
+                        var stride = posNode.Properties.TryGetValue("stride", out var psStr) && int.TryParse(psStr, out var ps) && ps > 0
+                            ? ps
+                            : 40;
+                        vertexCount = (int)(posNode.VfsByteLength / stride);
+                    }
+                    else if (lhs.StartsWith('$'))
+                    {
+                        preSkinVars.Add(lhs);
+                    }
+                }
+
+                if (soBuf is null)
+                {
+                    continue;
+                }
+
+                if (vertexCount == 0
+                    && meg.Resources.TryGetValue(soBuf, out var soNode)
+                    && soNode.Properties.TryGetValue("array", out var arrStr)
+                    && int.TryParse(arrStr, out var arrCount)
+                    && arrCount > 0)
+                {
+                    vertexCount = arrCount;
+                }
+
+                if (vertexCount > 0 && !soProducers.ContainsKey(soBuf))
+                {
+                    soProducers[soBuf] = new SoProducerInfo(sec.Name, dx11Hash, soBuf, vertexCount, preSkinVars);
+                }
+            }
+        }
+
+        if (soProducers.Count == 0)
+        {
+            return;
+        }
+
+        // 2. Collect surviving SM6-verified self-contained VertexMorphCompute shaders not already consumed by Pre-Skin Morph.
+        var candidateShaders = new Dictionary<string, PostSkinCandidateShader>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (secName, info) in meg.ClassifiedShaders)
+        {
+            if (meg.PrunedSectionNames.Contains(secName)
+                || info.Category != HlslSemanticCategory.VertexMorphCompute
+                || !info.Sm6CompileSucceeded)
+            {
+                continue;
+            }
+
+            var found = meg.FindSection(secName);
+            if (found is null)
+            {
+                continue;
+            }
+
+            var srvBySlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var uavBySlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in EnumeratePreDispatchAssignments(found.Value.Section.Statements))
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                if (rhs is null || !rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (lhs.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase))
+                {
+                    srvBySlot[lhs.ToLowerInvariant()] = rhs;
+                }
+                else if (lhs.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase))
+                {
+                    uavBySlot[lhs.ToLowerInvariant()] = rhs;
+                }
+            }
+
+            if (srvBySlot.Count > 0 && uavBySlot.Count > 0)
+            {
+                candidateShaders[secName] = new PostSkinCandidateShader(
+                    info, found.Value.Doc, found.Value.Section, srvBySlot, uavBySlot);
+            }
+        }
+
+        if (candidateShaders.Count == 0)
+        {
+            return;
+        }
+
+        // 3. Scan IB Draw TextureOverrides & CommandLists for `copy <so0> -> run PostMorphCS -> [copy u0 -> vb0]` chains.
+        var hoistedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var strippedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var strippedLatchVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var doc in meg.Documents.ToList())
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind is not (IniSectionKind.TextureOverride or IniSectionKind.CommandList))
+                {
+                    continue;
+                }
+
+                ScanStatementsForPostSkinMorph(
+                    sec.Statements,
+                    meg,
+                    soProducers,
+                    candidateShaders,
+                    enclosingConditions: [],
+                    copySrcByDst: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                    hoistedShaders,
+                    strippedResources,
+                    strippedLatchVars);
+            }
+        }
+
+        if (hoistedShaders.Count == 0)
+        {
+            return;
+        }
+
+        // 4. Prune hoisted CustomShader sections and DX11-only transient copy resources, and strip lazy invocations from IB draws.
+        foreach (var hs in hoistedShaders)
+        {
+            meg.PrunedSectionNames.Add(hs);
+        }
+
+        var updatedDocs = new List<IniDocumentNode>(meg.Documents.Count);
+        foreach (var doc in meg.Documents)
+        {
+            var newSecs = new List<IniSectionNode>(doc.Sections.Count);
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.CustomShader && hoistedShaders.Contains(sec.Name))
+                {
+                    continue;
+                }
+                if (sec.Kind == IniSectionKind.Resource && strippedResources.Contains(sec.Name))
+                {
+                    continue;
+                }
+                if (sec.Kind is IniSectionKind.TextureOverride or IniSectionKind.CommandList)
+                {
+                    var cleaned = StripHoistedPostSkinStatements(sec.Statements, hoistedShaders, strippedResources, strippedLatchVars);
+                    newSecs.Add(sec with { Statements = cleaned });
+                    continue;
+                }
+                newSecs.Add(sec);
+            }
+            updatedDocs.Add(doc with { Sections = newSecs });
+        }
+
+        meg.UpdateDocuments(updatedDocs);
+    }
+
+    private static void ScanStatementsForPostSkinMorph(
+        IReadOnlyList<IniStmtNode> stmts,
+        ModExecutionGraph meg,
+        Dictionary<string, SoProducerInfo> soProducers,
+        Dictionary<string, PostSkinCandidateShader> candidateShaders,
+        List<string> enclosingConditions,
+        Dictionary<string, string> copySrcByDst,
+        HashSet<string> hoistedShaders,
+        HashSet<string> strippedResources,
+        HashSet<string> strippedLatchVars)
+    {
+        // First record `copy` edges in this statement block (including post-run `postVb = copy uavOut`).
+        for (var i = 0; i < stmts.Count; i++)
+        {
+            if (stmts[i] is IniAssignmentStmt a && a.Modifier == IniBindModifier.Copy)
+            {
+                var dst = a.LeftTarget.Trim();
+                var src = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                if (dst.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && src is not null)
+                {
+                    copySrcByDst[dst] = src;
+                }
+            }
+        }
+
+        // Inspect runs and nested `if` chains.
+        for (var i = 0; i < stmts.Count; i++)
+        {
+            var st = stmts[i];
+            if (st is IniRunStmt run
+                && candidateShaders.TryGetValue(run.TargetSection, out var cand)
+                && !hoistedShaders.Contains(cand.Section.Name))
+            {
+                // Match any cs-t* input of this shader back to a `so0` producer (either directly or via `dst = copy so0`).
+                string? matchedSrvSlot = null;
+                string? copiedSrvRes = null;
+                SoProducerInfo? matchedProducer = null;
+
+                foreach (var (slot, srvRes) in cand.SrvBySlot)
+                {
+                    if (soProducers.TryGetValue(srvRes, out var directProd))
+                    {
+                        matchedSrvSlot = slot;
+                        matchedProducer = directProd;
+                        break;
+                    }
+                    if (copySrcByDst.TryGetValue(srvRes, out var copySrc)
+                        && soProducers.TryGetValue(copySrc, out var copyProd))
+                    {
+                        matchedSrvSlot = slot;
+                        copiedSrvRes = srvRes;
+                        matchedProducer = copyProd;
+                        break;
+                    }
+                }
+
+                if (matchedProducer is null || matchedSrvSlot is null)
+                {
+                    continue;
+                }
+
+                if (meg.PostSkinMorphChainsByVbHash.ContainsKey(matchedProducer.VbDx11Hash))
+                {
+                    continue;
+                }
+
+                // Identify the UAV output slot (prefer cs-u0).
+                var uavEntry = cand.UavBySlot.ContainsKey("cs-u0")
+                    ? new KeyValuePair<string, string>("cs-u0", cand.UavBySlot["cs-u0"])
+                    : cand.UavBySlot.First();
+                var uavSlot = uavEntry.Key;
+                var uavRes = uavEntry.Value;
+
+                // Collect any downstream `postVb = copy uavRes` in the same block.
+                string? copiedPostVbRes = null;
+                foreach (var (dst, src) in copySrcByDst)
+                {
+                    if (src.Equals(uavRes, StringComparison.OrdinalIgnoreCase))
+                    {
+                        copiedPostVbRes = dst;
+                        break;
+                    }
+                }
+
+                // Collect true once-per-frame latch variables: written in this block AND tested in an enclosing condition
+                // (e.g. `if $done == 0 { ... run = PostMorphCS; $done = 1 }`).
+                var enclosingCondVars = new HashSet<string>(
+                    enclosingConditions.SelectMany(c => VarTokenRegex.Matches(c).Select(m => m.Value)),
+                    StringComparer.OrdinalIgnoreCase);
+                var localLatchVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var sibling in stmts)
+                {
+                    if (sibling is IniAssignmentStmt la)
+                    {
+                        var varName = la.LeftTarget.Trim();
+                        if (varName.StartsWith('$') && enclosingCondVars.Contains(varName))
+                        {
+                            localLatchVars.Add(varName);
+                        }
+                    }
+                }
+
+                // Filter enclosing conditions: strip pure PreSkin-active / once-per-frame latch guards; preserve user toggles.
+                var userGuards = new List<string>();
+                foreach (var cond in enclosingConditions)
+                {
+                    var varsInCond = VarTokenRegex.Matches(cond).Select(m => m.Value).ToList();
+                    var isPureLatch = varsInCond.Count > 0 && varsInCond.All(v =>
+                        matchedProducer.PreSkinAssignedVars.Contains(v) || localLatchVars.Contains(v));
+                    if (!isPureLatch)
+                    {
+                        userGuards.Add(cond);
+                    }
+                }
+                var guardExpr = userGuards.Count > 0 ? string.Join(" && ", userGuards.Select(g => $"({g})")) : null;
+
+                var chain = BuildPostSkinMorphChain(meg, matchedProducer, cand, matchedSrvSlot, uavSlot, guardExpr);
+                if (chain is not null)
+                {
+                    meg.PostSkinMorphChainsByVbHash[matchedProducer.VbDx11Hash] = chain;
+                    hoistedShaders.Add(cand.Section.Name);
+
+                    if (copiedSrvRes is not null && IsTransientNonFileResource(meg, copiedSrvRes))
+                    {
+                        strippedResources.Add(copiedSrvRes);
+                    }
+                    if (IsTransientNonFileResource(meg, uavRes))
+                    {
+                        strippedResources.Add(uavRes);
+                    }
+                    if (copiedPostVbRes is not null && IsTransientNonFileResource(meg, copiedPostVbRes))
+                    {
+                        strippedResources.Add(copiedPostVbRes);
+                    }
+                    foreach (var lv in localLatchVars)
+                    {
+                        strippedLatchVars.Add(lv);
+                    }
+                }
+            }
+            else if (st is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    var nextConds = new List<string>(enclosingConditions);
+                    if (!string.IsNullOrWhiteSpace(br.ConditionRaw))
+                    {
+                        nextConds.Add(br.ConditionRaw.Trim());
+                    }
+                    var nextCopies = new Dictionary<string, string>(copySrcByDst, StringComparer.OrdinalIgnoreCase);
+                    ScanStatementsForPostSkinMorph(
+                        br.Body,
+                        meg,
+                        soProducers,
+                        candidateShaders,
+                        nextConds,
+                        nextCopies,
+                        hoistedShaders,
+                        strippedResources,
+                        strippedLatchVars);
+                }
+            }
+        }
+    }
+
+    private static V4PostSkinMorphChain? BuildPostSkinMorphChain(
+        ModExecutionGraph meg,
+        SoProducerInfo producer,
+        PostSkinCandidateShader cand,
+        string inputSrvSlot,
+        string outputUavSlot,
+        string? guardExpr)
+    {
+        var csAssign = cand.Section.Statements
+            .OfType<IniAssignmentStmt>()
+            .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
+        if (csAssign is null)
+        {
+            return null;
+        }
+
+        var rawCsPath = (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim();
+        var safeStem = Regex.Replace(cand.Section.Name, @"[^A-Za-z0-9_]", "_");
+        var compiledRel = meg.TryPrecompileShaderToSm6Cso(
+            cand.Doc.BaseDirPosix,
+            rawCsPath,
+            HlslStageKind.Compute,
+            $"v4_cs_{safeStem}");
+        if (compiledRel is null)
+        {
+            return null;
+        }
+
+        var csRefl = cand.Info.StageReflections.FirstOrDefault(r => r.Stage == HlslStageKind.Compute);
+        var inSlotNum = ParseRegisterIndex(inputSrvSlot);
+        var outSlotNum = ParseRegisterIndex(outputUavSlot);
+
+        var inputNeedsVb40ToU32 = csRefl?.BoundResources.Any(b =>
+            b.BindPoint == inSlotNum
+            && b.Kind == HlslResourceKind.Texture
+            && b.Dimension == HlslSrvDimension.Buffer) == true;
+
+        var outputNeedsU32ToVb40 = csRefl?.BoundResources.Any(b =>
+            b.BindPoint == outSlotNum
+            && b.Kind == HlslResourceKind.UavRwTyped
+            && b.Dimension == HlslSrvDimension.Buffer) == true;
+
+        var requiredResources = new List<string>();
+        var sanitizedStmts = new List<IniStmtNode>
+        {
+            new IniAssignmentStmt(cand.Section.StartLine, IniStmtPhase.Normal, "cs", compiledRel, CleanTargetExpr: compiledRel)
+        };
+
+        var hitDispatch = false;
+        foreach (var st in cand.Section.Statements)
+        {
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (lhs.Equals("cs", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (CsSlotRegex.IsMatch(lhs))
+                {
+                    if (hitDispatch)
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "null", CleanTargetExpr: "null"));
+                        continue;
+                    }
+                    if (lhs.Equals(inputSrvSlot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "__PB_POSTMORPH_IN__", CleanTargetExpr: "__PB_POSTMORPH_IN__"));
+                        continue;
+                    }
+                    if (lhs.Equals(outputUavSlot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "__PB_POSTMORPH_OUT__", CleanTargetExpr: "__PB_POSTMORPH_OUT__"));
+                        continue;
+                    }
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!requiredResources.Contains(rhs, StringComparer.OrdinalIgnoreCase))
+                        {
+                            requiredResources.Add(rhs);
+                            meg.RetainedExtraResourceNames.Add(rhs);
+                        }
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, rhs, CleanTargetExpr: rhs));
+                        continue;
+                    }
+                }
+            }
+            else if (st is IniDrawStmt ds && ds.DrawCommand.Equals("dispatch", StringComparison.OrdinalIgnoreCase))
+            {
+                hitDispatch = true;
+            }
+
+            sanitizedStmts.Add(st);
+        }
+
+        meg.Diagnostics.RecordShaderDecision(
+            cand.Section.Name,
+            HlslSemanticCategory.VertexMorphCompute,
+            "HoistedSm6PostSkinChain",
+            SignedDxil(meg, compiledRel),
+            $"Hoisted post-skin morph CS into PreSkin ({producer.VbSectionName}, {producer.VertexCount} verts, bridgeIn={inputNeedsVb40ToU32}, bridgeOut={outputNeedsU32ToVb40})");
+        meg.Diagnostics.AddInfo(
+            "V4_POSTSKIN_MORPH_HOISTED",
+            nameof(PreSkinChainBuilder),
+            cand.Section.Name,
+            $"已将后置蒙皮顶点形变着色器 [{cand.Section.Name}] 预编译为签名 SM6 DXIL 并提升至 DX12 PreSkin 蒙皮管线末尾执行。");
+
+        return new V4PostSkinMorphChain(
+            VbSectionName: producer.VbSectionName,
+            VbDx11Hash: producer.VbDx11Hash,
+            SoResourceName: producer.SoResourceName,
+            VertexCount: producer.VertexCount,
+            MorphCustomShaderName: cand.Section.Name,
+            MorphInputSrvSlot: inputSrvSlot,
+            InputNeedsVb40ToU32Bridge: inputNeedsVb40ToU32,
+            MorphOutputUavSlot: outputUavSlot,
+            OutputNeedsU32ToVb40Bridge: outputNeedsU32ToVb40,
+            GuardConditionExpr: guardExpr,
+            EmittedMorphShaderSection: cand.Section with { Statements = sanitizedStmts },
+            RequiredExtraResources: requiredResources);
+    }
+
+    private static List<IniStmtNode> StripHoistedPostSkinStatements(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> hoistedShaders,
+        HashSet<string> strippedResources,
+        HashSet<string> strippedLatchVars)
+    {
+        var result = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            switch (st)
+            {
+                case IniRunStmt r when hoistedShaders.Contains(r.TargetSection):
+                    continue;
+
+                case IniAssignmentStmt a:
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                    if (strippedResources.Contains(lhs) || (rhs is not null && strippedResources.Contains(rhs)))
+                    {
+                        continue;
+                    }
+                    if (strippedLatchVars.Contains(lhs))
+                    {
+                        continue;
+                    }
+                    result.Add(a);
+                    break;
+                }
+
+                case IniIfChainStmt ic:
+                {
+                    var newBranches = new List<IniIfBranch>(ic.Branches.Count);
+                    foreach (var br in ic.Branches)
+                    {
+                        var cleanedBody = StripHoistedPostSkinStatements(br.Body, hoistedShaders, strippedResources, strippedLatchVars);
+                        if (cleanedBody.Count > 0)
+                        {
+                            newBranches.Add(br with { Body = cleanedBody });
+                        }
+                    }
+                    if (newBranches.Count > 0)
+                    {
+                        if (newBranches.Count == 1 && string.IsNullOrWhiteSpace(newBranches[0].ConditionRaw))
+                        {
+                            result.AddRange(newBranches[0].Body);
+                        }
+                        else
+                        {
+                            result.Add(ic with { Branches = newBranches });
+                        }
+                    }
+                    break;
+                }
+
+                default:
+                    result.Add(st);
+                    break;
+            }
+        }
+        return result;
+    }
+
+    private static bool IsTransientNonFileResource(ModExecutionGraph meg, string resName) =>
+        meg.Resources.TryGetValue(resName, out var node) && node.ResolvedVfsPath is null;
+
+    private static int ParseRegisterIndex(string slot)
+    {
+        var m = Regex.Match(slot, @"(\d+)$");
+        return m.Success && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
     }
 
     private static IEnumerable<IniAssignmentStmt> EnumerateAllAssignments(IReadOnlyList<IniStmtNode> stmts)

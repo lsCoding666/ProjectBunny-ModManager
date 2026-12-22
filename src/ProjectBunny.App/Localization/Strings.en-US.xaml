@@ -125,7 +125,12 @@
     <sys:String x:Key="Loc_CrashReportPromptOn">Prompt to send sanitized crash summary on game crash</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">Disable automatic game crash detection prompt</sys:String>
     <sys:String x:Key="Loc_CrashReportSectionTitle">Crash Detection &amp; Diagnostic Log Upload</sys:String>
-    <sys:String x:Key="Loc_CrashReportSectionDesc">Extracts only a sanitized tail summary of d3d12_log.txt, active mods, and recent crash events (&lt;32 KB, paths/username masked). Never uploads raw full logs.</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionDesc">Extracts sanitized tail summaries of d3d12_log.txt / Player.log (up to last 1000 lines), driver/module versions, active mods, and recent crash/hang events (&lt;256 KB, paths/username masked). Never uploads raw full logs.</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryTitle">Recent Upload History (ID &amp; Log Path)</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryClearBtn">Clear</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryCopyBtn">Copy</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryIdLabel">ID:</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryPathLabel">Path:</sys:String>
     <sys:String x:Key="Loc_UploadCrashReportBtn">Upload Diagnostic Log</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 Runtime (d3d12.dll)</sys:String>
     <sys:String x:Key="Loc_RuntimeUrlLabel">Online download source (GitHub Releases API or direct .dll / .zip URL; respects proxy below)</sys:String>
@@ -139,6 +144,17 @@
     <sys:String x:Key="Loc_CaptureModeNote">Note: Takes effect on cold launch only (F10 reload cannot switch this gate). Enabling automatically suspends active mods to avoid crashes; disable and restart to restore full v3 performance and mods.</sys:String>
     <sys:String x:Key="Loc_CaptureModeOn">Capture Mode: ON</sys:String>
     <sys:String x:Key="Loc_CaptureModeOff">Capture Mode: OFF</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockTooltip">Disables all Mod hotkeys (keyboard/mouse/gamepad) to prevent accidental outfit changes; keeps F10 hot reload and system controls working.</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockedBadge">Mod Keys Locked</sys:String>
+    <sys:String x:Key="Loc_InputGuardTitle">Mod Key Lock &amp; Accidental Input Protection</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockSettingTitle">Lock All Mod Hotkeys</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockSettingDesc">Ignores all Mod [Key*] bindings (including outfit toggles and 2D panel clicks) to protect your configured look while keeping F10 hot reload working. Instant toggle without reload on new d3d12.dll.</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockOn">Locked</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockOff">Unlocked</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardTitle">Only Accept Input When Game Window Is Focused</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardDesc">Enables [System] check_foreground_window = 1 so typing in chat, browsers, or other windows never triggers Mod hotkeys while the game is in the background.</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardOn">Foreground Only</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardOff">Background Allowed</sys:String>
     <sys:String x:Key="Loc_AppearanceNetworkHeader">Appearance, Language, GameBanana &amp; Network</sys:String>
     <sys:String x:Key="Loc_LanguageLabel">Language (Default: System)</sys:String>
     <sys:String x:Key="Loc_ThemeLabel">Theme</sys:String>

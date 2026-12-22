@@ -31,7 +31,7 @@ public static class PortIniValidator
         RegexOptions.Compiled);
 
     private static readonly Regex ResourceAssignRegex = new(
-        @"^[ \t]*(?:pre\s+|post\s+)?(?:vb\d+|ib|(?:ps|vs|cs|gs|hs|ds)-t\d+|(?:ps|cs)-u\d+|cs_preskin_output_resource)\s*=\s*(?:ref\s+|copy\s+|unless_null\s+)*([^\s;\r\n]+)",
+        @"^[ \t]*(?:pre\s+|post\s+)?(?:this|vb\d+|ib|(?:ps|vs|cs|gs|hs|ds)-t\d+|(?:ps|cs)-u\d+|cs_preskin_output_resource)\s*=\s*(?:ref\s+|copy\s+|unless_null\s+)*([^\s;\r\n]+)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex PaletteResRegex = new(

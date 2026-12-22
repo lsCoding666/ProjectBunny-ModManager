@@ -34,6 +34,20 @@ internal sealed record V4PreSkinMorphChain(
     IReadOnlyList<IniSectionNode> EmittedMorphShaderSections,
     IReadOnlyList<string> RequiredExtraResources);
 
+internal sealed record V4PostSkinMorphChain(
+    string VbSectionName,
+    string VbDx11Hash,
+    string SoResourceName,
+    int VertexCount,
+    string MorphCustomShaderName,
+    string MorphInputSrvSlot,
+    bool InputNeedsVb40ToU32Bridge,
+    string MorphOutputUavSlot,
+    bool OutputNeedsU32ToVb40Bridge,
+    string? GuardConditionExpr,
+    IniSectionNode EmittedMorphShaderSection,
+    IReadOnlyList<string> RequiredExtraResources);
+
 internal sealed record V4OffscreenGraphicsBakePlan(
     string TriggerCommandListName,
     string? GuardConditionExpr,
@@ -70,6 +84,7 @@ internal sealed class ModExecutionGraph
     public HashSet<string> MatCapArrayResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4PrecompiledShaderArtifact> PrecompiledShaders { get; } = [];
     public Dictionary<string, V4PreSkinMorphChain> PreSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, V4PostSkinMorphChain> PostSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4OffscreenGraphicsBakePlan> HoistedOffscreenGraphicsBakes { get; } = [];
 
     public bool RequiresCharColorFilterIndex1 { get; set; }

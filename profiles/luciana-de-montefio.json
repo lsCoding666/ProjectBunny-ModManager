@@ -12,10 +12,14 @@
   "skins": [
     {
       "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
+      "displayName": "\u94C1\u8155\u6DD1\u5973\uFF08\u9ED8\u8BA4\u76AE\u80A4\uFF09",
       "aliases": [
         "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
+        "OG",
+        "\u9ED8\u8BA4\u76AE\u80A4",
+        "\u94C1\u8155\u6DD1\u5973",
+        "\u94C1\u8155\u6DD1\u5973\uFF08\u9ED8\u8BA4\u76AE\u80A4\uFF09",
+        "Iron-Fisted Lady"
       ],
       "gameVersion": "3.4.0",
       "parts": [
@@ -764,14 +768,13 @@
       "overrideRemote": false
     },
     {
-      "skinId": "\u94C1\u8155\u6DD1\u5973",
-      "displayName": "\u94C1\u8155\u6DD1\u5973",
+      "skinId": "\u516C\u4E3B\u5047\u65E5",
+      "displayName": "\u516C\u4E3B\u5047\u65E5",
       "aliases": [
-        "\u94C1\u8155\u6DD1\u5973",
         "\u516C\u4E3B\u5047\u65E5",
+        "Princess Holiday",
         "Swimsuit",
-        "Summer",
-        "Iron-Fisted Lady"
+        "Summer"
       ],
       "gameVersion": "3.4.0",
       "parts": [

@@ -63,6 +63,14 @@ public sealed class Dx12ModService
     public const string Uncategorized = "未分类";
 
     private static readonly Regex ModIdRegex = new(@"^[a-z0-9][a-z0-9_-]{0,63}$", RegexOptions.Compiled);
+    private static readonly Regex F9DumpBinRegex = new(@"^([0-9a-fA-F]{16}-(?:vs|hs|ds|gs|ps|cs))\.bin$", RegexOptions.Compiled);
+    private static readonly string[] F9DumpSummaryFiles =
+    [
+        "PsoResourceSummaryDX12.txt",
+        "ShaderAnalysis.txt",
+        "ShaderUsage.txt",
+        "pso_log.txt"
+    ];
 
     private static readonly HashSet<string> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -123,6 +131,7 @@ public sealed class Dx12ModService
 
         EnsureSharedCoreFiles(full);
         SanitizeInstalledModsSharedQuadSkips(full);
+        QuarantineF9ShaderDumpResidue(full);
 
         if (!mountInD3dxIni)
         {
@@ -1647,6 +1656,128 @@ public sealed class Dx12ModService
         WriteIfDifferent(
             Path.Combine(coreDir, "pb_core.ini"),
             utf8NoBom.GetBytes(coreIniContent));
+
+        QuarantineF9ShaderDumpResidue(gameDirectory);
+    }
+
+    public static int CountF9ShaderDumpResidue(string gameDirectory) =>
+        FindF9ShaderDumpStems(gameDirectory, out _).Count;
+
+    /// <summary>
+    /// Pressing F9 in-game exports raw unmodified &lt;hash&gt;-&lt;stage&gt;.bin + &lt;hash&gt;-&lt;stage&gt;.asm.txt pairs
+    /// directly into ShaderFixes\. On subsequent F10 / game startup, 3DMigoto/Project Bunny indexes
+    /// &lt;hash&gt;-&lt;stage&gt;.bin as an explicit manual ShaderFix (explicitStages != 0), silently suppressing
+    /// all [ShaderRegex] rules (pb_core.ini IB arming, UI Sprite PS regex, Censor Remover, Hide UID)
+    /// on those shaders. Quarantine paired (.bin + .asm.txt) dumps that have no authored .txt / _replace.txt fix.
+    /// </summary>
+    public static int QuarantineF9ShaderDumpResidue(string gameDirectory)
+    {
+        var stems = FindF9ShaderDumpStems(gameDirectory, out var shaderFixesDir);
+        if (stems.Count == 0 || string.IsNullOrEmpty(shaderFixesDir))
+        {
+            return 0;
+        }
+
+        try
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var quarantineBase = Path.Combine(gameDirectory, StoreFolder, "quarantine", "f9-shader-dumps");
+            var targetDir = Path.Combine(quarantineBase, stamp);
+            var suffix = 2;
+            while (Directory.Exists(targetDir))
+            {
+                targetDir = Path.Combine(quarantineBase, $"{stamp}-{suffix++}");
+            }
+            Directory.CreateDirectory(targetDir);
+
+            var archivedBins = 0;
+            foreach (var stem in stems)
+            {
+                var binPath = Path.Combine(shaderFixesDir, stem + ".bin");
+                var asmPath = Path.Combine(shaderFixesDir, stem + ".asm.txt");
+                if (File.Exists(binPath))
+                {
+                    File.Move(binPath, Path.Combine(targetDir, stem + ".bin"), overwrite: true);
+                    archivedBins++;
+                }
+                if (File.Exists(asmPath))
+                {
+                    File.Move(asmPath, Path.Combine(targetDir, stem + ".asm.txt"), overwrite: true);
+                }
+            }
+
+            foreach (var summaryName in F9DumpSummaryFiles)
+            {
+                var summaryPath = Path.Combine(shaderFixesDir, summaryName);
+                if (File.Exists(summaryPath))
+                {
+                    File.Move(summaryPath, Path.Combine(targetDir, summaryName), overwrite: true);
+                }
+            }
+
+            return archivedBins;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static List<string> FindF9ShaderDumpStems(string gameDirectory, out string shaderFixesDir)
+    {
+        shaderFixesDir = string.Empty;
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return result;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(gameDirectory.Trim());
+            var candidateDir = Path.Combine(full, "ShaderFixes");
+            if (!Directory.Exists(candidateDir))
+            {
+                return result;
+            }
+
+            shaderFixesDir = candidateDir;
+            var fileSet = Directory.EnumerateFiles(candidateDir)
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrEmpty(n))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase)!;
+
+            foreach (var fileName in fileSet)
+            {
+                if (fileName is null)
+                {
+                    continue;
+                }
+
+                var m = F9DumpBinRegex.Match(fileName);
+                if (!m.Success)
+                {
+                    continue;
+                }
+
+                var stem = m.Groups[1].Value;
+                // Must have companion <stem>.asm.txt written by F9 frame shader dump,
+                // and must NOT have any user-authored <stem>.txt or <stem>_replace.txt / _replace.bin fix.
+                if (fileSet.Contains(stem + ".asm.txt")
+                    && !fileSet.Contains(stem + ".txt")
+                    && !fileSet.Contains(stem + "_replace.txt")
+                    && !fileSet.Contains(stem + "_replace.bin"))
+                {
+                    result.Add(stem);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore read permission errors during passive inspection.
+        }
+
+        return result;
     }
 
     private static void WriteIfDifferent(string path, byte[] expected)
@@ -1762,6 +1893,8 @@ public sealed class Dx12ModService
         var hasReserveSlots = false;
         var hasForwardSlashes = false;
         var hasHunting = false;
+        var isModKeysLockedConfigured = false;
+        var isForegroundGuardConfigured = false;
         var activeModCount = 0;
         if (hasIni)
         {
@@ -1772,6 +1905,8 @@ public sealed class Dx12ModService
                 hasReserveSlots = D3dxIniParser.HasReserveDirectDrawSlots(iniText);
                 hasForwardSlashes = D3dxIniParser.HasForwardSlashIncludes(iniText);
                 hasHunting = D3dxIniParser.HasHuntingEnabled(iniText);
+                isModKeysLockedConfigured = D3dxIniParser.IsModKeysLocked(iniText);
+                isForegroundGuardConfigured = D3dxIniParser.HasCheckForegroundWindow(iniText);
                 activeModCount = D3dxIniParser.GetRawIncludePaths(iniText)
                     .Count(p => !IsSystemManagedInclude(p));
 
@@ -1801,17 +1936,27 @@ public sealed class Dx12ModService
             }
         }
 
+        var f9DumpResidueCount = CountF9ShaderDumpResidue(full);
+        if (f9DumpResidueCount > 0)
+        {
+            issues.Add($"ShaderFixes 目录存在 {f9DumpResidueCount} 个 F9 导出的原版着色器 .bin 残留（会屏蔽 ShaderRegex 导致 UI/角色/反虚化 Mod 失效），执行热重载、启用 Mod 或关闭抓帧模式时将自动归档清理");
+        }
+
         var suspendedCount = ReadSuspendedCaptureIncludes(full).Count;
 
         var isHotReloadReady = false;
         bool? liveFrameCaptureReady = null;
         bool? liveSkinProbeSupported = null;
+        bool? liveModKeysLocked = null;
+        bool? liveCheckForegroundWindow = null;
         if (hasExe && pids.Count == 1)
         {
             var status = _pipeClient.QueryStatus(pids[0], Path.Combine(full, GameLauncherService.GameExeName));
             isHotReloadReady = status.IsConnected && !status.ReloadBusy;
             liveFrameCaptureReady = status.LiveFrameCaptureReady;
             liveSkinProbeSupported = status.LiveSkinProbeSupported;
+            liveModKeysLocked = status.LiveModKeysLocked;
+            liveCheckForegroundWindow = status.LiveCheckForegroundWindow;
         }
 
         var valid = hasExe && (hasDll || hasStashed) && hasIni;
@@ -1845,7 +1990,11 @@ public sealed class Dx12ModService
             SuspendedCaptureModCount: suspendedCount,
             ActiveModCount: activeModCount,
             LiveSkinProbeSupported: liveSkinProbeSupported,
-            HasStashedRuntime: hasStashed);
+            HasStashedRuntime: hasStashed,
+            IsModKeysLockedConfigured: isModKeysLockedConfigured,
+            LiveModKeysLocked: liveModKeysLocked,
+            IsForegroundWindowGuardConfigured: isForegroundGuardConfigured,
+            LiveCheckForegroundWindow: liveCheckForegroundWindow);
     }
 
     public IReadOnlyList<Dx12ModItem> ListMods(string gameDirectory, string? pendingModsDirectory = null)
@@ -1920,7 +2069,9 @@ public sealed class Dx12ModService
 
                     var isV3 = D3dxIniParser.HasV3PreSkinMarker(iniText);
                     var hotkeys = D3dxIniParser.ExtractHotkeys(iniText);
-                    var skinMatch = _profileService.IdentifyModSkin(iniText, loadedProfiles);
+                    var isExplicitUtility = string.Equals(record.Category?.Trim(), "Utility", StringComparison.OrdinalIgnoreCase)
+                        || iniText.Contains("Converter V4 UI / 2D Texture Pack", StringComparison.OrdinalIgnoreCase);
+                    var skinMatch = isExplicitUtility ? null : _profileService.IdentifyModSkin(iniText, loadedProfiles);
 
                     catalog.TryGetValue(entryHash, out var known);
                     var rawCharacter = overrides.GetValueOrDefault(identifier)
@@ -2101,9 +2252,9 @@ public sealed class Dx12ModService
         var targetIniText = File.Exists(targetIniPath)
             ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(targetIniPath))
             : string.Empty;
-        var targetHashes = string.IsNullOrEmpty(targetIniText)
-            ? new HashSet<string>(StringComparer.Ordinal)
-            : D3dxIniParser.ExtractOverrideTargets(targetIniText);
+        var targetDescriptors = string.IsNullOrEmpty(targetIniText)
+            ? []
+            : D3dxIniParser.ExtractOverrideTargetDescriptors(targetIniText, excludePassiveVariableProbes: true);
         var profiles = _profileService.LoadAllProfiles();
         var targetSkin = _profileService.IdentifyModSkin(targetIniText, profiles);
 
@@ -2137,23 +2288,31 @@ public sealed class Dx12ModService
             var otherIniText = File.Exists(otherIniPath)
                 ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(otherIniPath))
                 : string.Empty;
-            var otherHashes = string.IsNullOrEmpty(otherIniText)
-                ? new HashSet<string>(StringComparer.Ordinal)
-                : D3dxIniParser.ExtractOverrideTargets(otherIniText);
-            var sharedHashes = targetHashes.Count > 0 && targetHashes.Overlaps(otherHashes);
+            var otherDescriptors = string.IsNullOrEmpty(otherIniText)
+                ? []
+                : D3dxIniParser.ExtractOverrideTargetDescriptors(otherIniText, excludePassiveVariableProbes: true);
 
-            // Skin-aware coexistence: if both mods match known distinct skins of the same character
-            // and share no DX12 override hashes, allow them to remain enabled simultaneously.
-            if (sameCharacter && !sameManagedFolder && !sharedHashes)
+            var distinctOfficialSkins = false;
+            if (sameCharacter && !sameManagedFolder)
             {
                 var otherSkin = _profileService.IdentifyModSkin(otherIniText, profiles);
-                if (targetSkin is not null
+                distinctOfficialSkins = targetSkin is not null
                     && otherSkin is not null
                     && targetSkin.CharacterId.Equals(otherSkin.CharacterId, StringComparison.OrdinalIgnoreCase)
-                    && !targetSkin.SkinId.Equals(otherSkin.SkinId, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                    && !targetSkin.SkinId.Equals(otherSkin.SkinId, StringComparison.OrdinalIgnoreCase);
+            }
+
+            var sharedHashes = D3dxIniParser.HasConflictingOverrideTargets(
+                targetDescriptors,
+                otherDescriptors,
+                allowDistinctSkinGuardedPureTex: distinctOfficialSkins);
+
+            // Skin-aware coexistence: if both mods match known distinct skins of the same character
+            // and have no conflicting override targets (ignoring mutually-guarded `$pb_skin_active` shared Face/Hair PureTex),
+            // allow them to remain enabled simultaneously.
+            if (distinctOfficialSkins && !sharedHashes)
+            {
+                continue;
             }
 
             if (sameManagedFolder || sameCharacter || sharedHashes)
@@ -2163,6 +2322,125 @@ public sealed class Dx12ModService
         }
 
         return conflicts;
+    }
+
+    /// <summary>
+    /// When enabling a mod that targets a distinct official skin of the same character as an already-enabled mod,
+    /// if the ONLY conflict between them is unguarded shared PureTex sections (e.g. legacy v3/v4 Face/Hair PureTex
+    /// lacking <c>if $pb_skin_active == 1</c>), automatically upgrades the affected INI(s) in-place with
+    /// <c>$pb_skin_active</c> guards so both distinct skins can coexist without double-drawn face/hair flickering.
+    /// </summary>
+    private void TryAutoGuardDistinctSkinPureTexConflicts(string game, Dx12ModItem target, IReadOnlyList<Dx12ModItem> allMods)
+    {
+        if (target.IsUtility || target.Character == Uncategorized || string.IsNullOrWhiteSpace(target.IncludePath))
+        {
+            return;
+        }
+
+        var targetIniPath = Path.GetFullPath(Path.Combine(game, target.IncludePath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!IsPathInside(game, targetIniPath) || !File.Exists(targetIniPath))
+        {
+            return;
+        }
+
+        var targetIniText = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(targetIniPath));
+        var profiles = _profileService.LoadAllProfiles();
+        var targetSkin = _profileService.IdentifyModSkin(targetIniText, profiles);
+        if (targetSkin is null)
+        {
+            return;
+        }
+
+        var targetNorm = D3dxIniParser.NormalizeIncludeKey(target.IncludePath);
+        var targetDir = GetPosixParent(targetNorm);
+        var targetParts = targetDir.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var inManagedDir = targetParts.Length >= 3
+            && targetParts[0].Equals(StoreFolder, StringComparison.OrdinalIgnoreCase)
+            && targetParts[1].Equals("mods", StringComparison.OrdinalIgnoreCase);
+
+        var targetDesc = D3dxIniParser.ExtractOverrideTargetDescriptors(targetIniText, excludePassiveVariableProbes: true);
+        var targetUpgradedText = ConverterV4.Emit.V4IniCodeGenerator.UpgradeInstalledIniWithSkinActiveGuard(targetIniText);
+        var targetChanged = !string.Equals(targetUpgradedText, targetIniText, StringComparison.Ordinal);
+        var targetUpgradedDesc = targetChanged
+            ? D3dxIniParser.ExtractOverrideTargetDescriptors(targetUpgradedText, excludePassiveVariableProbes: true)
+            : targetDesc;
+
+        var pendingWrites = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var other in allMods)
+        {
+            if (!other.Enabled || other.Id == target.Id || other.IsUtility)
+            {
+                continue;
+            }
+            if (!string.Equals(other.Character, target.Character, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var otherNorm = D3dxIniParser.NormalizeIncludeKey(other.IncludePath);
+            if (otherNorm == targetNorm)
+            {
+                continue;
+            }
+            if (inManagedDir && GetPosixParent(otherNorm).Equals(targetDir, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var otherIniPath = Path.GetFullPath(Path.Combine(game, other.IncludePath.Replace('/', Path.DirectorySeparatorChar)));
+            if (!IsPathInside(game, otherIniPath) || !File.Exists(otherIniPath))
+            {
+                continue;
+            }
+
+            var otherIniText = pendingWrites.TryGetValue(otherIniPath, out var stagedOther)
+                ? stagedOther
+                : D3dxIniParser.DecodeUtf8(File.ReadAllBytes(otherIniPath));
+            var otherSkin = _profileService.IdentifyModSkin(otherIniText, profiles);
+            if (otherSkin is null
+                || !targetSkin.CharacterId.Equals(otherSkin.CharacterId, StringComparison.OrdinalIgnoreCase)
+                || targetSkin.SkinId.Equals(otherSkin.SkinId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var otherDesc = D3dxIniParser.ExtractOverrideTargetDescriptors(otherIniText, excludePassiveVariableProbes: true);
+            if (!D3dxIniParser.HasConflictingOverrideTargets(targetDesc, otherDesc, allowDistinctSkinGuardedPureTex: true))
+            {
+                continue;
+            }
+
+            var otherUpgradedText = ConverterV4.Emit.V4IniCodeGenerator.UpgradeInstalledIniWithSkinActiveGuard(otherIniText);
+            var otherChanged = !string.Equals(otherUpgradedText, otherIniText, StringComparison.Ordinal);
+            var otherUpgradedDesc = otherChanged
+                ? D3dxIniParser.ExtractOverrideTargetDescriptors(otherUpgradedText, excludePassiveVariableProbes: true)
+                : otherDesc;
+
+            if (!targetChanged && !otherChanged)
+            {
+                continue;
+            }
+
+            // Only commit in-place upgrade when upgrading eliminates ALL override conflicts between the two distinct skins.
+            if (!D3dxIniParser.HasConflictingOverrideTargets(targetUpgradedDesc, otherUpgradedDesc, allowDistinctSkinGuardedPureTex: true))
+            {
+                if (targetChanged)
+                {
+                    pendingWrites[targetIniPath] = targetUpgradedText;
+                    targetDesc = targetUpgradedDesc;
+                }
+                if (otherChanged)
+                {
+                    pendingWrites[otherIniPath] = otherUpgradedText;
+                }
+            }
+        }
+
+        foreach (var (path, newText) in pendingWrites)
+        {
+            File.WriteAllText(path, newText, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
     }
 
     public ModOperationResult InstallZip(
@@ -2217,6 +2495,7 @@ public sealed class Dx12ModService
                 Entry = pkg.EntryRelativePosix,
                 EntryHash = entryHash,
                 Character = string.IsNullOrWhiteSpace(pkg.Character) ? null : pkg.Character,
+                Category = string.IsNullOrWhiteSpace(pkg.Category) ? null : pkg.Category,
                 SourceUrl = !string.IsNullOrWhiteSpace(sourceUrl) ? sourceUrl.Trim() : pkg.SourceUrl,
                 Notes = !string.IsNullOrWhiteSpace(notes) ? notes.Trim() : pkg.Notes
             };
@@ -2820,6 +3099,10 @@ public sealed class Dx12ModService
                     SaveD3dxConfig(game, previous, updated, allowLive: true);
                 }
 
+                var archivedF9Count = QuarantineF9ShaderDumpResidue(game);
+                var f9Hint = archivedF9Count > 0
+                    ? $" 已自动归档 ShaderFixes 中 {archivedF9Count} 个 F9 导出的原版着色器残留。"
+                    : string.Empty;
                 var restoreHint = restoredCount > 0
                     ? $" 已自动恢复 {restoredCount} 个之前暂挂的 Mod。"
                     : string.Empty;
@@ -2832,7 +3115,7 @@ public sealed class Dx12ModService
 
                 return new ModOperationResult(
                     true,
-                    $"已关闭抓帧模式（descriptor_native_palette_views = 1，reserve_direct_draw_slots = 1）。{restoreHint}{conflictHint}{restartHint}",
+                    $"已关闭抓帧模式（descriptor_native_palette_views = 1，reserve_direct_draw_slots = 1）。{restoreHint}{f9Hint}{conflictHint}{restartHint}",
                     Warnings: skippedConflicts.Count > 0 ? skippedConflicts : null);
             }
         });
@@ -2871,6 +3154,86 @@ public sealed class Dx12ModService
             Includes = includes
         };
         AtomicReplaceFile(path, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, JsonOptions)));
+    }
+
+    public ModOperationResult SetModKeysLocked(string gameDirectory, bool locked, bool applyLive = true)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var previous = File.ReadAllBytes(mainPath);
+            var text = D3dxIniParser.DecodeUtf8(previous);
+            var nextText = D3dxIniParser.SetModKeysLocked(text, locked);
+            var updated = EncodeSameBom(previous, nextText);
+            if (!updated.AsSpan().SequenceEqual(previous))
+            {
+                SaveD3dxConfig(game, previous, updated, allowLive: true);
+            }
+
+            var actionLabel = locked ? "已锁定所有 Mod 按键" : "已解锁 Mod 按键";
+            if (!applyLive)
+            {
+                return new ModOperationResult(true, $"{actionLabel}（已写入 d3dx.ini）。");
+            }
+
+            var pids = _launcher.GetRunningGamePids();
+            if (pids.Count == 0)
+            {
+                return new ModOperationResult(true, $"{actionLabel}（已写入 d3dx.ini，下次启动游戏生效）。");
+            }
+
+            if (pids.Count > 1)
+            {
+                return new ModOperationResult(true, $"{actionLabel}（已写入 d3dx.ini；检测到多个游戏进程，请在目标窗口按 F10 生效）。");
+            }
+
+            var exePath = Path.Combine(game, GameLauncherService.GameExeName);
+            var live = _pipeClient.TrySetModKeysLocked(pids[0], exePath, locked);
+            if (live.Applied)
+            {
+                return new ModOperationResult(
+                    true,
+                    locked
+                        ? "已即时锁定所有 Mod 按键（免重载生效，当前已调好的外观不受影响，且不影响 F10 热重载）。"
+                        : "已即时解锁 Mod 按键（免重载生效，可正常使用 Mod 快捷键）。");
+            }
+
+            if (live.UnsupportedByRuntime)
+            {
+                var reloadMsg = TryHotReloadAfterConfigChange(game);
+                return new ModOperationResult(
+                    true,
+                    $"{actionLabel}（当前运行中的 d3d12.dll 尚不支持免重载锁定，已回退至热重载生效；升级新版运行时后可免重载即时锁定）。{reloadMsg}".Trim());
+            }
+
+            return new ModOperationResult(
+                true,
+                $"{actionLabel}（已写入 d3dx.ini；未能直连游戏管道：{live.Error}，可在游戏内按 F10 或重启生效）。");
+        });
+    }
+
+    public ModOperationResult SetForegroundWindowGuard(string gameDirectory, bool enabled, bool triggerHotReload = true)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var previous = File.ReadAllBytes(mainPath);
+            var text = D3dxIniParser.DecodeUtf8(previous);
+            var nextText = D3dxIniParser.SetCheckForegroundWindow(text, enabled);
+            var updated = EncodeSameBom(previous, nextText);
+            if (!updated.AsSpan().SequenceEqual(previous))
+            {
+                SaveD3dxConfig(game, previous, updated, allowLive: true);
+            }
+
+            var reloadMsg = triggerHotReload ? TryHotReloadAfterConfigChange(game) : string.Empty;
+            var label = enabled
+                ? "已开启「仅游戏窗口在前台时响应按键」（切到浏览器/聊天框打字时不再触发 Mod 快捷键）。"
+                : "已关闭「仅游戏窗口在前台时响应按键」（游戏在后台时也会响应快捷键）。";
+            return new ModOperationResult(true, $"{label}{reloadMsg}".Trim());
+        });
     }
 
     public ModOperationResult SetProbeSkipHashes(string gameDirectory, IReadOnlyList<string> ibHashes, bool triggerHotReload = true)
@@ -2935,24 +3298,30 @@ public sealed class Dx12ModService
     public ModOperationResult TriggerHotReload(string gameDirectory)
     {
         var game = ValidateGameDirectory(gameDirectory);
+        var archivedF9Count = QuarantineF9ShaderDumpResidue(game);
+        var f9Hint = archivedF9Count > 0
+            ? $"（已自动归档 ShaderFixes 中 {archivedF9Count} 个 F9 原版着色器残留）"
+            : string.Empty;
         var pids = _launcher.GetRunningGamePids();
         if (pids.Count == 0)
         {
-            return new ModOperationResult(false, "未检测到运行中的《绝区零》进程。");
+            return archivedF9Count > 0
+                ? new ModOperationResult(true, $"已自动归档 ShaderFixes 中 {archivedF9Count} 个 F9 原版着色器残留；当前未检测到运行中的《绝区零》进程，下次启动即生效。")
+                : new ModOperationResult(false, "未检测到运行中的《绝区零》进程。");
         }
         if (pids.Count > 1)
         {
-            return new ModOperationResult(false, "检测到多个《绝区零》进程，请在目标游戏窗口中按 F10。");
+            return new ModOperationResult(false, $"检测到多个《绝区零》进程，请在目标游戏窗口中按 F10。{f9Hint}");
         }
 
         try
         {
             _pipeClient.ReloadGame(pids[0], Path.Combine(game, GameLauncherService.GameExeName));
-            return new ModOperationResult(true, $"热重载成功（PID: {pids[0]}）。");
+            return new ModOperationResult(true, $"热重载成功（PID: {pids[0]}）。{f9Hint}");
         }
         catch (Exception ex)
         {
-            return new ModOperationResult(false, $"热重载失败：{ex.Message} 可在游戏内按 F10 手动重载。");
+            return new ModOperationResult(false, $"热重载失败：{ex.Message} 可在游戏内按 F10 手动重载。{f9Hint}");
         }
     }
 
@@ -3025,6 +3394,7 @@ public sealed class Dx12ModService
 
         if (enabling)
         {
+            TryAutoGuardDistinctSkinPureTexConflicts(game, mod, allMods);
             foreach (var conflict in FindConflictingMods(game, mod, allMods))
             {
                 updated = D3dxIniParser.ChangeIncludeBytes(updated, conflict.IncludePath, enabled: false);
@@ -3191,6 +3561,7 @@ public sealed class Dx12ModService
         string id;
         string title;
         string character = string.Empty;
+        string? category = null;
         string? sourceUrl = null;
         string? notes = null;
         string rootPrefix;
@@ -3224,6 +3595,7 @@ public sealed class Dx12ModService
 
             id = manifest.Id;
             title = manifest.Name.Trim();
+            category = string.IsNullOrWhiteSpace(manifest.Category) ? null : manifest.Category.Trim();
             sourceUrl = string.IsNullOrWhiteSpace(manifest.SourceUrl) ? null : manifest.SourceUrl.Trim();
             notes = string.IsNullOrWhiteSpace(manifest.Notes) ? null : manifest.Notes.Trim();
             rootPrefix = GetPosixParent(manifestPath);
@@ -3336,7 +3708,7 @@ public sealed class Dx12ModService
             }
         }
 
-        return new InspectedPackage(id, title, character.Trim(), entryRelPosix, allowed, sourceUrl, notes);
+        return new InspectedPackage(id, title, character.Trim(), entryRelPosix, allowed, sourceUrl, notes, category);
     }
 
     private Dictionary<string, CatalogEntry> LoadCharacterCatalog()
@@ -3519,7 +3891,8 @@ public sealed class Dx12ModService
         string EntryRelativePosix,
         Dictionary<string, ZipArchiveEntry> Assets,
         string? SourceUrl,
-        string? Notes);
+        string? Notes,
+        string? Category = null);
 
     private sealed class PackageManifest
     {
@@ -3528,6 +3901,7 @@ public sealed class Dx12ModService
         public string? Name { get; set; }
         public string? Entry { get; set; }
         public string? Character { get; set; }
+        public string? Category { get; set; }
         public string? SourceUrl { get; set; }
         public string? Notes { get; set; }
     }
@@ -3540,6 +3914,12 @@ public sealed class Dx12ModService
         bool hasKnownCharacter)
     {
         if (string.Equals(explicitCategory?.Trim(), "Utility", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Utility";
+        }
+
+        if (!string.IsNullOrWhiteSpace(iniText)
+            && iniText.Contains("Converter V4 UI / 2D Texture Pack", StringComparison.OrdinalIgnoreCase))
         {
             return "Utility";
         }

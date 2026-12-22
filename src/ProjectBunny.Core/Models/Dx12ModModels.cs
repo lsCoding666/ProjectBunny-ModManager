@@ -70,7 +70,11 @@ public sealed record GameHealthReport(
     int SuspendedCaptureModCount = 0,
     int ActiveModCount = 0,
     bool? LiveSkinProbeSupported = null,
-    bool HasStashedRuntime = false
+    bool HasStashedRuntime = false,
+    bool IsModKeysLockedConfigured = false,
+    bool? LiveModKeysLocked = null,
+    bool IsForegroundWindowGuardConfigured = false,
+    bool? LiveCheckForegroundWindow = null
 );
 
 public sealed record GameLaunchResult(
@@ -88,7 +92,16 @@ public sealed record PipeStatusInfo(
     string? Error,
     bool? LiveNativePaletteViewsEffective = null,
     bool? LiveFrameCaptureReady = null,
-    bool? LiveSkinProbeSupported = null
+    bool? LiveSkinProbeSupported = null,
+    bool? LiveModKeysLocked = null,
+    bool? LiveCheckForegroundWindow = null
+);
+
+public sealed record PipeModKeysLockResult(
+    bool Applied,
+    bool UnsupportedByRuntime,
+    bool EffectiveLocked,
+    string? Error
 );
 
 public sealed record SkinProbeResult(

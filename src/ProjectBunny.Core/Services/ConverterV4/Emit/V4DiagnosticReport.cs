@@ -43,7 +43,8 @@ public sealed record V4ConversionReport(
     int DebouncedLatchCount,
     IReadOnlyList<V4ShaderDecisionRecord> Shaders,
     IReadOnlyList<V4ShaderRegexDecisionRecord> ShaderRegexes,
-    IReadOnlyList<V4DiagnosticEntry> Diagnostics);
+    IReadOnlyList<V4DiagnosticEntry> Diagnostics,
+    int PostSkinMorphChainCount = 0);
 
 internal sealed class V4DiagnosticCollector
 {

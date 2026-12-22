@@ -1930,10 +1930,15 @@ public sealed class Dx11ConverterPipelineStageTests
             new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         Assert.NotNull(profile);
 
-        var swimsuit = profile!.Skins.FirstOrDefault(s => s.SkinId == "铁腕淑女");
+        var defaultSkin = profile!.Skins.FirstOrDefault(s => s.SkinId == "default");
+        Assert.NotNull(defaultSkin);
+        Assert.Contains("铁腕淑女", defaultSkin!.Aliases);
+
+        var swimsuit = profile.Skins.FirstOrDefault(s => s.SkinId == "公主假日");
         Assert.NotNull(swimsuit);
         Assert.Contains("公主假日", swimsuit!.Aliases);
         Assert.Contains("Swimsuit", swimsuit.Aliases);
+        Assert.DoesNotContain("铁腕淑女", swimsuit.Aliases);
     }
 
     [Fact]

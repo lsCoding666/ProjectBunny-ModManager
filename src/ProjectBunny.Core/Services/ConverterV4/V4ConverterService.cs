@@ -40,6 +40,12 @@ public sealed class V4ConverterService
         string? skinOverride = null)
     {
         using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: false);
+        var megForUi = ModExecutionGraph.Build(vfs, sourcePath);
+        if (V4UiTexturePackageConverter.TryAnalyze(megForUi, sourcePath, _profileService.LoadAllProfiles(), out var uiPlan))
+        {
+            return uiPlan!.Report;
+        }
+
         var (_, analysis) = BuildGraphAndMatch(vfs, sourcePath, characterOverride, skinOverride);
         return analysis.Report;
     }
@@ -51,6 +57,12 @@ public sealed class V4ConverterService
     {
         options ??= new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4);
         using var vfs = ModSourceVfs.Open(sourcePath, iniOnly: false);
+        var megForUi = ModExecutionGraph.Build(vfs, sourcePath);
+        if (V4UiTexturePackageConverter.TryAnalyze(megForUi, sourcePath, _profileService.LoadAllProfiles(), out var uiPlan))
+        {
+            return ConvertUiTexturePackToDx12Zip(megForUi, uiPlan!, outputZipPath, options);
+        }
+
         var (meg, analysis) = BuildGraphAndMatch(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
         var report = analysis.Report;
 
@@ -228,6 +240,99 @@ public sealed class V4ConverterService
         }
     }
 
+    private AutoConvertResult ConvertUiTexturePackToDx12Zip(
+        ModExecutionGraph meg,
+        V4UiTexturePackPlan uiPlan,
+        string outputZipPath,
+        AutoConvertOptions options)
+    {
+        var report = uiPlan.Report;
+        if (report.Readiness == AutoConvertReadiness.NeedsManualOrAi)
+        {
+            return new AutoConvertResult(
+                false,
+                "UI 贴图包无法自动转换：" + string.Join("；", report.BlockingReasons),
+                null,
+                null,
+                report,
+                null,
+                report.Warnings);
+        }
+
+        var outZipFull = Path.GetFullPath(outputZipPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(outZipFull)!);
+
+        var tempWork = Path.Combine(Path.GetTempPath(), "pbmm-autoconvert-v4-ui-" + Guid.NewGuid().ToString("N"));
+        var pkgRoot = Path.Combine(tempWork, "pkg");
+        Directory.CreateDirectory(pkgRoot);
+
+        try
+        {
+            var generated = V4UiTexturePackageConverter.EmitPackage(meg, uiPlan, pkgRoot, options);
+            var diag = RunOfflineDiagnostics(tempWork, pkgRoot, generated.ModId, "通用 / 全局");
+            var strictVarErrors = PortIniValidator.Validate(generated.EntryIniPath, strictVariables: true)
+                .Where(f => f.Code == "v3-undeclared-variable" && f.Severity == "error")
+                .ToList();
+
+            if (diag.ErrorCount > 0 || strictVarErrors.Count > 0)
+            {
+                var allErrors = diag.Findings.Where(f => f.Severity == "error").Concat(strictVarErrors);
+                var errText = string.Join("；", allErrors.Select(f => f.Message).Distinct());
+                return new AutoConvertResult(
+                    false,
+                    $"V4 UI 贴图包转换产物未通过诊断校验：{errText}",
+                    null,
+                    null,
+                    report,
+                    diag,
+                    report.Warnings);
+            }
+
+            var tmpZip = outZipFull + ".tmp";
+            if (File.Exists(tmpZip)) File.Delete(tmpZip);
+            using (var zip = ZipFile.Open(tmpZip, ZipArchiveMode.Create))
+            {
+                foreach (var file in Directory.EnumerateFiles(pkgRoot, "*", SearchOption.AllDirectories)
+                             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    var rel = Path.GetRelativePath(pkgRoot, file).Replace('\\', '/');
+                    zip.CreateEntryFromFile(file, rel, CompressionLevel.Optimal);
+                }
+            }
+            File.Move(tmpZip, outZipFull, overwrite: true);
+
+            var warnings = report.Warnings.ToList();
+            foreach (var w in diag.Findings.Where(f => f.Severity == "warning"))
+            {
+                if (!warnings.Contains(w.Message, StringComparer.Ordinal))
+                {
+                    warnings.Add(w.Message);
+                }
+            }
+
+            var probeNote = uiPlan.RemappedCharacterProbeCount > 0
+                ? $"，重映射 {uiPlan.RemappedCharacterProbeCount} 个 3D 角色在场探针"
+                : string.Empty;
+            var msg = $"已通过 V4 图编译器自动转换 UI / 2D 贴图包（静态替换 {uiPlan.StaticTextureOverrideCount} 项，动态替换 {uiPlan.DynamicTextureOverrideCount} 项{probeNote}，共打包 {uiPlan.ReferencedTextureFiles.Count} 张贴图，通过零错误自检）。";
+
+            return new AutoConvertResult(
+                true,
+                msg,
+                outZipFull,
+                null,
+                report,
+                diag,
+                warnings);
+        }
+        finally
+        {
+            if (Directory.Exists(tempWork))
+            {
+                try { Directory.Delete(tempWork, recursive: true); } catch (IOException) { }
+            }
+        }
+    }
+
     internal (ModExecutionGraph Graph, Dx11MatchedModIr Analysis) BuildGraphAndMatch(
         ModSourceVfs vfs,
         string sourcePath,
@@ -244,6 +349,7 @@ public sealed class V4ConverterService
         }
 
         // Execute V4 ModExecutionGraph passes in deterministic compiler order:
+        SaveRestoreEliminationPass.Apply(meg);
         UnsupportedEffectPruner.Apply(meg);
         PreSkinChainBuilder.Apply(meg);
         OffscreenBakeBuilder.Apply(meg);

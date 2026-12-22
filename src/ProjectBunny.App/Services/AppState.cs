@@ -51,6 +51,12 @@ public sealed class AppState : IDisposable
         Downloads = new DownloadManagerService();
         AppUpdate = new AppUpdateService();
         CrashReports = new CrashReportService();
+        CrashReportHistory = new CrashReportHistoryService(
+            SettingsService.Profile.IsIsolated
+                ? Path.Combine(
+                    Path.GetDirectoryName(SettingsService.Profile.SettingsPath)!,
+                    "crash-report-history.json")
+                : null);
         _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
     }
 
@@ -67,6 +73,7 @@ public sealed class AppState : IDisposable
     public DownloadManagerService Downloads { get; }
     public AppUpdateService AppUpdate { get; }
     public CrashReportService CrashReports { get; }
+    public CrashReportHistoryService CrashReportHistory { get; }
     public GameBananaApiClient ApiClient => _apiClient;
 
     public event Action<string, string, bool>? NotificationRequested;
@@ -74,6 +81,7 @@ public sealed class AppState : IDisposable
     public event Action? InstalledModsChanged;
     public event Action? PendingModsChanged;
     public event Action? ProfilesChanged;
+    public event Action? InputProtectionChanged;
 
     public void Notify(string title, string message, bool isError = false)
     {
@@ -102,6 +110,7 @@ public sealed class AppState : IDisposable
     public void RaiseInstalledModsChanged() => InstalledModsChanged?.Invoke();
     public void RaisePendingModsChanged() => PendingModsChanged?.Invoke();
     public void RaiseProfilesChanged() => ProfilesChanged?.Invoke();
+    public void RaiseInputProtectionChanged() => InputProtectionChanged?.Invoke();
 
     public static void OpenInExplorer(string path, bool selectFile = false)
     {

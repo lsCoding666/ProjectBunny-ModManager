@@ -26,6 +26,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _state = state;
         _state.SettingsChanged += () => _ = RefreshStatusAsync();
+        _state.InputProtectionChanged += () => _ = RefreshStatusAsync();
         _state.Downloads.DownloadCompleted += (_, _) => UpdateDownloadSummary();
         Loc.LanguageChanged += OnLanguageChanged;
 
@@ -43,6 +44,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isGameDirValid;
     [ObservableProperty] private bool _hasV3GateWarning;
     [ObservableProperty] private bool _isLaunchBusy;
+    [ObservableProperty] private bool _isModKeysLocked;
+    [ObservableProperty] private bool _isTogglingModKeysLock;
+    [ObservableProperty] private string _modKeysLockButtonText = Loc.Pick("锁定 Mod 按键", "Lock Mod Keys");
     [ObservableProperty] private string _gameStatusText = Loc.Pick("未配置游戏目录", "Game folder not configured");
     [ObservableProperty] private string _launchButtonText = Loc.Pick("Mod 版本启动", "Launch Modded");
     [ObservableProperty] private string _v3StatusBadge = string.Empty;
@@ -61,8 +65,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public bool CanLaunchModGame => !IsLaunchBusy;
     public bool CanLaunchVanillaGame => !IsLaunchBusy && !IsGameRunning;
+    public bool CanToggleModKeysLock => IsGameDirValid && !IsTogglingModKeysLock;
 
     partial void OnIsGameRunningChanged(bool value) => OnPropertyChanged(nameof(CanLaunchVanillaGame));
+    partial void OnIsGameDirValidChanged(bool value) => OnPropertyChanged(nameof(CanToggleModKeysLock));
+    partial void OnIsTogglingModKeysLockChanged(bool value) => OnPropertyChanged(nameof(CanToggleModKeysLock));
+    partial void OnIsModKeysLockedChanged(bool value)
+    {
+        ModKeysLockButtonText = value
+            ? Loc.Pick("已锁定 Mod 按键", "Mod Keys Locked")
+            : Loc.Pick("锁定 Mod 按键", "Lock Mod Keys");
+    }
     partial void OnIsLaunchBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(CanLaunchModGame));
@@ -79,6 +92,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IsGameRunning = report.RunningGamePids.Count > 0;
         IsHotReloadReady = report.IsHotReloadReady;
         HasV3GateWarning = report.NeedsRuntimeInstall || (report.IsValid && (!report.HasNativePaletteGate || report.HasForwardSlashIncludes));
+        var effectiveLocked = report.IsValid && (report.LiveModKeysLocked ?? report.IsModKeysLockedConfigured);
+        IsModKeysLocked = effectiveLocked;
+        ModKeysLockButtonText = effectiveLocked
+            ? Loc.Pick("已锁定 Mod 按键", "Mod Keys Locked")
+            : Loc.Pick("锁定 Mod 按键", "Lock Mod Keys");
 
         if (!report.HasGameExe)
         {
@@ -187,26 +205,42 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             var p = detection.Payload;
             var sizeKb = detection.EstimatedJsonBytes / 1024.0;
-            var moduleLine = string.IsNullOrWhiteSpace(p.FaultModule) ? Loc.Pick("未知模块", "Unknown") : p.FaultModule;
-            var codeLine = string.IsNullOrWhiteSpace(p.ExceptionCode) ? Loc.Pick("无异常码", "N/A") : p.ExceptionCode;
+            var isHang = p.IsApplicationHang == true && string.IsNullOrWhiteSpace(p.FaultModule);
+            var moduleLine = string.IsNullOrWhiteSpace(p.FaultModule)
+                ? (isHang ? Loc.Pick("无响应挂起 (Application Hang)", "Application Hang (Not Responding)") : Loc.Pick("未知模块", "Unknown"))
+                : (string.IsNullOrWhiteSpace(p.FaultModuleVersion) ? p.FaultModule : $"{p.FaultModule} ({p.FaultModuleVersion})");
+            var codeLine = string.IsNullOrWhiteSpace(p.ExceptionCode)
+                ? (isHang ? "EventID 1002" : Loc.Pick("无异常码", "N/A"))
+                : p.ExceptionCode;
+
+            var headlineZh = isHang
+                ? "检测到《绝区零》刚才无响应挂起并被结束，是否将脱敏后的诊断摘要上传给开发者用于排查？"
+                : "检测到《绝区零》刚才异常崩溃，是否将脱敏后的崩溃摘要上传给开发者用于排查？";
+            var headlineEn = isHang
+                ? "Zenless Zone Zero appears to have hung and been terminated. Upload a sanitized diagnostic summary to help diagnose it?"
+                : "Zenless Zone Zero appears to have crashed. Upload a sanitized crash summary to help diagnose it?";
 
             var promptText = Loc.Pick(
-                $"检测到《绝区零》刚才异常崩溃，是否将脱敏后的崩溃摘要上传给开发者用于排查？\n\n" +
+                $"{headlineZh}\n\n" +
                 $"• 崩溃签名：{p.CrashSignature}\n" +
                 $"• 故障模块：{moduleLine} ({codeLine})\n" +
                 $"• 检测来源：{p.DetectionSource}\n" +
                 $"• 已启用 Mod：{p.ActiveModCount} 个\n" +
+                $"• Player.log 尾迹：{p.PlayerLogTail?.Count ?? 0} 行（最多 1000 行）\n" +
                 $"• 上传体积：约 {sizeKb:F1} KB（仅摘要，已自动隐藏用户名与本地路径，不含完整日志）",
-                $"Zenless Zone Zero appears to have crashed. Upload a sanitized crash summary to help diagnose it?\n\n" +
+                $"{headlineEn}\n\n" +
                 $"• Signature: {p.CrashSignature}\n" +
                 $"• Fault Module: {moduleLine} ({codeLine})\n" +
                 $"• Source: {p.DetectionSource}\n" +
                 $"• Active Mods: {p.ActiveModCount}\n" +
+                $"• Player.log tail: {p.PlayerLogTail?.Count ?? 0} line(s) (up to 1000)\n" +
                 $"• Payload Size: ~{sizeKb:F1} KB (summary only; user/local paths stripped, no raw logs)");
 
             var confirm = MessageBox.Show(
                 promptText,
-                Loc.Pick("检测到游戏崩溃", "Game Crash Detected"),
+                isHang
+                    ? Loc.Pick("检测到游戏无响应退出", "Game Hang Detected")
+                    : Loc.Pick("检测到游戏崩溃", "Game Crash Detected"),
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning);
 
@@ -222,14 +256,27 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 settings.ResolvedProxyMode,
                 settings.HttpProxy);
 
+            _state.CrashReportHistory.Append(new CrashReportHistoryRecord(
+                UploadedAtUtc: DateTimeOffset.UtcNow.ToString("O"),
+                Trigger: "auto",
+                Success: upload.Success,
+                Deduplicated: upload.Deduplicated,
+                ReportId: upload.ReportId,
+                StorageKey: upload.StorageKey,
+                CrashSignature: p.CrashSignature,
+                DetectionSource: p.DetectionSource,
+                FaultModule: p.FaultModule,
+                FaultModuleVersion: p.FaultModuleVersion,
+                Message: upload.Message));
+
             if (upload.Success)
             {
                 var idNote = string.IsNullOrWhiteSpace(upload.ReportId) ? string.Empty : $" (ID: {upload.ReportId})";
                 _state.Notify(
                     Loc.Pick("崩溃摘要已上传", "Crash Summary Uploaded"),
                     upload.Deduplicated
-                        ? Loc.Pick($"该崩溃特征今日已记录，感谢反馈{idNote}。", $"This crash signature was already recorded today{idNote}.")
-                        : Loc.Pick($"已成功上传脱敏崩溃摘要{idNote}，感谢反馈。", $"Sanitized crash summary uploaded{idNote}. Thank you!"));
+                        ? Loc.Pick($"该崩溃特征今日已记录{idNote}，可在「设置与诊断」查看上传记录。", $"This crash signature was already recorded today{idNote}. View history in Settings.")
+                        : Loc.Pick($"已成功上传脱敏崩溃摘要{idNote}，可在「设置与诊断」复制编号与日志路径。", $"Sanitized crash summary uploaded{idNote}. Copy ID & path in Settings."));
             }
             else
             {
@@ -467,6 +514,39 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             result.Message,
             isError: !result.Success);
         await RefreshStatusAsync();
+    }
+
+    [RelayCommand]
+    private async Task ToggleModKeysLockAsync()
+    {
+        if (!IsGameDirValid || IsTogglingModKeysLock)
+        {
+            return;
+        }
+
+        IsTogglingModKeysLock = true;
+        try
+        {
+            var nextLocked = !IsModKeysLocked;
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = nextLocked ? "mod-keys-lock-on" : "mod-keys-lock-off",
+                GameDirectory = _state.Settings.GameDirectory,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(
+                res.Success
+                    ? (nextLocked ? Loc.Pick("Mod 按键已锁定", "Mod Keys Locked") : Loc.Pick("Mod 按键已解锁", "Mod Keys Unlocked"))
+                    : Loc.Pick("切换按键锁定失败", "Toggle Mod Key Lock Failed"),
+                res.Message,
+                isError: !res.Success);
+            _state.RaiseInputProtectionChanged();
+            await RefreshStatusAsync();
+        }
+        finally
+        {
+            IsTogglingModKeysLock = false;
+        }
     }
 
     private async Task CheckAppUpdateSilentlyAsync()

@@ -125,7 +125,12 @@
     <sys:String x:Key="Loc_CrashReportPromptOn">游戏崩溃时提示上报脱敏摘要</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">关闭游戏崩溃自动检测提示</sys:String>
     <sys:String x:Key="Loc_CrashReportSectionTitle">崩溃检测与诊断日志上报</sys:String>
-    <sys:String x:Key="Loc_CrashReportSectionDesc">仅截取 d3d12_log.txt 尾部摘要、已启用 Mod 列表与近期崩溃事件（自动脱敏路径与用户名，&lt;32 KB），不上传完整大日志。</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionDesc">仅截取 d3d12_log.txt / Player.log（末尾最多 1000 行）摘要、驱动与模块版本、已启用 Mod 列表与近期崩溃/无响应事件（自动脱敏路径与用户名，&lt;256 KB），不上传完整大日志。</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryTitle">最近上传记录（编号与日志路径）</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryClearBtn">清空</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryCopyBtn">复制</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryIdLabel">编号:</sys:String>
+    <sys:String x:Key="Loc_CrashHistoryPathLabel">路径:</sys:String>
     <sys:String x:Key="Loc_UploadCrashReportBtn">手动上传诊断日志</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 运行时（d3d12.dll）安装与更新</sys:String>
     <sys:String x:Key="Loc_RuntimeUrlLabel">在线下载源（支持 GitHub Releases API 或 .dll / .zip 直链；下载时自动走下方代理配置）</sys:String>
@@ -139,6 +144,17 @@
     <sys:String x:Key="Loc_CaptureModeNote">说明：该门控仅在游戏冷启动时生效（F10 热重载无法切换）。开启抓帧时会自动暂挂已启用 Mod 防止崩溃，抓完关闭并重启即可恢复满血 v3 性能与原 Mod。</sys:String>
     <sys:String x:Key="Loc_CaptureModeOn">抓帧模式：开</sys:String>
     <sys:String x:Key="Loc_CaptureModeOff">抓帧模式：关</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockTooltip">开启后屏蔽所有 Mod 的快捷键（键盘/鼠标/手柄），防止误触改变已配好的外观；不影响 F10 热重载与系统功能。</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockedBadge">Mod 按键已锁定</sys:String>
+    <sys:String x:Key="Loc_InputGuardTitle">Mod 按键锁定与防误触保护</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockSettingTitle">锁定所有 Mod 按键</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockSettingDesc">开启后所有 Mod 的 [Key*] 切换热键（含服装切换与 2D 面板鼠标按键）全部无效，防止误触打乱配好的外观；保留 F10 热重载等系统功能。新版 d3d12.dll 支持免重载瞬时切换。</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockOn">已锁定</sys:String>
+    <sys:String x:Key="Loc_ModKeysLockOff">未锁定</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardTitle">仅游戏窗口在前台时响应按键（防切窗打字误触）</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardDesc">启用 [System] check_foreground_window = 1：切换到聊天软件、浏览器或管理器窗口打字时，游戏在后台不会响应任何 Mod 快捷键。</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardOn">仅前台生效</sys:String>
+    <sys:String x:Key="Loc_ForegroundGuardOff">后台也响应</sys:String>
     <sys:String x:Key="Loc_AppearanceNetworkHeader">外观、语言、GameBanana 与网络</sys:String>
     <sys:String x:Key="Loc_LanguageLabel">界面语言（默认跟随系统）</sys:String>
     <sys:String x:Key="Loc_ThemeLabel">界面主题</sys:String>

@@ -145,7 +145,28 @@
                                     Icon="{ui:SymbolIcon ArrowSync24}"
                                     HorizontalAlignment="Stretch"
                                     Command="{Binding TriggerHotReloadCommand}"
-                                    IsEnabled="{Binding IsGameRunning}" />
+                                    IsEnabled="{Binding IsGameRunning}"
+                                    Margin="0,0,0,6" />
+
+                                <ui:Button
+                                    Content="{Binding ModKeysLockButtonText}"
+                                    ToolTip="{DynamicResource Loc_ModKeysLockTooltip}"
+                                    HorizontalAlignment="Stretch"
+                                    Command="{Binding ToggleModKeysLockCommand}"
+                                    IsEnabled="{Binding CanToggleModKeysLock}">
+                                    <ui:Button.Style>
+                                        <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                            <Setter Property="Appearance" Value="Secondary" />
+                                            <Setter Property="Icon" Value="{ui:SymbolIcon LockOpen24}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsModKeysLocked}" Value="True">
+                                                    <Setter Property="Appearance" Value="Caution" />
+                                                    <Setter Property="Icon" Value="{ui:SymbolIcon LockClosed24}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ui:Button.Style>
+                                </ui:Button>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -291,6 +312,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
@@ -309,8 +331,24 @@
                     <TextBlock Text="{Binding GameStatusText}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
 
-                <TextBlock
+                <Border
                     Grid.Column="1"
+                    Margin="0,0,12,0"
+                    Padding="8,2"
+                    CornerRadius="10"
+                    Background="#33FFB900"
+                    BorderBrush="#88FFB900"
+                    BorderThickness="1"
+                    VerticalAlignment="Center"
+                    Visibility="{Binding IsModKeysLocked, Converter={StaticResource BoolToVis}}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:SymbolIcon Symbol="LockClosed16" FontSize="12" Foreground="#FFB900" Margin="0,0,5,0" />
+                        <TextBlock Text="{DynamicResource Loc_ModKeysLockedBadge}" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFB900" />
+                    </StackPanel>
+                </Border>
+
+                <TextBlock
+                    Grid.Column="2"
                     Text="{Binding ActiveDownloadSummary}"
                     FontSize="12"
                     FontWeight="SemiBold"
@@ -319,7 +357,7 @@
                     Visibility="{Binding ActiveDownloadSummary, Converter={StaticResource NotEmptyToVis}}" />
 
                 <TextBlock
-                    Grid.Column="2"
+                    Grid.Column="3"
                     Text="{Binding V3StatusBadge}"
                     FontSize="12"
                     Foreground="{DynamicResource TextFillColorSecondaryBrush}"
@@ -327,7 +365,7 @@
                     Visibility="{Binding V3StatusBadge, Converter={StaticResource NotEmptyToVis}}" />
 
                 <TextBlock
-                    Grid.Column="3"
+                    Grid.Column="4"
                     Text="{Binding AppVersionBadge}"
                     FontSize="12"
                     Foreground="{DynamicResource TextFillColorTertiaryBrush}" />

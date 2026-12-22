@@ -19,6 +19,30 @@ public sealed record CrashModSummary(
     string EntryHash,
     bool IsV3PreSkin);
 
+public sealed record GpuAdapterInfo(
+    string Name,
+    string? DriverVersion,
+    string? DriverDate,
+    string? ProviderName,
+    string? MatchingDeviceId);
+
+public sealed record RuntimeFileStatus(
+    string Name,
+    bool Exists,
+    long? SizeBytes,
+    string? FileVersion);
+
+public sealed record CrashDumpSummary(
+    string Name,
+    long SizeBytes,
+    string LastWriteUtc);
+
+public sealed record WindowsTdrEvent(
+    string TimeCreatedUtc,
+    string ProviderName,
+    int EventId,
+    string? Message);
+
 public sealed record CrashReportPayload(
     int SchemaVersion,
     string TimestampUtc,
@@ -35,7 +59,23 @@ public sealed record CrashReportPayload(
     IReadOnlyList<CrashModSummary> ActiveMods,
     string? UnityCrashSummary,
     IReadOnlyList<string> D3d12ErrorHighlights,
-    IReadOnlyList<string> D3d12LogTail);
+    IReadOnlyList<string> D3d12LogTail,
+    string? FaultModuleVersion = null,
+    string? FaultModuleTimestamp = null,
+    string? GameAppVersion = null,
+    string? OsDisplayVersion = null,
+    IReadOnlyList<GpuAdapterInfo>? Gpus = null,
+    string? D3d12LogStatus = null,
+    long? D3d12LogSizeBytes = null,
+    double? D3d12LogAgeSeconds = null,
+    bool? D3dxIniLogEnabled = null,
+    IReadOnlyList<RuntimeFileStatus>? RuntimeFiles = null,
+    IReadOnlyList<CrashDumpSummary>? CrashDumps = null,
+    IReadOnlyList<WindowsTdrEvent>? DisplayTdrEvents = null,
+    string? PlayerLogStatus = null,
+    IReadOnlyList<string>? PlayerLogTail = null,
+    bool? IsApplicationHang = null,
+    string? HangType = null);
 
 public sealed record CrashDetectionResult(
     CrashReportPayload Payload,
@@ -53,12 +93,25 @@ internal sealed record WindowsEvent1000Hit(
     string ApplicationName,
     string? FaultModule,
     string? ExceptionCode,
-    string? FaultOffset);
+    string? FaultOffset,
+    string? GameAppVersion = null,
+    string? FaultModuleVersion = null,
+    string? FaultModuleTimestamp = null,
+    string? ProcessId = null);
+
+internal sealed record WindowsEvent1002Hit(
+    DateTimeOffset TimeCreatedUtc,
+    string ApplicationName,
+    string? GameAppVersion = null,
+    string? ProcessId = null,
+    string? HangType = null);
 
 public sealed class CrashReportService
 {
     public const int TailReadLimitBytes = 65536;
-    public const int TargetMaxJsonBytes = 32768;
+    public const int PlayerLogReadLimitBytes = 262144; // 256 KB to capture up to 1000 trailing lines
+    public const int PlayerLogTailMaxLines = 1000;
+    public const int TargetMaxJsonBytes = 262144; // 256 KB budget (worker ceiling is 512 KB decompressed)
     private const string ClientHeaderValue = "ProjectBunnyModManager";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -120,6 +173,108 @@ public sealed class CrashReportService
         @"(Crash!!!|Got a SIGSEGV|d3d12:\s*Device removed|Fatal error|0x887A0005|0x887A0006|EXCEPTION_ACCESS_VIOLATION)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly string[] UnityProductFolderNames = ["绝区零", "ZenlessZoneZero"];
+
+    internal static string? ResolveUnityCrashRootDir(string? tempRoot)
+    {
+        if (string.IsNullOrWhiteSpace(tempRoot))
+        {
+            return null;
+        }
+
+        string? bestDir = null;
+        var bestWrite = DateTime.MinValue;
+        string? existingFallback = null;
+
+        foreach (var product in UnityProductFolderNames)
+        {
+            var crashDir = Path.Combine(tempRoot, "miHoYo", product, "Crashes");
+            if (!Directory.Exists(crashDir))
+            {
+                continue;
+            }
+
+            existingFallback ??= crashDir;
+            try
+            {
+                var latest = Directory.EnumerateDirectories(crashDir, "Crash_*")
+                    .Select(d => Path.Combine(d, "error.log"))
+                    .Where(File.Exists)
+                    .Select(f => File.GetLastWriteTimeUtc(f))
+                    .DefaultIfEmpty(DateTime.MinValue)
+                    .Max();
+                if (latest > bestWrite)
+                {
+                    bestWrite = latest;
+                    bestDir = crashDir;
+                }
+            }
+            catch
+            {
+                // Ignore inaccessible temp crash folders.
+            }
+        }
+
+        return bestDir ?? existingFallback ?? Path.Combine(tempRoot, "miHoYo", UnityProductFolderNames[0], "Crashes");
+    }
+
+    internal static string? ResolvePlayerLogPath(string? userProfile)
+    {
+        if (string.IsNullOrWhiteSpace(userProfile))
+        {
+            return null;
+        }
+
+        string? bestPath = null;
+        var bestWrite = DateTime.MinValue;
+        string? existingFallback = null;
+
+        foreach (var product in UnityProductFolderNames)
+        {
+            var dir = Path.Combine(userProfile, "AppData", "LocalLow", "miHoYo", product);
+            var primary = Path.Combine(dir, "Player.log");
+            var prev = Path.Combine(dir, "Player-prev.log");
+
+            if (File.Exists(primary))
+            {
+                existingFallback ??= primary;
+                try
+                {
+                    var fi = new FileInfo(primary);
+                    if (fi.Length > 0 && fi.LastWriteTimeUtc > bestWrite)
+                    {
+                        bestWrite = fi.LastWriteTimeUtc;
+                        bestPath = primary;
+                    }
+                }
+                catch
+                {
+                    // Ignore metadata read failure.
+                }
+            }
+
+            if (File.Exists(prev))
+            {
+                existingFallback ??= primary; // Keep primary path so fallback checks sibling Player-prev.log
+                try
+                {
+                    var fi = new FileInfo(prev);
+                    if (fi.Length > 0 && fi.LastWriteTimeUtc > bestWrite && bestPath is null)
+                    {
+                        bestWrite = fi.LastWriteTimeUtc;
+                        bestPath = primary;
+                    }
+                }
+                catch
+                {
+                    // Ignore metadata read failure.
+                }
+            }
+        }
+
+        return bestPath ?? existingFallback ?? Path.Combine(userProfile, "AppData", "LocalLow", "miHoYo", UnityProductFolderNames[0], "Player.log");
+    }
+
     public CrashDetectionResult? DetectCrashAfterExit(
         string gameDirectory,
         DateTimeOffset sessionStartedUtc,
@@ -127,18 +282,19 @@ public sealed class CrashReportService
         string appVersion)
     {
         var eventXml = QueryWindowsEvent1000Xml();
+        var hangXml = QueryWindowsEvent1002Xml();
+        var tdrXml = QueryDisplayTdrXml();
         var tempRoot = Path.GetTempPath();
-        var unityCrashRoot = Path.Combine(tempRoot, "miHoYo", "ZenlessZoneZero", "Crashes");
+        var unityCrashRoot = ResolveUnityCrashRootDir(tempRoot);
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var playerLogPath = string.IsNullOrWhiteSpace(userProfile)
-            ? null
-            : Path.Combine(userProfile, "AppData", "LocalLow", "miHoYo", "ZenlessZoneZero", "Player.log");
+        var playerLogPath = ResolvePlayerLogPath(userProfile);
         var d3d12LogPath = string.IsNullOrWhiteSpace(gameDirectory)
             ? null
             : Path.Combine(gameDirectory, "d3d12_log.txt");
         var d3d12DllPath = string.IsNullOrWhiteSpace(gameDirectory)
             ? null
             : Path.Combine(gameDirectory, ProjectBunnyRuntimeService.DllFileName);
+        var gpus = DetectGpuAdapters();
 
         return DetectCrashAfterExitCore(
             gameDirectory: gameDirectory,
@@ -151,8 +307,12 @@ public sealed class CrashReportService
             d3d12LogPath: d3d12LogPath,
             d3d12DllPath: d3d12DllPath,
             userProfileDir: userProfile,
-            gpuName: DetectPrimaryGpuName(),
-            isManual: false);
+            gpuName: gpus.FirstOrDefault()?.Name,
+            isManual: false,
+            gpus: gpus,
+            displayTdrXml: tdrXml,
+            osDisplayVersion: DetectOsDisplayVersion(),
+            event1002Xml: hangXml);
     }
 
     public CrashDetectionResult BuildManualDiagnosticReport(
@@ -164,18 +324,19 @@ public sealed class CrashReportService
         var window = lookbackWindow ?? TimeSpan.FromHours(24);
         var sinceUtc = DateTimeOffset.UtcNow - window;
         var eventXml = QueryWindowsEvent1000Xml();
+        var hangXml = QueryWindowsEvent1002Xml();
+        var tdrXml = QueryDisplayTdrXml();
         var tempRoot = Path.GetTempPath();
-        var unityCrashRoot = Path.Combine(tempRoot, "miHoYo", "ZenlessZoneZero", "Crashes");
+        var unityCrashRoot = ResolveUnityCrashRootDir(tempRoot);
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var playerLogPath = string.IsNullOrWhiteSpace(userProfile)
-            ? null
-            : Path.Combine(userProfile, "AppData", "LocalLow", "miHoYo", "ZenlessZoneZero", "Player.log");
+        var playerLogPath = ResolvePlayerLogPath(userProfile);
         var d3d12LogPath = string.IsNullOrWhiteSpace(gameDirectory)
             ? null
             : Path.Combine(gameDirectory, "d3d12_log.txt");
         var d3d12DllPath = string.IsNullOrWhiteSpace(gameDirectory)
             ? null
             : Path.Combine(gameDirectory, ProjectBunnyRuntimeService.DllFileName);
+        var gpus = DetectGpuAdapters();
 
         return DetectCrashAfterExitCore(
             gameDirectory: gameDirectory,
@@ -188,8 +349,12 @@ public sealed class CrashReportService
             d3d12LogPath: d3d12LogPath,
             d3d12DllPath: d3d12DllPath,
             userProfileDir: userProfile,
-            gpuName: DetectPrimaryGpuName(),
-            isManual: true)!;
+            gpuName: gpus.FirstOrDefault()?.Name,
+            isManual: true,
+            gpus: gpus,
+            displayTdrXml: tdrXml,
+            osDisplayVersion: DetectOsDisplayVersion(),
+            event1002Xml: hangXml)!;
     }
 
     internal static CrashDetectionResult? DetectCrashAfterExitCore(
@@ -204,12 +369,19 @@ public sealed class CrashReportService
         string? d3d12DllPath,
         string? userProfileDir,
         string? gpuName,
-        bool isManual = false)
+        bool isManual = false,
+        IReadOnlyList<GpuAdapterInfo>? gpus = null,
+        string? displayTdrXml = null,
+        string? osDisplayVersion = null,
+        string? event1002Xml = null)
     {
         // Allow a small 2-second clock cushion around session start.
+        var nowUtc = DateTimeOffset.UtcNow;
         var thresholdUtc = sessionStartedUtc.AddSeconds(-2);
 
         var eventHit = ParseWindowsEvent1000Xml(event1000Xml, thresholdUtc);
+        var hangHit = ParseWindowsEvent1002Xml(event1002Xml, thresholdUtc);
+        var tdrEvents = ParseDisplayTdrXml(displayTdrXml, thresholdUtc);
         var (unitySummary, unityModuleHint) = TryExtractUnityCrashExcerpt(
             unityCrashRootDir,
             playerLogPath,
@@ -221,41 +393,95 @@ public sealed class CrashReportService
         IReadOnlyList<string> d3d12Tail = [];
         var hasD3d12Fatal = false;
         (string? FaultModule, string? ExceptionCode, string? FaultOffset) d3d12CrashRecord = default;
+        string d3d12LogStatus;
+        long? d3d12LogSizeBytes = null;
+        double? d3d12LogAgeSeconds = null;
 
-        if (!string.IsNullOrWhiteSpace(d3d12LogPath) && File.Exists(d3d12LogPath))
+        if (string.IsNullOrWhiteSpace(d3d12LogPath))
         {
-            var lastWriteUtc = new DateTimeOffset(File.GetLastWriteTimeUtc(d3d12LogPath), TimeSpan.Zero);
-            if (isManual || lastWriteUtc >= thresholdUtc)
+            d3d12LogStatus = "no_path";
+        }
+        else if (!File.Exists(d3d12LogPath))
+        {
+            d3d12LogStatus = "missing";
+        }
+        else
+        {
+            try
             {
-                var tailText = ReadFileTailUtf8(d3d12LogPath, TailReadLimitBytes);
-                if (!string.IsNullOrWhiteSpace(tailText))
-                {
-                    var sanitizedLines = SplitLines(tailText)
-                        .Select(l => SanitizeText(l, gameDirectory, userProfileDir))
-                        .Where(l => !string.IsNullOrWhiteSpace(l))
-                        .ToList();
+                var fi = new FileInfo(d3d12LogPath);
+                d3d12LogSizeBytes = fi.Length;
+                var lastWriteUtc = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
+                d3d12LogAgeSeconds = Math.Round(Math.Max(0, (nowUtc - lastWriteUtc).TotalSeconds), 1);
 
-                    hasD3d12Fatal = sanitizedLines.Any(HasFatalD3d12Marker);
-                    d3d12Highlights = ExtractD3d12Highlights(sanitizedLines, maxHighlights: 40);
-                    var tailSource = sanitizedLines.Where(l => !D3d12NonFaultingThreadRegex.IsMatch(l));
-                    d3d12Tail = FoldDuplicateLines(tailSource, maxOutputLines: 50);
-                    d3d12CrashRecord = TryExtractFromD3d12CrashRecord(sanitizedLines);
+                if (fi.Length == 0)
+                {
+                    d3d12LogStatus = "empty";
                 }
+                else if (!isManual && lastWriteUtc < thresholdUtc)
+                {
+                    d3d12LogStatus = "stale";
+                }
+                else
+                {
+                    var tailText = ReadFileTailUtf8(d3d12LogPath, TailReadLimitBytes);
+                    if (string.IsNullOrWhiteSpace(tailText.TrimStart('\uFEFF')))
+                    {
+                        d3d12LogStatus = "empty";
+                    }
+                    else
+                    {
+                        var sanitizedLines = SplitLines(tailText)
+                            .Select(l => SanitizeText(l, gameDirectory, userProfileDir))
+                            .Where(l => !string.IsNullOrWhiteSpace(l))
+                            .ToList();
+
+                        if (sanitizedLines.Count == 0)
+                        {
+                            d3d12LogStatus = "empty";
+                        }
+                        else
+                        {
+                            d3d12LogStatus = "ok";
+                            hasD3d12Fatal = sanitizedLines.Any(HasFatalD3d12Marker);
+                            d3d12Highlights = ExtractD3d12Highlights(sanitizedLines, maxHighlights: 40);
+                            var tailSource = sanitizedLines.Where(l => !D3d12NonFaultingThreadRegex.IsMatch(l));
+                            d3d12Tail = FoldDuplicateLines(tailSource, maxOutputLines: 50);
+                            d3d12CrashRecord = TryExtractFromD3d12CrashRecord(sanitizedLines);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                d3d12LogStatus = "read_error";
             }
         }
 
-        // Automatic mode only reports if at least one hard crash signal was observed during this session.
-        if (!isManual && eventHit is null && string.IsNullOrWhiteSpace(unitySummary) && !hasD3d12Fatal)
+        // Automatic mode only reports if at least one hard crash or application hang signal was observed during this session.
+        if (!isManual && eventHit is null && hangHit is null && string.IsNullOrWhiteSpace(unitySummary) && !hasD3d12Fatal)
         {
             return null;
         }
 
-        var sources = new List<string>(4);
+        // Fallback: always capture up to the last 1000 sanitized lines of Player.log on any reported crash
+        // or manual diagnostic report, even when Unity didn't print a "Crash!!!" marker (e.g. driver AV).
+        var (playerLogStatus, playerLogTail) = TryExtractPlayerLogTail(
+            playerLogPath,
+            thresholdUtc,
+            isManual,
+            gameDirectory,
+            userProfileDir,
+            PlayerLogTailMaxLines);
+
+        var sources = new List<string>(5);
         if (isManual) sources.Add("Manual");
         if (eventHit is not null) sources.Add("EventLog");
+        if (hangHit is not null) sources.Add("EventLogHang");
         if (!string.IsNullOrWhiteSpace(unitySummary)) sources.Add("UnityCrash");
         if (hasD3d12Fatal) sources.Add("D3d12Log");
 
+        var isHangOnly = hangHit is not null && eventHit is null && !hasD3d12Fatal && string.IsNullOrWhiteSpace(unitySummary);
         var faultModule = !string.IsNullOrWhiteSpace(eventHit?.FaultModule)
             ? Path.GetFileName(eventHit.FaultModule)
             : unityModuleHint;
@@ -281,8 +507,8 @@ public sealed class CrashReportService
         }
 
         var fallbackTag = isManual
-            ? (hasD3d12Fatal ? "manual-d3d12-fatal" : "manual-report")
-            : (hasD3d12Fatal ? "d3d12-fatal" : "unity-crash");
+            ? (hasD3d12Fatal ? "manual-d3d12-fatal" : (isHangOnly ? "manual-app-hang" : "manual-report"))
+            : (hasD3d12Fatal ? "d3d12-fatal" : (isHangOnly ? "app-hang" : "unity-crash"));
         var signature = BuildCrashSignature(faultModule, exceptionCode, faultOffset, fallbackTag);
 
         var activeMods = installedMods
@@ -297,10 +523,19 @@ public sealed class CrashReportService
             .ToList();
 
         var dllSha = ComputeShortFileSha256(d3d12DllPath);
+        var d3dxIniLogEnabled = ReadD3dxIniLogEnabled(gameDirectory);
+        var runtimeFiles = CollectRuntimeFileStatuses(gameDirectory);
+        var crashDumps = CollectRecentCrashDumps(gameDirectory, thresholdUtc, isManual);
+        var sanitizedGpus = gpus?.Count > 0
+            ? gpus.Select(g => g with { Name = SanitizeText(g.Name, gameDirectory, userProfileDir) }).ToList()
+            : null;
+        var resolvedGpuName = !string.IsNullOrWhiteSpace(gpuName)
+            ? SanitizeText(gpuName, gameDirectory, userProfileDir)
+            : sanitizedGpus?.FirstOrDefault()?.Name;
 
         var payload = new CrashReportPayload(
-            SchemaVersion: 1,
-            TimestampUtc: DateTimeOffset.UtcNow.ToString("O"),
+            SchemaVersion: 2,
+            TimestampUtc: nowUtc.ToString("O"),
             AppVersion: string.IsNullOrWhiteSpace(appVersion) ? "unknown" : appVersion.Trim(),
             CrashSignature: signature,
             DetectionSource: string.Join("+", sources),
@@ -308,13 +543,31 @@ public sealed class CrashReportService
             ExceptionCode: string.IsNullOrWhiteSpace(exceptionCode) ? null : exceptionCode,
             FaultOffset: string.IsNullOrWhiteSpace(faultOffset) ? null : faultOffset,
             OsVersion: Environment.OSVersion.VersionString,
-            GpuName: string.IsNullOrWhiteSpace(gpuName) ? null : SanitizeText(gpuName, gameDirectory, userProfileDir),
+            GpuName: string.IsNullOrWhiteSpace(resolvedGpuName) ? null : resolvedGpuName,
             D3d12DllSha256: dllSha,
             ActiveModCount: installedMods.Count(m => m.Enabled),
             ActiveMods: activeMods,
             UnityCrashSummary: unitySummary,
             D3d12ErrorHighlights: d3d12Highlights,
-            D3d12LogTail: d3d12Tail);
+            D3d12LogTail: d3d12Tail,
+            FaultModuleVersion: string.IsNullOrWhiteSpace(eventHit?.FaultModuleVersion) ? null : eventHit.FaultModuleVersion,
+            FaultModuleTimestamp: string.IsNullOrWhiteSpace(eventHit?.FaultModuleTimestamp) ? null : eventHit.FaultModuleTimestamp,
+            GameAppVersion: string.IsNullOrWhiteSpace(eventHit?.GameAppVersion)
+                ? (string.IsNullOrWhiteSpace(hangHit?.GameAppVersion) ? null : hangHit.GameAppVersion)
+                : eventHit.GameAppVersion,
+            OsDisplayVersion: string.IsNullOrWhiteSpace(osDisplayVersion) ? null : osDisplayVersion,
+            Gpus: sanitizedGpus,
+            D3d12LogStatus: d3d12LogStatus,
+            D3d12LogSizeBytes: d3d12LogSizeBytes,
+            D3d12LogAgeSeconds: d3d12LogAgeSeconds,
+            D3dxIniLogEnabled: d3dxIniLogEnabled,
+            RuntimeFiles: runtimeFiles.Count > 0 ? runtimeFiles : null,
+            CrashDumps: crashDumps.Count > 0 ? crashDumps : null,
+            DisplayTdrEvents: tdrEvents.Count > 0 ? tdrEvents : null,
+            PlayerLogStatus: playerLogStatus,
+            PlayerLogTail: playerLogTail.Count > 0 ? playerLogTail : null,
+            IsApplicationHang: hangHit is not null ? true : null,
+            HangType: string.IsNullOrWhiteSpace(hangHit?.HangType) ? null : hangHit.HangType);
 
         payload = TrimPayloadToBudget(payload, TargetMaxJsonBytes);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions).Length;
@@ -764,19 +1017,407 @@ public sealed class CrashReportService
                 continue;
             }
 
+            var gameAppVersion = dataElements.Count > 1 && !string.IsNullOrWhiteSpace(dataElements[1]) ? dataElements[1] : null;
             var faultModule = dataElements.Count > 3 ? dataElements[3] : null;
+            var faultModuleVersion = dataElements.Count > 4 && !string.IsNullOrWhiteSpace(dataElements[4]) ? dataElements[4] : null;
+            var faultModuleTimestamp = dataElements.Count > 5 && !string.IsNullOrWhiteSpace(dataElements[5]) ? NormalizeHexToken(dataElements[5]) : null;
             var exceptionCode = dataElements.Count > 6 ? NormalizeHexToken(dataElements[6]) : null;
             var faultOffset = dataElements.Count > 7 ? NormalizeHexToken(dataElements[7]) : null;
+            var processId = dataElements.Count > 8 && !string.IsNullOrWhiteSpace(dataElements[8]) ? NormalizeHexToken(dataElements[8]) : null;
 
             return new WindowsEvent1000Hit(
                 eventTimeUtc,
                 appName,
                 faultModule,
                 exceptionCode,
-                faultOffset);
+                faultOffset,
+                gameAppVersion,
+                faultModuleVersion,
+                faultModuleTimestamp,
+                processId);
         }
 
         return null;
+    }
+
+    internal static WindowsEvent1002Hit? ParseWindowsEvent1002Xml(string? xmlText, DateTimeOffset minTimeUtc)
+    {
+        if (string.IsNullOrWhiteSpace(xmlText))
+        {
+            return null;
+        }
+
+        var wrapped = $"<Events>{xmlText}</Events>";
+        XDocument doc;
+        try
+        {
+            doc = XDocument.Parse(wrapped);
+        }
+        catch
+        {
+            return null;
+        }
+
+        foreach (var ev in doc.Descendants().Where(e => e.Name.LocalName == "Event"))
+        {
+            var timeAttr = ev.Descendants()
+                .FirstOrDefault(e => e.Name.LocalName == "TimeCreated")
+                ?.Attribute("SystemTime")?.Value;
+
+            if (string.IsNullOrWhiteSpace(timeAttr)
+                || !DateTimeOffset.TryParse(timeAttr, out var eventTimeUtc)
+                || eventTimeUtc < minTimeUtc)
+            {
+                continue;
+            }
+
+            var dataNodes = ev.Descendants()
+                .Where(e => e.Name.LocalName == "Data")
+                .ToList();
+
+            if (dataNodes.Count == 0)
+            {
+                continue;
+            }
+
+            string? GetNamedOrIndex(string name, int index)
+            {
+                var named = dataNodes.FirstOrDefault(n =>
+                    string.Equals(n.Attribute("Name")?.Value, name, StringComparison.OrdinalIgnoreCase));
+                var val = named?.Value ?? (dataNodes.Count > index ? dataNodes[index].Value : null);
+                val = val?.Trim();
+                return string.IsNullOrWhiteSpace(val) ? null : val;
+            }
+
+            var appName = GetNamedOrIndex("AppName", 0);
+            if (string.IsNullOrWhiteSpace(appName)
+                || !appName.Contains(GameLauncherService.GameExeName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var gameAppVersion = GetNamedOrIndex("AppVersion", 1);
+            var rawPid = GetNamedOrIndex("ProcessId", 2);
+            var processId = rawPid is null ? null : NormalizeHexToken(rawPid);
+            var hangType = GetNamedOrIndex("HangType", 4);
+
+            return new WindowsEvent1002Hit(
+                eventTimeUtc,
+                appName,
+                gameAppVersion,
+                processId,
+                hangType);
+        }
+
+        return null;
+    }
+
+    internal static IReadOnlyList<WindowsTdrEvent> ParseDisplayTdrXml(string? xmlText, DateTimeOffset minTimeUtc)
+    {
+        if (string.IsNullOrWhiteSpace(xmlText))
+        {
+            return [];
+        }
+
+        var wrapped = $"<Events>{xmlText}</Events>";
+        XDocument doc;
+        try
+        {
+            doc = XDocument.Parse(wrapped);
+        }
+        catch
+        {
+            return [];
+        }
+
+        var results = new List<WindowsTdrEvent>();
+        foreach (var ev in doc.Descendants().Where(e => e.Name.LocalName == "Event"))
+        {
+            var timeAttr = ev.Descendants()
+                .FirstOrDefault(e => e.Name.LocalName == "TimeCreated")
+                ?.Attribute("SystemTime")?.Value;
+
+            if (string.IsNullOrWhiteSpace(timeAttr)
+                || !DateTimeOffset.TryParse(timeAttr, out var eventTimeUtc)
+                || eventTimeUtc < minTimeUtc)
+            {
+                continue;
+            }
+
+            var provider = ev.Descendants()
+                .FirstOrDefault(e => e.Name.LocalName == "Provider")
+                ?.Attribute("Name")?.Value ?? "Display";
+
+            var idText = ev.Descendants()
+                .FirstOrDefault(e => e.Name.LocalName == "EventID")?.Value;
+            _ = int.TryParse(idText, out var eventId);
+
+            var dataParts = ev.Descendants()
+                .Where(e => e.Name.LocalName == "Data")
+                .Select(e => e.Value?.Trim())
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .ToList();
+
+            var message = dataParts.Count > 0 ? TruncateSingleLine(string.Join(" | ", dataParts), 240) : null;
+            results.Add(new WindowsTdrEvent(eventTimeUtc.ToString("O"), provider, eventId, message));
+            if (results.Count >= 5)
+            {
+                break;
+            }
+        }
+
+        return results;
+    }
+
+    internal static (string Status, IReadOnlyList<string> Lines) TryExtractPlayerLogTail(
+        string? playerLogPath,
+        DateTimeOffset minTimeUtc,
+        bool isManual,
+        string? gameDirectory,
+        string? userProfileDir,
+        int maxLines = PlayerLogTailMaxLines)
+    {
+        if (string.IsNullOrWhiteSpace(playerLogPath))
+        {
+            return ("no_path", []);
+        }
+
+        var primary = TryReadSinglePlayerLog(playerLogPath, minTimeUtc, isManual, gameDirectory, userProfileDir, maxLines);
+        if (primary.Status == "ok")
+        {
+            return primary;
+        }
+
+        // Unity truncates Player.log to 0 bytes on startup or rotates the previous session into Player-prev.log.
+        // Fall back to sibling Player-prev.log when primary Player.log is missing, empty, or stale.
+        var dir = Path.GetDirectoryName(playerLogPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            var prevPath = Path.Combine(dir, "Player-prev.log");
+            if (!string.Equals(prevPath, playerLogPath, StringComparison.OrdinalIgnoreCase) && File.Exists(prevPath))
+            {
+                var prev = TryReadSinglePlayerLog(prevPath, minTimeUtc, isManual, gameDirectory, userProfileDir, maxLines);
+                if (prev.Status == "ok")
+                {
+                    return ("ok_prev", prev.Lines);
+                }
+            }
+        }
+
+        return primary;
+    }
+
+    private static (string Status, IReadOnlyList<string> Lines) TryReadSinglePlayerLog(
+        string path,
+        DateTimeOffset minTimeUtc,
+        bool isManual,
+        string? gameDirectory,
+        string? userProfileDir,
+        int maxLines)
+    {
+        if (!File.Exists(path))
+        {
+            return ("missing", []);
+        }
+
+        try
+        {
+            var fi = new FileInfo(path);
+            if (fi.Length == 0)
+            {
+                return ("empty", []);
+            }
+
+            var lastWriteUtc = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
+            if (!isManual && lastWriteUtc < minTimeUtc)
+            {
+                return ("stale", []);
+            }
+
+            var tail = ReadFileTailUtf8(path, PlayerLogReadLimitBytes);
+            if (string.IsNullOrWhiteSpace(tail.TrimStart('\uFEFF')))
+            {
+                return ("empty", []);
+            }
+
+            var sanitizedLines = SplitLines(tail)
+                .Select(l => SanitizeText(l.TrimStart('\uFEFF'), gameDirectory, userProfileDir).TrimEnd())
+                .Where(l => !string.IsNullOrWhiteSpace(l))
+                .Select(l => l.Length > 320 ? l[..320] + "..." : l)
+                .ToList();
+
+            if (sanitizedLines.Count == 0)
+            {
+                return ("empty", []);
+            }
+
+            var result = sanitizedLines.Count <= maxLines
+                ? sanitizedLines
+                : sanitizedLines.Skip(sanitizedLines.Count - maxLines).ToList();
+
+            return ("ok", result);
+        }
+        catch
+        {
+            return ("read_error", []);
+        }
+    }
+
+    internal static bool? ReadD3dxIniLogEnabled(string? gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return null;
+        }
+
+        var iniPath = Path.Combine(gameDirectory, "d3dx.ini");
+        if (!File.Exists(iniPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var inLoggingSection = false;
+            bool? foundAny = null;
+            using var fs = new FileStream(iniPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            while (reader.ReadLine() is { } rawLine)
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0 || line.StartsWith(';'))
+                {
+                    continue;
+                }
+
+                if (line.StartsWith('[') && line.EndsWith(']'))
+                {
+                    inLoggingSection = string.Equals(line, "[Logging]", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+
+                if (!inLoggingSection)
+                {
+                    continue;
+                }
+
+                var eqIdx = line.IndexOf('=');
+                if (eqIdx <= 0)
+                {
+                    continue;
+                }
+
+                var key = line[..eqIdx].Trim();
+                var value = line[(eqIdx + 1)..].Split(';')[0].Trim();
+                if (string.Equals(key, "calls", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(key, "debug", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(key, "input", StringComparison.OrdinalIgnoreCase))
+                {
+                    var enabled = value == "1"
+                        || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase);
+                    foundAny = (foundAny ?? false) || enabled;
+                }
+                else if (string.Equals(key, "log_level", StringComparison.OrdinalIgnoreCase))
+                {
+                    var enabled = !string.IsNullOrWhiteSpace(value)
+                        && value != "0"
+                        && !string.Equals(value, "off", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(value, "none", StringComparison.OrdinalIgnoreCase);
+                    foundAny = (foundAny ?? false) || enabled;
+                }
+            }
+
+            return foundAny;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<RuntimeFileStatus> CollectRuntimeFileStatuses(string? gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
+        {
+            return [];
+        }
+
+        string[] files = [ProjectBunnyRuntimeService.DllFileName, "dxcompiler.dll", "dxil.dll"];
+        var statuses = new List<RuntimeFileStatus>(files.Length);
+        foreach (var name in files)
+        {
+            var path = Path.Combine(gameDirectory, name);
+            if (!File.Exists(path))
+            {
+                statuses.Add(new RuntimeFileStatus(name, false, null, null));
+                continue;
+            }
+
+            try
+            {
+                var fi = new FileInfo(path);
+                string? fileVersion = null;
+                try
+                {
+                    fileVersion = FileVersionInfo.GetVersionInfo(path).FileVersion;
+                }
+                catch
+                {
+                    // Ignore missing version resource.
+                }
+                statuses.Add(new RuntimeFileStatus(name, true, fi.Length, string.IsNullOrWhiteSpace(fileVersion) ? null : fileVersion.Trim()));
+            }
+            catch
+            {
+                statuses.Add(new RuntimeFileStatus(name, true, null, null));
+            }
+        }
+        return statuses;
+    }
+
+    private static IReadOnlyList<CrashDumpSummary> CollectRecentCrashDumps(
+        string? gameDirectory,
+        DateTimeOffset minTimeUtc,
+        bool isManual)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
+        {
+            return [];
+        }
+
+        var candidates = new List<FileInfo>();
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(gameDirectory, "*.dmp"))
+            {
+                candidates.Add(new FileInfo(path));
+            }
+
+            var dumpDir = Path.Combine(gameDirectory, "CrashDumps");
+            if (Directory.Exists(dumpDir))
+            {
+                foreach (var path in Directory.EnumerateFiles(dumpDir, "*.dmp"))
+                {
+                    candidates.Add(new FileInfo(path));
+                }
+            }
+        }
+        catch
+        {
+            return [];
+        }
+
+        return candidates
+            .Where(fi => isManual || new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero) >= minTimeUtc)
+            .OrderByDescending(fi => fi.LastWriteTimeUtc)
+            .Take(5)
+            .Select(fi => new CrashDumpSummary(
+                fi.Name,
+                fi.Length,
+                new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero).ToString("O")))
+            .ToList();
     }
 
     internal static (string? Summary, string? ModuleHint) TryExtractUnityCrashExcerpt(
@@ -878,36 +1519,128 @@ public sealed class CrashReportService
         }
     }
 
-    private static string? DetectPrimaryGpuName()
+    private static string? QueryWindowsEvent1002Xml()
     {
         try
         {
-            const string displayClassKey = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
-            using var root = Registry.LocalMachine.OpenSubKey(displayClassKey, writable: false);
-            if (root is null) return null;
-
-            string? fallback = null;
-            foreach (var subName in root.GetSubKeyNames())
+            var psi = new ProcessStartInfo
             {
-                if (subName.Length != 4 || !subName.All(char.IsDigit)) continue;
-                using var sub = root.OpenSubKey(subName, writable: false);
-                var desc = sub?.GetValue("DriverDesc") as string;
-                if (string.IsNullOrWhiteSpace(desc)) continue;
-
-                // Prefer discrete GPU over Microsoft Basic Display Adapter.
-                if (!desc.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase))
-                {
-                    return desc.Trim();
-                }
-                fallback ??= desc.Trim();
-            }
-
-            return fallback;
+                FileName = "wevtutil.exe",
+                Arguments = "qe Application /q:\"*[System[(EventID=1002)]]\" /f:xml /rd:true /c:10",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null) return null;
+            var stdout = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(3000);
+            return stdout;
         }
         catch
         {
             return null;
         }
+    }
+
+    private static string? QueryDisplayTdrXml()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "wevtutil.exe",
+                Arguments = "qe System /q:\"*[System[(EventID=4101)]]\" /f:xml /rd:true /c:5",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null) return null;
+            var stdout = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(3000);
+            return stdout;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? DetectOsDisplayVersion()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", writable: false);
+            if (key is null) return null;
+
+            var displayVersion = (key.GetValue("DisplayVersion") as string)?.Trim();
+            var currentBuild = (key.GetValue("CurrentBuild") as string)?.Trim();
+            var ubr = key.GetValue("UBR");
+            var buildPart = !string.IsNullOrWhiteSpace(currentBuild)
+                ? (ubr is not null ? $"{currentBuild}.{ubr}" : currentBuild)
+                : null;
+
+            if (!string.IsNullOrWhiteSpace(displayVersion) && !string.IsNullOrWhiteSpace(buildPart))
+            {
+                return $"{displayVersion} ({buildPart})";
+            }
+            return displayVersion ?? buildPart;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<GpuAdapterInfo> DetectGpuAdapters()
+    {
+        var adapters = new List<GpuAdapterInfo>();
+        GpuAdapterInfo? basicFallback = null;
+        try
+        {
+            const string displayClassKey = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+            using var root = Registry.LocalMachine.OpenSubKey(displayClassKey, writable: false);
+            if (root is null) return [];
+
+            foreach (var subName in root.GetSubKeyNames())
+            {
+                if (subName.Length != 4 || !subName.All(char.IsDigit)) continue;
+                using var sub = root.OpenSubKey(subName, writable: false);
+                var desc = (sub?.GetValue("DriverDesc") as string)?.Trim();
+                if (string.IsNullOrWhiteSpace(desc)) continue;
+
+                var info = new GpuAdapterInfo(
+                    Name: desc,
+                    DriverVersion: (sub?.GetValue("DriverVersion") as string)?.Trim(),
+                    DriverDate: (sub?.GetValue("DriverDate") as string)?.Trim(),
+                    ProviderName: (sub?.GetValue("ProviderName") as string)?.Trim(),
+                    MatchingDeviceId: (sub?.GetValue("MatchingDeviceId") as string)?.Trim());
+
+                if (desc.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase))
+                {
+                    basicFallback ??= info;
+                }
+                else
+                {
+                    adapters.Add(info);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore registry read failures.
+        }
+
+        if (adapters.Count == 0 && basicFallback is not null)
+        {
+            adapters.Add(basicFallback);
+        }
+        return adapters;
     }
 
     private static string? ComputeShortFileSha256(string? path)
@@ -934,6 +1667,22 @@ public sealed class CrashReportService
         var current = payload;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(current, JsonOptions).Length;
         if (bytes <= maxBytes) return current;
+
+        if (current.PlayerLogTail is { Count: > 0 })
+        {
+            foreach (var keepLines in new[] { 600, 300, 120 })
+            {
+                if (current.PlayerLogTail.Count > keepLines)
+                {
+                    current = current with
+                    {
+                        PlayerLogTail = current.PlayerLogTail.Skip(current.PlayerLogTail.Count - keepLines).ToList()
+                    };
+                    bytes = JsonSerializer.SerializeToUtf8Bytes(current, JsonOptions).Length;
+                    if (bytes <= maxBytes) return current;
+                }
+            }
+        }
 
         if (current.D3d12LogTail.Count > 20)
         {

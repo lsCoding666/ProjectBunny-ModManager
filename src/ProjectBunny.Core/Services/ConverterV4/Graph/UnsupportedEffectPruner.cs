@@ -337,7 +337,8 @@ internal static class UnsupportedEffectPruner
                         sec.Statements,
                         meg,
                         is3dContext,
-                        isUiOrBakeContext: uiOrBakeHelperCmdLists.Contains(sec.Name) || sec.Kind == IniSectionKind.CustomShader,
+                        isUiOrBakeContext: uiOrBakeHelperCmdLists.Contains(sec.Name)
+                                           || sec.Kind is IniSectionKind.CustomShader or IniSectionKind.Present,
                         prunedShadowFilterLiterals,
                         matCapHighSlotToNative,
                         capturedCbAliases,
@@ -1186,7 +1187,8 @@ internal static class UnsupportedEffectPruner
         {
             foreach (var sec in doc.Sections)
             {
-                if (sec.Kind == IniSectionKind.CustomShader || uiOrBakeHelperCmdLists.Contains(sec.Name))
+                if (sec.Kind is IniSectionKind.CustomShader or IniSectionKind.Present
+                    || uiOrBakeHelperCmdLists.Contains(sec.Name))
                 {
                     continue;
                 }

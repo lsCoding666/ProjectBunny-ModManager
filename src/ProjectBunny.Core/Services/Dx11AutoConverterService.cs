@@ -107,12 +107,9 @@ public sealed class Dx11AutoConverterService
         var report = analysis.Report;
         var suggestedEngine = ConverterEngineVersion.V3;
 
-        if (!string.IsNullOrWhiteSpace(engineMode))
-        {
-            var resolved = AnalyzePreflightWithMode(fullPath, engineMode);
-            report = resolved.Report;
-            suggestedEngine = resolved.SelectedEngine;
-        }
+        var resolvedPreflight = AnalyzePreflightWithMode(fullPath, string.IsNullOrWhiteSpace(engineMode) ? AppSettings.EngineModeAuto : engineMode);
+        report = resolvedPreflight.Report;
+        suggestedEngine = resolvedPreflight.SelectedEngine;
 
         string? manifestName = null;
         string? manifestChar = null;
@@ -169,35 +166,38 @@ public sealed class Dx11AutoConverterService
         // 3) Internal INI paths + TextureOverride section names against full ZzzCharacterRegistry
         // 4) Archive filename / internal top-level folder against full ZzzCharacterRegistry
         ZzzCharacterEntry? matchedChar = null;
-        if (report.MatchedSkin is not null)
+        if (!report.IsUiTexturePack)
         {
-            matchedChar = ZzzCharacterRegistry.Resolve(report.MatchedSkin.CharacterId)
-                          ?? ZzzCharacterRegistry.Resolve(report.MatchedSkin.CharacterName);
-        }
-        if (matchedChar is null && !string.IsNullOrWhiteSpace(manifestChar))
-        {
-            matchedChar = ZzzCharacterRegistry.Resolve(manifestChar);
-        }
-        if (matchedChar is null)
-        {
-            var iniCorpusSb = new StringBuilder();
-            foreach (var doc in frontend.Inis)
+            if (report.MatchedSkin is not null)
             {
-                iniCorpusSb.Append(' ').Append(doc.RelativePosixPath);
-                foreach (var sec in doc.Sections)
+                matchedChar = ZzzCharacterRegistry.Resolve(report.MatchedSkin.CharacterId)
+                              ?? ZzzCharacterRegistry.Resolve(report.MatchedSkin.CharacterName);
+            }
+            if (matchedChar is null && !string.IsNullOrWhiteSpace(manifestChar))
+            {
+                matchedChar = ZzzCharacterRegistry.Resolve(manifestChar);
+            }
+            if (matchedChar is null)
+            {
+                var iniCorpusSb = new StringBuilder();
+                foreach (var doc in frontend.Inis)
                 {
-                    if (sec.Name.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase))
+                    iniCorpusSb.Append(' ').Append(doc.RelativePosixPath);
+                    foreach (var sec in doc.Sections)
                     {
-                        iniCorpusSb.Append(' ').Append(sec.Name);
+                        if (sec.Name.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase))
+                        {
+                            iniCorpusSb.Append(' ').Append(sec.Name);
+                        }
                     }
                 }
+                matchedChar = MatchBestRegistryCharacterFromCorpus(iniCorpusSb.ToString());
             }
-            matchedChar = MatchBestRegistryCharacterFromCorpus(iniCorpusSb.ToString());
-        }
-        if (matchedChar is null)
-        {
-            var outerCorpus = fileName + " " + string.Join(' ', vfs.AllKeys.Select(k => k.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
-            matchedChar = MatchBestRegistryCharacterFromCorpus(outerCorpus);
+            if (matchedChar is null)
+            {
+                var outerCorpus = fileName + " " + string.Join(' ', vfs.AllKeys.Select(k => k.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
+                matchedChar = MatchBestRegistryCharacterFromCorpus(outerCorpus);
+            }
         }
 
         // Collect all INI [Resource*] filename targets so shader textures are never mistaken for cover previews.

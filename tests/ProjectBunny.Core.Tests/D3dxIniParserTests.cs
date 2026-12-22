@@ -133,4 +133,34 @@ public sealed class D3dxIniParserTests
     {
         Assert.Throws<ArgumentException>(() => D3dxIniParser.ValidateMemberPath(unsafePath));
     }
+
+    [Fact]
+    public void SetModKeysLocked_TogglesDx12GatesModKeysCleanly()
+    {
+        var ini = "[Loader]\r\ntarget = ZenlessZoneZero.exe\r\n[System]\r\nmod_keys = 0\r\n[DX12Gates]\r\ndescriptor_native_palette_views = 1\r\n";
+        // mod_keys under [System] must NOT be misread as [DX12Gates]
+        Assert.False(D3dxIniParser.IsModKeysLocked(ini));
+
+        var lockedIni = D3dxIniParser.SetModKeysLocked(ini, locked: true);
+        Assert.True(D3dxIniParser.IsModKeysLocked(lockedIni));
+        Assert.Contains("descriptor_native_palette_views = 1", lockedIni);
+
+        var unlockedIni = D3dxIniParser.SetModKeysLocked(lockedIni, locked: false);
+        Assert.False(D3dxIniParser.IsModKeysLocked(unlockedIni));
+    }
+
+    [Fact]
+    public void SetCheckForegroundWindow_TogglesSystemForegroundGuard()
+    {
+        var ini = "[Loader]\r\ntarget = ZenlessZoneZero.exe\r\n[System]\r\nmcp_enabled = 1\r\n";
+        Assert.False(D3dxIniParser.HasCheckForegroundWindow(ini));
+
+        var enabledIni = D3dxIniParser.SetCheckForegroundWindow(ini, enabled: true);
+        Assert.True(D3dxIniParser.HasCheckForegroundWindow(enabledIni));
+        Assert.Contains("check_foreground_window = 1", enabledIni);
+
+        var disabledIni = D3dxIniParser.SetCheckForegroundWindow(enabledIni, enabled: false);
+        Assert.False(D3dxIniParser.HasCheckForegroundWindow(disabledIni));
+        Assert.Contains("check_foreground_window = 0", disabledIni);
+    }
 }

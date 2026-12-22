@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -17,6 +18,17 @@ public sealed record LanguageOption(string Key, string Label);
 public sealed record ProxyModeOption(string Key, string Label);
 public sealed record ConverterEngineOption(string Key, string Label, string ShortLabel);
 
+public sealed record CrashReportHistoryItemViewModel(
+    string TimeDisplay,
+    string TriggerLabel,
+    string StatusLabel,
+    bool Success,
+    string ReportIdDisplay,
+    string StorageKeyDisplay,
+    string Signature,
+    string CopyText,
+    string TooltipText);
+
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly AppState _state;
@@ -29,9 +41,28 @@ public sealed partial class SettingsViewModel : ObservableObject
         LoadFromSettings();
         CliExecutablePath = Path.Combine(AppContext.BaseDirectory, "pbmm.exe");
         RefreshCliPathState();
+        RefreshCrashReportHistory();
         Loc.LanguageChanged += OnLanguageChanged;
         _state.SettingsChanged += SyncConverterEngineFromState;
+        _state.InputProtectionChanged += () => _ = RunDiagnosticsAsync();
+        _state.CrashReportHistory.HistoryChanged += OnCrashReportHistoryChanged;
     }
+
+    private void OnCrashReportHistoryChanged()
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            RefreshCrashReportHistory();
+        }
+        else
+        {
+            dispatcher.BeginInvoke(RefreshCrashReportHistory);
+        }
+    }
+
+    public ObservableCollection<CrashReportHistoryItemViewModel> CrashReportHistoryItems { get; } = [];
+    [ObservableProperty] private bool _hasCrashReportHistory;
 
     private void SyncConverterEngineFromState()
     {
@@ -131,6 +162,11 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _isCaptureModeConfigured;
     [ObservableProperty] private bool _isTogglingCaptureMode;
     [ObservableProperty] private string _captureModeStatusText = Loc.Pick("未检查", "Not checked");
+    [ObservableProperty] private bool _isModKeysLocked;
+    [ObservableProperty] private bool _isTogglingModKeysLock;
+    [ObservableProperty] private string _modKeysLockStatusText = Loc.Pick("未检查", "Not checked");
+    [ObservableProperty] private bool _isForegroundWindowGuardEnabled;
+    [ObservableProperty] private bool _isTogglingForegroundGuard;
     [ObservableProperty] private bool _isUploadingCrashReport;
 
     public bool CanUploadCrashReport => !IsUploadingCrashReport;
@@ -205,7 +241,74 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         RebuildLocalizedOptions();
         RefreshCliPathState();
+        RefreshCrashReportHistory();
         _ = RunDiagnosticsAsync();
+    }
+
+    private void RefreshCrashReportHistory()
+    {
+        var records = _state.CrashReportHistory.Load();
+        CrashReportHistoryItems.Clear();
+        foreach (var r in records)
+        {
+            var timeDisplay = DateTimeOffset.TryParse(r.UploadedAtUtc, out var dt)
+                ? dt.ToLocalTime().ToString("MM-dd HH:mm:ss")
+                : r.UploadedAtUtc;
+            var triggerLabel = string.Equals(r.Trigger, "auto", StringComparison.OrdinalIgnoreCase)
+                ? Loc.Pick("自动", "Auto")
+                : Loc.Pick("手动", "Manual");
+            var statusLabel = !r.Success
+                ? Loc.Pick("失败", "Failed")
+                : (r.Deduplicated ? Loc.Pick("已去重", "Quota") : Loc.Pick("已上传", "Uploaded"));
+            var idDisplay = string.IsNullOrWhiteSpace(r.ReportId) ? "-" : r.ReportId;
+            var keyDisplay = string.IsNullOrWhiteSpace(r.StorageKey) ? "-" : r.StorageKey;
+            var copyText =
+                $"ID: {idDisplay}\n" +
+                $"Path: {keyDisplay}\n" +
+                $"Signature: {r.CrashSignature}\n" +
+                $"Source: {r.DetectionSource}\n" +
+                $"Time: {timeDisplay} ({triggerLabel})";
+            var tooltip = string.IsNullOrWhiteSpace(r.Message) ? copyText : $"{copyText}\nNote: {r.Message}";
+
+            CrashReportHistoryItems.Add(new CrashReportHistoryItemViewModel(
+                TimeDisplay: timeDisplay,
+                TriggerLabel: triggerLabel,
+                StatusLabel: statusLabel,
+                Success: r.Success,
+                ReportIdDisplay: idDisplay,
+                StorageKeyDisplay: keyDisplay,
+                Signature: r.CrashSignature,
+                CopyText: copyText,
+                TooltipText: tooltip));
+        }
+
+        HasCrashReportHistory = CrashReportHistoryItems.Count > 0;
+    }
+
+    [RelayCommand]
+    private void CopyCrashHistoryEntry(CrashReportHistoryItemViewModel? item)
+    {
+        if (item is null) return;
+        try
+        {
+            System.Windows.Clipboard.SetText(item.CopyText);
+            _state.Notify(
+                Loc.Pick("已复制日志信息", "Report Info Copied"),
+                Loc.Pick($"已复制编号 {item.ReportIdDisplay} 与日志路径，可直接发送给开发者。", $"Copied ID {item.ReportIdDisplay} and log path."));
+        }
+        catch (Exception ex)
+        {
+            _state.Notify(Loc.Pick("复制失败", "Copy Failed"), ex.Message, isError: true);
+        }
+    }
+
+    [RelayCommand]
+    private void ClearCrashReportHistory()
+    {
+        _state.CrashReportHistory.Clear();
+        _state.Notify(
+            Loc.Pick("已清空上传记录", "Upload History Cleared"),
+            Loc.Pick("本地诊断日志上传记录已清空。", "Local diagnostic upload history cleared."));
     }
 
     public void LoadFromSettings()
@@ -336,8 +439,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         HasForwardSlashIncludes = report.HasForwardSlashIncludes;
         IsGameDirValid = report.IsValid;
         IsCaptureModeConfigured = report.IsCaptureModeConfigured;
+        IsModKeysLocked = report.IsValid && (report.LiveModKeysLocked ?? report.IsModKeysLockedConfigured);
+        IsForegroundWindowGuardEnabled = report.IsValid && report.IsForegroundWindowGuardConfigured;
         CanRepairV3 = report.IsValid && (!report.HasNativePaletteGate || !report.HasReserveDirectDrawSlots || report.HasForwardSlashIncludes);
         CaptureModeStatusText = BuildCaptureModeStatusText(report);
+        ModKeysLockStatusText = BuildModKeysLockStatusText(report);
         DiagSummary = report.Issues.Count == 0
             ? Loc.Pick("所有 DX12 v3 门控与路径规范检查均通过。", "All DX12 v3 gate and path hygiene checks passed.")
             : string.Join("\n", report.Issues.Select(i => "• " + i));
@@ -595,6 +701,98 @@ public sealed partial class SettingsViewModel : ObservableObject
             "Standard v3 high-performance mode (descriptor_native_palette_views = 1, capture off).");
     }
 
+    private static string BuildModKeysLockStatusText(GameHealthReport report)
+    {
+        if (!report.IsValid)
+        {
+            return Loc.Pick("请先配置有效的游戏目录。", "Configure a valid game folder first.");
+        }
+
+        var effectiveLocked = report.LiveModKeysLocked ?? report.IsModKeysLockedConfigured;
+        if (report.RunningGamePids.Count > 0)
+        {
+            if (effectiveLocked)
+            {
+                return Loc.Pick(
+                    "运行中生效：所有 Mod 按键输入已锁定（键盘/鼠标/手柄均不会触发 Mod 切换；F10 热重载不受影响）。",
+                    "Active in game: all Mod hotkeys are locked (keyboard/mouse/gamepad disabled for mods; F10 reload still works).");
+            }
+            return Loc.Pick(
+                "运行中状态：Mod 按键已解锁，游戏内可正常切换外观。",
+                "Active in game: Mod hotkeys are unlocked.");
+        }
+
+        return effectiveLocked
+            ? Loc.Pick("已配置为锁定状态（d3dx.ini: mod_keys = 0），启动游戏后自动锁定所有 Mod 按键。", "Configured locked (d3dx.ini: mod_keys = 0); all Mod hotkeys will be locked on game launch.")
+            : Loc.Pick("当前未锁定（d3dx.ini: mod_keys = 1），游戏内 Mod 按键正常生效。", "Currently unlocked (d3dx.ini: mod_keys = 1); Mod hotkeys work normally.");
+    }
+
+    [RelayCommand]
+    private async Task ToggleModKeysLockAsync()
+    {
+        if (!IsGameDirValid || IsTogglingModKeysLock)
+        {
+            return;
+        }
+
+        IsTogglingModKeysLock = true;
+        try
+        {
+            var nextLocked = !IsModKeysLocked;
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = nextLocked ? "mod-keys-lock-on" : "mod-keys-lock-off",
+                GameDirectory = GameDirectory,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(
+                res.Success
+                    ? (nextLocked ? Loc.Pick("Mod 按键已锁定", "Mod Keys Locked") : Loc.Pick("Mod 按键已解锁", "Mod Keys Unlocked"))
+                    : Loc.Pick("切换按键锁定失败", "Toggle Mod Key Lock Failed"),
+                res.Message,
+                isError: !res.Success);
+            _state.RaiseInputProtectionChanged();
+            await RunDiagnosticsAsync();
+        }
+        finally
+        {
+            IsTogglingModKeysLock = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ToggleForegroundGuardAsync()
+    {
+        if (!IsGameDirValid || IsTogglingForegroundGuard)
+        {
+            return;
+        }
+
+        IsTogglingForegroundGuard = true;
+        try
+        {
+            var nextEnabled = !IsForegroundWindowGuardEnabled;
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = nextEnabled ? "foreground-guard-on" : "foreground-guard-off",
+                GameDirectory = GameDirectory,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(
+                res.Success
+                    ? (nextEnabled ? Loc.Pick("已开启前台焦点保护", "Foreground Input Guard Enabled") : Loc.Pick("已关闭前台焦点保护", "Foreground Input Guard Disabled"))
+                    : Loc.Pick("切换前台焦点保护失败", "Toggle Foreground Guard Failed"),
+                res.Message,
+                isError: !res.Success);
+            _state.RaiseInputProtectionChanged();
+            await RunDiagnosticsAsync();
+        }
+        finally
+        {
+            IsTogglingForegroundGuard = false;
+        }
+    }
+
     [RelayCommand]
     private async Task ToggleCaptureModeAsync()
     {
@@ -669,8 +867,12 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             var p = detection.Payload;
             var sizeKb = detection.EstimatedJsonBytes / 1024.0;
-            var moduleLine = string.IsNullOrWhiteSpace(p.FaultModule) ? Loc.Pick("无近期崩溃模块", "None detected") : p.FaultModule;
+            var moduleLine = string.IsNullOrWhiteSpace(p.FaultModule)
+                ? Loc.Pick("无近期崩溃模块", "None detected")
+                : (string.IsNullOrWhiteSpace(p.FaultModuleVersion) ? p.FaultModule : $"{p.FaultModule} ({p.FaultModuleVersion})");
             var logLines = p.D3d12LogTail.Count;
+            var logStatus = string.IsNullOrWhiteSpace(p.D3d12LogStatus) ? "unknown" : p.D3d12LogStatus;
+            var playerLogLines = p.PlayerLogTail?.Count ?? 0;
 
             var promptText = Loc.Pick(
                 $"即将把脱敏后的诊断日志摘要上传给开发者用于排查，是否继续？\n\n" +
@@ -678,14 +880,16 @@ public sealed partial class SettingsViewModel : ObservableObject
                 $"• 检测来源：{p.DetectionSource}\n" +
                 $"• 近期故障模块：{moduleLine}\n" +
                 $"• 已启用 Mod：{p.ActiveModCount} 个\n" +
-                $"• d3d12_log.txt 尾迹：{logLines} 行（已折叠重复行）\n" +
+                $"• d3d12_log.txt 尾迹：{logLines} 行（状态：{logStatus}）\n" +
+                $"• Player.log 尾迹：{playerLogLines} 行（最多 1000 行）\n" +
                 $"• 上传体积：约 {sizeKb:F1} KB（自动隐藏用户名与本地路径，不含完整大日志）",
                 $"Upload a sanitized diagnostic log summary to help diagnose issues?\n\n" +
                 $"• Signature: {p.CrashSignature}\n" +
                 $"• Source: {p.DetectionSource}\n" +
                 $"• Recent Fault Module: {moduleLine}\n" +
                 $"• Active Mods: {p.ActiveModCount}\n" +
-                $"• d3d12_log.txt tail: {logLines} folded line(s)\n" +
+                $"• d3d12_log.txt tail: {logLines} folded line(s) (status: {logStatus})\n" +
+                $"• Player.log tail: {playerLogLines} line(s) (up to 1000)\n" +
                 $"• Payload Size: ~{sizeKb:F1} KB (paths & username masked, no raw logs)");
 
             var confirm = System.Windows.MessageBox.Show(
@@ -705,6 +909,19 @@ public sealed partial class SettingsViewModel : ObservableObject
                 _state.Settings.ResolvedCrashReportEndpoint,
                 mode,
                 HttpProxy);
+
+            _state.CrashReportHistory.Append(new CrashReportHistoryRecord(
+                UploadedAtUtc: DateTimeOffset.UtcNow.ToString("O"),
+                Trigger: "manual",
+                Success: upload.Success,
+                Deduplicated: upload.Deduplicated,
+                ReportId: upload.ReportId,
+                StorageKey: upload.StorageKey,
+                CrashSignature: p.CrashSignature,
+                DetectionSource: p.DetectionSource,
+                FaultModule: p.FaultModule,
+                FaultModuleVersion: p.FaultModuleVersion,
+                Message: upload.Message));
 
             if (upload.Success)
             {

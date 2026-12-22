@@ -40,7 +40,10 @@ public sealed record AutoConvertPreflightReport(
     bool HasCustomHlslShader,
     IReadOnlyList<string> BlockingReasons,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<MatchedMeshPlan> MeshPlans);
+    IReadOnlyList<MatchedMeshPlan> MeshPlans,
+    bool IsUiTexturePack = false,
+    int DynamicUiOverrideCount = 0,
+    int RemappedCharacterProbeCount = 0);
 
 public sealed record ResolvedAutoConvertPreflight(
     AutoConvertPreflightReport Report,

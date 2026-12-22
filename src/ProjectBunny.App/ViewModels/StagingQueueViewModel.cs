@@ -477,22 +477,35 @@ public sealed partial class StagingQueueViewModel : ObservableObject
             string tooltipZh;
             string tooltipEn;
 
-            if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings && preflight.MatchedSkin is not null)
+            if (preflight.Readiness is AutoConvertReadiness.Ready or AutoConvertReadiness.ReadyWithWarnings
+                && (preflight.MatchedSkin is not null || preflight.IsUiTexturePack))
             {
                 canConvert = true;
                 var engTagZh = selectedEngine == ConverterEngineVersion.V4 ? "V4 图编译" : "V3";
                 var engTagEn = selectedEngine == ConverterEngineVersion.V4 ? "V4 Graph" : "V3";
-                badgeZh = $"可免 AI 转换 ({engTagZh}) · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
-                badgeEn = $"Auto-Convert Ready ({engTagEn}) · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
+                if (preflight.IsUiTexturePack)
+                {
+                    badgeZh = $"可免 AI 转换 ({engTagZh}) · UI / 2D 贴图包 ({preflight.PureTextureOverrideCount} 项)";
+                    badgeEn = $"Auto-Convert Ready ({engTagEn}) · UI / 2D Texture Pack ({preflight.PureTextureOverrideCount} tex)";
+                    var headerZh = $"[{engTagZh}] 识别为 UI / 2D 贴图替换包（共 {preflight.PureTextureOverrideCount} 项贴图，动态 {preflight.DynamicUiOverrideCount} 项）";
+                    var headerEn = $"[{engTagEn}] UI / 2D Texture Pack ({preflight.PureTextureOverrideCount} textures, {preflight.DynamicUiOverrideCount} dynamic)";
+                    tooltipZh = preflight.Warnings.Count > 0 ? headerZh + "\n" + string.Join("\n", preflight.Warnings) : headerZh;
+                    tooltipEn = preflight.Warnings.Count > 0 ? headerEn + "\n" + string.Join("\n", preflight.Warnings) : headerEn;
+                }
+                else
+                {
+                    badgeZh = $"可免 AI 转换 ({engTagZh}) · {preflight.MatchedSkin!.CharacterName} ({preflight.MatchedSkin.SkinName})";
+                    badgeEn = $"Auto-Convert Ready ({engTagEn}) · {preflight.MatchedSkin.CharacterName} ({preflight.MatchedSkin.SkinName})";
 
-                var headerZh = $"[{engTagZh}] 命中 {preflight.MatchedMeshCount} 个网格";
-                var headerEn = $"[{engTagEn}] Matched {preflight.MatchedMeshCount} mesh(es)";
-                tooltipZh = preflight.Warnings.Count > 0
-                    ? headerZh + "\n" + string.Join("\n", preflight.Warnings)
-                    : badgeZh + " · " + headerZh;
-                tooltipEn = preflight.Warnings.Count > 0
-                    ? headerEn + "\n" + string.Join("\n", preflight.Warnings)
-                    : badgeEn + " · " + headerEn;
+                    var headerZh = $"[{engTagZh}] 命中 {preflight.MatchedMeshCount} 个网格";
+                    var headerEn = $"[{engTagEn}] Matched {preflight.MatchedMeshCount} mesh(es)";
+                    tooltipZh = preflight.Warnings.Count > 0
+                        ? headerZh + "\n" + string.Join("\n", preflight.Warnings)
+                        : badgeZh + " · " + headerZh;
+                    tooltipEn = preflight.Warnings.Count > 0
+                        ? headerEn + "\n" + string.Join("\n", preflight.Warnings)
+                        : badgeEn + " · " + headerEn;
+                }
             }
             else if (preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
             {

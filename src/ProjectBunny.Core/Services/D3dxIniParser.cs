@@ -16,7 +16,7 @@ public static partial class D3dxIniParser
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex Dx12MarkerRegex = new(
-        @"^[ \t]*(?:shader_model[ \t]*=[ \t]*[a-z]+_6_\d|cs_hash[ \t]*=|match_cs_t\d+_hash[ \t]*=|cs_preskin_command_list[ \t]*=|cs_palette_srv_slot[ \t]*=|compute_scope[ \t]*=|compute_full_write[ \t]*=)|\bps_srv_format\(",
+        @"^[ \t]*(?:;[ \t]*(?:Auto-converted to )?Project Bunny DX12\b|shader_model[ \t]*=[ \t]*[a-z]+_6_\d|cs_hash[ \t]*=|match_cs_t\d+_hash[ \t]*=|cs_preskin_command_list[ \t]*=|cs_palette_srv_slot[ \t]*=|compute_scope[ \t]*=|compute_full_write[ \t]*=)|\bps_srv_format\(",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex V3PreSkinMarkerRegex = new(
@@ -436,7 +436,58 @@ public static partial class D3dxIniParser
         };
     }
 
-    public static HashSet<string> ExtractOverrideTargets(string iniText)
+    private static readonly Regex MutatingOverrideDirectiveRegex = new(
+        @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?(?:this|ib|vb\d+|(?:ps|vs|cs|gs|hs|ds)-[tu]\d+|(?:ps|vs|cs)-cb\d+|Resource\\[^\s=]+|handling|run|draw[a-z]*|checktextureoverride|cs_preskin_[a-z_]+|override_[a-z_]+)[ \t]*=",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public sealed record OverrideTargetDescriptor(
+        string SectionName,
+        string Hash,
+        bool IsPreSkin,
+        string? CsHash,
+        string? MatchCsT0Hash,
+        string? MatchCsT1Hash,
+        int? MatchFirstIndex,
+        int? MatchIndexCount,
+        bool IsSkinGuardedPureTex);
+
+    private static readonly Regex SectionCsHashRegex = new(
+        @"^[ \t]*cs_hash[ \t]*=[ \t]*([0-9a-fA-F]{8,16})\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SectionMatchCsT0Regex = new(
+        @"^[ \t]*match_cs_t0_hash[ \t]*=[ \t]*([0-9a-fA-F]{8,16})\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SectionMatchCsT1Regex = new(
+        @"^[ \t]*match_cs_t1_hash[ \t]*=[ \t]*([0-9a-fA-F]{8,16})\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SectionMatchFirstIndexRegex = new(
+        @"^[ \t]*match_first_index[ \t]*=[ \t]*(\d+)\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SectionMatchIndexCountRegex = new(
+        @"^[ \t]*match_index_count[ \t]*=[ \t]*(\d+)\b",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SectionPreSkinMarkerRegex = new(
+        @"^[ \t]*cs_preskin_[a-z_]+[ \t]*=",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SectionIbBindingRegex = new(
+        @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?ib[ \t]*=",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SkinActiveGuardIfRegex = new(
+        @"^[ \t]*if[ \t]+\$pb_skin_active[ \t]*(?:==[ \t]*1|>[ \t]*0)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HandlingSkipDirectiveRegex = new(
+        @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?handling[ \t]*=[ \t]*skip\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static HashSet<string> ExtractOverrideTargets(string iniText, bool excludePassiveVariableProbes = false)
     {
         var targets = new HashSet<string>(StringComparer.Ordinal);
         foreach (Match section in OverrideSectionRegex.Matches(iniText))
@@ -447,6 +498,11 @@ public static partial class D3dxIniParser
             }
 
             var body = section.Groups[2].Value;
+            if (excludePassiveVariableProbes && !MutatingOverrideDirectiveRegex.IsMatch(body))
+            {
+                continue;
+            }
+
             foreach (Match hashMatch in TargetHashRegex.Matches(body))
             {
                 var hash = hashMatch.Groups[1].Value.ToLowerInvariant();
@@ -457,6 +513,198 @@ public static partial class D3dxIniParser
             }
         }
         return targets;
+    }
+
+    public static IReadOnlyList<OverrideTargetDescriptor> ExtractOverrideTargetDescriptors(
+        string iniText,
+        bool excludePassiveVariableProbes = false)
+    {
+        var list = new List<OverrideTargetDescriptor>();
+        foreach (Match section in OverrideSectionRegex.Matches(iniText))
+        {
+            var secName = section.Groups[1].Value.Trim();
+            if (secName.EndsWith("_UncoveredSkip", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var body = section.Groups[2].Value;
+            if (excludePassiveVariableProbes && !MutatingOverrideDirectiveRegex.IsMatch(body))
+            {
+                continue;
+            }
+
+            var hashMatches = TargetHashRegex.Matches(body);
+            if (hashMatches.Count == 0)
+            {
+                continue;
+            }
+
+            var csHash = SectionCsHashRegex.Match(body) is { Success: true } csm ? csm.Groups[1].Value.ToLowerInvariant() : null;
+            var matchCsT0 = SectionMatchCsT0Regex.Match(body) is { Success: true } t0m ? t0m.Groups[1].Value.ToLowerInvariant() : null;
+            var matchCsT1 = SectionMatchCsT1Regex.Match(body) is { Success: true } t1m ? t1m.Groups[1].Value.ToLowerInvariant() : null;
+            int? matchFirst = SectionMatchFirstIndexRegex.Match(body) is { Success: true } fm && int.TryParse(fm.Groups[1].Value, out var fVal) ? fVal : null;
+            int? matchCount = SectionMatchIndexCountRegex.Match(body) is { Success: true } cm && int.TryParse(cm.Groups[1].Value, out var cVal) ? cVal : null;
+            var isPreSkin = SectionPreSkinMarkerRegex.IsMatch(body)
+                || !string.IsNullOrEmpty(matchCsT0)
+                || secName.Contains("_PreSkin_", StringComparison.OrdinalIgnoreCase);
+
+            var isSkinGuardedPureTex = !isPreSkin
+                && !SectionIbBindingRegex.IsMatch(body)
+                && IsBodyGuardedBySkinActive(body);
+
+            foreach (Match hashMatch in hashMatches)
+            {
+                var hash = hashMatch.Groups[1].Value.ToLowerInvariant();
+                if (hash == "deadbeef")
+                {
+                    continue;
+                }
+
+                list.Add(new OverrideTargetDescriptor(
+                    secName,
+                    hash,
+                    isPreSkin,
+                    csHash,
+                    matchCsT0,
+                    matchCsT1,
+                    matchFirst,
+                    matchCount,
+                    isSkinGuardedPureTex));
+            }
+        }
+
+        return list;
+    }
+
+    public static bool OverrideTargetsConflict(
+        OverrideTargetDescriptor a,
+        OverrideTargetDescriptor b,
+        bool allowDistinctSkinGuardedPureTex = false)
+    {
+        if (!string.Equals(a.Hash, b.Hash, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (a.IsPreSkin != b.IsPreSkin)
+        {
+            return false;
+        }
+
+        if (a.IsPreSkin)
+        {
+            if (!string.IsNullOrEmpty(a.MatchCsT0Hash) && !string.IsNullOrEmpty(b.MatchCsT0Hash)
+                && !string.Equals(a.MatchCsT0Hash, b.MatchCsT0Hash, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (!string.IsNullOrEmpty(a.MatchCsT1Hash) && !string.IsNullOrEmpty(b.MatchCsT1Hash)
+                && !string.Equals(a.MatchCsT1Hash, b.MatchCsT1Hash, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (!string.IsNullOrEmpty(a.CsHash) && !string.IsNullOrEmpty(b.CsHash)
+                && !string.Equals(a.CsHash, b.CsHash, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        // Draw/TextureOverride: exact predicate discrimination on `match_first_index` and `match_index_count`.
+        // Two draws with different `match_first_index` or different `match_index_count` are mutually exclusive
+        // (e.g. Lucy Part4 2148+270 vs Pulchra Part4 2358+60 sharing an accessory IB hash).
+        if (a.MatchFirstIndex.HasValue && b.MatchFirstIndex.HasValue
+            && a.MatchFirstIndex.Value != b.MatchFirstIndex.Value)
+        {
+            return false;
+        }
+
+        if (a.MatchIndexCount.HasValue && b.MatchIndexCount.HasValue
+            && a.MatchIndexCount.Value != b.MatchIndexCount.Value)
+        {
+            return false;
+        }
+
+        if (allowDistinctSkinGuardedPureTex && a.IsSkinGuardedPureTex && b.IsSkinGuardedPureTex)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    public static bool HasConflictingOverrideTargets(
+        IReadOnlyList<OverrideTargetDescriptor> targetDescriptors,
+        IReadOnlyList<OverrideTargetDescriptor> otherDescriptors,
+        bool allowDistinctSkinGuardedPureTex = false)
+    {
+        if (targetDescriptors.Count == 0 || otherDescriptors.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var a in targetDescriptors)
+        {
+            foreach (var b in otherDescriptors)
+            {
+                if (OverrideTargetsConflict(a, b, allowDistinctSkinGuardedPureTex))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsBodyGuardedBySkinActive(string body)
+    {
+        var depth = 0;
+        var hasSkinActiveGuard = false;
+
+        foreach (var rawLine in body.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var semi = rawLine.IndexOf(';');
+            var line = (semi >= 0 ? rawLine[..semi] : rawLine).Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            if (line.StartsWith("if ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("if\t", StringComparison.OrdinalIgnoreCase))
+            {
+                if (depth == 0 && SkinActiveGuardIfRegex.IsMatch(line))
+                {
+                    hasSkinActiveGuard = true;
+                }
+                depth++;
+                continue;
+            }
+
+            if (line.Equals("endif", StringComparison.OrdinalIgnoreCase))
+            {
+                if (depth > 0) depth--;
+                continue;
+            }
+
+            if (line.StartsWith("elif ", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("elif\t", StringComparison.OrdinalIgnoreCase)
+                || line.Equals("else", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // Any top-level mutating directive (handling = skip, drawindexed, run =, Resource\PB\*, ps-t*)
+            // outside the `$pb_skin_active` guard disqualifies safe multi-skin coexistence.
+            if (depth == 0 && (HandlingSkipDirectiveRegex.IsMatch(line) || MutatingOverrideDirectiveRegex.IsMatch(line)))
+            {
+                return false;
+            }
+        }
+
+        return hasSkinActiveGuard;
     }
 
     public static IEnumerable<(string Command, string Value)> ExtractFileReferences(string iniText)
@@ -478,6 +726,66 @@ public static partial class D3dxIniParser
     public static bool HasReserveDirectDrawSlots(string iniText) => ReserveDirectDrawSlotsRegex.IsMatch(iniText);
 
     public static bool HasHuntingEnabled(string iniText) => HuntingEnabledRegex.IsMatch(iniText);
+
+    public static bool IsModKeysLocked(string iniText)
+    {
+        var raw = FindSectionKeyValue(iniText, "DX12Gates", "mod_keys");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+        return raw.Equals("0", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("false", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("off", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("no", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string SetModKeysLocked(string iniText, bool locked)
+    {
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        return UpsertSectionKey(iniText, "DX12Gates", "mod_keys", locked ? "0" : "1", newLine);
+    }
+
+    public static bool HasCheckForegroundWindow(string iniText)
+    {
+        var raw = FindSectionKeyValue(iniText, "System", "check_foreground_window");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+        return raw.Equals("1", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("true", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("on", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string SetCheckForegroundWindow(string iniText, bool enabled)
+    {
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        return UpsertSectionKey(iniText, "System", "check_foreground_window", enabled ? "1" : "0", newLine);
+    }
+
+    private static string? FindSectionKeyValue(string iniText, string sectionName, string key)
+    {
+        var headers = SectionRegex.Matches(iniText);
+        var keyRegex = new Regex($@"^[ \t]*{Regex.Escape(key)}[ \t]*=[ \t]*([^;\r\n]*)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        string? lastValue = null;
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (!headers[i].Groups[1].Value.Trim().Equals(sectionName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var start = headers[i].Index + headers[i].Length;
+            var end = i + 1 < headers.Count ? headers[i + 1].Index : iniText.Length;
+            var block = iniText[start..end];
+            foreach (Match m in keyRegex.Matches(block))
+            {
+                lastValue = m.Groups[1].Value.Trim();
+            }
+        }
+        return lastValue;
+    }
 
     public static string EnsureV3Gates(string iniText)
     {

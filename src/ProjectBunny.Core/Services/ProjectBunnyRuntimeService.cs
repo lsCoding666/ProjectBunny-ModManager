@@ -21,6 +21,7 @@ public sealed class ProjectBunnyRuntimeService
         mcp_enabled = 1
         timing_background = 0
         reserve_direct_draw_slots = 1
+        check_foreground_window = 1
         [DX12Gates]
         descriptor_native_palette_views = 1
         [Rendering]

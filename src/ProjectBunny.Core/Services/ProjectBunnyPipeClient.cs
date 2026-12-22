@@ -75,6 +75,12 @@ public sealed class ProjectBunnyPipeClient
                 var exe = root.TryGetProperty("exe", out var exeProp) ? exeProp.GetString() : null;
                 var busy = root.TryGetProperty("reload_busy", out var busyProp) && busyProp.ValueKind == JsonValueKind.True;
                 var reloadResult = root.TryGetProperty("reload_result", out var rrProp) ? rrProp.GetString() : null;
+                bool? liveModKeysLocked = root.TryGetProperty("mod_keys_locked", out var lockProp) && (lockProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    ? lockProp.GetBoolean()
+                    : null;
+                bool? liveCheckForegroundWindow = root.TryGetProperty("check_foreground_window", out var fgProp) && (fgProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    ? fgProp.GetBoolean()
+                    : null;
 
                 if (string.IsNullOrWhiteSpace(exe) || !PathsEqual(exe, expectedExecutablePath))
                 {
@@ -105,6 +111,10 @@ public sealed class ProjectBunnyPipeClient
                             {
                                 liveCaptureReady = eff;
                             }
+                            else if (!liveModKeysLocked.HasValue && string.Equals(key, "mod_keys", StringComparison.OrdinalIgnoreCase))
+                            {
+                                liveModKeysLocked = !eff;
+                            }
                         }
                     }
                 }
@@ -124,7 +134,17 @@ public sealed class ProjectBunnyPipeClient
                     liveSkinProbeSupported = false;
                 }
 
-                return new PipeStatusInfo(true, exe, busy, reloadResult, null, liveNativePalette, liveCaptureReady, liveSkinProbeSupported);
+                return new PipeStatusInfo(
+                    true,
+                    exe,
+                    busy,
+                    reloadResult,
+                    null,
+                    liveNativePalette,
+                    liveCaptureReady,
+                    liveSkinProbeSupported,
+                    liveModKeysLocked,
+                    liveCheckForegroundWindow);
             }
             finally
             {
@@ -172,6 +192,44 @@ public sealed class ProjectBunnyPipeClient
         finally
         {
             CloseHandle(pipe);
+        }
+    }
+
+    public PipeModKeysLockResult TrySetModKeysLocked(int pid, string expectedExecutablePath, bool locked)
+    {
+        try
+        {
+            var pipe = OpenValidatedPipe(pid, TimeSpan.FromSeconds(1));
+            try
+            {
+                using (var status = SendRequest(pipe, "STATUS", TimeSpan.FromSeconds(3)))
+                {
+                    var exe = status.RootElement.TryGetProperty("exe", out var exeProp) ? exeProp.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(exe) || !PathsEqual(exe, expectedExecutablePath))
+                    {
+                        return new PipeModKeysLockResult(false, false, false, "正在运行的是另一个游戏目录。");
+                    }
+                }
+
+                try
+                {
+                    using var reply = SendRequest(pipe, locked ? "MOD_KEYS_LOCK\t1" : "MOD_KEYS_LOCK\t0", TimeSpan.FromSeconds(3));
+                    var effLocked = reply.RootElement.TryGetProperty("locked", out var lockedProp) && lockedProp.ValueKind == JsonValueKind.True;
+                    return new PipeModKeysLockResult(true, false, effLocked, null);
+                }
+                catch (IOException ex) when (ex.Message.Contains("Unknown command", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new PipeModKeysLockResult(false, true, false, ex.Message);
+                }
+            }
+            finally
+            {
+                CloseHandle(pipe);
+            }
+        }
+        catch (Exception ex)
+        {
+            return new PipeModKeysLockResult(false, false, false, ex.Message);
         }
     }
 
