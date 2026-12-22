@@ -711,9 +711,34 @@ public sealed partial class StagingQueueViewModel : ObservableObject
         await ImportLocalPackagesWithDialogAsync(dialog.FileNames);
     }
 
+    [RelayCommand]
+    private async Task ImportLocalDx11FolderAsync()
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = Loc.Pick("选择本地 DX11 Mod 文件夹（如 ZZMI\\Mods 下的角色文件夹）", "Select Local DX11 Mod Folder (e.g., under ZZMI\\Mods)"),
+            Multiselect = true
+        };
+
+        var zzmiMods = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "XXMI Launcher", "ZZMI", "Mods");
+        if (Directory.Exists(zzmiMods))
+        {
+            dialog.InitialDirectory = zzmiMods;
+        }
+
+        if (dialog.ShowDialog() != true || dialog.FolderNames.Length == 0)
+        {
+            return;
+        }
+
+        await ImportLocalPackagesWithDialogAsync(dialog.FolderNames);
+    }
+
     public async Task ImportLocalPackagesWithDialogAsync(IEnumerable<string> archivePaths)
     {
-        var files = archivePaths.Where(File.Exists).ToList();
+        var files = archivePaths.Where(p => File.Exists(p) || Directory.Exists(p)).ToList();
         if (files.Count == 0) return;
 
         IsViewingArchived = false;

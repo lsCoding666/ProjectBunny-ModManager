@@ -59,6 +59,7 @@
     <!-- StagingQueueView -->
     <sys:String x:Key="Loc_StagingHeader">Downloads &amp; Conversion Library (PendingMods)</sys:String>
     <sys:String x:Key="Loc_ImportDx11ZipBtn">Import DX11 Package…</sys:String>
+    <sys:String x:Key="Loc_ImportDx11FolderBtn">Import DX11 Folder…</sys:String>
     <sys:String x:Key="Loc_OpenPendingDirBtn">Open PendingMods Folder</sys:String>
     <sys:String x:Key="Loc_DownloadTasksHeader">Active Downloads</sys:String>
     <sys:String x:Key="Loc_ClearFinishedBtn">Clear Finished</sys:String>

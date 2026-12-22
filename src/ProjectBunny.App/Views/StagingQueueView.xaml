@@ -35,6 +35,11 @@
                     Icon="{ui:SymbolIcon Add24}"
                     Command="{Binding ImportLocalDx11PackageCommand}"
                     Margin="0,0,8,0" />
+                <ui:Button
+                    Content="{DynamicResource Loc_ImportDx11FolderBtn}"
+                    Icon="{ui:SymbolIcon FolderAdd24}"
+                    Command="{Binding ImportLocalDx11FolderCommand}"
+                    Margin="0,0,8,0" />
                 <ui:Button Content="{DynamicResource Loc_OpenPendingDirBtn}" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding OpenPendingDirectoryCommand}" Margin="0,0,8,0" />
                 <ui:Button ToolTip="{DynamicResource Loc_RefreshShort}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding ManualRefreshCommand}" />
             </StackPanel>

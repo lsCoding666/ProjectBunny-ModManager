@@ -368,16 +368,23 @@ public sealed class StagingQueueService
             throw new InvalidOperationException("未配置 PendingMods 待转换目录。");
         }
 
-        if (string.IsNullOrWhiteSpace(request.SourceArchivePath) || !File.Exists(request.SourceArchivePath))
+        if (string.IsNullOrWhiteSpace(request.SourceArchivePath)
+            || (!File.Exists(request.SourceArchivePath) && !Directory.Exists(request.SourceArchivePath)))
         {
-            throw new FileNotFoundException($"找不到要导入的压缩包文件：{request.SourceArchivePath}");
+            throw new FileNotFoundException($"找不到要导入的压缩包或文件夹：{request.SourceArchivePath}");
         }
 
-        var srcFull = Path.GetFullPath(request.SourceArchivePath);
-        var ext = Path.GetExtension(srcFull);
-        if (!ArchiveExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
+        var srcFull = Path.GetFullPath(request.SourceArchivePath).TrimEnd('\\', '/');
+        var isDirectory = Directory.Exists(srcFull);
+        var ext = isDirectory ? ".zip" : Path.GetExtension(srcFull);
+        if (!isDirectory && !ArchiveExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException($"不支持的压缩包格式：{ext}（支持 .zip / .7z / .rar）。");
+            throw new InvalidOperationException($"不支持的压缩包格式：{ext}（支持 .zip / .7z / .rar 或 Mod 文件夹）。");
+        }
+
+        if (isDirectory && !Directory.EnumerateFiles(srcFull, "*", SearchOption.AllDirectories).Any())
+        {
+            throw new InvalidOperationException($"要导入的文件夹为空：{srcFull}");
         }
 
         var resolvedChar = ZzzCharacterRegistry.Resolve(request.Character);
@@ -388,10 +395,20 @@ public sealed class StagingQueueService
         var categoryFolder = SanitizePathSegment(canonicalCharacter, "General", 48);
         var modName = !string.IsNullOrWhiteSpace(request.Name)
             ? request.Name.Trim()
-            : Path.GetFileNameWithoutExtension(srcFull);
+            : (isDirectory ? Path.GetFileName(srcFull) : Path.GetFileNameWithoutExtension(srcFull));
         var baseFolderSlug = SanitizePathSegment(modName, "local-mod", 64);
 
         var fullRoot = Path.GetFullPath(pendingRoot);
+        if (isDirectory)
+        {
+            var srcWithSep = srcFull + Path.DirectorySeparatorChar;
+            var rootWithSep = fullRoot.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+            if (rootWithSep.StartsWith(srcWithSep, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("不能将包含 PendingMods 待转换目录本身的上级目录作为单个 Mod 导入。");
+            }
+        }
+
         var charRoot = Path.Combine(fullRoot, categoryFolder);
         Directory.CreateDirectory(charRoot);
 
@@ -404,9 +421,21 @@ public sealed class StagingQueueService
         }
         Directory.CreateDirectory(targetDir);
 
-        var safeFileName = SanitizeFileName(Path.GetFileName(srcFull), "source" + ext.ToLowerInvariant());
+        var safeFileName = isDirectory
+            ? SanitizeFileName(baseFolderSlug + ".zip", "source.zip")
+            : SanitizeFileName(Path.GetFileName(srcFull), "source" + ext.ToLowerInvariant());
         var destArchivePath = Path.Combine(targetDir, safeFileName);
-        if (!string.Equals(srcFull, destArchivePath, StringComparison.OrdinalIgnoreCase))
+        if (isDirectory)
+        {
+            if (File.Exists(destArchivePath))
+            {
+                File.Delete(destArchivePath);
+            }
+            await Task.Run(
+                () => ZipFile.CreateFromDirectory(srcFull, destArchivePath, CompressionLevel.Fastest, includeBaseDirectory: false),
+                ct);
+        }
+        else if (!string.Equals(srcFull, destArchivePath, StringComparison.OrdinalIgnoreCase))
         {
             File.Copy(srcFull, destArchivePath, overwrite: true);
         }

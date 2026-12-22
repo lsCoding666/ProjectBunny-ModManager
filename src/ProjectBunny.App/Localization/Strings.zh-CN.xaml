@@ -59,6 +59,7 @@
     <!-- StagingQueueView -->
     <sys:String x:Key="Loc_StagingHeader">下载与转换库 (PendingMods)</sys:String>
     <sys:String x:Key="Loc_ImportDx11ZipBtn">导入 DX11 压缩包…</sys:String>
+    <sys:String x:Key="Loc_ImportDx11FolderBtn">导入 DX11 文件夹…</sys:String>
     <sys:String x:Key="Loc_OpenPendingDirBtn">打开 PendingMods 目录</sys:String>
     <sys:String x:Key="Loc_DownloadTasksHeader">下载任务</sys:String>
     <sys:String x:Key="Loc_ClearFinishedBtn">清除已完成</sys:String>

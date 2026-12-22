@@ -132,6 +132,41 @@ public sealed class StagingQueueTests : IDisposable
         Assert.Contains("按 / 打开切换面板", prompt);
     }
 
+    [Fact]
+    public async Task ImportLocalPackageAsync_FolderSource_PacksToZipAndPreservesSourceFolder()
+    {
+        var zzmiModDir = Path.Combine(Path.GetTempPath(), "pbmm_zzmi_folder_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(zzmiModDir, "Textures"));
+            File.WriteAllText(Path.Combine(zzmiModDir, "Ellen.ini"), "[TextureOverrideEllenBody]\nhash = 12345678\n");
+            File.WriteAllBytes(Path.Combine(zzmiModDir, "Textures", "diffuse.dds"), [1, 2, 3, 4]);
+
+            var imported = await _staging.ImportLocalPackageAsync(
+                _pendingDir,
+                new LocalPendingImportRequest(
+                    SourceArchivePath: zzmiModDir,
+                    Name: "艾莲测试文件夹",
+                    Character: "艾莲"));
+
+            Assert.Equal("Ellen Joe", imported.Character);
+            Assert.NotNull(imported.ArchivePath);
+            Assert.True(File.Exists(imported.ArchivePath));
+            Assert.EndsWith(".zip", imported.ArchivePath, StringComparison.OrdinalIgnoreCase);
+
+            using var archive = System.IO.Compression.ZipFile.OpenRead(imported.ArchivePath!);
+            Assert.Contains(archive.Entries, e => e.FullName.Equals("Ellen.ini", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(archive.Entries, e => e.FullName.Replace('\\', '/').Equals("Textures/diffuse.dds", StringComparison.OrdinalIgnoreCase));
+
+            // Source ZZMI folder must remain intact
+            Assert.True(File.Exists(Path.Combine(zzmiModDir, "Ellen.ini")));
+        }
+        finally
+        {
+            if (Directory.Exists(zzmiModDir)) Directory.Delete(zzmiModDir, recursive: true);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_pendingDir)) Directory.Delete(_pendingDir, recursive: true);

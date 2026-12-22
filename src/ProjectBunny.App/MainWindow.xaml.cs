@@ -352,7 +352,8 @@ public partial class MainWindow : FluentWindow
         {
             var files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
             if (files is not null && files.Any(f =>
-                f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                Directory.Exists(f)
+                || f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                 || f.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)
                 || f.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)))
             {
@@ -371,10 +372,10 @@ public partial class MainWindow : FluentWindow
         var files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
         if (files is null) return;
 
-        var archives = files.Where(f => File.Exists(f) && (
+        var archives = files.Where(f => Directory.Exists(f) || (File.Exists(f) && (
             f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
             || f.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)
-            || f.EndsWith(".rar", StringComparison.OrdinalIgnoreCase))).ToList();
+            || f.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)))).ToList();
         if (archives.Count == 0) return;
 
         if (StagingView.Visibility == Visibility.Visible)
