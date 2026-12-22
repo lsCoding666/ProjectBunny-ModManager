@@ -25,8 +25,12 @@ public sealed record Dx12ModItem(
     IReadOnlyList<ModHotkeyInfo>? Hotkeys = null,
     string? SkinId = null,
     string? SkinName = null,
-    string? CharacterId = null
-);
+    string? CharacterId = null,
+    string Category = "Character"
+)
+{
+    public bool IsUtility => string.Equals(Category, "Utility", StringComparison.OrdinalIgnoreCase);
+}
 
 public sealed record ModOperationResult(
     bool Success,

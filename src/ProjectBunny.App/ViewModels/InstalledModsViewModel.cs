@@ -214,6 +214,12 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     private bool _isRefreshing;
     private bool _refreshQueued;
 
+    private const string UtilityGroupKey = "__utility__";
+
+    private static string AllTypesLabel => Loc.Pick("全部类型", "All Types");
+    private static string CharacterTypeLabel => Loc.Pick("角色外观", "Characters");
+    private static string UtilityTypeLabel => Loc.Pick("功能工具", "Utilities");
+    private static string UtilityGroupDisplay => Loc.Pick("功能工具（全局）", "Utilities (Global)");
     private static string AllCharsLabel => Loc.Pick("全部角色", "All Characters");
     private static string AllStatusLabel => Loc.Pick("全部状态", "All Status");
     private static string EnabledOnlyLabel => Loc.Pick("仅已启用", "Enabled Only");
@@ -236,6 +242,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
     }
 
     public BulkObservableCollection<InstalledListRowVm> VisibleRows { get; } = [];
+    public ObservableCollection<string> TypeFilters { get; } = [];
     public ObservableCollection<string> CharacterFilters { get; } = [];
     public ObservableCollection<string> StatusFilters { get; } = [];
 
@@ -261,6 +268,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
     [ObservableProperty] private string _gameDirectory = string.Empty;
     [ObservableProperty] private string _searchText = string.Empty;
+    [ObservableProperty] private string _selectedTypeFilter = string.Empty;
     [ObservableProperty] private string _selectedCharacterFilter = string.Empty;
     [ObservableProperty] private string _selectedStatusFilter = string.Empty;
     [ObservableProperty] private bool _isBusy;
@@ -299,6 +307,10 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         {
             _searchDebounceTimer.Start();
         }
+    }
+    partial void OnSelectedTypeFilterChanged(string value)
+    {
+        if (!_suppressFilterCallback) RebuildGroups();
     }
     partial void OnSelectedCharacterFilterChanged(string value)
     {
@@ -352,6 +364,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
     private void RebuildFilterOptions(bool preserveSelection)
     {
+        var prevTypeIdx = preserveSelection ? Math.Max(0, TypeFilters.IndexOf(SelectedTypeFilter)) : 0;
         var prevStatusIdx = preserveSelection ? Math.Max(0, StatusFilters.IndexOf(SelectedStatusFilter)) : 0;
         var wasAllChars = !preserveSelection || CharacterFilters.Count == 0 || SelectedCharacterFilter == CharacterFilters[0];
         var prevChar = SelectedCharacterFilter;
@@ -359,6 +372,12 @@ public sealed partial class InstalledModsViewModel : ObservableObject
         _suppressFilterCallback = true;
         try
         {
+            TypeFilters.Clear();
+            TypeFilters.Add(AllTypesLabel);
+            TypeFilters.Add(CharacterTypeLabel);
+            TypeFilters.Add(UtilityTypeLabel);
+            SelectedTypeFilter = TypeFilters[Math.Clamp(prevTypeIdx, 0, TypeFilters.Count - 1)];
+
             StatusFilters.Clear();
             StatusFilters.Add(AllStatusLabel);
             StatusFilters.Add(EnabledOnlyLabel);
@@ -368,6 +387,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             CharacterFilters.Clear();
             CharacterFilters.Add(AllCharsLabel);
             var distinctCharDisplays = _allMods
+                .Where(m => !m.IsUtility)
                 .Select(m => ZzzCharacterRegistry.FormatCharacterName(m.CharacterId ?? m.Character, Loc.IsEnglish))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(c => c);
@@ -456,6 +476,14 @@ public sealed partial class InstalledModsViewModel : ObservableObject
 
                 foreach (var m in list)
                 {
+                    if (m.IsUtility)
+                    {
+                        var utilDisplay = isEnglish ? "Utilities (Global)" : "功能工具（全局）";
+                        var utilBlob = $"{m.Name}\0{m.Character}\0{m.Id}\0{m.IncludePath}\0{utilDisplay}\0utility\0global\0功能\0工具\0通用";
+                        meta.Add((m, UtilityGroupKey, utilDisplay, utilBlob));
+                        continue;
+                    }
+
                     var gk = ZzzCharacterRegistry.ResolveGroupKey(m.CharacterId, m.Character);
                     var display = ZzzCharacterRegistry.FormatCharacterName(m.CharacterId ?? m.Character, isEnglish);
                     var reg = ZzzCharacterRegistry.Resolve(m.CharacterId ?? m.Character);
@@ -590,9 +618,21 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             query = query.Where(c => c.SearchBlob.Contains(needle, StringComparison.OrdinalIgnoreCase));
         }
 
-        if (!string.IsNullOrWhiteSpace(SelectedCharacterFilter) && SelectedCharacterFilter != AllCharsLabel)
+        if (SelectedTypeFilter == CharacterTypeLabel)
         {
-            query = query.Where(c => c.Character.Equals(SelectedCharacterFilter, StringComparison.OrdinalIgnoreCase));
+            query = query.Where(c => !c.Model.IsUtility);
+        }
+        else if (SelectedTypeFilter == UtilityTypeLabel)
+        {
+            query = query.Where(c => c.Model.IsUtility);
+        }
+
+        if (!string.IsNullOrWhiteSpace(SelectedCharacterFilter)
+            && SelectedCharacterFilter != AllCharsLabel
+            && SelectedTypeFilter != UtilityTypeLabel)
+        {
+            query = query.Where(c => !c.Model.IsUtility
+                && c.Character.Equals(SelectedCharacterFilter, StringComparison.OrdinalIgnoreCase));
         }
 
         if (SelectedStatusFilter == EnabledOnlyLabel)
@@ -604,11 +644,16 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             query = query.Where(c => !c.IsEnabled);
         }
 
-        foreach (var grp in query.GroupBy(c => c.GroupKey, StringComparer.OrdinalIgnoreCase))
+        var grouped = query
+            .GroupBy(c => c.GroupKey, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => string.Equals(g.Key, UtilityGroupKey, StringComparison.OrdinalIgnoreCase) ? 0 : 1);
+
+        foreach (var grp in grouped)
         {
             var cards = grp.ToList();
-            var displayTitle = cards[0].Character;
-            var canMix = cards.Count >= 2 && _mixableCharacterKeys.Contains(grp.Key);
+            var isUtilityGroup = string.Equals(grp.Key, UtilityGroupKey, StringComparison.OrdinalIgnoreCase);
+            var displayTitle = isUtilityGroup ? UtilityGroupDisplay : cards[0].Character;
+            var canMix = !isUtilityGroup && cards.Count >= 2 && _mixableCharacterKeys.Contains(grp.Key);
             var isExpanded = !_collapsedGroupKeys.Contains(grp.Key);
             _groups.Add(new CharacterModGroupVm(this, grp.Key, displayTitle, cards, canMix, isExpanded));
         }

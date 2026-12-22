@@ -84,8 +84,9 @@
         <Grid Grid.Row="2" Margin="0,0,0,14">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="180" />
-                <ColumnDefinition Width="140" />
+                <ColumnDefinition Width="130" />
+                <ColumnDefinition Width="170" />
+                <ColumnDefinition Width="130" />
             </Grid.ColumnDefinitions>
 
             <ui:TextBox
@@ -97,12 +98,18 @@
 
             <ComboBox
                 Grid.Column="1"
+                ItemsSource="{Binding TypeFilters}"
+                SelectedItem="{Binding SelectedTypeFilter}"
+                Margin="0,0,10,0" />
+
+            <ComboBox
+                Grid.Column="2"
                 ItemsSource="{Binding CharacterFilters}"
                 SelectedItem="{Binding SelectedCharacterFilter}"
                 Margin="0,0,10,0" />
 
             <ComboBox
-                Grid.Column="2"
+                Grid.Column="3"
                 ItemsSource="{Binding StatusFilters}"
                 SelectedItem="{Binding SelectedStatusFilter}" />
         </Grid>

@@ -1933,6 +1933,7 @@ public sealed class Dx12ModService
                         ?? (skinMatch is not null ? ZzzCharacterRegistry.Resolve(skinMatch.CharacterId) : null);
                     var characterId = canonicalChar?.Id ?? skinMatch?.CharacterId;
                     var character = canonicalChar?.NameZh ?? rawCharacter;
+                    var category = DetectModCategory(record.Category, rawCharacter, iniText, modDir, skinMatch is not null || canonicalChar is not null);
 
                     var name = string.IsNullOrWhiteSpace(record.Character) && known is not null && !string.IsNullOrWhiteSpace(known.Name)
                         ? known.Name
@@ -1961,7 +1962,8 @@ public sealed class Dx12ModService
                         Hotkeys: hotkeys,
                         SkinId: skinMatch?.SkinId,
                         SkinName: skinMatch?.SkinName,
-                        CharacterId: characterId));
+                        CharacterId: characterId,
+                        Category: category));
                 }
                 catch
                 {
@@ -2127,7 +2129,9 @@ public sealed class Dx12ModService
             }
 
             var sameManagedFolder = inManagedDir && GetPosixParent(otherNorm).Equals(targetDir, StringComparison.Ordinal);
-            var sameCharacter = target.Character != Uncategorized && string.Equals(other.Character, target.Character, StringComparison.Ordinal);
+            var sameCharacter = !target.IsUtility && !other.IsUtility
+                && target.Character != Uncategorized
+                && string.Equals(other.Character, target.Character, StringComparison.Ordinal);
 
             var otherIniPath = Path.Combine(game, other.IncludePath);
             var otherIniText = File.Exists(otherIniPath)
@@ -3528,12 +3532,59 @@ public sealed class Dx12ModService
         public string? Notes { get; set; }
     }
 
+    internal static string DetectModCategory(
+        string? explicitCategory,
+        string? rawCharacter,
+        string iniText,
+        string? modDir,
+        bool hasKnownCharacter)
+    {
+        if (string.Equals(explicitCategory?.Trim(), "Utility", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Utility";
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawCharacter))
+        {
+            var c = rawCharacter.Trim();
+            if (c.Contains("通用", StringComparison.OrdinalIgnoreCase)
+                || c.Contains("全局", StringComparison.OrdinalIgnoreCase)
+                || c.Equals("Utility", StringComparison.OrdinalIgnoreCase)
+                || c.Equals("Global", StringComparison.OrdinalIgnoreCase)
+                || c.Equals("General", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Utility";
+            }
+        }
+
+        if (hasKnownCharacter)
+        {
+            return "Character";
+        }
+
+        var hasPortMeshes = !string.IsNullOrWhiteSpace(modDir)
+            && Directory.Exists(Path.Combine(modDir, "PortMeshes"));
+        if (!hasPortMeshes && !string.IsNullOrWhiteSpace(iniText))
+        {
+            var hasShaderRule = iniText.Contains("[ShaderRegex", StringComparison.OrdinalIgnoreCase)
+                || iniText.Contains("[ShaderOverride", StringComparison.OrdinalIgnoreCase);
+            var hasTextureOverride = iniText.Contains("[TextureOverride", StringComparison.OrdinalIgnoreCase);
+            if (hasShaderRule && !hasTextureOverride)
+            {
+                return "Utility";
+            }
+        }
+
+        return "Character";
+    }
+
     private sealed class InstallRecord
     {
         public string? Name { get; set; }
         public string? Entry { get; set; }
         public string? EntryHash { get; set; }
         public string? Character { get; set; }
+        public string? Category { get; set; }
         public string? SourceUrl { get; set; }
         public string? Notes { get; set; }
     }
