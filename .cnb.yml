@@ -1,0 +1,118 @@
+# Auto-sync GitHub Releases to CNB Release attachments (including latest.json manifest)
+# Public GitHub repo: https://github.com/lsCoding666/ProjectBunny-ModManager
+# CNB mirror repo:    https://cnb.cool/lsCoding666/ProjectBunny-ModManager
+
+main:
+  web_trigger_sync_github_release: &sync_github_release
+    - docker:
+        image: alpine:latest
+      stages:
+        - name: fetch github release and assets
+          script: |
+            set -eu
+            apk add --no-cache curl jq >/dev/null
+
+            GH_REPO="lsCoding666/ProjectBunny-ModManager"
+            CNB_HOST="cnb.cool"
+            CNB_SLUG="${CNB_REPO_SLUG:-lsCoding666/ProjectBunny-ModManager}"
+            WORKDIR="_cnb_release_sync"
+            ASSET_DIR="${WORKDIR}/assets"
+
+            rm -rf "${WORKDIR}"
+            mkdir -p "${ASSET_DIR}"
+
+            echo "Fetching latest release metadata from GitHub (${GH_REPO})..."
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "User-Agent: cnb-release-sync" \
+              "https://api.github.com/repos/${GH_REPO}/releases/latest" \
+              -o "${WORKDIR}/gh-release.json"
+
+            RELEASE_TAG="$(jq -r '.tag_name // empty' "${WORKDIR}/gh-release.json")"
+            RELEASE_NAME="$(jq -r '.name // .tag_name // empty' "${WORKDIR}/gh-release.json")"
+            if [ -z "${RELEASE_TAG}" ]; then
+              echo "ERROR: GitHub latest release missing tag_name" >&2
+              exit 1
+            fi
+
+            # Skip re-uploading when CNB already serves the exact same tag (unless FORCE_SYNC=true)
+            CNB_TAG=""
+            if [ "${FORCE_SYNC:-false}" != "true" ]; then
+              CNB_LATEST_JSON="$(curl -fsSL "https://${CNB_HOST}/${CNB_SLUG}/-/releases/latest/download/latest.json" 2>/dev/null || true)"
+              if [ -n "${CNB_LATEST_JSON}" ]; then
+                CNB_TAG="$(printf '%s' "${CNB_LATEST_JSON}" | jq -r '.tag_name // empty' 2>/dev/null || true)"
+              fi
+            fi
+
+            if [ -n "${CNB_TAG}" ] && [ "${CNB_TAG}" = "${RELEASE_TAG}" ]; then
+              echo "CNB already has latest release ${RELEASE_TAG}; skipping sync."
+              echo "##[set-output skip_sync=true]"
+              echo "##[set-output release_tag=${RELEASE_TAG}]"
+              echo "##[set-output release_name=${RELEASE_NAME}]"
+              exit 0
+            fi
+
+            echo "Syncing release ${RELEASE_TAG} (${RELEASE_NAME})..."
+            jq -r '.body // ""' "${WORKDIR}/gh-release.json" > "${WORKDIR}/release-notes.md"
+
+            # Download all GitHub release assets via temp file list (POSIX sh safe, avoids piped subshell exit masking)
+            jq -r '.assets[]? | [.name, .browser_download_url] | @tsv' "${WORKDIR}/gh-release.json" > "${WORKDIR}/assets.tsv"
+            while IFS="$(printf '\t')" read -r NAME URL; do
+              if [ -n "${NAME}" ] && [ -n "${URL}" ]; then
+                echo "Downloading ${NAME}..."
+                curl -fsSL -L "${URL}" -o "${ASSET_DIR}/${NAME}"
+              fi
+            done < "${WORKDIR}/assets.tsv"
+
+            # Generate GitHub-compatible latest.json pointing to CNB direct links
+            jq -n \
+              --slurpfile rel "${WORKDIR}/gh-release.json" \
+              --arg host "${CNB_HOST}" \
+              --arg slug "${CNB_SLUG}" \
+              --arg tag "${RELEASE_TAG}" \
+              '$rel[0] as $r | {
+                tag_name: $r.tag_name,
+                name: ($r.name // $r.tag_name),
+                html_url: ("https://" + $host + "/" + $slug + "/-/releases/tag/" + $tag),
+                published_at: $r.published_at,
+                body: ($r.body // ""),
+                assets: [
+                  ($r.assets[]? | {
+                    name: .name,
+                    size: .size,
+                    content_type: .content_type,
+                    browser_download_url: ("https://" + $host + "/" + $slug + "/-/releases/download/" + $tag + "/" + .name)
+                  })
+                ]
+              }' > "${ASSET_DIR}/latest.json"
+
+            echo "Prepared assets:"
+            ls -lh "${ASSET_DIR}"
+
+            echo "##[set-output skip_sync=false]"
+            echo "##[set-output release_tag=${RELEASE_TAG}]"
+            echo "##[set-output release_name=${RELEASE_NAME}]"
+          exports:
+            skip_sync: SKIP_SYNC
+            release_tag: RELEASE_TAG
+            release_name: RELEASE_NAME
+
+        - name: create or update cnb release
+          if: test "${SKIP_SYNC}" != "true"
+          type: git:release
+          options:
+            tag: ${RELEASE_TAG}
+            title: ${RELEASE_NAME}
+            descriptionFromFile: _cnb_release_sync/release-notes.md
+            overlying: false
+            latest: true
+
+        - name: upload release attachments
+          if: test "${SKIP_SYNC}" != "true"
+          image: cnbcool/attachments:latest
+          settings:
+            tag: ${RELEASE_TAG}
+            attachments:
+              - "_cnb_release_sync/assets/*"
+
+  "crontab: 0 */6 * * *": *sync_github_release

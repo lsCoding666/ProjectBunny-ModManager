@@ -124,6 +124,102 @@ public class AppUpdateServiceTests
         Assert.Equal("https://github.com/lsCoding666/ProjectBunny-ModManager/releases/download/v1.6.0/SHA256SUMS.txt", result.Sha256SumsUrl);
     }
 
+    [Fact]
+    public async Task CheckForUpdatesAsync_PrefersCnbManifestWhenAvailable()
+    {
+        const string cnbPayload = """
+            {
+              "tag_name": "v2.3.0",
+              "name": "Project Bunny DX12 Mod Manager v2.3.0",
+              "html_url": "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/tag/v2.3.0",
+              "published_at": "2026-12-23T12:00:00Z",
+              "body": "## Highlights\n- CNB mirror",
+              "assets": [
+                {
+                  "name": "ProjectBunny-ModManager-v2.3.0-win-x64.zip",
+                  "browser_download_url": "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/download/v2.3.0/ProjectBunny-ModManager-v2.3.0-win-x64.zip"
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "browser_download_url": "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/download/v2.3.0/SHA256SUMS.txt"
+                }
+              ]
+            }
+            """;
+
+        var requestedHosts = new List<string>();
+        var service = new AppUpdateService((_, _) => new CallbackHttpMessageHandler(req =>
+        {
+            requestedHosts.Add(req.RequestUri?.Host ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(cnbPayload, Encoding.UTF8, "application/json")
+            };
+        }));
+
+        var result = await service.CheckForUpdatesAsync(currentVersionOverride: "2.2.1");
+
+        Assert.True(result.Success);
+        Assert.True(result.HasUpdate);
+        Assert.Equal("2.3.0", result.LatestVersion);
+        Assert.Equal("https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/tag/v2.3.0", result.ReleaseUrl);
+        Assert.Equal("https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/download/v2.3.0/ProjectBunny-ModManager-v2.3.0-win-x64.zip", result.DownloadUrl);
+        Assert.Equal("https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/download/v2.3.0/SHA256SUMS.txt", result.Sha256SumsUrl);
+        Assert.Equal(["cnb.cool"], requestedHosts);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_FallsBackToGitHubWhenCnbManifestUnavailable()
+    {
+        const string githubPayload = """
+            {
+              "tag_name": "v2.3.0",
+              "name": "Project Bunny DX12 Mod Manager v2.3.0",
+              "html_url": "https://github.com/lsCoding666/ProjectBunny-ModManager/releases/tag/v2.3.0",
+              "assets": [
+                {
+                  "name": "ProjectBunny-ModManager-v2.3.0-win-x64.zip",
+                  "browser_download_url": "https://github.com/lsCoding666/ProjectBunny-ModManager/releases/download/v2.3.0/ProjectBunny-ModManager-v2.3.0-win-x64.zip"
+                }
+              ]
+            }
+            """;
+
+        var requestedHosts = new List<string>();
+        var service = new AppUpdateService((_, _) => new CallbackHttpMessageHandler(req =>
+        {
+            var host = req.RequestUri?.Host ?? string.Empty;
+            requestedHosts.Add(host);
+            if (host.Equals("cnb.cool", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound)
+                {
+                    ReasonPhrase = "Not Found",
+                    Content = new StringContent("not found", Encoding.UTF8, "text/plain")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(githubPayload, Encoding.UTF8, "application/json")
+            };
+        }));
+
+        var result = await service.CheckForUpdatesAsync(currentVersionOverride: "2.2.1");
+
+        Assert.True(result.Success);
+        Assert.True(result.HasUpdate);
+        Assert.Equal("2.3.0", result.LatestVersion);
+        Assert.Equal("https://github.com/lsCoding666/ProjectBunny-ModManager/releases/tag/v2.3.0", result.ReleaseUrl);
+        Assert.Equal(["cnb.cool", "api.github.com"], requestedHosts);
+    }
+
+    private sealed class CallbackHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responder(request));
+    }
+
     private sealed class RateLimitedFallbackHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

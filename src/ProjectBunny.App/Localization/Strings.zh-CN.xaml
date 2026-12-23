@@ -139,9 +139,9 @@
     <sys:String x:Key="Loc_CrashHistoryPathLabel">路径:</sys:String>
     <sys:String x:Key="Loc_UploadCrashReportBtn">手动上传诊断日志</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 运行时（d3d12.dll）安装与更新</sys:String>
-    <sys:String x:Key="Loc_RuntimeUrlLabel">在线下载源（支持 GitHub Releases API 或 .dll / .zip 直链；下载时自动走下方代理配置）</sys:String>
+    <sys:String x:Key="Loc_RuntimeUrlLabel">在线下载源（默认 CNB 镜像并自动回退 GitHub；支持 Releases API 或 .dll / .zip 直链）</sys:String>
     <sys:String x:Key="Loc_InstallBundledDllBtn">安装内置 d3d12.dll</sys:String>
-    <sys:String x:Key="Loc_DownloadGithubDllBtn">从 GitHub 下载安装</sys:String>
+    <sys:String x:Key="Loc_DownloadGithubDllBtn">在线下载安装</sys:String>
     <sys:String x:Key="Loc_PickLocalDllBtn">选择本地 DLL / ZIP</sys:String>
     <sys:String x:Key="Loc_UninstallDllBtn">卸载加载器</sys:String>
     <sys:String x:Key="Loc_V3DiagHeader">Project Bunny DX12 v3 门控体检</sys:String>

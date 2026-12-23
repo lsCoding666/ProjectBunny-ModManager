@@ -236,6 +236,24 @@ public sealed class ProjectBunnyRuntimeService
             throw new InvalidOperationException("请提供有效的 http:// 或 https:// 运行时下载地址。");
         }
 
+        try
+        {
+            return await DownloadRuntimeSingleAsync(uri, httpProxy, ct, proxyMode).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            && string.Equals(sourceUrl.Trim(), AppSettings.DefaultRuntimeDownloadUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            var fallbackUri = new Uri(AppSettings.FallbackRuntimeDownloadUrl);
+            return await DownloadRuntimeSingleAsync(fallbackUri, httpProxy, ct, proxyMode).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<(string LocalFilePath, string Label)> DownloadRuntimeSingleAsync(
+        Uri uri,
+        string? httpProxy,
+        CancellationToken ct,
+        string? proxyMode)
+    {
         using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, allowAutoRedirect: true);
         using var client = new HttpClient(handler)
         {

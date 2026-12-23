@@ -4,8 +4,19 @@ namespace ProjectBunny.Core.Models;
 
 public sealed class AppSettings
 {
-    public const string DefaultRuntimeDownloadUrl = "https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest";
-    public const string DefaultProfileIndexUrl = "https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json";
+    public const string CnbHost = "cnb.cool";
+    public const string CnbRepoSlug = "lsCoding666/ProjectBunny-ModManager";
+
+    public const string DefaultRuntimeDownloadUrl =
+        "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/latest/download/ProjectBunny-DX12-Runtime-v3.zip";
+    public const string FallbackRuntimeDownloadUrl =
+        "https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest";
+
+    public const string DefaultProfileIndexUrl =
+        "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/git/raw/main/profiles/index.json";
+    public const string FallbackProfileIndexUrl =
+        "https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json";
+
     public const string DefaultCrashReportEndpoint = "https://projectbunny.comitchat.xyz/v1/report";
 
     public const string EngineModeV4 = "V4";

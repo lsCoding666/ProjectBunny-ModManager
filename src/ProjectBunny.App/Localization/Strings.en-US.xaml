@@ -139,9 +139,9 @@
     <sys:String x:Key="Loc_CrashHistoryPathLabel">Path:</sys:String>
     <sys:String x:Key="Loc_UploadCrashReportBtn">Upload Diagnostic Log</sys:String>
     <sys:String x:Key="Loc_RuntimeHeader">Project Bunny DX12 Runtime (d3d12.dll)</sys:String>
-    <sys:String x:Key="Loc_RuntimeUrlLabel">Online download source (GitHub Releases API or direct .dll / .zip URL; respects proxy below)</sys:String>
+    <sys:String x:Key="Loc_RuntimeUrlLabel">Online download source (CNB mirror with GitHub fallback; supports Releases API or direct .dll / .zip URL)</sys:String>
     <sys:String x:Key="Loc_InstallBundledDllBtn">Install Bundled d3d12.dll</sys:String>
-    <sys:String x:Key="Loc_DownloadGithubDllBtn">Download from GitHub</sys:String>
+    <sys:String x:Key="Loc_DownloadGithubDllBtn">Download Online</sys:String>
     <sys:String x:Key="Loc_PickLocalDllBtn">Pick Local DLL / ZIP</sys:String>
     <sys:String x:Key="Loc_UninstallDllBtn">Uninstall Runtime</sys:String>
     <sys:String x:Key="Loc_V3DiagHeader">Project Bunny DX12 v3 Gate Diagnostics</sys:String>

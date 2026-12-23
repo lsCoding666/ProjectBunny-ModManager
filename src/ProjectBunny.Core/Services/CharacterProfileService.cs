@@ -296,6 +296,24 @@ public sealed class CharacterProfileService
             return new ProfileSyncResult(false, "未配置在线指纹库索引 URL。", 0, 0, []);
         }
 
+        var trimmed = indexUrl.Trim();
+        try
+        {
+            return await SyncFromRemoteIfUpdatedSingleAsync(trimmed, httpProxy, ct, proxyMode).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            && string.Equals(trimmed, AppSettings.DefaultProfileIndexUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            return await SyncFromRemoteIfUpdatedSingleAsync(AppSettings.FallbackProfileIndexUrl, httpProxy, ct, proxyMode).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<ProfileSyncResult> SyncFromRemoteIfUpdatedSingleAsync(
+        string indexUrl,
+        string? httpProxy,
+        CancellationToken ct,
+        string? proxyMode)
+    {
         using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, connectTimeout: TimeSpan.FromSeconds(10));
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");
@@ -345,6 +363,24 @@ public sealed class CharacterProfileService
             throw new InvalidOperationException("未配置在线指纹库索引 URL。");
         }
 
+        var trimmed = indexUrl.Trim();
+        try
+        {
+            return await SyncFromRemoteIndexSingleAsync(trimmed, httpProxy, ct, proxyMode).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+            && string.Equals(trimmed, AppSettings.DefaultProfileIndexUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            return await SyncFromRemoteIndexSingleAsync(AppSettings.FallbackProfileIndexUrl, httpProxy, ct, proxyMode).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<ProfileSyncResult> SyncFromRemoteIndexSingleAsync(
+        string indexUrl,
+        string? httpProxy,
+        CancellationToken ct,
+        string? proxyMode)
+    {
         using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy);
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");

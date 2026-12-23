@@ -1,0 +1,41 @@
+name: Sync to CNB
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+    steps:
+      - name: Check CNB_TOKEN configured
+        id: check
+        run: |
+          if [ -z "${CNB_TOKEN}" ]; then
+            echo "CNB_TOKEN secret is not configured; skipping CNB git mirror."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout full repository and tags
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Mirror branches and tags to CNB
+        if: steps.check.outputs.enabled == 'true'
+        uses: docker://tencentcom/git-sync:latest
+        env:
+          PLUGIN_TARGET_URL: "https://cnb.cool/lsCoding666/ProjectBunny-ModManager.git"
+          PLUGIN_AUTH_TYPE: "https"
+          PLUGIN_USERNAME: "cnb"
+          PLUGIN_PASSWORD: ${{ secrets.CNB_TOKEN }}
+          PLUGIN_FORCE: "true"

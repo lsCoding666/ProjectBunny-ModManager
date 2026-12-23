@@ -77,10 +77,10 @@
                     <TextBlock Text="{Binding BundledRuntimeBadge}" TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,0,0,10" />
 
                     <TextBlock Text="{DynamicResource Loc_RuntimeUrlLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
-                    <ui:TextBox Text="{Binding RuntimeDownloadUrl, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest" Margin="0,0,0,10" />
+                    <ui:TextBox Text="{Binding RuntimeDownloadUrl, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/latest/download/ProjectBunny-DX12-Runtime-v3.zip" Margin="0,0,0,10" />
 
                     <TextBlock Text="{DynamicResource Loc_ProfileIndexUrlLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
-                    <ui:TextBox Text="{Binding ProfileIndexUrl, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json" Margin="0,0,0,10" />
+                    <ui:TextBox Text="{Binding ProfileIndexUrl, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/git/raw/main/profiles/index.json" Margin="0,0,0,10" />
 
                     <WrapPanel>
                         <ui:Button Content="{DynamicResource Loc_InstallBundledDllBtn}" Appearance="Primary" Icon="{ui:SymbolIcon ArrowDownload24}" Command="{Binding InstallBundledRuntimeCommand}" IsEnabled="{Binding CanInstallBundledRuntime}" Margin="0,0,8,6" />

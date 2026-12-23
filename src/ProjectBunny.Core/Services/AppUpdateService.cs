@@ -31,6 +31,12 @@ public sealed record StagedUpdatePayload(
 
 public sealed class AppUpdateService
 {
+    public const string DefaultCnbLatestManifestUrl =
+        "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/latest/download/latest.json";
+
+    public const string DefaultCnbReleasesPageUrl =
+        "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases";
+
     public const string DefaultReleaseApiUrl =
         "https://api.github.com/repos/lsCoding666/ProjectBunny-ModManager/releases/latest";
 
@@ -116,12 +122,52 @@ public sealed class AppUpdateService
             ? GetCurrentVersion()
             : currentVersionOverride.Trim().TrimStart('v', 'V');
 
-        var endpoint = string.IsNullOrWhiteSpace(releaseApiUrl)
-            ? DefaultReleaseApiUrl
-            : releaseApiUrl.Trim();
+        if (!string.IsNullOrWhiteSpace(releaseApiUrl))
+        {
+            return await CheckSingleEndpointAsync(
+                releaseApiUrl.Trim(),
+                DefaultReleasesPageUrl,
+                currentVersion,
+                proxyMode,
+                httpProxy,
+                ct).ConfigureAwait(false);
+        }
 
+        // Prefer CNB public Release manifest for domestic connectivity; automatically fall back to GitHub API on failure.
+        var cnbResult = await CheckSingleEndpointAsync(
+            DefaultCnbLatestManifestUrl,
+            DefaultCnbReleasesPageUrl,
+            currentVersion,
+            proxyMode,
+            httpProxy,
+            ct).ConfigureAwait(false);
+        if (cnbResult.Success)
+        {
+            return cnbResult;
+        }
+
+        return await CheckSingleEndpointAsync(
+            DefaultReleaseApiUrl,
+            DefaultReleasesPageUrl,
+            currentVersion,
+            proxyMode,
+            httpProxy,
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<AppUpdateCheckResult> CheckSingleEndpointAsync(
+        string endpoint,
+        string fallbackPageUrl,
+        string currentVersion,
+        string? proxyMode,
+        string? httpProxy,
+        CancellationToken ct)
+    {
         try
         {
+            var isGitHubApi = Uri.TryCreate(endpoint, UriKind.Absolute, out var endpointUri)
+                && endpointUri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase);
+
             using var handler = _handlerFactory is not null
                 ? _handlerFactory(proxyMode, httpProxy)
                 : NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, connectTimeout: TimeSpan.FromSeconds(12));
@@ -130,14 +176,15 @@ public sealed class AppUpdateService
                 Timeout = TimeSpan.FromSeconds(15)
             };
             client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("ProjectBunnyModManager", currentVersion));
-            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue(
+                isGitHubApi ? "application/vnd.github+json" : "application/json"));
 
             using var resp = await client.GetAsync(endpoint, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 // Shared proxy/VPN IPs frequently hit GitHub's 60 req/hr unauthenticated API limit (HTTP 403/429).
                 // Fall back to regular github.com /releases/latest redirect, which has no API rate limit.
-                if ((int)resp.StatusCode is 403 or 429)
+                if (isGitHubApi && (int)resp.StatusCode is 403 or 429)
                 {
                     var fallback = await TryCheckViaWebReleaseRedirectAsync(client, endpoint, currentVersion, ct).ConfigureAwait(false);
                     if (fallback is not null)
@@ -152,7 +199,7 @@ public sealed class AppUpdateService
                     CurrentVersion: currentVersion,
                     LatestVersion: null,
                     ReleaseTitle: null,
-                    ReleaseUrl: DefaultReleasesPageUrl,
+                    ReleaseUrl: fallbackPageUrl,
                     DownloadUrl: null,
                     PublishedAt: null,
                     ReleaseNotesPreview: null,
@@ -165,7 +212,7 @@ public sealed class AppUpdateService
 
             var tagName = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString()?.Trim() : null;
             var releaseName = root.TryGetProperty("name", out var nameEl) ? nameEl.GetString()?.Trim() : null;
-            var htmlUrl = root.TryGetProperty("html_url", out var htmlEl) ? htmlEl.GetString()?.Trim() : DefaultReleasesPageUrl;
+            var htmlUrl = root.TryGetProperty("html_url", out var htmlEl) ? htmlEl.GetString()?.Trim() : fallbackPageUrl;
             var body = root.TryGetProperty("body", out var bodyEl) ? bodyEl.GetString()?.Trim() : null;
 
             DateTimeOffset? publishedAt = null;
@@ -226,7 +273,7 @@ public sealed class AppUpdateService
                 CurrentVersion: currentVersion,
                 LatestVersion: latestClean,
                 ReleaseTitle: string.IsNullOrWhiteSpace(releaseName) ? $"v{latestClean}" : releaseName,
-                ReleaseUrl: string.IsNullOrWhiteSpace(htmlUrl) ? DefaultReleasesPageUrl : htmlUrl,
+                ReleaseUrl: string.IsNullOrWhiteSpace(htmlUrl) ? fallbackPageUrl : htmlUrl,
                 DownloadUrl: downloadUrl,
                 PublishedAt: publishedAt,
                 ReleaseNotesPreview: preview,
@@ -242,7 +289,7 @@ public sealed class AppUpdateService
                 CurrentVersion: currentVersion,
                 LatestVersion: null,
                 ReleaseTitle: null,
-                ReleaseUrl: DefaultReleasesPageUrl,
+                ReleaseUrl: fallbackPageUrl,
                 DownloadUrl: null,
                 PublishedAt: null,
                 ReleaseNotesPreview: null,

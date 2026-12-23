@@ -1159,8 +1159,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (IsCheckingAppUpdate) return;
         IsCheckingAppUpdate = true;
         AppVersionStatusText = Loc.Pick(
-            $"当前版本 v{AppUpdateService.GetCurrentVersion()} · 正在检查 GitHub 最新版本…",
-            $"Current v{AppUpdateService.GetCurrentVersion()} · Checking GitHub for updates…");
+            $"当前版本 v{AppUpdateService.GetCurrentVersion()} · 正在检查最新版本…",
+            $"Current v{AppUpdateService.GetCurrentVersion()} · Checking for updates…");
 
         try
         {
@@ -1191,18 +1191,18 @@ public sealed partial class SettingsViewModel : ObservableObject
                         $"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）！点击「一键自动更新」自动下载并原地重启升级。",
                         $"New version v{result.LatestVersion} available (current v{result.CurrentVersion})! Click 'Update Now' for automatic in-place upgrade.")
                     : Loc.Pick(
-                        $"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）！点击右侧按钮前往 GitHub Releases 下载更新。",
-                        $"New version v{result.LatestVersion} available (current v{result.CurrentVersion})! Click the button to download from GitHub Releases.");
+                        $"发现新版本 v{result.LatestVersion}（当前 v{result.CurrentVersion}）！点击右侧按钮前往 Release 页面下载更新。",
+                        $"New version v{result.LatestVersion} available (current v{result.CurrentVersion})! Click the button to download from Releases.");
                 _state.Notify(
                     Loc.Pick($"发现新版本 v{result.LatestVersion}", $"Update Available: v{result.LatestVersion}"),
                     HasAppDirectDownload
                         ? Loc.Pick("支持一键下载并自动原地升级。", "Ready for one-click automatic in-place update.")
-                        : Loc.Pick("可点击「前往下载新版」打开 GitHub Release 页面。", "Click 'Download New Version' to open GitHub Releases."));
+                        : Loc.Pick("可点击「前往下载新版」打开 Release 页面。", "Click 'Download New Version' to open the Releases page."));
             }
             else
             {
                 AppVersionStatusText = Loc.Pick(
-                    $"✓ 当前已是最新版本 v{result.CurrentVersion}（GitHub 最新 v{result.LatestVersion}）。",
+                    $"✓ 当前已是最新版本 v{result.CurrentVersion}（线上最新 v{result.LatestVersion}）。",
                     $"✓ You are up to date on v{result.CurrentVersion} (latest v{result.LatestVersion}).");
                 _state.Notify(
                     Loc.Pick("已是最新版本", "Up to Date"),

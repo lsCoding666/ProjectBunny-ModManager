@@ -1,0 +1,18 @@
+branch:
+  - reg: "^main$"
+    buttons:
+      - name: "同步 GitHub Release"
+        description: "从 GitHub 拉取最新 Release 附件，生成 latest.json 并发布到 CNB Release"
+        event: "web_trigger_sync_github_release"
+        inputs:
+          FORCE_SYNC:
+            name: "强制覆盖同版本"
+            description: "即使 CNB 已存在相同 tag_name 的 latest.json，也重新下载并覆盖发布"
+            type: "select"
+            required: false
+            default: "false"
+            options:
+              - name: "否（同版本自动跳过）"
+                value: "false"
+              - name: "是（强制重新同步）"
+                value: "true"
