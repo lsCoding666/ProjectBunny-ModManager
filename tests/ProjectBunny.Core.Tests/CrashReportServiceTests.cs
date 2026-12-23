@@ -871,4 +871,168 @@ public sealed class CrashReportServiceTests : IDisposable
             Path.Combine(fakeTemp, "miHoYo", "绝区零", "Crashes"),
             CrashReportService.ResolveUnityCrashRootDir(fakeTemp));
     }
+
+    [Fact]
+    public void DetectCrashAfterExitCore_ReadsSeparateDx12CrashTxtFromGameAndTempWhenLogMissing()
+    {
+        var gameDir = Path.Combine(_tempRoot, "separate-crash-txt-game");
+        var dumpDir = Path.Combine(gameDir, "CrashDumps");
+        var tempRoot = Path.Combine(_tempRoot, "separate-crash-temp");
+        var tempDumpDir = Path.Combine(tempRoot, "3Dmigoto-DX12-CrashDumps");
+        Directory.CreateDirectory(dumpDir);
+        Directory.CreateDirectory(tempDumpDir);
+
+        var crashTxt = Path.Combine(dumpDir, "dx12_crash_20261223-091500.txt");
+        File.WriteAllText(
+            crashTxt,
+            """
+            time=100,func=DX12Crash,event=detected,version=1.3.46.4,threadId=777,mode=separate_file
+            time=101,func=DX12CrashRecord,record=0,code=0xc0000005,flags=0x0,address=0x7ff800123456,where=d3d12.dll+0x6433a8
+            time=102,func=DX12CrashStack,threadId=777,frame=0,address=0x7ff800123456,where=d3d12.dll+0x6433a8
+            time=103,func=DX12Crash,event=report_done,mode=separate_file
+            """,
+            Encoding.UTF8);
+
+        var tempDmp = Path.Combine(tempDumpDir, "dx12_crash_fallback.dmp");
+        File.WriteAllBytes(tempDmp, new byte[256]);
+
+        var result = CrashReportService.DetectCrashAfterExitCore(
+            gameDirectory: gameDir,
+            sessionStartedUtc: DateTimeOffset.UtcNow.AddMinutes(-2),
+            installedMods: [],
+            appVersion: "2.2.1",
+            event1000Xml: null,
+            unityCrashRootDir: null,
+            playerLogPath: null,
+            d3d12LogPath: Path.Combine(gameDir, "d3d12_log.txt"), // missing!
+            d3d12DllPath: null,
+            userProfileDir: null,
+            gpuName: "NVIDIA GeForce RTX 5070",
+            isManual: false,
+            tempRootDir: tempRoot);
+
+        Assert.NotNull(result);
+        var p = result!.Payload;
+        Assert.Equal("ok_crash_file", p.D3d12LogStatus);
+        Assert.Equal("d3d12.dll", p.FaultModule);
+        Assert.Equal("0xc0000005", p.ExceptionCode);
+        Assert.Equal("0x6433a8", p.FaultOffset);
+        Assert.Contains("D3d12Log", p.DetectionSource);
+        Assert.Contains(p.D3d12ErrorHighlights, l => l.Contains("func=DX12CrashStack", StringComparison.Ordinal));
+        Assert.NotNull(p.CrashDumps);
+        Assert.Contains(p.CrashDumps!, d => d.Name == "dx12_crash_fallback.dmp" && d.SizeBytes == 256);
+
+        // Also verify %TEMP%\3Dmigoto-DX12-CrashDumps\dx12_crash_*.txt fallback when game CrashDumps has none.
+        File.Delete(crashTxt);
+        var tempCrashTxt = Path.Combine(tempDumpDir, "dx12_crash_20261223-091600.txt");
+        File.WriteAllText(
+            tempCrashTxt,
+            "time=200,func=DX12Crash,event=detected,threadId=888,mode=separate_file\ntime=201,func=DX12CrashRecord,record=0,code=0xc0000005,where=amdxc64.dll+0x1234\n",
+            Encoding.UTF8);
+
+        var tempRes = CrashReportService.DetectCrashAfterExitCore(
+            gameDirectory: gameDir,
+            sessionStartedUtc: DateTimeOffset.UtcNow.AddMinutes(-2),
+            installedMods: [],
+            appVersion: "2.2.1",
+            event1000Xml: null,
+            unityCrashRootDir: null,
+            playerLogPath: null,
+            d3d12LogPath: Path.Combine(gameDir, "d3d12_log.txt"),
+            d3d12DllPath: null,
+            userProfileDir: null,
+            gpuName: "AMD Radeon RX 9070 XT",
+            isManual: false,
+            tempRootDir: tempRoot);
+
+        Assert.NotNull(tempRes);
+        Assert.Equal("ok_crash_file", tempRes!.Payload.D3d12LogStatus);
+        Assert.Equal("amdxc64.dll", tempRes.Payload.FaultModule);
+    }
+
+    [Fact]
+    public void DetectCrashAfterExitCore_MergesSeparateDx12CrashTxtWithFreshD3d12Log()
+    {
+        var gameDir = Path.Combine(_tempRoot, "merge-crash-txt-game");
+        var dumpDir = Path.Combine(gameDir, "CrashDumps");
+        Directory.CreateDirectory(dumpDir);
+
+        var d3d12Log = Path.Combine(gameDir, "d3d12_log.txt");
+        File.WriteAllText(
+            d3d12Log,
+            "time=10,func=DX12Lifecycle,event=init,version=1.3.46.4\ntime=20,func=DX12SwapChainCreate,event=result,hr=0x0\n",
+            Encoding.UTF8);
+
+        var crashTxt = Path.Combine(dumpDir, "dx12_crash_20261223-092000.txt");
+        File.WriteAllText(
+            crashTxt,
+            "time=30,func=DX12Crash,event=detected,threadId=55,mode=separate_file\ntime=31,func=DX12CrashRecord,record=0,code=0xc0000005,where=D3D12Core.dll+0x5555\n",
+            Encoding.UTF8);
+
+        var res = CrashReportService.DetectCrashAfterExitCore(
+            gameDirectory: gameDir,
+            sessionStartedUtc: DateTimeOffset.UtcNow.AddMinutes(-2),
+            installedMods: [],
+            appVersion: "2.2.1",
+            event1000Xml: null,
+            unityCrashRootDir: null,
+            playerLogPath: null,
+            d3d12LogPath: d3d12Log,
+            d3d12DllPath: null,
+            userProfileDir: null,
+            gpuName: null,
+            isManual: false);
+
+        Assert.NotNull(res);
+        Assert.Equal("ok+crash_file", res!.Payload.D3d12LogStatus);
+        Assert.Equal("D3D12Core.dll", res.Payload.FaultModule);
+        Assert.Contains(res.Payload.D3d12LogTail, l => l.Contains("func=DX12Lifecycle", StringComparison.Ordinal));
+        Assert.Contains(res.Payload.D3d12ErrorHighlights, l => l.Contains("func=DX12CrashRecord", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReadD3dxIniLogEnabled_HandlesLogLevelPrecedenceAndDisabled()
+    {
+        var dir = Path.Combine(_tempRoot, "ini-log-level-test");
+        Directory.CreateDirectory(dir);
+        var iniPath = Path.Combine(dir, "d3dx.ini");
+
+        File.WriteAllText(iniPath, "[Logging]\nlog_level = disabled\ndebug = 1\n", Encoding.UTF8);
+        Assert.False(CrashReportService.ReadD3dxIniLogEnabled(dir));
+
+        File.WriteAllText(iniPath, "[Logging]\nlog_level = warning\n", Encoding.UTF8);
+        Assert.True(CrashReportService.ReadD3dxIniLogEnabled(dir));
+
+        File.WriteAllText(iniPath, "[System]\nmcp_enabled = 1\n", Encoding.UTF8);
+        Assert.Null(CrashReportService.ReadD3dxIniLogEnabled(dir));
+    }
+
+    [Fact]
+    public void D3dxIniParser_DefaultWarningLoggingAndVerboseToggle()
+    {
+        var noLogging = "[System]\nmcp_enabled = 1\n[Include]\n";
+        Assert.False(D3dxIniParser.HasExplicitLoggingSetting(noLogging));
+        var withDefault = D3dxIniParser.EnsureDefaultWarningLogging(noLogging);
+        Assert.True(D3dxIniParser.HasExplicitLoggingSetting(withDefault));
+        Assert.Contains("log_level = warning", withDefault);
+        Assert.False(D3dxIniParser.IsVerboseDebugLoggingEnabled(withDefault));
+
+        // Explicit disabled must be respected and never overwritten by EnsureDefaultWarningLogging.
+        var explicitDisabled = "[Logging]\nlog_level = disabled\n[Include]\n";
+        Assert.Equal(explicitDisabled, D3dxIniParser.EnsureDefaultWarningLogging(explicitDisabled));
+
+        // Explicit legacy calls = 0 must also be respected.
+        var explicitLegacyOff = "[Logging]\ncalls = 0\n";
+        Assert.Equal(explicitLegacyOff, D3dxIniParser.EnsureDefaultWarningLogging(explicitLegacyOff));
+
+        // Toggle verbose debug on and back to warning.
+        var debugOn = D3dxIniParser.SetVerboseDebugLogging(withDefault, enableDebug: true);
+        Assert.True(D3dxIniParser.IsVerboseDebugLoggingEnabled(debugOn));
+        Assert.Contains("log_level = debug", debugOn);
+
+        var backToWarn = D3dxIniParser.SetVerboseDebugLogging(debugOn + "debug = 1\n", enableDebug: false);
+        Assert.False(D3dxIniParser.IsVerboseDebugLoggingEnabled(backToWarn));
+        Assert.Contains("log_level = warning", backToWarn);
+        Assert.Contains("debug = 0", backToWarn);
+    }
 }

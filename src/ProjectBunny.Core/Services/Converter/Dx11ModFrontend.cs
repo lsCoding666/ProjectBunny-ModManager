@@ -5,7 +5,10 @@ namespace ProjectBunny.Core.Services.Converter;
 
 internal static class Dx11ModFrontend
 {
-    public static Dx11FrontendIr Parse(ModSourceVfs vfs)
+    public static Dx11FrontendIr Parse(
+        ModSourceVfs vfs,
+        bool namespacesAlreadyFlattened = false,
+        IEnumerable<string>? extraActiveFlags = null)
     {
         var iniPaths = vfs.ListActiveIniPaths();
         var blockers = new List<string>();
@@ -78,7 +81,7 @@ internal static class Dx11ModFrontend
             rawIniList.Add((iniPath, Dx11IniSyntax.GetPosixParent(iniPath), text));
         }
 
-        if (!anyDx12)
+        if (!anyDx12 && !namespacesAlreadyFlattened)
         {
             rawIniList = UnwrapExternalModManagerGuards(rawIniList, out var injectedActive);
             if (injectedActive)
@@ -87,6 +90,17 @@ internal static class Dx11ModFrontend
                 warnings.Add("已自动剥离第三方 DX11 管理器槽位包装条件（如 modmanageragl / managed_slot_id），恢复独立运行与在场热键响应。");
             }
             rawIniList = FlattenModNamespaces(rawIniList);
+        }
+
+        if (extraActiveFlags is not null)
+        {
+            foreach (var f in extraActiveFlags)
+            {
+                if (!string.IsNullOrWhiteSpace(f))
+                {
+                    allActiveFlags.Add(f);
+                }
+            }
         }
 
         foreach (var (iniPath, baseDir, text) in rawIniList)
@@ -1054,7 +1068,9 @@ internal static class Dx11ModFrontend
                     {
                         foreach (var pfx in prefixes)
                         {
-                            if (secName.StartsWith(pfx, StringComparison.OrdinalIgnoreCase) && secName.Length > pfx.Length)
+                            if (secName.StartsWith(pfx, StringComparison.OrdinalIgnoreCase)
+                                && secName.Length > pfx.Length
+                                && !secName.StartsWith($"{pfx}_ns_", StringComparison.OrdinalIgnoreCase))
                             {
                                 secName = $"{pfx}_ns_{safeDocNs}_{secName[pfx.Length..]}";
                                 break;

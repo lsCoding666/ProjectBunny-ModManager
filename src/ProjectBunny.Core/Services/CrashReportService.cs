@@ -312,7 +312,8 @@ public sealed class CrashReportService
             gpus: gpus,
             displayTdrXml: tdrXml,
             osDisplayVersion: DetectOsDisplayVersion(),
-            event1002Xml: hangXml);
+            event1002Xml: hangXml,
+            tempRootDir: tempRoot);
     }
 
     public CrashDetectionResult BuildManualDiagnosticReport(
@@ -354,7 +355,8 @@ public sealed class CrashReportService
             gpus: gpus,
             displayTdrXml: tdrXml,
             osDisplayVersion: DetectOsDisplayVersion(),
-            event1002Xml: hangXml)!;
+            event1002Xml: hangXml,
+            tempRootDir: tempRoot)!;
     }
 
     internal static CrashDetectionResult? DetectCrashAfterExitCore(
@@ -373,7 +375,8 @@ public sealed class CrashReportService
         IReadOnlyList<GpuAdapterInfo>? gpus = null,
         string? displayTdrXml = null,
         string? osDisplayVersion = null,
-        string? event1002Xml = null)
+        string? event1002Xml = null,
+        string? tempRootDir = null)
     {
         // Allow a small 2-second clock cushion around session start.
         var nowUtc = DateTimeOffset.UtcNow;
@@ -396,6 +399,7 @@ public sealed class CrashReportService
         string d3d12LogStatus;
         long? d3d12LogSizeBytes = null;
         double? d3d12LogAgeSeconds = null;
+        var combinedD3d12Lines = new List<string>();
 
         if (string.IsNullOrWhiteSpace(d3d12LogPath))
         {
@@ -443,11 +447,7 @@ public sealed class CrashReportService
                         else
                         {
                             d3d12LogStatus = "ok";
-                            hasD3d12Fatal = sanitizedLines.Any(HasFatalD3d12Marker);
-                            d3d12Highlights = ExtractD3d12Highlights(sanitizedLines, maxHighlights: 40);
-                            var tailSource = sanitizedLines.Where(l => !D3d12NonFaultingThreadRegex.IsMatch(l));
-                            d3d12Tail = FoldDuplicateLines(tailSource, maxOutputLines: 50);
-                            d3d12CrashRecord = TryExtractFromD3d12CrashRecord(sanitizedLines);
+                            combinedD3d12Lines.AddRange(sanitizedLines);
                         }
                     }
                 }
@@ -456,6 +456,51 @@ public sealed class CrashReportService
             {
                 d3d12LogStatus = "read_error";
             }
+        }
+
+        // Also check separate DX12 crash report files written by DX12CrashReport when d3d12_log.txt
+        // does not exist or could not be quiesced (<gameDir>\CrashDumps\dx12_crash_*.txt or %TEMP%\3Dmigoto-DX12-CrashDumps\dx12_crash_*.txt).
+        var latestCrashTxt = TryFindLatestDx12CrashReportFile(gameDirectory, tempRootDir, thresholdUtc, isManual);
+        if (latestCrashTxt is not null)
+        {
+            try
+            {
+                var crashText = ReadFileTailUtf8(latestCrashTxt.FullName, TailReadLimitBytes);
+                var crashLines = SplitLines(crashText)
+                    .Select(l => SanitizeText(l, gameDirectory, userProfileDir))
+                    .Where(l => !string.IsNullOrWhiteSpace(l))
+                    .ToList();
+                if (crashLines.Count > 0)
+                {
+                    if (d3d12LogStatus == "ok")
+                    {
+                        combinedD3d12Lines.AddRange(crashLines);
+                        d3d12LogStatus = "ok+crash_file";
+                    }
+                    else
+                    {
+                        combinedD3d12Lines.Clear();
+                        combinedD3d12Lines.AddRange(crashLines);
+                        d3d12LogStatus = "ok_crash_file";
+                        d3d12LogSizeBytes = latestCrashTxt.Length;
+                        var crashWriteUtc = new DateTimeOffset(latestCrashTxt.LastWriteTimeUtc, TimeSpan.Zero);
+                        d3d12LogAgeSeconds = Math.Round(Math.Max(0, (nowUtc - crashWriteUtc).TotalSeconds), 1);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore unreadable crash report text file.
+            }
+        }
+
+        if (combinedD3d12Lines.Count > 0)
+        {
+            hasD3d12Fatal = combinedD3d12Lines.Any(HasFatalD3d12Marker);
+            d3d12Highlights = ExtractD3d12Highlights(combinedD3d12Lines, maxHighlights: 40);
+            var tailSource = combinedD3d12Lines.Where(l => !D3d12NonFaultingThreadRegex.IsMatch(l));
+            d3d12Tail = FoldDuplicateLines(tailSource, maxOutputLines: 50);
+            d3d12CrashRecord = TryExtractFromD3d12CrashRecord(combinedD3d12Lines);
         }
 
         // Automatic mode only reports if at least one hard crash or application hang signal was observed during this session.
@@ -525,7 +570,7 @@ public sealed class CrashReportService
         var dllSha = ComputeShortFileSha256(d3d12DllPath);
         var d3dxIniLogEnabled = ReadD3dxIniLogEnabled(gameDirectory);
         var runtimeFiles = CollectRuntimeFileStatuses(gameDirectory);
-        var crashDumps = CollectRecentCrashDumps(gameDirectory, thresholdUtc, isManual);
+        var crashDumps = CollectRecentCrashDumps(gameDirectory, tempRootDir, thresholdUtc, isManual);
         var sanitizedGpus = gpus?.Count > 0
             ? gpus.Select(g => g with { Name = SanitizeText(g.Name, gameDirectory, userProfileDir) }).ToList()
             : null;
@@ -1279,7 +1324,8 @@ public sealed class CrashReportService
         try
         {
             var inLoggingSection = false;
-            bool? foundAny = null;
+            bool? explicitLogLevelEnabled = null;
+            bool? legacyEnabled = null;
             using var fs = new FileStream(iniPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             while (reader.ReadLine() is { } rawLine)
@@ -1317,19 +1363,21 @@ public sealed class CrashReportService
                         || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase);
-                    foundAny = (foundAny ?? false) || enabled;
+                    legacyEnabled = (legacyEnabled ?? false) || enabled;
                 }
                 else if (string.Equals(key, "log_level", StringComparison.OrdinalIgnoreCase))
                 {
                     var enabled = !string.IsNullOrWhiteSpace(value)
                         && value != "0"
+                        && !string.Equals(value, "disabled", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
                         && !string.Equals(value, "off", StringComparison.OrdinalIgnoreCase)
                         && !string.Equals(value, "none", StringComparison.OrdinalIgnoreCase);
-                    foundAny = (foundAny ?? false) || enabled;
+                    explicitLogLevelEnabled = enabled;
                 }
             }
 
-            return foundAny;
+            return explicitLogLevelEnabled ?? legacyEnabled;
         }
         catch
         {
@@ -1377,30 +1425,94 @@ public sealed class CrashReportService
         return statuses;
     }
 
-    private static IReadOnlyList<CrashDumpSummary> CollectRecentCrashDumps(
+    internal static FileInfo? TryFindLatestDx12CrashReportFile(
         string? gameDirectory,
+        string? tempRootDir,
         DateTimeOffset minTimeUtc,
         bool isManual)
     {
-        if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
+        var dirs = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(gameDirectory))
         {
-            return [];
+            dirs.Add(Path.Combine(gameDirectory, "CrashDumps"));
+        }
+        if (!string.IsNullOrWhiteSpace(tempRootDir))
+        {
+            dirs.Add(Path.Combine(tempRootDir, "3Dmigoto-DX12-CrashDumps"));
         }
 
+        FileInfo? best = null;
+        foreach (var dir in dirs)
+        {
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            try
+            {
+                foreach (var path in Directory.EnumerateFiles(dir, "dx12_crash_*.txt"))
+                {
+                    var fi = new FileInfo(path);
+                    if (fi.Length <= 0)
+                    {
+                        continue;
+                    }
+                    var lastWriteUtc = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
+                    if (!isManual && lastWriteUtc < minTimeUtc)
+                    {
+                        continue;
+                    }
+                    if (best is null || fi.LastWriteTimeUtc > best.LastWriteTimeUtc)
+                    {
+                        best = fi;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore inaccessible crash dump folders.
+            }
+        }
+
+        return best;
+    }
+
+    private static IReadOnlyList<CrashDumpSummary> CollectRecentCrashDumps(
+        string? gameDirectory,
+        string? tempRootDir,
+        DateTimeOffset minTimeUtc,
+        bool isManual)
+    {
         var candidates = new List<FileInfo>();
         try
         {
-            foreach (var path in Directory.EnumerateFiles(gameDirectory, "*.dmp"))
+            if (!string.IsNullOrWhiteSpace(gameDirectory) && Directory.Exists(gameDirectory))
             {
-                candidates.Add(new FileInfo(path));
-            }
-
-            var dumpDir = Path.Combine(gameDirectory, "CrashDumps");
-            if (Directory.Exists(dumpDir))
-            {
-                foreach (var path in Directory.EnumerateFiles(dumpDir, "*.dmp"))
+                foreach (var path in Directory.EnumerateFiles(gameDirectory, "*.dmp"))
                 {
                     candidates.Add(new FileInfo(path));
+                }
+
+                var dumpDir = Path.Combine(gameDirectory, "CrashDumps");
+                if (Directory.Exists(dumpDir))
+                {
+                    foreach (var path in Directory.EnumerateFiles(dumpDir, "*.dmp"))
+                    {
+                        candidates.Add(new FileInfo(path));
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(tempRootDir))
+            {
+                var tempDumpDir = Path.Combine(tempRootDir, "3Dmigoto-DX12-CrashDumps");
+                if (Directory.Exists(tempDumpDir))
+                {
+                    foreach (var path in Directory.EnumerateFiles(tempDumpDir, "*.dmp"))
+                    {
+                        candidates.Add(new FileInfo(path));
+                    }
                 }
             }
         }

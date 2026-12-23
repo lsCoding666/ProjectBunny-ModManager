@@ -17,6 +17,8 @@ public sealed class ProjectBunnyRuntimeService
     private const string DefaultV3D3dxIniTemplate = """
         [Loader]
         target = ZenlessZoneZero.exe
+        [Logging]
+        log_level = warning
         [System]
         mcp_enabled = 1
         timing_background = 0
@@ -414,14 +416,14 @@ public sealed class ProjectBunnyRuntimeService
         {
             var prevBytes = File.ReadAllBytes(iniPath);
             var prevText = D3dxIniParser.DecodeUtf8(prevBytes);
-            var fixedText = D3dxIniParser.EnsureV3Gates(prevText);
+            var fixedText = D3dxIniParser.EnsureDefaultWarningLogging(D3dxIniParser.EnsureV3Gates(prevText));
             var hasBom = prevBytes.Length >= 3 && prevBytes[0] == 0xEF && prevBytes[1] == 0xBB && prevBytes[2] == 0xBF;
             var body = new UTF8Encoding(false).GetBytes(fixedText);
             var outBytes = hasBom ? Encoding.UTF8.GetPreamble().Concat(body).ToArray() : body;
             if (!outBytes.AsSpan().SequenceEqual(prevBytes))
             {
                 AtomicWriteBytes(iniPath, outBytes);
-                iniNote = "已保留原有 d3dx.ini 并补齐 v3 门控。";
+                iniNote = "已保留原有 d3dx.ini 并补齐 v3 门控与轻量诊断日志配置。";
             }
             else
             {
@@ -449,6 +451,41 @@ public sealed class ProjectBunnyRuntimeService
     {
         var full = Path.GetFullPath(gameDirectory.Trim());
         return Path.Combine(full, Dx12ModService.StoreFolder, RuntimeStashFolderName, DllFileName);
+    }
+
+    public static bool EnsureDefaultWarningLoggingInFile(string gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var iniPath = Path.Combine(Path.GetFullPath(gameDirectory.Trim()), "d3dx.ini");
+            if (!File.Exists(iniPath))
+            {
+                return false;
+            }
+
+            var prevBytes = File.ReadAllBytes(iniPath);
+            var prevText = D3dxIniParser.DecodeUtf8(prevBytes);
+            var fixedText = D3dxIniParser.EnsureDefaultWarningLogging(prevText);
+            if (string.Equals(fixedText, prevText, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var hasBom = prevBytes.Length >= 3 && prevBytes[0] == 0xEF && prevBytes[1] == 0xBB && prevBytes[2] == 0xBF;
+            var body = new UTF8Encoding(false).GetBytes(fixedText);
+            var outBytes = hasBom ? Encoding.UTF8.GetPreamble().Concat(body).ToArray() : body;
+            AtomicWriteBytes(iniPath, outBytes);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static bool HasStashedRuntime(string gameDirectory)
@@ -495,6 +532,7 @@ public sealed class ProjectBunnyRuntimeService
 
         if (isUpToDate)
         {
+            EnsureDefaultWarningLoggingInFile(game);
             Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true);
             return new ModOperationResult(true, "Project Bunny d3d12.dll 已是最新版本，可直接启动 Mod 版本。");
         }

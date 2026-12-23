@@ -1895,6 +1895,7 @@ public sealed class Dx12ModService
         var hasHunting = false;
         var isModKeysLockedConfigured = false;
         var isForegroundGuardConfigured = false;
+        var isVerboseDx12LoggingConfigured = false;
         var activeModCount = 0;
         if (hasIni)
         {
@@ -1907,6 +1908,7 @@ public sealed class Dx12ModService
                 hasHunting = D3dxIniParser.HasHuntingEnabled(iniText);
                 isModKeysLockedConfigured = D3dxIniParser.IsModKeysLocked(iniText);
                 isForegroundGuardConfigured = D3dxIniParser.HasCheckForegroundWindow(iniText);
+                isVerboseDx12LoggingConfigured = D3dxIniParser.IsVerboseDebugLoggingEnabled(iniText);
                 activeModCount = D3dxIniParser.GetRawIncludePaths(iniText)
                     .Count(p => !IsSystemManagedInclude(p));
 
@@ -1994,7 +1996,8 @@ public sealed class Dx12ModService
             IsModKeysLockedConfigured: isModKeysLockedConfigured,
             LiveModKeysLocked: liveModKeysLocked,
             IsForegroundWindowGuardConfigured: isForegroundGuardConfigured,
-            LiveCheckForegroundWindow: liveCheckForegroundWindow);
+            LiveCheckForegroundWindow: liveCheckForegroundWindow,
+            IsVerboseDx12LoggingConfigured: isVerboseDx12LoggingConfigured);
     }
 
     public IReadOnlyList<Dx12ModItem> ListMods(string gameDirectory, string? pendingModsDirectory = null)
@@ -2293,13 +2296,17 @@ public sealed class Dx12ModService
                 : D3dxIniParser.ExtractOverrideTargetDescriptors(otherIniText, excludePassiveVariableProbes: true);
 
             var distinctOfficialSkins = false;
+            var sameOfficialSkin = false;
             if (sameCharacter && !sameManagedFolder)
             {
                 var otherSkin = _profileService.IdentifyModSkin(otherIniText, profiles);
-                distinctOfficialSkins = targetSkin is not null
+                if (targetSkin is not null
                     && otherSkin is not null
-                    && targetSkin.CharacterId.Equals(otherSkin.CharacterId, StringComparison.OrdinalIgnoreCase)
-                    && !targetSkin.SkinId.Equals(otherSkin.SkinId, StringComparison.OrdinalIgnoreCase);
+                    && targetSkin.CharacterId.Equals(otherSkin.CharacterId, StringComparison.OrdinalIgnoreCase))
+                {
+                    distinctOfficialSkins = !targetSkin.SkinId.Equals(otherSkin.SkinId, StringComparison.OrdinalIgnoreCase);
+                    sameOfficialSkin = !distinctOfficialSkins;
+                }
             }
 
             var sharedHashes = D3dxIniParser.HasConflictingOverrideTargets(
@@ -2311,6 +2318,19 @@ public sealed class Dx12ModService
             // and have no conflicting override targets (ignoring mutually-guarded `$pb_skin_active` shared Face/Hair PureTex),
             // allow them to remain enabled simultaneously.
             if (distinctOfficialSkins && !sharedHashes)
+            {
+                continue;
+            }
+
+            // Disjoint-part coexistence: if both mods match the same known official skin and expose concrete
+            // non-overlapping override targets (e.g. a Body outfit mod + a separate Hair/Face/Weapon mod),
+            // allow them to coexist instead of disabling purely on `sameCharacter`.
+            // Keep the `sameCharacter` fallback when either mod has unknown/unmatched hashes or no extractable targets.
+            var disjointPartsOnKnownSkin = sameOfficialSkin
+                && targetDescriptors.Count > 0
+                && otherDescriptors.Count > 0
+                && !sharedHashes;
+            if (disjointPartsOnKnownSkin)
             {
                 continue;
             }
@@ -2450,7 +2470,8 @@ public sealed class Dx12ModService
         string? sourceUrl = null,
         string? previewImageSourcePath = null,
         string? notes = null,
-        bool overwriteExisting = false)
+        bool overwriteExisting = false,
+        bool autoDisableConflicts = true)
     {
         var game = ValidateGameDirectory(gameDirectory);
         if (!File.Exists(zipPath) || !Path.GetExtension(zipPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
@@ -2687,7 +2708,7 @@ public sealed class Dx12ModService
             var actionVerb = (existingExists || supersededDir is not null) ? "已覆盖更新" : "已安装";
             if ((enableAfterInstall || wasAlreadyEnabled) && !adopt)
             {
-                var enableRes = SetModEnabledCore(game, pkg.Id, enabling: true);
+                var enableRes = SetModEnabledCore(game, pkg.Id, enabling: true, autoDisableConflicts: autoDisableConflicts);
                 var mergedWarnings = warnings.Concat(enableRes.Warnings ?? []).Distinct().ToList();
                 return new ModOperationResult(
                     enableRes.Success,
@@ -2709,7 +2730,7 @@ public sealed class Dx12ModService
         });
     }
 
-    public ModOperationResult ToggleMod(string gameDirectory, string modId)
+    public ModOperationResult ToggleMod(string gameDirectory, string modId, bool autoDisableConflicts = true)
     {
         var game = ValidateGameDirectory(gameDirectory);
         return ExecuteWithLock(game, () =>
@@ -2717,14 +2738,14 @@ public sealed class Dx12ModService
             var allMods = ListMods(game);
             var mod = allMods.FirstOrDefault(m => m.Id == modId)
                 ?? throw new InvalidOperationException("列表里的 Mod 已变化，请刷新后重试。");
-            return SetModEnabledCore(game, mod.Id, !mod.Enabled);
+            return SetModEnabledCore(game, mod.Id, !mod.Enabled, autoDisableConflicts);
         });
     }
 
-    public ModOperationResult SetModEnabled(string gameDirectory, string modId, bool enabled)
+    public ModOperationResult SetModEnabled(string gameDirectory, string modId, bool enabled, bool autoDisableConflicts = true)
     {
         var game = ValidateGameDirectory(gameDirectory);
-        return ExecuteWithLock(game, () => SetModEnabledCore(game, modId, enabled));
+        return ExecuteWithLock(game, () => SetModEnabledCore(game, modId, enabled, autoDisableConflicts));
     }
 
     public ModOperationResult UpdateModMetadata(
@@ -3236,6 +3257,29 @@ public sealed class Dx12ModService
         });
     }
 
+    public ModOperationResult SetVerboseDx12Logging(string gameDirectory, bool enableDebug, bool triggerHotReload = true)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var previous = File.ReadAllBytes(mainPath);
+            var text = D3dxIniParser.DecodeUtf8(previous);
+            var nextText = D3dxIniParser.SetVerboseDebugLogging(text, enableDebug);
+            var updated = EncodeSameBom(previous, nextText);
+            if (!updated.AsSpan().SequenceEqual(previous))
+            {
+                SaveD3dxConfig(game, previous, updated, allowLive: true);
+            }
+
+            var reloadMsg = triggerHotReload ? TryHotReloadAfterConfigChange(game) : string.Empty;
+            var label = enableDebug
+                ? "已开启详细 DX12 排障日志（[Logging] log_level = debug）。复现并上传日志后建议关闭以恢复零开销模式。"
+                : "已恢复轻量 DX12 诊断日志（[Logging] log_level = warning，仅记录启动与告警，整局 <10 KB、零帧率损耗）。";
+            return new ModOperationResult(true, $"{label}{reloadMsg}".Trim());
+        });
+    }
+
     public ModOperationResult SetProbeSkipHashes(string gameDirectory, IReadOnlyList<string> ibHashes, bool triggerHotReload = true)
     {
         var game = ValidateGameDirectory(gameDirectory);
@@ -3380,7 +3424,7 @@ public sealed class Dx12ModService
         }
     }
 
-    private ModOperationResult SetModEnabledCore(string game, string modId, bool enabling)
+    private ModOperationResult SetModEnabledCore(string game, string modId, bool enabling, bool autoDisableConflicts = true)
     {
         var allMods = ListMods(game);
         var mod = allMods.FirstOrDefault(m => m.Id == modId)
@@ -3395,10 +3439,18 @@ public sealed class Dx12ModService
         if (enabling)
         {
             TryAutoGuardDistinctSkinPureTexConflicts(game, mod, allMods);
-            foreach (var conflict in FindConflictingMods(game, mod, allMods))
+            var conflicts = FindConflictingMods(game, mod, allMods);
+            if (autoDisableConflicts)
             {
-                updated = D3dxIniParser.ChangeIncludeBytes(updated, conflict.IncludePath, enabled: false);
-                disabledConflicts.Add($"{conflict.Name} ({conflict.IncludePath})");
+                foreach (var conflict in conflicts)
+                {
+                    updated = D3dxIniParser.ChangeIncludeBytes(updated, conflict.IncludePath, enabled: false);
+                    disabledConflicts.Add($"{conflict.Name} ({conflict.IncludePath})");
+                }
+            }
+            else if (conflicts.Count > 0)
+            {
+                warnings.Add($"检测到与已启用配置存在潜在冲突（已按设置保留同时启用）：{string.Join("、", conflicts.Select(c => c.Name))}。");
             }
         }
 

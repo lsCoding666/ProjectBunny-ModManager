@@ -356,7 +356,18 @@ public sealed class V4ConverterService
         TemporalLatchPass.Apply(meg);
 
         using var overlayVfs = V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
-        var frontend = Dx11ModFrontend.Parse(overlayVfs);
+        IEnumerable<string>? syntheticActiveFlags = null;
+        if (meg.NamespaceResolution.InjectedSyntheticActive)
+        {
+            var resolvedActives = meg.NamespaceResolution.SymbolTable.Values
+                .Where(s => s.Kind == Ast.IniSymbolKind.GlobalVariable
+                            && s.LocalName.Equals("active", StringComparison.OrdinalIgnoreCase))
+                .Select(s => s.FlattenedUniqueName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            syntheticActiveFlags = resolvedActives.Count > 0 ? resolvedActives : ["$active"];
+        }
+        var frontend = Dx11ModFrontend.Parse(overlayVfs, namespacesAlreadyFlattened: true, extraActiveFlags: syntheticActiveFlags);
         var candidateProfiles = ResolveCandidateProfiles(characterOverride);
         var matched = Dx11ProfileMatcher.Match(overlayVfs, frontend, sourcePath, candidateProfiles, characterOverride, skinOverride);
 

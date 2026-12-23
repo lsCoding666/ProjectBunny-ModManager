@@ -120,12 +120,18 @@
     <sys:String x:Key="Loc_AutoRestoreVanillaOff">Keep current DLL state on game exit</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">Auto-delete PendingMods package after import</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">Move to "Imported Archive" after import</sys:String>
+    <sys:String x:Key="Loc_AutoDisableConflictsOn">Auto-disable conflicting mods on enable</sys:String>
+    <sys:String x:Key="Loc_AutoDisableConflictsOff">Keep conflicting mods enabled (warn only)</sys:String>
     <sys:String x:Key="Loc_ConverterEngineLabel">DX11 → DX12 Auto-Convert Engine (V4 Graph Compiler supports custom HLSL / ShaderRegex / SM6 DXIL)</sys:String>
     <sys:String x:Key="Loc_StagingEngineTooltip">Switch auto-convert engine (V4 Graph Compiler / Smart Auto / V3 Classic)</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOn">Prompt to send sanitized crash summary on game crash</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">Disable automatic game crash detection prompt</sys:String>
     <sys:String x:Key="Loc_CrashReportSectionTitle">Crash Detection &amp; Diagnostic Log Upload</sys:String>
-    <sys:String x:Key="Loc_CrashReportSectionDesc">Extracts sanitized tail summaries of d3d12_log.txt / Player.log (up to last 1000 lines), driver/module versions, active mods, and recent crash/hang events (&lt;256 KB, paths/username masked). Never uploads raw full logs.</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionDesc">Extracts sanitized tail summaries of d3d12_log.txt, CrashDumps\dx12_crash_*.txt, and Player.log (up to last 1000 lines), driver/module versions, active mods, and recent crash/hang events (&lt;256 KB, paths/username masked). Never uploads raw full logs.</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogTitle">Verbose DX12 Diagnostic Log ([Logging] log_level = debug)</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogDesc">Lightweight mode (log_level = warning, &lt;10 KB/session, zero FPS overhead) logs startup, SwapChain, and warnings by default. Enable verbose debug only when troubleshooting.</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogOn">Verbose debug</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogOff">Light warning</sys:String>
     <sys:String x:Key="Loc_CrashHistoryTitle">Recent Upload History (ID &amp; Log Path)</sys:String>
     <sys:String x:Key="Loc_CrashHistoryClearBtn">Clear</sys:String>
     <sys:String x:Key="Loc_CrashHistoryCopyBtn">Copy</sys:String>

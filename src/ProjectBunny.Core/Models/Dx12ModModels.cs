@@ -74,7 +74,8 @@ public sealed record GameHealthReport(
     bool IsModKeysLockedConfigured = false,
     bool? LiveModKeysLocked = null,
     bool IsForegroundWindowGuardConfigured = false,
-    bool? LiveCheckForegroundWindow = null
+    bool? LiveCheckForegroundWindow = null,
+    bool IsVerboseDx12LoggingConfigured = false
 );
 
 public sealed record GameLaunchResult(

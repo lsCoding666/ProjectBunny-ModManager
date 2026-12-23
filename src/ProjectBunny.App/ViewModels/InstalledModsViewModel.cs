@@ -1016,6 +1016,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 GameDirectory = GameDirectory,
                 Target = zipPath,
                 OverwriteExisting = overwriteExisting,
+                AutoDisableConflictingMods = _state.Settings.AutoDisableConflictingMods,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 
@@ -1038,6 +1039,7 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 Action = enable ? "enable" : "disable",
                 GameDirectory = GameDirectory,
                 Target = card.Id,
+                AutoDisableConflictingMods = _state.Settings.AutoDisableConflictingMods,
                 CharacterCatalogPath = _state.Settings.CharacterCatalogPath
             });
 

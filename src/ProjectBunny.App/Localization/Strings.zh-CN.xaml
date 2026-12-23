@@ -120,12 +120,18 @@
     <sys:String x:Key="Loc_AutoRestoreVanillaOff">保持当前 DLL 状态（退游不自动还原）</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOn">导入游戏后自动删除 PendingMods 原包</sys:String>
     <sys:String x:Key="Loc_AutoDeletePendingOff">导入后移入「已导入归档」保留原包</sys:String>
+    <sys:String x:Key="Loc_AutoDisableConflictsOn">启用 Mod 时自动停用冲突 Mod</sys:String>
+    <sys:String x:Key="Loc_AutoDisableConflictsOff">允许冲突 Mod 同时启用（仅提示不自动停用）</sys:String>
     <sys:String x:Key="Loc_ConverterEngineLabel">DX11 → DX12 自动移植引擎（V4 图编译器支持自定义 HLSL / ShaderRegex / SM6 DXIL）</sys:String>
     <sys:String x:Key="Loc_StagingEngineTooltip">切换免 AI 自动转换引擎（V4 图编译 / 智能双擎 / V3 经典）</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOn">游戏崩溃时提示上报脱敏摘要</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">关闭游戏崩溃自动检测提示</sys:String>
     <sys:String x:Key="Loc_CrashReportSectionTitle">崩溃检测与诊断日志上报</sys:String>
-    <sys:String x:Key="Loc_CrashReportSectionDesc">仅截取 d3d12_log.txt / Player.log（末尾最多 1000 行）摘要、驱动与模块版本、已启用 Mod 列表与近期崩溃/无响应事件（自动脱敏路径与用户名，&lt;256 KB），不上传完整大日志。</sys:String>
+    <sys:String x:Key="Loc_CrashReportSectionDesc">自动截取 d3d12_log.txt、CrashDumps\dx12_crash_*.txt 与 Player.log（末尾最多 1000 行）摘要、驱动与模块版本、已启用 Mod 列表与近期崩溃/无响应事件（自动脱敏路径与用户名，&lt;256 KB），不上传完整大日志。</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogTitle">详细 DX12 排障日志（[Logging] log_level = debug）</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogDesc">默认开启轻量日志（log_level = warning，仅记录启动、SwapChain 与告警，整局 &lt;10 KB、零帧率损耗）。仅在排查疑难问题时临时开启详细 debug 日志。</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogOn">详细 debug</sys:String>
+    <sys:String x:Key="Loc_VerboseDx12LogOff">轻量 warning</sys:String>
     <sys:String x:Key="Loc_CrashHistoryTitle">最近上传记录（编号与日志路径）</sys:String>
     <sys:String x:Key="Loc_CrashHistoryClearBtn">清空</sys:String>
     <sys:String x:Key="Loc_CrashHistoryCopyBtn">复制</sys:String>

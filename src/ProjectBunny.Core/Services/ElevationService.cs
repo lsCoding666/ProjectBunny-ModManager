@@ -13,6 +13,7 @@ public sealed class WorkerRequest
     public string? Target { get; set; }
     public bool EnableAfterInstall { get; set; }
     public bool OverwriteExisting { get; set; }
+    public bool AutoDisableConflictingMods { get; set; } = true;
     public bool KeepModsInCaptureMode { get; set; }
     public string? CharacterCatalogPath { get; set; }
     public string? ModName { get; set; }
@@ -60,10 +61,10 @@ public sealed class ElevationService
         {
             return request.Action.ToLowerInvariant() switch
             {
-                "install" => service.InstallZip(request.GameDirectory, request.Target ?? string.Empty, request.EnableAfterInstall, request.SourceUrl, request.PreviewImagePath, request.Notes, request.OverwriteExisting),
-                "enable" => service.SetModEnabled(request.GameDirectory, request.Target ?? string.Empty, enabled: true),
+                "install" => service.InstallZip(request.GameDirectory, request.Target ?? string.Empty, request.EnableAfterInstall, request.SourceUrl, request.PreviewImagePath, request.Notes, request.OverwriteExisting, request.AutoDisableConflictingMods),
+                "enable" => service.SetModEnabled(request.GameDirectory, request.Target ?? string.Empty, enabled: true, autoDisableConflicts: request.AutoDisableConflictingMods),
                 "disable" => service.SetModEnabled(request.GameDirectory, request.Target ?? string.Empty, enabled: false),
-                "toggle" => service.ToggleMod(request.GameDirectory, request.Target ?? string.Empty),
+                "toggle" => service.ToggleMod(request.GameDirectory, request.Target ?? string.Empty, autoDisableConflicts: request.AutoDisableConflictingMods),
                 "uninstall" => service.UninstallMod(request.GameDirectory, request.Target ?? string.Empty),
                 "repair-v3" => service.RepairV3Gates(request.GameDirectory),
                 "capture-mode-on" => service.SetCaptureMode(request.GameDirectory, enable: true, keepMods: request.KeepModsInCaptureMode),
@@ -72,6 +73,8 @@ public sealed class ElevationService
                 "mod-keys-lock-off" => service.SetModKeysLocked(request.GameDirectory, locked: false),
                 "foreground-guard-on" => service.SetForegroundWindowGuard(request.GameDirectory, enabled: true),
                 "foreground-guard-off" => service.SetForegroundWindowGuard(request.GameDirectory, enabled: false),
+                "dx12-logging-debug" => service.SetVerboseDx12Logging(request.GameDirectory, enableDebug: true),
+                "dx12-logging-warning" => service.SetVerboseDx12Logging(request.GameDirectory, enableDebug: false),
                 "runtime-install" => new ProjectBunnyRuntimeService().InstallFromLocalSource(request.GameDirectory, request.Target ?? string.Empty),
                 "runtime-uninstall" => new ProjectBunnyRuntimeService().UninstallRuntime(request.GameDirectory),
                 "runtime-prepare-mod" => new ProjectBunnyRuntimeService().PrepareModLaunchRuntime(request.GameDirectory),

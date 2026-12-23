@@ -648,6 +648,138 @@ public sealed class Dx12ModServiceTests : IDisposable
         Assert.True(afterUnlock.IsForegroundWindowGuardConfigured);
     }
 
+    [Fact]
+    public void SetModEnabled_WhenAutoDisableConflictsDisabled_KeepsConflictingModEnabledAndWarns()
+    {
+        var gameDir = Path.Combine(_tempRoot, "conflict-toggle-game");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllText(Path.Combine(gameDir, GameLauncherService.GameExeName), string.Empty);
+        File.WriteAllText(Path.Combine(gameDir, "d3d12.dll"), string.Empty);
+        File.WriteAllText(
+            Path.Combine(gameDir, "d3dx.ini"),
+            "[DX12Gates]\ndescriptor_native_palette_views = 1\n[System]\nreserve_direct_draw_slots = 1\n[Include]\n",
+            new UTF8Encoding(false));
+
+        var modA = Path.Combine(gameDir, "DX12ModManager", "mods", "ellen-outfit-a");
+        var modB = Path.Combine(gameDir, "DX12ModManager", "mods", "ellen-outfit-b");
+        Directory.CreateDirectory(modA);
+        Directory.CreateDirectory(modB);
+        var sharedBodyIni = "[TextureOverrideBodyA]\nhash = d2e39bd7\nmatch_first_index = 0\nmatch_index_count = 1200\nib = ResourceBodyA\n";
+        File.WriteAllText(Path.Combine(modA, "port_v2.ini"), sharedBodyIni);
+        File.WriteAllText(Path.Combine(modA, ".package.json"), """{"Name":"Ellen Outfit A","Entry":"port_v2.ini","Character":"艾莲"}""");
+        File.WriteAllText(Path.Combine(modB, "port_v2.ini"), sharedBodyIni);
+        File.WriteAllText(Path.Combine(modB, ".package.json"), """{"Name":"Ellen Outfit B","Entry":"port_v2.ini","Character":"艾莲"}""");
+
+        var svc = new Dx12ModService();
+        Assert.True(svc.SetModEnabled(gameDir, "ellen-outfit-a", enabled: true).Success);
+
+        // With autoDisableConflicts = false, both conflicting mods stay enabled and a warning is surfaced.
+        var keepBoth = svc.SetModEnabled(gameDir, "ellen-outfit-b", enabled: true, autoDisableConflicts: false);
+        Assert.True(keepBoth.Success);
+        Assert.True(keepBoth.DisabledConflicts is null || keepBoth.DisabledConflicts.Count == 0);
+        Assert.NotNull(keepBoth.Warnings);
+        Assert.Contains(keepBoth.Warnings!, w => w.Contains("潜在冲突", StringComparison.Ordinal));
+
+        var listedAfterKeep = svc.ListMods(gameDir);
+        Assert.Equal(2, listedAfterKeep.Count);
+        Assert.All(listedAfterKeep, m => Assert.True(m.Enabled));
+
+        // With autoDisableConflicts = true (default), enabling A disables conflicting B.
+        Assert.True(svc.SetModEnabled(gameDir, "ellen-outfit-a", enabled: false).Success);
+        var autoDisable = svc.SetModEnabled(gameDir, "ellen-outfit-a", enabled: true, autoDisableConflicts: true);
+        Assert.True(autoDisable.Success);
+        Assert.NotNull(autoDisable.DisabledConflicts);
+        Assert.Single(autoDisable.DisabledConflicts!);
+
+        var listedAfterAuto = svc.ListMods(gameDir);
+        Assert.True(listedAfterAuto.Single(m => m.Id == "ellen-outfit-a").Enabled);
+        Assert.False(listedAfterAuto.Single(m => m.Id == "ellen-outfit-b").Enabled);
+    }
+
+    [Fact]
+    public void FindConflictingMods_SameCharacterDisjointPartTargets_DoNotConflict()
+    {
+        var gameDir = Path.Combine(_tempRoot, "disjoint-parts-game");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllText(Path.Combine(gameDir, GameLauncherService.GameExeName), string.Empty);
+        File.WriteAllText(Path.Combine(gameDir, "d3d12.dll"), string.Empty);
+        File.WriteAllText(
+            Path.Combine(gameDir, "d3dx.ini"),
+            "[DX12Gates]\ndescriptor_native_palette_views = 1\n[System]\nreserve_direct_draw_slots = 1\n[Include]\n",
+            new UTF8Encoding(false));
+
+        var bodyMod = Path.Combine(gameDir, "DX12ModManager", "mods", "lindverne-body-only");
+        var hairMod = Path.Combine(gameDir, "DX12ModManager", "mods", "lindverne-hair-only");
+        Directory.CreateDirectory(bodyMod);
+        Directory.CreateDirectory(hairMod);
+        File.WriteAllText(Path.Combine(bodyMod, "port_v2.ini"), "[TextureOverrideBodyA]\nhash = d2e39bd7\nmatch_first_index = 0\nib = ResourceBodyA\n");
+        File.WriteAllText(Path.Combine(bodyMod, ".package.json"), """{"Name":"Lindverne Body","Entry":"port_v2.ini","Character":"林德薇恩"}""");
+        File.WriteAllText(Path.Combine(hairMod, "port_v2.ini"), "[TextureOverrideHairA]\nhash = 951fc08a\nmatch_first_index = 0\nib = ResourceHairA\n");
+        File.WriteAllText(Path.Combine(hairMod, ".package.json"), """{"Name":"Lindverne Hair","Entry":"port_v2.ini","Character":"林德薇恩"}""");
+
+        var profilesDir = FindRepoProfilesDirectory();
+        var svc = new Dx12ModService(profileService: new CharacterProfileService([profilesDir]));
+        Assert.True(svc.SetModEnabled(gameDir, "lindverne-body-only", enabled: true).Success);
+        var enableHair = svc.SetModEnabled(gameDir, "lindverne-hair-only", enabled: true, autoDisableConflicts: true);
+
+        Assert.True(enableHair.Success);
+        Assert.True(enableHair.DisabledConflicts is null || enableHair.DisabledConflicts.Count == 0);
+        var listed = svc.ListMods(gameDir);
+        Assert.All(listed, m => Assert.True(m.Enabled));
+    }
+
+    [Fact]
+    public void FindConflictingMods_SameCharacterWithoutExtractableTargets_FallsBackToConflict()
+    {
+        var gameDir = Path.Combine(_tempRoot, "fallback-samechar-game");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllText(Path.Combine(gameDir, GameLauncherService.GameExeName), string.Empty);
+        File.WriteAllText(Path.Combine(gameDir, "d3d12.dll"), string.Empty);
+        File.WriteAllText(
+            Path.Combine(gameDir, "d3dx.ini"),
+            "[DX12Gates]\ndescriptor_native_palette_views = 1\n[System]\nreserve_direct_draw_slots = 1\n[Include]\n",
+            new UTF8Encoding(false));
+
+        var modA = Path.Combine(gameDir, "DX12ModManager", "mods", "ellen-opaque-a");
+        var modB = Path.Combine(gameDir, "DX12ModManager", "mods", "ellen-opaque-b");
+        Directory.CreateDirectory(modA);
+        Directory.CreateDirectory(modB);
+        File.WriteAllText(Path.Combine(modA, "port_v2.ini"), "[Constants]\nglobal $x = 1\n");
+        File.WriteAllText(Path.Combine(modA, ".package.json"), """{"Name":"Ellen Opaque A","Entry":"port_v2.ini","Character":"艾莲"}""");
+        File.WriteAllText(Path.Combine(modB, "port_v2.ini"), "[TextureOverrideBodyA]\nhash = d2e39bd7\nib = ResourceBodyA\n");
+        File.WriteAllText(Path.Combine(modB, ".package.json"), """{"Name":"Ellen Opaque B","Entry":"port_v2.ini","Character":"艾莲"}""");
+
+        var svc = new Dx12ModService();
+        Assert.True(svc.SetModEnabled(gameDir, "ellen-opaque-a", enabled: true).Success);
+        var enableB = svc.SetModEnabled(gameDir, "ellen-opaque-b", enabled: true, autoDisableConflicts: true);
+
+        Assert.True(enableB.Success);
+        Assert.NotNull(enableB.DisabledConflicts);
+        Assert.Single(enableB.DisabledConflicts!);
+        var listed = svc.ListMods(gameDir);
+        Assert.False(listed.Single(m => m.Id == "ellen-opaque-a").Enabled);
+        Assert.True(listed.Single(m => m.Id == "ellen-opaque-b").Enabled);
+    }
+
+    private static string FindRepoProfilesDirectory()
+    {
+        foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            if (string.IsNullOrWhiteSpace(seed) || !Directory.Exists(seed)) continue;
+            var cur = new DirectoryInfo(seed);
+            while (cur is not null)
+            {
+                var candidate = Path.Combine(cur.FullName, "profiles");
+                if (Directory.Exists(candidate) && File.Exists(Path.Combine(candidate, "lindverne.json")))
+                {
+                    return candidate;
+                }
+                cur = cur.Parent;
+            }
+        }
+        throw new DirectoryNotFoundException("Could not locate repo profiles/ directory.");
+    }
+
     private static void AddEntry(ZipArchive archive, string path, string content)
     {
         var entry = archive.CreateEntry(path);

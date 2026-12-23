@@ -2287,6 +2287,135 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_SharedExplicitNamespaceAcrossMultipleInis_DoesNotDoubleFlatten()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-shared-ns-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairPosition.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairBlend.buf"), new byte[4 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairTexcoord.buf"), new byte[4 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairA.ib"), new byte[6 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "hairD.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "Main.ini"), """
+                namespace = C:\Mods\SharedWedding\Hero
+
+                [Constants]
+                global persist $veil = 1
+                global $active = 0
+
+                [TextureOverrideHairBlend]
+                hash = e91c93e0
+                handling = skip
+                vb2 = ResourceHairBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHairPosition
+                    draw = 4, 0
+                endif
+
+                [TextureOverrideHairTexcoord]
+                hash = a27a8e1a
+                vb1 = ResourceHairTexcoord
+
+                [TextureOverrideHairIB]
+                hash = d44a8015
+                handling = skip
+
+                [TextureOverrideHairA]
+                hash = d44a8015
+                match_first_index = 0
+                ib = ResourceHairAIB
+                ps-t3 = ResourceHairD
+                if $veil == 1
+                    run = CustomShaderTransparencyV
+                endif
+                drawindexed = auto
+
+                [CustomShaderTransparencyV]
+                blend = ADD SRC_ALPHA INV_SRC_ALPHA
+                drawindexed = auto
+
+                [ResourceHairPosition]
+                type = Buffer
+                stride = 40
+                filename = ellenhairPosition.buf
+
+                [ResourceHairBlend]
+                type = Buffer
+                stride = 32
+                filename = ellenhairBlend.buf
+
+                [ResourceHairTexcoord]
+                type = Buffer
+                stride = 24
+                filename = ellenhairTexcoord.buf
+
+                [ResourceHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ellenhairA.ib
+
+                [ResourceHairD]
+                filename = hairD.dds
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "UIBlock.ini"), """
+                namespace = C:\Mods\SharedWedding\Hero
+
+                [KeyToggleVeil]
+                condition = $active == 1
+                key = k
+                type = cycle
+                $veil = 0, 1
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var outZip = Path.Combine(tempRoot, "shared_ns_out.zip");
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            Assert.NotNull(res.Diagnostics);
+            Assert.True(res.Diagnostics!.IsV3PreSkin);
+            Assert.Equal(0, res.Diagnostics.ErrorCount);
+
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            var iniText = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.DoesNotContain("ini0_", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ini1_", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("__ns_", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CustomShader_ns_C_Mods_SharedWedding_Hero_TransparencyV]", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("run = CustomShader_ns_C_Mods_SharedWedding_Hero_TransparencyV", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("$ns_c_mods_sharedwedding_hero_veil", iniText, StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

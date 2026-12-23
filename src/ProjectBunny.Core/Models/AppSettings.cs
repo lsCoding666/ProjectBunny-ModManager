@@ -29,6 +29,7 @@ public sealed class AppSettings
     public bool LaunchGameAsAdmin { get; set; } = false;
     public bool AutoRestoreVanillaOnExit { get; set; } = false;
     public bool DeletePendingAfterImport { get; set; } = false;
+    public bool AutoDisableConflictingMods { get; set; } = true;
     public bool EnableCrashReportPrompt { get; set; } = true;
     public string CrashReportEndpoint { get; set; } = DefaultCrashReportEndpoint;
     public string ProxyMode { get; set; } = string.Empty; // System (default) | Custom | Direct

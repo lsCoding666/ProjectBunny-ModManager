@@ -32,7 +32,9 @@ public sealed record CrashReportHistoryItemViewModel(
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly AppState _state;
-    private bool _suppressLanguageApply;
+    private int _suppressAutoSaveDepth;
+
+    private bool IsSuppressingAutoSave => _suppressAutoSaveDepth > 0;
 
     public SettingsViewModel(AppState state)
     {
@@ -69,8 +71,16 @@ public sealed partial class SettingsViewModel : ObservableObject
         var resolvedEngineMode = _state.Settings.ResolvedConverterEngineMode;
         if (!string.Equals(SelectedConverterEngineOption?.Key, resolvedEngineMode, StringComparison.OrdinalIgnoreCase))
         {
-            SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == resolvedEngineMode)
-                                            ?? ConverterEngineOptions.FirstOrDefault();
+            _suppressAutoSaveDepth++;
+            try
+            {
+                SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == resolvedEngineMode)
+                                                ?? ConverterEngineOptions.FirstOrDefault();
+            }
+            finally
+            {
+                _suppressAutoSaveDepth--;
+            }
         }
     }
 
@@ -107,6 +117,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _launchGameAsAdmin;
     [ObservableProperty] private bool _autoRestoreVanillaOnExit;
     [ObservableProperty] private bool _deletePendingAfterImport;
+    [ObservableProperty] private bool _autoDisableConflictingMods = true;
     [ObservableProperty] private bool _enableCrashReportPrompt = true;
     [ObservableProperty] private string _selectedTheme = "Dark";
     [ObservableProperty] private string _selectedNsfwMode = "Blur";
@@ -167,6 +178,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _modKeysLockStatusText = Loc.Pick("未检查", "Not checked");
     [ObservableProperty] private bool _isForegroundWindowGuardEnabled;
     [ObservableProperty] private bool _isTogglingForegroundGuard;
+    [ObservableProperty] private bool _isVerboseDx12LoggingEnabled;
+    [ObservableProperty] private bool _isTogglingVerboseDx12Logging;
     [ObservableProperty] private bool _isUploadingCrashReport;
 
     public bool CanUploadCrashReport => !IsUploadingCrashReport;
@@ -175,23 +188,122 @@ public sealed partial class SettingsViewModel : ObservableObject
     public string EffectiveLaunchCommandPreview =>
         $"ZenlessZoneZero.exe {GameLauncherService.BuildLaunchArguments(GameLaunchArguments, ForceD3d12Launch)}".Trim();
 
-    partial void OnGameLaunchArgumentsChanged(string value) => OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
-    partial void OnForceD3d12LaunchChanged(bool value) => OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
+    partial void OnGameDirectoryChanged(string value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+        if (string.IsNullOrWhiteSpace(value) || Directory.Exists(value.Trim()))
+        {
+            _ = RunDiagnosticsAsync();
+        }
+    }
+
+    partial void OnPendingModsDirectoryChanged(string value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnGameLaunchArgumentsChanged(string value)
+    {
+        OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnForceD3d12LaunchChanged(bool value)
+    {
+        OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnLaunchGameAsAdminChanged(bool value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnAutoRestoreVanillaOnExitChanged(bool value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnDeletePendingAfterImportChanged(bool value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnAutoDisableConflictingModsChanged(bool value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnEnableCrashReportPromptChanged(bool value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnSelectedThemeChanged(string value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+        ApplyTheme(value);
+    }
+
+    partial void OnSelectedNsfwModeChanged(string value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnSelectedDefaultSortChanged(GbSortOption value)
+    {
+        if (IsSuppressingAutoSave || value is null) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnSelectedConverterEngineOptionChanged(ConverterEngineOption? value)
+    {
+        if (IsSuppressingAutoSave || value is null) return;
+        PersistCurrentSettings();
+    }
+
     partial void OnSelectedProxyModeOptionChanged(ProxyModeOption? value)
     {
         IsCustomProxyEnabled = string.Equals(value?.Key, NetworkProxyHelper.ModeCustom, StringComparison.OrdinalIgnoreCase);
         RefreshDetectedProxyStatus();
+        if (IsSuppressingAutoSave || value is null) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnHttpProxyChanged(string value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnRuntimeDownloadUrlChanged(string value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
+    }
+
+    partial void OnProfileIndexUrlChanged(string value)
+    {
+        if (IsSuppressingAutoSave) return;
+        PersistCurrentSettings();
     }
 
     partial void OnSelectedLanguageOptionChanged(LanguageOption? value)
     {
-        if (_suppressLanguageApply || value is null) return;
+        if (IsSuppressingAutoSave || value is null) return;
         var normalized = LocalizationHelper.NormalizeSetting(value.Key);
-        if (!string.Equals(_state.Settings.Language, normalized, StringComparison.OrdinalIgnoreCase))
-        {
-            _state.Settings.Language = normalized;
-            _state.SettingsService.Save(_state.Settings);
-        }
+        PersistCurrentSettings();
         Loc.Apply(normalized);
     }
 
@@ -202,7 +314,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         var currentProxyModeKey = SelectedProxyModeOption?.Key ?? _state.Settings.ResolvedProxyMode;
         var currentEngineModeKey = SelectedConverterEngineOption?.Key ?? _state.Settings.ResolvedConverterEngineMode;
 
-        _suppressLanguageApply = true;
+        _suppressAutoSaveDepth++;
         try
         {
             LanguageOptions =
@@ -232,7 +344,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         finally
         {
-            _suppressLanguageApply = false;
+            _suppressAutoSaveDepth--;
         }
         RefreshDetectedProxyStatus();
     }
@@ -314,36 +426,37 @@ public sealed partial class SettingsViewModel : ObservableObject
     public void LoadFromSettings()
     {
         var s = _state.Settings;
-        GameDirectory = s.GameDirectory;
-        PendingModsDirectory = s.ResolvedPendingModsDirectory;
-        GameLaunchArguments = s.GameLaunchArguments;
-        ForceD3d12Launch = s.ForceD3d12Launch;
-        LaunchGameAsAdmin = s.LaunchGameAsAdmin;
-        AutoRestoreVanillaOnExit = s.AutoRestoreVanillaOnExit;
-        DeletePendingAfterImport = s.DeletePendingAfterImport;
-        EnableCrashReportPrompt = s.EnableCrashReportPrompt;
-        SelectedTheme = s.Theme;
-        SelectedNsfwMode = s.NsfwFilterMode;
-        _suppressLanguageApply = true;
+        _suppressAutoSaveDepth++;
         try
         {
+            GameDirectory = s.GameDirectory;
+            PendingModsDirectory = s.ResolvedPendingModsDirectory;
+            GameLaunchArguments = s.GameLaunchArguments;
+            ForceD3d12Launch = s.ForceD3d12Launch;
+            LaunchGameAsAdmin = s.LaunchGameAsAdmin;
+            AutoRestoreVanillaOnExit = s.AutoRestoreVanillaOnExit;
+            DeletePendingAfterImport = s.DeletePendingAfterImport;
+            AutoDisableConflictingMods = s.AutoDisableConflictingMods;
+            EnableCrashReportPrompt = s.EnableCrashReportPrompt;
+            SelectedTheme = s.Theme;
+            SelectedNsfwMode = s.NsfwFilterMode;
             var normalizedLang = LocalizationHelper.NormalizeSetting(s.Language);
             SelectedLanguageOption = LanguageOptions.FirstOrDefault(x => x.Key == normalizedLang) ?? LanguageOptions[0];
+            SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == s.DefaultSort) ?? SortOptions[0];
+            var resolvedEngineMode = s.ResolvedConverterEngineMode;
+            SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == resolvedEngineMode) ?? ConverterEngineOptions[0];
+            HttpProxy = s.HttpProxy;
+            var resolvedMode = s.ResolvedProxyMode;
+            SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == resolvedMode) ?? ProxyModeOptions[0];
+            IsCustomProxyEnabled = string.Equals(resolvedMode, NetworkProxyHelper.ModeCustom, StringComparison.OrdinalIgnoreCase);
+            RuntimeDownloadUrl = s.ResolvedRuntimeDownloadUrl;
+            ProfileIndexUrl = s.ResolvedProfileIndexUrl;
         }
         finally
         {
-            _suppressLanguageApply = false;
+            _suppressAutoSaveDepth--;
         }
-        SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == s.DefaultSort) ?? SortOptions[0];
-        var resolvedEngineMode = s.ResolvedConverterEngineMode;
-        SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == resolvedEngineMode) ?? ConverterEngineOptions[0];
-        HttpProxy = s.HttpProxy;
-        var resolvedMode = s.ResolvedProxyMode;
-        SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == resolvedMode) ?? ProxyModeOptions[0];
-        IsCustomProxyEnabled = string.Equals(resolvedMode, NetworkProxyHelper.ModeCustom, StringComparison.OrdinalIgnoreCase);
         RefreshDetectedProxyStatus();
-        RuntimeDownloadUrl = s.ResolvedRuntimeDownloadUrl;
-        ProfileIndexUrl = s.ResolvedProfileIndexUrl;
         OnPropertyChanged(nameof(EffectiveLaunchCommandPreview));
         RefreshCacheSize();
         _ = RunDiagnosticsAsync();
@@ -378,8 +491,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
-    private void Save()
+    private void PersistCurrentSettings()
     {
         var selectedProxyMode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
         var proxyChanged = !string.Equals(_state.Settings.ResolvedProxyMode, selectedProxyMode, StringComparison.OrdinalIgnoreCase)
@@ -388,7 +500,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         var updated = new AppSettings
         {
-            GameDirectory = GameDirectory.Trim(),
+            GameDirectory = (GameDirectory ?? string.Empty).Trim(),
             PendingModsDirectory = string.IsNullOrWhiteSpace(PendingModsDirectory)
                 ? _state.SettingsService.Profile.DefaultPendingModsDirectory
                 : PendingModsDirectory.Trim(),
@@ -397,12 +509,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             LaunchGameAsAdmin = LaunchGameAsAdmin,
             AutoRestoreVanillaOnExit = AutoRestoreVanillaOnExit,
             DeletePendingAfterImport = DeletePendingAfterImport,
+            AutoDisableConflictingMods = AutoDisableConflictingMods,
             EnableCrashReportPrompt = EnableCrashReportPrompt,
             CrashReportEndpoint = _state.Settings.CrashReportEndpoint,
             Theme = SelectedTheme,
             Language = selectedLang,
             NsfwFilterMode = SelectedNsfwMode,
-            DefaultSort = SelectedDefaultSort.Key,
+            DefaultSort = SelectedDefaultSort?.Key ?? _state.Settings.DefaultSort,
             ProxyMode = selectedProxyMode,
             HttpProxy = (HttpProxy ?? string.Empty).Trim(),
             RuntimeDownloadUrl = string.IsNullOrWhiteSpace(RuntimeDownloadUrl)
@@ -418,12 +531,6 @@ public sealed partial class SettingsViewModel : ObservableObject
         };
 
         _state.SaveSettings(updated, rebuildNetworkClient: proxyChanged);
-        ApplyTheme(SelectedTheme);
-        Loc.Apply(selectedLang);
-        _state.Notify(
-            Loc.Pick("设置已保存", "Settings Saved"),
-            Loc.Pick("所有配置已持久化并生效。", "All settings have been saved and applied."));
-        _ = RunDiagnosticsAsync();
     }
 
     [RelayCommand]
@@ -441,6 +548,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         IsCaptureModeConfigured = report.IsCaptureModeConfigured;
         IsModKeysLocked = report.IsValid && (report.LiveModKeysLocked ?? report.IsModKeysLockedConfigured);
         IsForegroundWindowGuardEnabled = report.IsValid && report.IsForegroundWindowGuardConfigured;
+        IsVerboseDx12LoggingEnabled = report.IsValid && report.IsVerboseDx12LoggingConfigured;
         CanRepairV3 = report.IsValid && (!report.HasNativePaletteGate || !report.HasReserveDirectDrawSlots || report.HasForwardSlashIncludes);
         CaptureModeStatusText = BuildCaptureModeStatusText(report);
         ModKeysLockStatusText = BuildModKeysLockStatusText(report);
@@ -790,6 +898,38 @@ public sealed partial class SettingsViewModel : ObservableObject
         finally
         {
             IsTogglingForegroundGuard = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ToggleVerboseDx12LoggingAsync()
+    {
+        if (!IsGameDirValid || IsTogglingVerboseDx12Logging)
+        {
+            return;
+        }
+
+        IsTogglingVerboseDx12Logging = true;
+        try
+        {
+            var nextDebug = !IsVerboseDx12LoggingEnabled;
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = nextDebug ? "dx12-logging-debug" : "dx12-logging-warning",
+                GameDirectory = GameDirectory,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+            _state.Notify(
+                res.Success
+                    ? (nextDebug ? Loc.Pick("已开启详细 DX12 排障日志", "Verbose DX12 Debug Log Enabled") : Loc.Pick("已恢复轻量 DX12 诊断日志", "Lightweight DX12 Log Restored"))
+                    : Loc.Pick("切换 DX12 日志级别失败", "Toggle DX12 Log Level Failed"),
+                res.Message,
+                isError: !res.Success);
+            await RunDiagnosticsAsync();
+        }
+        finally
+        {
+            IsTogglingVerboseDx12Logging = false;
         }
     }
 

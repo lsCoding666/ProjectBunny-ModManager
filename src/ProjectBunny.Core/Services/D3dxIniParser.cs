@@ -765,6 +765,60 @@ public static partial class D3dxIniParser
         return UpsertSectionKey(iniText, "System", "check_foreground_window", enabled ? "1" : "0", newLine);
     }
 
+    public static bool HasExplicitLoggingSetting(string iniText)
+    {
+        return !string.IsNullOrWhiteSpace(FindSectionKeyValue(iniText, "Logging", "log_level"))
+            || !string.IsNullOrWhiteSpace(FindSectionKeyValue(iniText, "Logging", "calls"))
+            || !string.IsNullOrWhiteSpace(FindSectionKeyValue(iniText, "Logging", "debug"));
+    }
+
+    /// <summary>
+    /// Ensures lightweight lifecycle/warning logging ([Logging] log_level = warning) is enabled
+    /// when the user has not explicitly configured any [Logging] verbosity key yet.
+    /// Existing explicit settings (including disabled / debug / calls=0) are always preserved.
+    /// </summary>
+    public static string EnsureDefaultWarningLogging(string iniText)
+    {
+        if (HasExplicitLoggingSetting(iniText))
+        {
+            return iniText;
+        }
+
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        return UpsertSectionKey(iniText, "Logging", "log_level", "warning", newLine);
+    }
+
+    public static bool IsVerboseDebugLoggingEnabled(string iniText)
+    {
+        var logLevel = FindSectionKeyValue(iniText, "Logging", "log_level");
+        if (!string.IsNullOrWhiteSpace(logLevel))
+        {
+            return logLevel.Equals("debug", StringComparison.OrdinalIgnoreCase);
+        }
+
+        var debugVal = FindSectionKeyValue(iniText, "Logging", "debug");
+        if (string.IsNullOrWhiteSpace(debugVal))
+        {
+            return false;
+        }
+
+        return debugVal.Equals("1", StringComparison.OrdinalIgnoreCase)
+            || debugVal.Equals("true", StringComparison.OrdinalIgnoreCase)
+            || debugVal.Equals("on", StringComparison.OrdinalIgnoreCase)
+            || debugVal.Equals("yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string SetVerboseDebugLogging(string iniText, bool enableDebug)
+    {
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var updated = UpsertSectionKey(iniText, "Logging", "log_level", enableDebug ? "debug" : "warning", newLine);
+        if (!enableDebug && !string.IsNullOrWhiteSpace(FindSectionKeyValue(updated, "Logging", "debug")))
+        {
+            updated = UpsertSectionKey(updated, "Logging", "debug", "0", newLine);
+        }
+        return updated;
+    }
+
     private static string? FindSectionKeyValue(string iniText, string sectionName, string key)
     {
         var headers = SectionRegex.Matches(iniText);

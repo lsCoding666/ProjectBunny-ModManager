@@ -396,9 +396,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (!alreadyRunning)
             {
                 var rtStatus = await Task.Run(() => _state.Runtime.InspectStatus(dir));
+                var missingDefaultLogging = await Task.Run(() =>
+                {
+                    try
+                    {
+                        var iniPath = Path.Combine(dir, "d3dx.ini");
+                        if (!File.Exists(iniPath)) return false;
+                        var iniText = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(iniPath));
+                        return !D3dxIniParser.HasExplicitLoggingSetting(iniText);
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                });
                 var needsPrepare = rtStatus.NeedsInstallOrReplace
                     || !rtStatus.IsInstalled
-                    || (rtStatus.HasBundledRuntime && !rtStatus.MatchesBundled);
+                    || (rtStatus.HasBundledRuntime && !rtStatus.MatchesBundled)
+                    || missingDefaultLogging;
 
                 if (needsPrepare)
                 {
