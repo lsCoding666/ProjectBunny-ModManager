@@ -262,7 +262,9 @@
             "boneCount": 5,
             "originalVertexCount": 3484
           },
-          "knownDx11Hashes": null,
+          "knownDx11Hashes": [
+            "579862b0"
+          ],
           "knownDx11VbHashes": null,
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
