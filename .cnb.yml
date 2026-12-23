@@ -115,4 +115,5 @@ main:
             attachments:
               - "_cnb_release_sync/assets/*"
 
+  api_trigger_sync_github_release: *sync_github_release
   "crontab: 0 */6 * * *": *sync_github_release

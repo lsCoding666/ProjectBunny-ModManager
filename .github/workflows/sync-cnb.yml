@@ -6,7 +6,16 @@ on:
       - main
     tags:
       - 'v*'
+  release:
+    types:
+      - published
   workflow_dispatch:
+    inputs:
+      trigger_release_sync:
+        description: "Trigger CNB release sync pipeline after mirroring git"
+        type: boolean
+        required: false
+        default: true
 
 jobs:
   sync:
@@ -39,3 +48,34 @@ jobs:
           PLUGIN_USERNAME: "cnb"
           PLUGIN_PASSWORD: ${{ secrets.CNB_TOKEN }}
           PLUGIN_FORCE: "true"
+
+      - name: Trigger CNB release sync immediately
+        if: >-
+          steps.check.outputs.enabled == 'true' &&
+          (github.event_name == 'release' ||
+           (github.event_name == 'workflow_dispatch' && inputs.trigger_release_sync == true))
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || 'latest' }}
+        run: |
+          set -euo pipefail
+          PAYLOAD="$(jq -n \
+            --arg branch "main" \
+            --arg event "api_trigger_sync_github_release" \
+            --arg title "Sync GitHub Release ${RELEASE_TAG}" \
+            '{branch: $branch, event: $event, title: $title, sync: "false", env: {FORCE_SYNC: "false"}}')"
+
+          echo "Triggering CNB api_trigger_sync_github_release for ${RELEASE_TAG}..."
+          RESP="$(curl -sS -w "\n%{http_code}" -X POST \
+            -H "Authorization: Bearer ${CNB_TOKEN}" \
+            -H "Accept: application/vnd.cnb.api+json" \
+            -H "Content-Type: application/json" \
+            "https://api.cnb.cool/lsCoding666/ProjectBunny-ModManager/-/build/start" \
+            -d "${PAYLOAD}")"
+
+          BODY="$(printf '%s' "${RESP}" | sed '$d')"
+          CODE="$(printf '%s' "${RESP}" | tail -n1)"
+          echo "HTTP ${CODE}: ${BODY}"
+          if [ "${CODE}" -lt 200 ] || [ "${CODE}" -ge 300 ]; then
+            echo "ERROR: Failed to trigger CNB release sync (HTTP ${CODE})" >&2
+            exit 1
+          fi
