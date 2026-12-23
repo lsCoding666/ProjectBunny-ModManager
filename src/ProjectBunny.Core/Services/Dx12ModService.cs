@@ -762,20 +762,58 @@ public sealed class Dx12ModService
             "                    ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "                    ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
-            "                        if ps-t8->width > 0 && ps-t8->format != 53 && ps-t8->format != 54 && ps-t8->format != 56\r\n" +
+            "                        if ps-t8->width >= 64 && ps-t8->width == ps-t8->height && ps-t8->array == 1 && (ps-t8->format == 99 || ps-t8->format == 72 || ps-t8->format == 71)\r\n" +
             "                            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        elif ps-t9->width > 0 && ps-t9->format != 53 && ps-t9->format != 54 && ps-t9->format != 56\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t9->width >= 64 && ps-t9->width == ps-t9->height && ps-t9->array == 1 && (ps-t9->format == 99 || ps-t9->format == 72 || ps-t9->format == 71)\r\n" +
             "                            ps-t9 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t10->width >= 64 && ps-t10->width == ps-t10->height && ps-t10->array == 1 && (ps-t10->format == 99 || ps-t10->format == 72 || ps-t10->format == 71)\r\n" +
+            "                            ps-t10 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t11->width >= 64 && ps-t11->width == ps-t11->height && ps-t11->array == 1 && (ps-t11->format == 99 || ps-t11->format == 72 || ps-t11->format == 71)\r\n" +
+            "                            ps-t11 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t12->width >= 64 && ps-t12->width == ps-t12->height && ps-t12->array == 1 && (ps-t12->format == 99 || ps-t12->format == 72 || ps-t12->format == 71)\r\n" +
+            "                            ps-t12 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t13->width >= 64 && ps-t13->width == ps-t13->height && ps-t13->array == 1 && (ps-t13->format == 99 || ps-t13->format == 72 || ps-t13->format == 71)\r\n" +
+            "                            ps-t13 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t14->width >= 64 && ps-t14->width == ps-t14->height && ps-t14->array == 1 && (ps-t14->format == 99 || ps-t14->format == 72 || ps-t14->format == 71)\r\n" +
+            "                            ps-t14 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t15->width >= 64 && ps-t15->width == ps-t15->height && ps-t15->array == 1 && (ps-t15->format == 99 || ps-t15->format == 72 || ps-t15->format == 71)\r\n" +
+            "                            ps-t15 = ref Resource\\PB\\GlowMap unless_null\r\n" +
             "                        endif\r\n" +
             "                    endif\r\n" +
             "                else\r\n" +
             "                    ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "                    ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
-            "                        if ps-t7->width > 0 && ps-t7->format != 53 && ps-t7->format != 54 && ps-t7->format != 56\r\n" +
+            "                        if ps-t7->width >= 64 && ps-t7->width == ps-t7->height && ps-t7->array == 1 && (ps-t7->format == 99 || ps-t7->format == 72 || ps-t7->format == 71)\r\n" +
             "                            ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        elif ps-t8->width > 0 && ps-t8->format != 53 && ps-t8->format != 54 && ps-t8->format != 56\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t8->width >= 64 && ps-t8->width == ps-t8->height && ps-t8->array == 1 && (ps-t8->format == 99 || ps-t8->format == 72 || ps-t8->format == 71)\r\n" +
             "                            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t9->width >= 64 && ps-t9->width == ps-t9->height && ps-t9->array == 1 && (ps-t9->format == 99 || ps-t9->format == 72 || ps-t9->format == 71)\r\n" +
+            "                            ps-t9 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t10->width >= 64 && ps-t10->width == ps-t10->height && ps-t10->array == 1 && (ps-t10->format == 99 || ps-t10->format == 72 || ps-t10->format == 71)\r\n" +
+            "                            ps-t10 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t11->width >= 64 && ps-t11->width == ps-t11->height && ps-t11->array == 1 && (ps-t11->format == 99 || ps-t11->format == 72 || ps-t11->format == 71)\r\n" +
+            "                            ps-t11 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t12->width >= 64 && ps-t12->width == ps-t12->height && ps-t12->array == 1 && (ps-t12->format == 99 || ps-t12->format == 72 || ps-t12->format == 71)\r\n" +
+            "                            ps-t12 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t13->width >= 64 && ps-t13->width == ps-t13->height && ps-t13->array == 1 && (ps-t13->format == 99 || ps-t13->format == 72 || ps-t13->format == 71)\r\n" +
+            "                            ps-t13 = ref Resource\\PB\\GlowMap unless_null\r\n" +
+            "                        endif\r\n" +
+            "                        if ps-t14->width >= 64 && ps-t14->width == ps-t14->height && ps-t14->array == 1 && (ps-t14->format == 99 || ps-t14->format == 72 || ps-t14->format == 71)\r\n" +
+            "                            ps-t14 = ref Resource\\PB\\GlowMap unless_null\r\n" +
             "                        endif\r\n" +
             "                    endif\r\n" +
             "                endif\r\n" +

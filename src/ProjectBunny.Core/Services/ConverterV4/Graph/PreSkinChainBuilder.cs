@@ -83,6 +83,8 @@ internal static class PreSkinChainBuilder
                 // Inspect called CommandLists even when top-level `vb2` is already set (fixes Night Vine `[TextureOverride002]`)!
                 string? driverCmdName = null;
                 IniSectionNode? driverCmdSec = null;
+                IniIfChainStmt? inlineDrawType1IfChain = null;
+                IniIfBranch? inlineDrawType1Branch = null;
                 var cmdVb0Candidates = new List<string>();
                 var cmdVb1Candidates = new List<string>();
                 var cmdVb2Candidates = new List<string>();
@@ -109,6 +111,43 @@ internal static class PreSkinChainBuilder
                         cmdVb1Candidates.AddRange(localVb1s);
                         cmdVb2Candidates.AddRange(localVb2s);
                         break;
+                    }
+                }
+
+                // Also inspect inline `if/elif DRAW_TYPE == 1` branches inside VB `[TextureOverride]` sections
+                // (e.g. StudioSliders `vb0 = ResourcePos` -> `run = CommandList*Deform` -> `vb0 = ref ResourceWorking unless_null`).
+                if (driverCmdSec is null && morphShaderByOutputRes.Count > 0)
+                {
+                    foreach (var ic in sec.Statements.OfType<IniIfChainStmt>())
+                    {
+                        var dt1Branch = ic.Branches.FirstOrDefault(b =>
+                            b.ConditionRaw is not null
+                            && Regex.IsMatch(b.ConditionRaw, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase));
+                        if (dt1Branch is null) continue;
+
+                        var localVb0s = new List<string>();
+                        var localVb1s = new List<string>();
+                        var localVb2s = new List<string>();
+                        CollectVbBindingsRecursive(dt1Branch.Body, localVb0s, localVb1s, localVb2s, calledMorphShaders, morphShaderByOutputRes);
+                        if (localVb0s.Any(v => morphShaderByOutputRes.ContainsKey(v)))
+                        {
+                            inlineDrawType1IfChain = ic;
+                            inlineDrawType1Branch = dt1Branch;
+                            cmdVb0Candidates.AddRange(localVb0s);
+                            cmdVb1Candidates.AddRange(localVb1s);
+                            cmdVb2Candidates.AddRange(localVb2s);
+
+                            // Collect `vb1` (Texcoord) from sibling `DRAW_TYPE == 2 || DRAW_TYPE == 4` branches if not present in `DRAW_TYPE == 1`.
+                            if (cmdVb1Candidates.Count == 0)
+                            {
+                                foreach (var sib in ic.Branches)
+                                {
+                                    if (ReferenceEquals(sib, dt1Branch)) continue;
+                                    CollectVbBindingsRecursive(sib.Body, [], cmdVb1Candidates, [], [], morphShaderByOutputRes);
+                                }
+                            }
+                            break;
+                        }
                     }
                 }
 
@@ -197,15 +236,20 @@ internal static class PreSkinChainBuilder
                     }
                 }
 
-                // When a CommandList drives a custom VertexMorphCompute -> `vb0 = ResourceMorphed` alongside rest `vb0 = ResourceRest`
-                // (e.g. Night Vine `CommandList002` + `CustomShader001`), lift `vb0 = ref <fileBackedVb0>` onto `[TextureOverride]`
-                // so downstream profile matching & PreSkin discovery see the 3D part cleanly, and build a V4PreSkinMorphChain!
-                if (driverCmdSec is not null
+                // When a CommandList OR an inline `DRAW_TYPE == 1` branch drives a custom VertexMorphCompute -> `vb0 = ResourceMorphed`
+                // alongside rest `vb0 = ResourceRest` (e.g. Night Vine `CommandList002` + `CustomShader001`, or StudioSliders
+                // `elif DRAW_TYPE == 1 { run = CommandList*Deform; vb0 = ref ResourceWorking unless_null }`), normalize `[TextureOverride]`
+                // to static `vb0`/`vb2` so downstream profile matching & PreSkin discovery see the 3D part cleanly, and build a V4PreSkinMorphChain!
+                if ((driverCmdSec is not null || inlineDrawType1Branch is not null)
                     && fileBackedVb0 is not null
                     && morphedVb0 is not null
                     && effectiveVb2 is not null
-                    && morphShaderByOutputRes.TryGetValue(morphedVb0, out var morphTarget))
+                    && morphShaderByOutputRes.TryGetValue(morphedVb0, out var morphTarget)
+                    && (driverCmdSec is not null || TransitivelyCallsSection(meg, inlineDrawType1Branch!.Body, morphTarget.Section.Name)))
                 {
+                    var isInlineDt1 = driverCmdSec is null && inlineDrawType1Branch is not null;
+                    var driverRawStmts = isInlineDt1 ? inlineDrawType1Branch!.Body : driverCmdSec!.Statements;
+
                     var compiledChain = BuildPreSkinMorphChain(
                         meg,
                         sec.Name,
@@ -214,7 +258,8 @@ internal static class PreSkinChainBuilder
                         morphedVb0,
                         effectiveVb2,
                         effectiveVb1,
-                        driverCmdSec,
+                        driverRawStmts,
+                        isInlineDt1,
                         morphTarget.Info,
                         morphTarget.Doc,
                         morphTarget.Section);
@@ -223,43 +268,75 @@ internal static class PreSkinChainBuilder
                     {
                         meg.PreSkinMorphChainsByVbHash[dx11Hash] = compiledChain;
 
-                        // Rewrite the VB TextureOverride section to bind clean static `vb0` + `vb2` (and strip `run = driverCmdName` from VB section)
-                        var normalizedVbStmts = new List<IniStmtNode>();
-                        var insertedVb0 = false;
-                        foreach (var st in sec.Statements)
+                        if (isInlineDt1 && inlineDrawType1IfChain is not null && inlineDrawType1Branch is not null)
                         {
-                            if (st is IniRunStmt rs && rs.TargetSection.Equals(driverCmdName, StringComparison.OrdinalIgnoreCase))
+                            // Clean the `DRAW_TYPE == 1` branch to pure static `(vb0, vb2, Draw)` for downstream Dx11ModFrontend matching,
+                            // while keeping called helper CommandLists (e.g. `CommandList*Deform`) alive for PreSkin driver emission.
+                            var cleanDt1Body = new List<IniStmtNode>
                             {
-                                if (!insertedVb0)
-                                {
-                                    normalizedVbStmts.Add(new IniAssignmentStmt(
-                                        rs.LineNumber, IniStmtPhase.Normal, "vb0", $"ref {fileBackedVb0}",
-                                        IniBindModifier.Ref, CleanTargetExpr: fileBackedVb0));
-                                    insertedVb0 = true;
-                                }
-                                continue;
+                                new IniAssignmentStmt(inlineDrawType1Branch.LineNumber, IniStmtPhase.Normal, "vb0", $"ref {fileBackedVb0}",
+                                    IniBindModifier.Ref, CleanTargetExpr: fileBackedVb0),
+                                new IniAssignmentStmt(inlineDrawType1Branch.LineNumber, IniStmtPhase.Normal, "vb2", $"ref {effectiveVb2}",
+                                    IniBindModifier.Ref, CleanTargetExpr: effectiveVb2)
+                            };
+                            foreach (var ds in inlineDrawType1Branch.Body.OfType<IniDrawStmt>())
+                            {
+                                cleanDt1Body.Add(ds);
                             }
-                            normalizedVbStmts.Add(st);
-                        }
-                        if (!insertedVb0 && topVb0 is null)
-                        {
-                            normalizedVbStmts.Insert(1, new IniAssignmentStmt(
-                                sec.StartLine, IniStmtPhase.Normal, "vb0", $"ref {fileBackedVb0}",
-                                IniBindModifier.Ref, CleanTargetExpr: fileBackedVb0));
-                        }
-                        if (topVb2 is null && effectiveVb2 is not null)
-                        {
-                            normalizedVbStmts.Add(new IniAssignmentStmt(
-                                sec.StartLine, IniStmtPhase.Normal, "vb2", $"ref {effectiveVb2}",
-                                IniBindModifier.Ref, CleanTargetExpr: effectiveVb2));
-                        }
 
-                        meg.ReplaceSectionStatements(sec.Name, normalizedVbStmts);
-                        meg.PrunedSectionNames.Add(driverCmdSec.Name);
-                        meg.PrunedSectionNames.Add(morphTarget.Section.Name);
-                        meg.RemoveSectionsWhere(s =>
-                            s.Name.Equals(driverCmdSec.Name, StringComparison.OrdinalIgnoreCase)
-                            || s.Name.Equals(morphTarget.Section.Name, StringComparison.OrdinalIgnoreCase));
+                            var normalizedVbStmts = sec.Statements.Select(st =>
+                                ReferenceEquals(st, inlineDrawType1IfChain)
+                                    ? inlineDrawType1IfChain with
+                                    {
+                                        Branches = inlineDrawType1IfChain.Branches.Select(b =>
+                                            ReferenceEquals(b, inlineDrawType1Branch) ? b with { Body = cleanDt1Body } : b).ToList()
+                                    }
+                                    : st).ToList();
+
+                            meg.ReplaceSectionStatements(sec.Name, normalizedVbStmts);
+                            meg.PrunedSectionNames.Add(morphTarget.Section.Name);
+                            meg.RemoveSectionsWhere(s => s.Name.Equals(morphTarget.Section.Name, StringComparison.OrdinalIgnoreCase));
+                        }
+                        else if (driverCmdSec is not null)
+                        {
+                            // Rewrite the VB TextureOverride section to bind clean static `vb0` + `vb2` (and strip `run = driverCmdName` from VB section)
+                            var normalizedVbStmts = new List<IniStmtNode>();
+                            var insertedVb0 = false;
+                            foreach (var st in sec.Statements)
+                            {
+                                if (st is IniRunStmt rs && rs.TargetSection.Equals(driverCmdName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (!insertedVb0)
+                                    {
+                                        normalizedVbStmts.Add(new IniAssignmentStmt(
+                                            rs.LineNumber, IniStmtPhase.Normal, "vb0", $"ref {fileBackedVb0}",
+                                            IniBindModifier.Ref, CleanTargetExpr: fileBackedVb0));
+                                        insertedVb0 = true;
+                                    }
+                                    continue;
+                                }
+                                normalizedVbStmts.Add(st);
+                            }
+                            if (!insertedVb0 && topVb0 is null)
+                            {
+                                normalizedVbStmts.Insert(1, new IniAssignmentStmt(
+                                    sec.StartLine, IniStmtPhase.Normal, "vb0", $"ref {fileBackedVb0}",
+                                    IniBindModifier.Ref, CleanTargetExpr: fileBackedVb0));
+                            }
+                            if (topVb2 is null && effectiveVb2 is not null)
+                            {
+                                normalizedVbStmts.Add(new IniAssignmentStmt(
+                                    sec.StartLine, IniStmtPhase.Normal, "vb2", $"ref {effectiveVb2}",
+                                    IniBindModifier.Ref, CleanTargetExpr: effectiveVb2));
+                            }
+
+                            meg.ReplaceSectionStatements(sec.Name, normalizedVbStmts);
+                            meg.PrunedSectionNames.Add(driverCmdSec.Name);
+                            meg.PrunedSectionNames.Add(morphTarget.Section.Name);
+                            meg.RemoveSectionsWhere(s =>
+                                s.Name.Equals(driverCmdSec.Name, StringComparison.OrdinalIgnoreCase)
+                                || s.Name.Equals(morphTarget.Section.Name, StringComparison.OrdinalIgnoreCase));
+                        }
                     }
                 }
                 else if (topVb0 is null
@@ -290,6 +367,10 @@ internal static class PreSkinChainBuilder
         // Third pass: discover & hoist Post-Skin VertexMorphCompute chains (`so0 -> copy -> PostMorphCS -> copy -> vb0`)
         // from IB Draw sections into `[CommandList_PreSkin_<Part>]` so they execute cleanly in Compute scope before 3D RenderPasses.
         DiscoverAndHoistPostSkinMorphChains(meg);
+
+        // Fourth pass: discover & hoist DX11 `DRAW_TYPE == 1` vs-t0 BonePaletteRewriteCompute chains
+        // (`OrigBones = ref vs-t0` -> `OutBones = copy vs-t0` -> `CustomShader` -> `vs-t0 = ref OutBones` -> `Draw = count, start`).
+        DiscoverAndHoistBonePaletteRewriteChains(meg);
     }
 
     private static void LinkObfuscatedNumericVbTripletsByUniqueVertexCount(ModExecutionGraph meg)
@@ -382,7 +463,8 @@ internal static class PreSkinChainBuilder
         string morphedOutRes,
         string blendRes,
         string? texcoordRes,
-        IniSectionNode driverCmdSec,
+        IReadOnlyList<IniStmtNode> driverRawStmts,
+        bool isInlineDrawType1Branch,
         ClassifiedCustomShaderInfo morphInfo,
         IniDocumentNode morphDoc,
         IniSectionNode morphSec)
@@ -405,8 +487,10 @@ internal static class PreSkinChainBuilder
         }
 
         var csRefl = morphInfo.StageReflections.FirstOrDefault(r => r.Stage == HlslStageKind.Compute);
-        var uavIsRawOrTyped = csRefl?.BoundResources.Any(b =>
-            b.Kind is HlslResourceKind.UavRwTyped or HlslResourceKind.UavRwByteAddress) == true;
+        var uavIsRawByteAddress = csRefl?.BoundResources.Any(b => b.Kind == HlslResourceKind.UavRwByteAddress) == true;
+        var uavIsTypedUint = !uavIsRawByteAddress
+            && csRefl?.BoundResources.Any(b => b.Kind == HlslResourceKind.UavRwTyped) == true;
+        var uavIsRawOrTyped = uavIsRawByteAddress || uavIsTypedUint;
 
         // Collect backup resources used inside the morph CustomShader (`Resource045 = ref cs-t0`) so we strip them cleanly.
         var slotBackupAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -474,7 +558,13 @@ internal static class PreSkinChainBuilder
         {
             var vertexCount = (int)(posNode.VfsByteLength / 40);
             var outStmts = new List<IniStmtNode>();
-            if (uavIsRawOrTyped)
+            if (uavIsRawByteAddress)
+            {
+                outStmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "type", "RWByteAddressBuffer", CleanTargetExpr: "RWByteAddressBuffer"));
+                outStmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "stride", "40", CleanTargetExpr: "40"));
+                outStmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "array", vertexCount.ToString(), CleanTargetExpr: vertexCount.ToString()));
+            }
+            else if (uavIsTypedUint)
             {
                 outStmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "type", "RWBuffer", CleanTargetExpr: "RWBuffer"));
                 outStmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "format", "R32_UINT", CleanTargetExpr: "R32_UINT"));
@@ -503,8 +593,8 @@ internal static class PreSkinChainBuilder
             meg.ReplaceSectionStatements(basePosRes, updatedBaseStmts);
         }
 
-        // Rewrite driver CommandList statements (`vb0 = ref Resource001` -> `run = __PB_SKIN_REST__`, `vb0 = ref Resource044` -> `run = __PB_SKIN_MORPHED__`).
-        var driverStmts = RewriteDriverStmtsForPreSkin(driverCmdSec.Statements, basePosRes, morphedOutRes);
+        // Rewrite driver statements (`vb0 = ref Resource001` -> `run = __PB_PRESKIN_REST__`, `vb0 = ref Resource044` -> `run = __PB_PRESKIN_MORPHED__`).
+        var driverStmts = RewriteDriverStmtsForPreSkin(driverRawStmts, basePosRes, morphedOutRes, isInlineDrawType1Branch);
 
         meg.Diagnostics.RecordShaderDecision(
             morphSec.Name,
@@ -536,23 +626,46 @@ internal static class PreSkinChainBuilder
     private static List<IniStmtNode> RewriteDriverStmtsForPreSkin(
         IReadOnlyList<IniStmtNode> stmts,
         string basePosRes,
-        string morphedOutRes)
+        string morphedOutRes,
+        bool isInlineDrawType1Branch = false)
     {
+        var hasUnconditionalMorphedVb0 = isInlineDrawType1Branch && stmts.OfType<IniAssignmentStmt>().Any(a =>
+            a.LeftTarget.Equals("vb0", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue), morphedOutRes, StringComparison.OrdinalIgnoreCase));
+
         var outList = new List<IniStmtNode>(stmts.Count);
         foreach (var st in stmts)
         {
-            if (st is IniAssignmentStmt a && a.LeftTarget.Equals("vb0", StringComparison.OrdinalIgnoreCase))
+            if (isInlineDrawType1Branch && st is IniDrawStmt)
             {
-                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
-                if (rhs.Equals(basePosRes, StringComparison.OrdinalIgnoreCase))
+                continue;
+            }
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                if (isInlineDrawType1Branch
+                    && (lhs.Equals("vb1", StringComparison.OrdinalIgnoreCase)
+                        || lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)
+                        || lhs.Equals("vb3", StringComparison.OrdinalIgnoreCase)))
                 {
-                    outList.Add(new IniRunStmt(a.LineNumber, IniStmtPhase.Normal, "__PB_PRESKIN_REST__"));
                     continue;
                 }
-                if (rhs.Equals(morphedOutRes, StringComparison.OrdinalIgnoreCase))
+                if (lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase))
                 {
-                    outList.Add(new IniRunStmt(a.LineNumber, IniStmtPhase.Normal, "__PB_PRESKIN_MORPHED__"));
-                    continue;
+                    var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? string.Empty;
+                    if (rhs.Equals(basePosRes, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!hasUnconditionalMorphedVb0)
+                        {
+                            outList.Add(new IniRunStmt(a.LineNumber, IniStmtPhase.Normal, "__PB_PRESKIN_REST__"));
+                        }
+                        continue;
+                    }
+                    if (rhs.Equals(morphedOutRes, StringComparison.OrdinalIgnoreCase))
+                    {
+                        outList.Add(new IniRunStmt(a.LineNumber, IniStmtPhase.Normal, "__PB_PRESKIN_MORPHED__"));
+                        continue;
+                    }
                 }
             }
             else if (st is IniIfChainStmt ic)
@@ -560,7 +673,7 @@ internal static class PreSkinChainBuilder
                 outList.Add(ic with
                 {
                     Branches = ic.Branches
-                        .Select(b => b with { Body = RewriteDriverStmtsForPreSkin(b.Body, basePosRes, morphedOutRes) })
+                        .Select(b => b with { Body = RewriteDriverStmtsForPreSkin(b.Body, basePosRes, morphedOutRes, isInlineDrawType1Branch) })
                         .ToList()
                 });
                 continue;
@@ -568,6 +681,43 @@ internal static class PreSkinChainBuilder
             outList.Add(st);
         }
         return outList;
+    }
+
+    private static bool TransitivelyCallsSection(ModExecutionGraph meg, IReadOnlyList<IniStmtNode> startStmts, string targetSectionName)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+
+        void EnqueueRuns(IReadOnlyList<IniStmtNode> stmts)
+        {
+            foreach (var st in stmts)
+            {
+                if (st is IniRunStmt r)
+                {
+                    if (visited.Add(r.TargetSection)) queue.Enqueue(r.TargetSection);
+                }
+                else if (st is IniIfChainStmt ic)
+                {
+                    foreach (var br in ic.Branches) EnqueueRuns(br.Body);
+                }
+            }
+        }
+
+        EnqueueRuns(startStmts);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur.Equals(targetSectionName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            var found = meg.FindSection(cur);
+            if (found is not null)
+            {
+                EnqueueRuns(found.Value.Section.Statements);
+            }
+        }
+        return false;
     }
 
     private static void InferStandaloneTexcoordStrides(
@@ -727,6 +877,7 @@ internal static class PreSkinChainBuilder
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var t = raw.Trim();
         if (t.StartsWith("ref ", StringComparison.OrdinalIgnoreCase)) t = t[4..].Trim();
+        if (t.EndsWith(" unless_null", StringComparison.OrdinalIgnoreCase)) t = t[..^12].Trim();
         if (t.Equals("null", StringComparison.OrdinalIgnoreCase)) return null;
         return t;
     }
@@ -1331,5 +1482,458 @@ internal static class PreSkinChainBuilder
                 }
             }
         }
+    }
+
+    private sealed record BoneRewriteShaderProducer(
+        ClassifiedCustomShaderInfo Info,
+        IniDocumentNode Doc,
+        IniSectionNode Section,
+        string InputOrigBonesSlot,
+        string OutputBonesSlot,
+        string OutputBonesResource);
+
+    private static void DiscoverAndHoistBonePaletteRewriteChains(ModExecutionGraph meg)
+    {
+        var boneShaders = new Dictionary<string, (ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (secName, info) in meg.ClassifiedShaders)
+        {
+            if (meg.PrunedSectionNames.Contains(secName)
+                || info.Category != HlslSemanticCategory.BonePaletteRewriteCompute
+                || !info.Sm6CompileSucceeded)
+            {
+                continue;
+            }
+            var found = meg.FindSection(secName);
+            if (found is not null)
+            {
+                boneShaders[secName] = (info, found.Value.Doc, found.Value.Section);
+            }
+        }
+
+        if (boneShaders.Count == 0)
+        {
+            return;
+        }
+
+        var hoistedShaderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var doc in meg.Documents.ToList())
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.TextureOverride).ToList())
+            {
+                var props = CollectTopLevelProperties(sec.Statements);
+                if (!props.TryGetValue("hash", out var dx11Hash) || string.IsNullOrWhiteSpace(dx11Hash))
+                {
+                    continue;
+                }
+                if (props.ContainsKey("ib") || props.ContainsKey("match_first_index") || props.ContainsKey("match_index_count"))
+                {
+                    continue;
+                }
+
+                dx11Hash = dx11Hash.Trim().ToLowerInvariant();
+                var drawType1Body = FindDrawType1Statements(sec.Statements) ?? sec.Statements;
+
+                var origBoneAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var transientBoneResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var producedByRes = new Dictionary<string, BoneRewriteShaderProducer>(StringComparer.OrdinalIgnoreCase);
+                string? activeVsT0Res = null;
+                var passes = new List<V4BonePaletteRewritePass>();
+                var localHoistedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var compiledShaderCache = new Dictionary<string, (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)>(StringComparer.OrdinalIgnoreCase);
+
+                ScanDrawType1BonePasses(
+                    drawType1Body,
+                    meg,
+                    boneShaders,
+                    origBoneAliases,
+                    transientBoneResources,
+                    producedByRes,
+                    ref activeVsT0Res,
+                    passes,
+                    localHoistedShaders,
+                    compiledShaderCache,
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+                if (!passes.Any(p => p.UsesRewrittenPalette))
+                {
+                    continue;
+                }
+
+                meg.BonePaletteRewriteChainsByVbHash[dx11Hash] = new V4BonePaletteRewriteChain(
+                    VbSectionName: sec.Name,
+                    VbDx11Hash: dx11Hash,
+                    MaxBoneSlots: 512,
+                    Passes: passes);
+
+                foreach (var sh in localHoistedShaders)
+                {
+                    hoistedShaderNames.Add(sh);
+                    var shInfo = boneShaders[sh].Info;
+                    var rel = compiledShaderCache[sh].RelPath;
+                    meg.Diagnostics.RecordShaderDecision(
+                        sh,
+                        HlslSemanticCategory.BonePaletteRewriteCompute,
+                        "HoistedSm6PreSkinBoneRewrite",
+                        SignedDxil(meg, rel),
+                        $"Hoisted vs-t0 bone-palette rewrite CS into DX12 PreSkin ({sec.Name}, {passes.Count} pass(es))");
+                    meg.Diagnostics.AddInfo(
+                        "V4_BONE_PALETTE_REWRITE_LOWERED",
+                        nameof(PreSkinChainBuilder),
+                        sh,
+                        $"已将 DX11 骨骼矩阵改写计算着色器 [{sh}] 预编译为签名 SM6 DXIL，并通过 DX12↔DX11 骨骼布局桥接与分段蒙皮自动降级至 PreSkin 管线。");
+                }
+
+                var cleanedStmts = StripHoistedBoneRewriteStatements(sec.Statements, localHoistedShaders, transientBoneResources);
+                meg.ReplaceSectionStatements(sec.Name, cleanedStmts);
+            }
+        }
+
+        if (hoistedShaderNames.Count > 0)
+        {
+            foreach (var sh in hoistedShaderNames)
+            {
+                meg.PrunedSectionNames.Add(sh);
+            }
+            meg.RemoveSectionsWhere(s =>
+                s.Kind == IniSectionKind.CustomShader && hoistedShaderNames.Contains(s.Name));
+        }
+    }
+
+    private static IReadOnlyList<IniStmtNode>? FindDrawType1Statements(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var st in stmts)
+        {
+            if (st is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    if (!string.IsNullOrWhiteSpace(br.ConditionRaw)
+                        && Regex.IsMatch(br.ConditionRaw, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase))
+                    {
+                        return br.Body;
+                    }
+                    var nested = FindDrawType1Statements(br.Body);
+                    if (nested is not null)
+                    {
+                        return nested;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void ScanDrawType1BonePasses(
+        IReadOnlyList<IniStmtNode> stmts,
+        ModExecutionGraph meg,
+        Dictionary<string, (ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section)> boneShaders,
+        HashSet<string> origBoneAliases,
+        HashSet<string> transientBoneResources,
+        Dictionary<string, BoneRewriteShaderProducer> producedByRes,
+        ref string? activeVsT0Res,
+        List<V4BonePaletteRewritePass> passes,
+        HashSet<string> localHoistedShaders,
+        Dictionary<string, (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)> compiledShaderCache,
+        HashSet<string> visitedCmds)
+    {
+        foreach (var st in stmts)
+        {
+            switch (st)
+            {
+                case IniAssignmentStmt a when a.Phase != IniStmtPhase.Post:
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhsClean = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && (rhsClean.Equals("vs-t0", StringComparison.OrdinalIgnoreCase) || origBoneAliases.Contains(rhsClean)))
+                    {
+                        origBoneAliases.Add(lhs);
+                        transientBoneResources.Add(lhs);
+                    }
+                    else if (lhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        activeVsT0Res = rhsClean.Equals("null", StringComparison.OrdinalIgnoreCase)
+                            ? null
+                            : rhsClean;
+                        if (activeVsT0Res is not null && activeVsT0Res.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                        {
+                            transientBoneResources.Add(activeVsT0Res);
+                        }
+                    }
+                    break;
+                }
+
+                case IniRunStmt r when r.Phase != IniStmtPhase.Post:
+                {
+                    var target = r.TargetSection.Trim();
+                    if (boneShaders.TryGetValue(target, out var shEntry))
+                    {
+                        var producer = TryResolveBoneRewriteProducer(shEntry.Info, shEntry.Doc, shEntry.Section, origBoneAliases);
+                        if (producer is not null)
+                        {
+                            producedByRes[producer.OutputBonesResource] = producer;
+                            transientBoneResources.Add(producer.OutputBonesResource);
+                        }
+                    }
+                    else if (target.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase) && visitedCmds.Add(target))
+                    {
+                        var found = meg.FindSection(target);
+                        if (found is not null)
+                        {
+                            ScanDrawType1BonePasses(
+                                found.Value.Section.Statements,
+                                meg,
+                                boneShaders,
+                                origBoneAliases,
+                                transientBoneResources,
+                                producedByRes,
+                                ref activeVsT0Res,
+                                passes,
+                                localHoistedShaders,
+                                compiledShaderCache,
+                                visitedCmds);
+                        }
+                    }
+                    break;
+                }
+
+                case IniDrawStmt d when d.Phase != IniStmtPhase.Post
+                                        && d.DrawCommand.Equals("draw", StringComparison.OrdinalIgnoreCase):
+                {
+                    var parts = d.ArgumentsRaw.Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 2
+                        && int.TryParse(parts[0], out var count) && count > 0
+                        && int.TryParse(parts[1], out var start) && start >= 0)
+                    {
+                        if (activeVsT0Res is not null && producedByRes.TryGetValue(activeVsT0Res, out var prod))
+                        {
+                            if (!compiledShaderCache.TryGetValue(prod.Section.Name, out var compiled))
+                            {
+                                var built = BuildSanitizedBoneRewriteShader(meg, prod);
+                                if (built is null)
+                                {
+                                    passes.Add(new V4BonePaletteRewritePass(start, count, false, null, null, null, []));
+                                    break;
+                                }
+                                compiled = built.Value;
+                                compiledShaderCache[prod.Section.Name] = compiled;
+                            }
+
+                            localHoistedShaders.Add(prod.Section.Name);
+                            passes.Add(new V4BonePaletteRewritePass(
+                                StartVertex: start,
+                                VertexCount: count,
+                                UsesRewrittenPalette: true,
+                                RewriteShaderSectionName: prod.Section.Name,
+                                CompiledRewriteCsRelPath: compiled.RelPath,
+                                EmittedRewriteShaderSection: compiled.SanitizedSec,
+                                RequiredExtraResources: compiled.ExtraResources));
+                        }
+                        else
+                        {
+                            passes.Add(new V4BonePaletteRewritePass(
+                                StartVertex: start,
+                                VertexCount: count,
+                                UsesRewrittenPalette: false,
+                                RewriteShaderSectionName: null,
+                                CompiledRewriteCsRelPath: null,
+                                EmittedRewriteShaderSection: null,
+                                RequiredExtraResources: []));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private static BoneRewriteShaderProducer? TryResolveBoneRewriteProducer(
+        ClassifiedCustomShaderInfo info,
+        IniDocumentNode doc,
+        IniSectionNode sec,
+        HashSet<string> origBoneAliases)
+    {
+        var csRefl = info.StageReflections.FirstOrDefault(r => r.Stage == HlslStageKind.Compute);
+        if (csRefl is null) return null;
+
+        string? origSlot = null;
+        string? outSlot = null;
+        string? outRes = null;
+
+        foreach (var a in EnumeratePreDispatchAssignments(sec.Statements))
+        {
+            var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+            var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (lhs.StartsWith("cs-t", StringComparison.Ordinal)
+                && uint.TryParse(lhs[4..], out var tSlot)
+                && (rhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase) || origBoneAliases.Contains(rhs)))
+            {
+                if (csRefl.BoundResources.Any(b =>
+                        b.BindPoint == tSlot
+                        && b.Kind == HlslResourceKind.Texture
+                        && b.Dimension == HlslSrvDimension.Buffer))
+                {
+                    origSlot ??= lhs;
+                }
+            }
+            else if (lhs.StartsWith("cs-u", StringComparison.Ordinal)
+                     && uint.TryParse(lhs[4..], out var uSlot)
+                     && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+            {
+                if (csRefl.BoundResources.Any(b =>
+                        b.BindPoint == uSlot
+                        && b.Kind == HlslResourceKind.UavRwTyped
+                        && b.Dimension == HlslSrvDimension.Buffer))
+                {
+                    outSlot ??= lhs;
+                    outRes ??= rhs;
+                }
+            }
+        }
+
+        if (origSlot is null || outSlot is null || outRes is null)
+        {
+            return null;
+        }
+
+        return new BoneRewriteShaderProducer(info, doc, sec, origSlot, outSlot, outRes);
+    }
+
+    private static (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)? BuildSanitizedBoneRewriteShader(
+        ModExecutionGraph meg,
+        BoneRewriteShaderProducer prod)
+    {
+        var csAssign = prod.Section.Statements
+            .OfType<IniAssignmentStmt>()
+            .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
+        if (csAssign is null)
+        {
+            return null;
+        }
+
+        var rawCsPath = (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim();
+        var safeStem = Regex.Replace(prod.Section.Name, @"[^A-Za-z0-9_]", "_");
+        var compiledRel = meg.TryPrecompileShaderToSm6Cso(
+            prod.Doc.BaseDirPosix,
+            rawCsPath,
+            HlslStageKind.Compute,
+            $"v4_cs_{safeStem}");
+        if (compiledRel is null)
+        {
+            return null;
+        }
+
+        var extraResources = new List<string>();
+        var sanitizedStmts = new List<IniStmtNode>
+        {
+            new IniAssignmentStmt(prod.Section.StartLine, IniStmtPhase.Normal, "cs", compiledRel, CleanTargetExpr: compiledRel)
+        };
+
+        var hitDispatch = false;
+        foreach (var st in prod.Section.Statements)
+        {
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var lowerLhs = lhs.ToLowerInvariant();
+                if (lowerLhs is "cs" or "vs" or "ps" or "hs" or "ds" or "gs" or "flags")
+                {
+                    continue;
+                }
+
+                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (CsSlotRegex.IsMatch(lhs))
+                {
+                    if (hitDispatch || a.Phase == IniStmtPhase.Post)
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Post, lhs, "null", CleanTargetExpr: "null"));
+                        continue;
+                    }
+                    if (lhs.Equals(prod.InputOrigBonesSlot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "__PB_DX11_ORIG_BONES__", CleanTargetExpr: "__PB_DX11_ORIG_BONES__"));
+                        continue;
+                    }
+                    if (lhs.Equals(prod.OutputBonesSlot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "__PB_DX11_OUT_BONES__", CleanTargetExpr: "__PB_DX11_OUT_BONES__"));
+                        continue;
+                    }
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!extraResources.Contains(rhs, StringComparer.OrdinalIgnoreCase))
+                        {
+                            extraResources.Add(rhs);
+                            meg.RetainedExtraResourceNames.Add(rhs);
+                        }
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, rhs, CleanTargetExpr: rhs));
+                        continue;
+                    }
+                }
+            }
+            else if (st is IniDrawStmt ds && ds.DrawCommand.Equals("dispatch", StringComparison.OrdinalIgnoreCase))
+            {
+                hitDispatch = true;
+            }
+
+            sanitizedStmts.Add(st);
+        }
+
+        return (compiledRel, prod.Section with { Statements = sanitizedStmts }, extraResources);
+    }
+
+    private static List<IniStmtNode> StripHoistedBoneRewriteStatements(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> hoistedShaders,
+        HashSet<string> transientBoneResources)
+    {
+        var result = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            switch (st)
+            {
+                case IniRunStmt r when hoistedShaders.Contains(r.TargetSection.Trim()):
+                    continue;
+
+                case IniAssignmentStmt a:
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)
+                        || rhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)
+                        || transientBoneResources.Contains(lhs)
+                        || transientBoneResources.Contains(rhs))
+                    {
+                        continue;
+                    }
+                    result.Add(a);
+                    break;
+                }
+
+                case IniIfChainStmt ic:
+                {
+                    var newBranches = new List<IniIfBranch>(ic.Branches.Count);
+                    foreach (var br in ic.Branches)
+                    {
+                        var cleanedBody = StripHoistedBoneRewriteStatements(br.Body, hoistedShaders, transientBoneResources);
+                        if (cleanedBody.Count > 0)
+                        {
+                            newBranches.Add(br with { Body = cleanedBody });
+                        }
+                    }
+                    if (newBranches.Count > 0)
+                    {
+                        result.Add(ic with { Branches = newBranches });
+                    }
+                    break;
+                }
+
+                default:
+                    result.Add(st);
+                    break;
+            }
+        }
+        return result;
     }
 }

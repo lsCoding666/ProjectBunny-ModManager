@@ -48,6 +48,21 @@ internal sealed record V4PostSkinMorphChain(
     IniSectionNode EmittedMorphShaderSection,
     IReadOnlyList<string> RequiredExtraResources);
 
+internal sealed record V4BonePaletteRewritePass(
+    int StartVertex,
+    int VertexCount,
+    bool UsesRewrittenPalette,
+    string? RewriteShaderSectionName,
+    string? CompiledRewriteCsRelPath,
+    IniSectionNode? EmittedRewriteShaderSection,
+    IReadOnlyList<string> RequiredExtraResources);
+
+internal sealed record V4BonePaletteRewriteChain(
+    string VbSectionName,
+    string VbDx11Hash,
+    int MaxBoneSlots,
+    IReadOnlyList<V4BonePaletteRewritePass> Passes);
+
 internal sealed record V4OffscreenGraphicsBakePlan(
     string TriggerCommandListName,
     string? GuardConditionExpr,
@@ -55,6 +70,13 @@ internal sealed record V4OffscreenGraphicsBakePlan(
     IReadOnlyList<IniSectionNode> EmittedBakeShaderSections,
     IReadOnlyList<string> RenderTargetResources,
     IReadOnlyList<string> InputSrvResources);
+
+internal sealed record V4HoistedComputeTextureBakePlan(
+    string SourceCommandListName,
+    string HoistedCommandListName,
+    string? CapturedSourceAliasResource,
+    IReadOnlyList<IniStmtNode> HoistedCommandListStatements,
+    IReadOnlyList<IniSectionNode> EmittedBakeShaderSections);
 
 /// <summary>
 /// Unified Mod Execution Graph (MEG) for Converter V4.
@@ -85,7 +107,9 @@ internal sealed class ModExecutionGraph
     public List<V4PrecompiledShaderArtifact> PrecompiledShaders { get; } = [];
     public Dictionary<string, V4PreSkinMorphChain> PreSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, V4PostSkinMorphChain> PostSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, V4BonePaletteRewriteChain> BonePaletteRewriteChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4OffscreenGraphicsBakePlan> HoistedOffscreenGraphicsBakes { get; } = [];
+    public List<V4HoistedComputeTextureBakePlan> HoistedComputeTextureBakes { get; } = [];
 
     public bool RequiresCharColorFilterIndex1 { get; set; }
     public bool SuppressEmptyGlowMapOnPsT7 { get; set; }

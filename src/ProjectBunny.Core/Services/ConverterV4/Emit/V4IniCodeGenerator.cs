@@ -60,6 +60,14 @@ internal static class V4IniCodeGenerator
 
         var iniText = File.ReadAllText(built.EntryIniPath);
 
+        // Normalize any surviving RHS/expression references to legacy `Resource\ZZMI\<Slot>` (e.g. `@Resource\ZZMI\Diffuse`,
+        // `ref Resource\ZZMI\Diffuse`) into native `Resource\PB\<Slot>` so runtime texture probes & alias captures resolve cleanly.
+        iniText = Regex.Replace(
+            iniText,
+            @"(?<![A-Za-z0-9_\\])Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)\b",
+            @"Resource\PB\$1",
+            RegexOptions.IgnoreCase);
+
         // Preserve direct `ps-t7 = ref <MatCapArray>` bindings for Intent B Texture2DArray MatCap overrides
         // (`CommandList\PB\SetTextures` probes `ps-t7->width > 0` for 2D GlowMap SRVs, whereas MatCap arrays bind directly on `ps-t7`).
         if (meg.MatCapArrayResourceNames.Count > 0)
@@ -112,6 +120,20 @@ internal static class V4IniCodeGenerator
                 newlyReferencedResources);
         }
 
+        // 4c. Inject V4 Bone-Palette Rewrite Compute chains (`LivePalette` -> `Dx12ToDx11Bones` -> `ModBoneCS` -> `Dx11ToDx12Palette` -> ranged LBS).
+        if (meg.BonePaletteRewriteChainsByVbHash.Count > 0)
+        {
+            iniText = ApplyBonePaletteRewriteChains(
+                iniText,
+                meg,
+                analysis,
+                shadersDir,
+                outShadersDir,
+                extraInjectedBlocks,
+                newlyReferencedCallables,
+                newlyReferencedResources);
+        }
+
         // 5. Inject V4 hoisted `[Present]` Offscreen Graphics MRT Bakers (`CustomShader028` + `CommandList088`).
         if (meg.HoistedOffscreenGraphicsBakes.Count > 0)
         {
@@ -123,8 +145,31 @@ internal static class V4IniCodeGenerator
                 newlyReferencedResources);
         }
 
-        // 6. Emit any transitive helper CommandLists referenced by V4 PreSkin morph drivers or hoisted bakers.
+        // 5b. Inject V4 hoisted `[CommandList_PreSkin_*]` Compute RWTexture2D Bakers (e.g. runtime recolor/re-tone CS).
+        if (meg.HoistedComputeTextureBakes.Count > 0)
+        {
+            iniText = ApplyHoistedComputeTextureBakes(
+                iniText,
+                meg,
+                extraInjectedBlocks,
+                newlyReferencedCallables,
+                newlyReferencedResources);
+        }
+
+        // 6. Emit any transitive helper CommandLists referenced by V4 PreSkin morph drivers, hoisted bakers,
+        //    or emitted sections (e.g. `[Constants]` `post run = CommandList*Startup`).
         var definedSections = CollectDefinedSections(iniText + "\n" + extraInjectedBlocks);
+        foreach (Match rm in Regex.Matches(
+            iniText,
+            @"^[ \t]*(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*(CommandList[^\s;]+)",
+            RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            var tgt = rm.Groups[1].Value.Trim();
+            if (!tgt.Contains('\\') && !definedSections.Contains(tgt))
+            {
+                newlyReferencedCallables.Add(tgt);
+            }
+        }
         EmitMissingReachableCommandLists(
             meg,
             definedSections,
@@ -368,9 +413,12 @@ internal static class V4IniCodeGenerator
     {
         foreach (var (vbHash, chain) in meg.PreSkinMorphChainsByVbHash)
         {
-            var matched = analysis.MatchedDraws.FirstOrDefault(m =>
-                m.VbGroup is not null
-                && m.VbGroup.Dx11Hash.Equals(vbHash, StringComparison.OrdinalIgnoreCase));
+            var matched = analysis.MatchedDraws
+                .Where(m => m.VbGroup is not null
+                            && m.Part?.PreSkin is not null
+                            && m.VbGroup.Dx11Hash.Equals(vbHash, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(m => m.Draw.IsNullIb ? 1 : 0)
+                .FirstOrDefault();
             if (matched.Part?.PreSkin is null)
             {
                 continue;
@@ -486,9 +534,12 @@ internal static class V4IniCodeGenerator
     {
         foreach (var (vbHash, chain) in meg.PostSkinMorphChainsByVbHash)
         {
-            var matched = analysis.MatchedDraws.FirstOrDefault(m =>
-                m.VbGroup is not null
-                && m.VbGroup.Dx11Hash.Equals(vbHash, StringComparison.OrdinalIgnoreCase));
+            var matched = analysis.MatchedDraws
+                .Where(m => m.VbGroup is not null
+                            && m.Part?.PreSkin is not null
+                            && m.VbGroup.Dx11Hash.Equals(vbHash, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(m => m.Draw.IsNullIb ? 1 : 0)
+                .FirstOrDefault();
             if (matched.Part?.PreSkin is null)
             {
                 continue;
@@ -709,6 +760,227 @@ internal static class V4IniCodeGenerator
         return iniText;
     }
 
+    private static string ApplyBonePaletteRewriteChains(
+        string iniText,
+        ModExecutionGraph meg,
+        Dx11MatchedModIr analysis,
+        string shadersDir,
+        string outShadersDir,
+        StringBuilder extraBlocks,
+        HashSet<string> newlyReferencedCallables,
+        HashSet<string> newlyReferencedResources)
+    {
+        foreach (var (vbHash, chain) in meg.BonePaletteRewriteChainsByVbHash)
+        {
+            if (chain.Passes.Count == 0)
+            {
+                continue;
+            }
+
+            var matchedParts = analysis.MatchedDraws
+                .Where(m => m.VbGroup is not null
+                            && m.Part?.PreSkin is not null
+                            && m.VbGroup.Dx11Hash.Equals(vbHash, StringComparison.OrdinalIgnoreCase))
+                .Select(m => m.Part!)
+                .GroupBy(p => p.PartId, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .ToList();
+
+            foreach (var matchedPart in matchedParts)
+            {
+                var partId = matchedPart.PartId;
+                var skinSecName = $"CustomShader_{partId}_Skin";
+                var preSkinCmdName = $"CommandList_PreSkin_{partId}";
+
+                var skinSecRx = new Regex(
+                    $@"^\[{Regex.Escape(skinSecName)}\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                    RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                var skinMatch = skinSecRx.Match(iniText);
+                if (!skinMatch.Success)
+                {
+                    continue;
+                }
+
+                var skinKv = Dx11IniSyntax.ParseAssignments(skinMatch.Groups["body"].Value);
+                if (!skinKv.TryGetValue("cs-t0", out var posRes)
+                    || !skinKv.TryGetValue("cs-t1", out var blendRes)
+                    || !skinKv.TryGetValue("cs-t2", out var paletteRes)
+                    || !skinKv.TryGetValue("cs-u0", out var skinnedOutRes))
+                {
+                    continue;
+                }
+
+                iniText = ApplyBonePaletteRewriteChainToPart(
+                    iniText,
+                    chain,
+                    partId,
+                    skinSecName,
+                    preSkinCmdName,
+                    posRes,
+                    blendRes,
+                    paletteRes,
+                    skinnedOutRes,
+                    shadersDir,
+                    outShadersDir,
+                    extraBlocks,
+                    newlyReferencedCallables,
+                    newlyReferencedResources);
+            }
+        }
+
+        return iniText;
+    }
+
+    private static string ApplyBonePaletteRewriteChainToPart(
+        string iniText,
+        V4BonePaletteRewriteChain chain,
+        string partId,
+        string skinSecName,
+        string preSkinCmdName,
+        string posRes,
+        string blendRes,
+        string paletteRes,
+        string skinnedOutRes,
+        string shadersDir,
+        string outShadersDir,
+        StringBuilder extraBlocks,
+        HashSet<string> newlyReferencedCallables,
+        HashSet<string> newlyReferencedResources)
+    {
+        {
+
+            foreach (var helperCso in new[]
+                     {
+                         "generic_dx12_palette_to_dx11_bones.cso",
+                         "generic_dx11_bones_to_dx12_palette.cso",
+                         "generic_lbs_skin_range_dx12.cso"
+                     })
+            {
+                var src = Path.Combine(shadersDir, helperCso);
+                if (File.Exists(src))
+                {
+                    File.Copy(src, Path.Combine(outShadersDir, helperCso), overwrite: true);
+                }
+            }
+
+            var maxBones = Math.Clamp(chain.MaxBoneSlots, 128, 512);
+            var float4Count = maxBones * 3;
+            var boneDispatch = (maxBones + 63) / 64;
+
+            var dx11OrigRes = $"Resource_{partId}_Dx11OrigBones";
+            var dx11OutRes = $"Resource_{partId}_Dx11BonesOut";
+            var modPaletteRes = $"Resource_{partId}_ModPalette";
+            var toDx11Sec = $"CustomShader_{partId}_Dx12ToDx11Bones";
+            var toDx12Sec = $"CustomShader_{partId}_Dx11ToDx12Palette";
+
+            extraBlocks.AppendLine($"[{dx11OrigRes}]");
+            extraBlocks.AppendLine("type = RWBuffer");
+            extraBlocks.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
+            extraBlocks.AppendLine($"array = {float4Count}");
+            extraBlocks.AppendLine("compute_scope = command_list");
+            extraBlocks.AppendLine("compute_full_write = 1");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{dx11OutRes}]");
+            extraBlocks.AppendLine("type = RWBuffer");
+            extraBlocks.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
+            extraBlocks.AppendLine($"array = {float4Count}");
+            extraBlocks.AppendLine("compute_scope = command_list");
+            extraBlocks.AppendLine("compute_full_write = 1");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{modPaletteRes}]");
+            extraBlocks.AppendLine("type = RWStructuredBuffer");
+            extraBlocks.AppendLine("stride = 64");
+            extraBlocks.AppendLine($"array = {maxBones}");
+            extraBlocks.AppendLine("compute_scope = command_list");
+            extraBlocks.AppendLine("compute_full_write = 1");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{toDx11Sec}]");
+            extraBlocks.AppendLine("cs = shaders\\generic_dx12_palette_to_dx11_bones.cso");
+            extraBlocks.AppendLine($"cs-t0 = {paletteRes}");
+            extraBlocks.AppendLine($"cs-u0 = {dx11OrigRes}");
+            extraBlocks.AppendLine($"cs-u1 = {dx11OutRes}");
+            extraBlocks.AppendLine($"dispatch = {boneDispatch}, 1, 1");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{toDx12Sec}]");
+            extraBlocks.AppendLine("cs = shaders\\generic_dx11_bones_to_dx12_palette.cso");
+            extraBlocks.AppendLine($"cs-t0 = {dx11OutRes}");
+            extraBlocks.AppendLine($"cs-u0 = {modPaletteRes}");
+            extraBlocks.AppendLine($"dispatch = {boneDispatch}, 1, 1");
+            extraBlocks.AppendLine();
+
+            var emittedRewriteShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var scheduleLines = new List<string>();
+
+            for (var pIdx = 0; pIdx < chain.Passes.Count; pIdx++)
+            {
+                var pass = chain.Passes[pIdx];
+                var rangeDispatch = (pass.VertexCount + 63) / 64;
+                var rangeSecName = $"CustomShader_{partId}_SkinRange_{pIdx}";
+                var activePalette = paletteRes;
+
+                if (pass.UsesRewrittenPalette && pass.EmittedRewriteShaderSection is not null)
+                {
+                    var rwSec = pass.EmittedRewriteShaderSection;
+                    if (emittedRewriteShaders.Add(rwSec.Name))
+                    {
+                        var formatted = FormatSingleSection(rwSec)
+                            .Replace("__PB_DX11_ORIG_BONES__", dx11OrigRes, StringComparison.Ordinal)
+                            .Replace("__PB_DX11_OUT_BONES__", dx11OutRes, StringComparison.Ordinal);
+                        extraBlocks.AppendLine(formatted);
+                        CollectReferencedSymbolsFromStatements(rwSec.Statements, newlyReferencedCallables, newlyReferencedResources);
+                        newlyReferencedResources.Remove("__PB_DX11_ORIG_BONES__");
+                        newlyReferencedResources.Remove("__PB_DX11_OUT_BONES__");
+                    }
+
+                    foreach (var extraRes in pass.RequiredExtraResources)
+                    {
+                        newlyReferencedResources.Add(extraRes);
+                    }
+
+                    scheduleLines.Add($"run = {toDx11Sec}");
+                    scheduleLines.Add($"run = {rwSec.Name}");
+                    scheduleLines.Add($"run = {toDx12Sec}");
+                    activePalette = modPaletteRes;
+                }
+
+                extraBlocks.AppendLine($"[{rangeSecName}]");
+                extraBlocks.AppendLine("cs = shaders\\generic_lbs_skin_range_dx12.cso");
+                extraBlocks.AppendLine($"cs-t0 = {posRes}");
+                extraBlocks.AppendLine($"cs-t1 = {blendRes}");
+                extraBlocks.AppendLine($"cs-t2 = {activePalette}");
+                extraBlocks.AppendLine($"cs-u0 = {skinnedOutRes}");
+                extraBlocks.AppendLine($"dispatch = {rangeDispatch}, 1, 1");
+                extraBlocks.AppendLine();
+
+                scheduleLines.Add($"x89 = {pass.StartVertex}");
+                scheduleLines.Add($"y89 = {pass.VertexCount}");
+                scheduleLines.Add($"run = {rangeSecName}");
+            }
+
+            scheduleLines.Add("x89 = 0");
+            scheduleLines.Add("y89 = 0");
+
+            var preSkinCmdRx = new Regex(
+                $@"^(\[{Regex.Escape(preSkinCmdName)}\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+                RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            iniText = preSkinCmdRx.Replace(iniText, m =>
+            {
+                var replacedBody = Regex.Replace(
+                    m.Groups["body"].Value,
+                    $@"^[ \t]*run[ \t]*=[ \t]*{Regex.Escape(skinSecName)}\b[^\r\n]*",
+                    string.Join(Environment.NewLine, scheduleLines),
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                return m.Groups[1].Value + replacedBody;
+            }, 1);
+        }
+
+        return iniText;
+    }
+
     private static string ApplyHoistedOffscreenGraphicsBakes(
         string iniText,
         ModExecutionGraph meg,
@@ -764,6 +1036,62 @@ internal static class V4IniCodeGenerator
         }
 
         return iniText.TrimEnd() + Environment.NewLine + Environment.NewLine + "[Present]" + Environment.NewLine + "post $pb_active = 0" + Environment.NewLine + hookBlock;
+    }
+
+    private static string ApplyHoistedComputeTextureBakes(
+        string iniText,
+        ModExecutionGraph meg,
+        StringBuilder extraBlocks,
+        HashSet<string> newlyReferencedCallables,
+        HashSet<string> newlyReferencedResources)
+    {
+        var emittedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var preSkinHooks = new List<string>();
+
+        foreach (var plan in meg.HoistedComputeTextureBakes)
+        {
+            if (!string.IsNullOrWhiteSpace(plan.CapturedSourceAliasResource))
+            {
+                extraBlocks.AppendLine($"[{plan.CapturedSourceAliasResource}]");
+                extraBlocks.AppendLine();
+            }
+
+            foreach (var bSec in plan.EmittedBakeShaderSections)
+            {
+                if (emittedShaders.Add(bSec.Name))
+                {
+                    extraBlocks.AppendLine(FormatSingleSection(bSec));
+                    CollectReferencedSymbolsFromStatements(bSec.Statements, newlyReferencedCallables, newlyReferencedResources);
+                }
+            }
+
+            var hoistedSec = new IniSectionNode(
+                plan.HoistedCommandListName,
+                IniSectionKind.CommandList,
+                0,
+                0,
+                plan.HoistedCommandListStatements);
+            extraBlocks.AppendLine(FormatSingleSection(hoistedSec));
+            CollectReferencedSymbolsFromStatements(plan.HoistedCommandListStatements, newlyReferencedCallables, newlyReferencedResources);
+            preSkinHooks.Add($"run = {plan.HoistedCommandListName}");
+        }
+
+        if (preSkinHooks.Count == 0)
+        {
+            return iniText;
+        }
+
+        var hookBlock = string.Join(Environment.NewLine, preSkinHooks) + Environment.NewLine;
+        var preSkinCmdRx = new Regex(
+            @"^(\[CommandList_PreSkin_[^\]]+\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+            RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        if (preSkinCmdRx.IsMatch(iniText))
+        {
+            return preSkinCmdRx.Replace(iniText, m =>
+                m.Groups[1].Value + m.Groups["body"].Value.TrimEnd() + Environment.NewLine + hookBlock + Environment.NewLine, 1);
+        }
+
+        return iniText;
     }
 
     private static void EmitMissingReachableCommandLists(
@@ -1176,11 +1504,24 @@ internal static class V4IniCodeGenerator
         return set;
     }
 
+    private static readonly Regex LocalResourceTokenRegex = new(
+        @"(?<![A-Za-z0-9_\\])(Resource[A-Za-z0-9_]+)(?![A-Za-z0-9_\\])",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static void CollectReferencedSymbolsFromStatements(
         IReadOnlyList<IniStmtNode> stmts,
         HashSet<string> callables,
         HashSet<string> resources)
     {
+        void AddResourcesFromText(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            foreach (Match m in LocalResourceTokenRegex.Matches(text))
+            {
+                resources.Add(m.Groups[1].Value);
+            }
+        }
+
         foreach (var st in stmts)
         {
             switch (st)
@@ -1190,17 +1531,31 @@ internal static class V4IniCodeGenerator
                     break;
                 case IniAssignmentStmt a:
                 {
+                    var lhs = a.LeftTarget.Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && !lhs.StartsWith(@"Resource\", StringComparison.OrdinalIgnoreCase))
+                    {
+                        resources.Add(lhs);
+                    }
                     var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
                     if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
                         && !rhs.StartsWith(@"Resource\", StringComparison.OrdinalIgnoreCase))
                     {
                         resources.Add(rhs);
                     }
+                    else
+                    {
+                        AddResourcesFromText(a.RightRawValue);
+                    }
                     break;
                 }
+                case IniVarDeclStmt v:
+                    AddResourcesFromText(v.InitialValueExpr);
+                    break;
                 case IniIfChainStmt ic:
                     foreach (var br in ic.Branches)
                     {
+                        AddResourcesFromText(br.ConditionRaw);
                         CollectReferencedSymbolsFromStatements(br.Body, callables, resources);
                     }
                     break;

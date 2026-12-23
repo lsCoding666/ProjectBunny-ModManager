@@ -1083,6 +1083,10 @@ internal static class V3ScheduleEmitter
             {
                 sb.AppendLine($"match_cs_t1_hash = {part.PreSkin.T1BlendHash}");
             }
+            if (part.PreSkin.BoneCount is > 0)
+            {
+                sb.AppendLine($"match_cs_bone_count = {part.PreSkin.BoneCount.Value}");
+            }
             sb.AppendLine($"cs_palette_srv_slot = {part.PreSkin.PaletteSrvSlot}");
             sb.AppendLine($"cs_preskin_palette_resource = {paletteOutName}");
             sb.AppendLine($"cs_preskin_output_resource = {skinnedOutName}");

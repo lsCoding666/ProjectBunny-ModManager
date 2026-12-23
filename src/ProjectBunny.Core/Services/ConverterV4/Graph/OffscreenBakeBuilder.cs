@@ -59,6 +59,7 @@ internal static class OffscreenBakeBuilder
 
         // Partition surviving SelfContainedOffscreenBake shaders into Graphics MRT vs Compute RWTexture2D.
         var graphicsBakers = new List<(ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section, HashSet<string> OutputRts)>();
+        var computeTexBakers = new List<(ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section)>();
         foreach (var (secName, info) in meg.ClassifiedShaders)
         {
             if (meg.PrunedSectionNames.Contains(secName) || info.Category != HlslSemanticCategory.SelfContainedOffscreenBake)
@@ -72,12 +73,19 @@ internal static class OffscreenBakeBuilder
             var hasPs = info.StageReflections.Any(r => r.Stage == HlslStageKind.Pixel);
             if (!hasPs)
             {
-                // Compute RWTexture2D baker: retain resources and keep for PreSkin compute scheduling.
+                // Compute RWTexture2D baker: retain resources and hoist if invoked from 3D Draw.
                 foreach (var res in CollectReferencedResources(found.Value.Section.Statements))
                 {
                     meg.RetainedExtraResourceNames.Add(res);
                 }
-                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "NativePreSkinComputeTextureBake", info.Sm6SignedDxil, info.Reason);
+                if (info.StageReflections.Any(r => r.Stage == HlslStageKind.Compute))
+                {
+                    computeTexBakers.Add((info, found.Value.Doc, found.Value.Section));
+                }
+                else
+                {
+                    meg.Diagnostics.RecordShaderDecision(secName, info.Category, "NativePreSkinComputeTextureBake", info.Sm6SignedDxil, info.Reason);
+                }
                 continue;
             }
 
@@ -94,6 +102,11 @@ internal static class OffscreenBakeBuilder
                 }
             }
             graphicsBakers.Add((info, found.Value.Doc, found.Value.Section, outRts));
+        }
+
+        if (computeTexBakers.Count > 0)
+        {
+            Hoist3dDrawComputeTextureBakers(meg, computeTexBakers);
         }
 
         if (graphicsBakers.Count == 0)
@@ -791,5 +804,414 @@ internal static class OffscreenBakeBuilder
                 }
             }
         }
+    }
+
+    private static readonly Regex ComputeSlotRegex = new(
+        @"^cs-(?:t|u)\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Generically splits and hoists Compute <c>RWTexture2D</c> texture bakers (e.g. runtime recolor/re-tone CS)
+    /// that are invoked inside 3D Draw <c>[TextureOverride*]</c> paths:
+    /// 1) Precompiles the compute shader to retail-signed SM6 <c>.cso</c>.
+    /// 2) Splits the 3D-draw wrapper <c>CommandList</c> so the 3D Draw path only captures the live source texture alias
+    ///    (<c>ResourceV4TexBakeSrc_* = ref &lt;SrcRes&gt;</c>) and binds the baked output texture when ready.
+    /// 3) Hoists the actual dirty-checked compute dispatch into <c>[CommandList_*_V4Bake]</c> scheduled inside
+    ///    <c>[CommandList_PreSkin_*]</c>, satisfying strict DX12 zero-compute-in-3D-draw rules.
+    /// </summary>
+    private static void Hoist3dDrawComputeTextureBakers(
+        ModExecutionGraph meg,
+        List<(ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section)> computeTexBakers)
+    {
+        var bakerByName = computeTexBakers.ToDictionary(x => x.Section.Name, x => x, StringComparer.OrdinalIgnoreCase);
+
+        // Collect all sections transitively reachable from 3D Draw `[TextureOverride*]` sections.
+        var reachableFrom3dDraw = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.TextureOverride && !meg.PrunedSectionNames.Contains(sec.Name))
+                {
+                    if (reachableFrom3dDraw.Add(sec.Name))
+                    {
+                        queue.Enqueue(sec.Name);
+                    }
+                }
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!meg.CallGraph.TryGetValue(cur, out var callees)) continue;
+            foreach (var callee in callees)
+            {
+                if (!meg.PrunedSectionNames.Contains(callee) && reachableFrom3dDraw.Add(callee))
+                {
+                    queue.Enqueue(callee);
+                }
+            }
+        }
+
+        // Find CommandLists reachable from 3D Draw that directly invoke any Compute RWTexture2D baker.
+        var drawWrapperCmdNames = meg.CallGraph
+            .Where(kv => kv.Key.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
+                         && reachableFrom3dDraw.Contains(kv.Key)
+                         && !meg.PrunedSectionNames.Contains(kv.Key)
+                         && kv.Value.Any(c => bakerByName.ContainsKey(c)))
+            .Select(kv => kv.Key)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (drawWrapperCmdNames.Count == 0)
+        {
+            foreach (var cb in computeTexBakers)
+            {
+                meg.Diagnostics.RecordShaderDecision(cb.Section.Name, cb.Info.Category, "NativePreSkinComputeTextureBake", cb.Info.Sm6SignedDxil, cb.Info.Reason);
+            }
+            return;
+        }
+
+        // Precompile every referenced compute texture baker to retail-signed SM6 `.cso`.
+        var compiledBakers = new Dictionary<string, IniSectionNode>(StringComparer.OrdinalIgnoreCase);
+        var referencedBakerNames = drawWrapperCmdNames
+            .SelectMany(w => meg.CallGraph[w].Where(c => bakerByName.ContainsKey(c)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var bakerName in referencedBakerNames)
+        {
+            var cb = bakerByName[bakerName];
+            var csAssign = cb.Section.Statements.OfType<IniAssignmentStmt>()
+                .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
+            if (csAssign is null) continue;
+
+            var safeStem = Regex.Replace(bakerName, @"[^A-Za-z0-9_]", "_");
+            var csRel = meg.TryPrecompileShaderToSm6Cso(
+                cb.Doc.BaseDirPosix,
+                (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim(),
+                HlslStageKind.Compute,
+                $"v4_cs_{safeStem}");
+            if (csRel is null) continue;
+
+            compiledBakers[bakerName] = SanitizeComputeTextureBakerSection(cb.Section, csRel);
+            meg.Diagnostics.RecordShaderDecision(
+                bakerName,
+                cb.Info.Category,
+                "HoistedPreSkinSm6ComputeTextureBake",
+                true,
+                $"Precompiled SM6 CS ({csRel}) and hoisted from 3D Draw to [CommandList_PreSkin_*]");
+        }
+
+        if (compiledBakers.Count == 0)
+        {
+            return;
+        }
+
+        var compiledBakerNames = compiledBakers.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var cmdName in drawWrapperCmdNames)
+        {
+            var foundCmd = meg.FindSection(cmdName);
+            if (foundCmd is null) continue;
+            var cmdSec = foundCmd.Value.Section;
+
+            var calledCompiled = meg.CallGraph[cmdName]
+                .Where(c => compiledBakers.ContainsKey(c))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (calledCompiled.Count == 0) continue;
+
+            var srcRes = DetectComputeBakeSourceResource(cmdSec.Statements, compiledBakers, calledCompiled);
+            var safeCmdStem = Regex.Replace(cmdName, @"[^A-Za-z0-9_]", "_");
+            var aliasResName = srcRes is not null ? $"ResourceV4TexBakeSrc_{safeCmdStem}" : null;
+            var hoistedCmdName = $"{cmdName}_V4Bake";
+
+            var drawStmts = RewriteComputeBakerCallerForDraw(
+                cmdSec.Statements,
+                compiledBakerNames,
+                srcRes,
+                aliasResName);
+
+            var hoistedStmts = RewriteComputeBakerForPreSkin(
+                cmdSec.Statements,
+                srcRes,
+                aliasResName);
+
+            meg.ReplaceSectionStatements(cmdName, drawStmts);
+            meg.HoistedComputeTextureBakes.Add(new V4HoistedComputeTextureBakePlan(
+                SourceCommandListName: cmdName,
+                HoistedCommandListName: hoistedCmdName,
+                CapturedSourceAliasResource: aliasResName,
+                HoistedCommandListStatements: hoistedStmts,
+                EmittedBakeShaderSections: calledCompiled.Select(c => compiledBakers[c]).ToList()));
+        }
+
+        // Remove raw DX11 `.hlsl` Compute baker sections from intermediate AST so V3ScheduleEmitter does not emit them;
+        // V4IniCodeGenerator emits the precompiled SM6 `.cso` sections deterministically.
+        meg.RemoveSectionsWhere(s => s.Kind == IniSectionKind.CustomShader && compiledBakerNames.Contains(s.Name));
+
+        meg.Diagnostics.AddInfo(
+            "V4_COMPUTE_TEX_BAKE_HOISTED",
+            nameof(OffscreenBakeBuilder),
+            null,
+            $"已将 {meg.HoistedComputeTextureBakes.Count} 个 3D 绘制期 Compute 贴图烘焙段拆分并提升至 [CommandList_PreSkin_*] 异步执行（{compiledBakers.Count} 个 SM6 计算着色器）。");
+    }
+
+    private static IniSectionNode SanitizeComputeTextureBakerSection(IniSectionNode sec, string csRel)
+    {
+        var slotBackupAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in EnumerateAllAssignments(sec.Statements))
+        {
+            var lhs = a.LeftTarget.Trim();
+            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && ComputeSlotRegex.IsMatch(rhs))
+            {
+                slotBackupAliases.Add(lhs);
+            }
+        }
+
+        var stmts = new List<IniStmtNode>
+        {
+            new IniAssignmentStmt(sec.StartLine, IniStmtPhase.Normal, "cs", csRel, CleanTargetExpr: csRel)
+        };
+
+        var boundSlots = new List<string>();
+        var seenDispatch = false;
+
+        foreach (var st in sec.Statements)
+        {
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                var lowerLhs = lhs.ToLowerInvariant();
+                if (lowerLhs is "cs" or "flags") continue;
+                if (slotBackupAliases.Contains(lhs) || slotBackupAliases.Contains(rhs)) continue;
+
+                if (ComputeSlotRegex.IsMatch(lhs))
+                {
+                    if (seenDispatch) continue;
+                    if (!boundSlots.Contains(lhs, StringComparer.OrdinalIgnoreCase))
+                    {
+                        boundSlots.Add(lhs);
+                    }
+                    stmts.Add(a);
+                    continue;
+                }
+
+                if (lowerLhs is "dispatch" or "dispatch_indirect")
+                {
+                    seenDispatch = true;
+                }
+            }
+            stmts.Add(st);
+        }
+
+        foreach (var slot in boundSlots)
+        {
+            stmts.Add(new IniAssignmentStmt(sec.EndLine, IniStmtPhase.Normal, slot, "null", CleanTargetExpr: "null"));
+        }
+
+        return sec with { Statements = stmts };
+    }
+
+    private static string? DetectComputeBakeSourceResource(
+        IReadOnlyList<IniStmtNode> stmts,
+        Dictionary<string, IniSectionNode> compiledBakers,
+        List<string> calledBakers)
+    {
+        // Priority 1: `<OutRes> = copy_desc <SrcRes>` unambiguously identifies the source texture being cloned & baked.
+        foreach (var a in EnumerateAllAssignments(stmts))
+        {
+            if (a.Modifier == IniBindModifier.CopyDesc)
+            {
+                var src = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (src.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    return src;
+                }
+            }
+        }
+
+        // Priority 2: Resource alias assigned into a `cs-t*` input resource of the baker.
+        var bakerSrvInputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var bName in calledBakers)
+        {
+            if (!compiledBakers.TryGetValue(bName, out var bSec)) continue;
+            foreach (var a in EnumerateAllAssignments(bSec.Statements))
+            {
+                if (a.LeftTarget.Trim().StartsWith("cs-t", StringComparison.OrdinalIgnoreCase))
+                {
+                    var res = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                    if (res is not null) bakerSrvInputs.Add(res);
+                }
+            }
+        }
+
+        foreach (var a in EnumerateAllAssignments(stmts))
+        {
+            if (bakerSrvInputs.Contains(a.LeftTarget.Trim()) && a.Modifier == IniBindModifier.Ref)
+            {
+                var src = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (src.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    return src;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static List<IniStmtNode> RewriteComputeBakerCallerForDraw(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> bakerNames,
+        string? srcRes,
+        string? aliasResName)
+    {
+        var outList = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            if (st is IniRunStmt r && bakerNames.Contains(r.TargetSection.Trim()))
+            {
+                if (aliasResName is not null && srcRes is not null)
+                {
+                    outList.Add(new IniAssignmentStmt(
+                        st.LineNumber,
+                        IniStmtPhase.Normal,
+                        aliasResName,
+                        $"ref {srcRes}",
+                        Modifier: IniBindModifier.Ref,
+                        CleanTargetExpr: srcRes));
+                }
+                continue;
+            }
+
+            if (st is IniIfChainStmt ic && StatementCallsAny(ic, bakerNames))
+            {
+                var writesSrc = srcRes is not null && StatementWritesTarget(ic, srcRes);
+                if (!writesSrc)
+                {
+                    // Inner dirty-check compute dispatch block: replace with lightweight alias capture in 3D Draw.
+                    if (aliasResName is not null && srcRes is not null)
+                    {
+                        outList.Add(new IniAssignmentStmt(
+                            st.LineNumber,
+                            IniStmtPhase.Normal,
+                            aliasResName,
+                            $"ref {srcRes}",
+                            Modifier: IniBindModifier.Ref,
+                            CleanTargetExpr: srcRes));
+                    }
+                    continue;
+                }
+
+                // Outer wrapper `if` (contains both compute block and draw-time bind-back): recurse into branches.
+                var newBranches = ic.Branches
+                    .Select(br => br with { Body = RewriteComputeBakerCallerForDraw(br.Body, bakerNames, srcRes, aliasResName) })
+                    .Where(br => br.Body.Count > 0 || br.ConditionRaw is null)
+                    .ToList();
+                if (newBranches.Count > 0)
+                {
+                    outList.Add(ic with { Branches = newBranches });
+                }
+                continue;
+            }
+
+            outList.Add(st);
+        }
+        return outList;
+    }
+
+    private static List<IniStmtNode> RewriteComputeBakerForPreSkin(
+        IReadOnlyList<IniStmtNode> stmts,
+        string? srcRes,
+        string? aliasResName)
+    {
+        var tokenRx = srcRes is not null && aliasResName is not null
+            ? new Regex($@"(?<![A-Za-z0-9_\\]){Regex.Escape(srcRes)}(?![A-Za-z0-9_\\])", RegexOptions.IgnoreCase)
+            : null;
+
+        string? ReplaceToken(string? text)
+        {
+            if (text is null || tokenRx is null || aliasResName is null) return text;
+            return tokenRx.Replace(text, aliasResName);
+        }
+
+        List<IniStmtNode> Walk(IReadOnlyList<IniStmtNode> list)
+        {
+            var outList = new List<IniStmtNode>(list.Count);
+            foreach (var st in list)
+            {
+                switch (st)
+                {
+                    case IniAssignmentStmt a:
+                    {
+                        // Drop 3D-draw bind-back assignments that write to `<SrcRes>` (e.g. `Resource\ZZMI\Diffuse = ref Out unless_null`).
+                        if (srcRes is not null && a.LeftTarget.Trim().Equals(srcRes, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        var newRaw = ReplaceToken(a.RightRawValue) ?? a.RightRawValue;
+                        var newClean = ReplaceToken(a.CleanTargetExpr);
+                        outList.Add(a with { RightRawValue = newRaw, CleanTargetExpr = newClean });
+                        break;
+                    }
+                    case IniVarDeclStmt v:
+                    {
+                        outList.Add(v with { InitialValueExpr = ReplaceToken(v.InitialValueExpr) });
+                        break;
+                    }
+                    case IniIfChainStmt ic:
+                    {
+                        var rebuilt = ic.Branches
+                            .Select(br => br with
+                            {
+                                ConditionRaw = ReplaceToken(br.ConditionRaw),
+                                Body = Walk(br.Body)
+                            })
+                            .Where(br => br.Body.Count > 0)
+                            .ToList();
+                        if (rebuilt.Count > 0)
+                        {
+                            outList.Add(ic with { Branches = rebuilt });
+                        }
+                        break;
+                    }
+                    default:
+                        outList.Add(st);
+                        break;
+                }
+            }
+            return outList;
+        }
+
+        return Walk(stmts);
+    }
+
+    private static bool StatementCallsAny(IniStmtNode stmt, HashSet<string> targets)
+    {
+        if (stmt is IniRunStmt r) return targets.Contains(r.TargetSection.Trim());
+        if (stmt is IniIfChainStmt ic)
+        {
+            return ic.Branches.Any(br => br.Body.Any(s => StatementCallsAny(s, targets)));
+        }
+        return false;
+    }
+
+    private static bool StatementWritesTarget(IniStmtNode stmt, string targetName)
+    {
+        if (stmt is IniAssignmentStmt a)
+        {
+            return a.LeftTarget.Trim().Equals(targetName, StringComparison.OrdinalIgnoreCase);
+        }
+        if (stmt is IniIfChainStmt ic)
+        {
+            return ic.Branches.Any(br => br.Body.Any(s => StatementWritesTarget(s, targetName)));
+        }
+        return false;
     }
 }

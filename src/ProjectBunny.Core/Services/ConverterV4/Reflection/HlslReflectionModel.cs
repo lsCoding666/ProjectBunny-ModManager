@@ -81,6 +81,7 @@ public enum HlslSemanticCategory
     UiOverlay2D,
     SelfContainedOffscreenBake,
     VertexMorphCompute,
+    BonePaletteRewriteCompute,
     CustomLbsSkinning,
     DynamicIbOrTopologyCompute,
     SelfContainedAuxiliaryShader,
@@ -109,6 +110,7 @@ public sealed record ClassifiedCustomShaderInfo(
         category is HlslSemanticCategory.UiOverlay2D
             or HlslSemanticCategory.SelfContainedOffscreenBake
             or HlslSemanticCategory.VertexMorphCompute
+            or HlslSemanticCategory.BonePaletteRewriteCompute
             or HlslSemanticCategory.DynamicIbOrTopologyCompute
             or HlslSemanticCategory.SelfContainedAuxiliaryShader;
 }

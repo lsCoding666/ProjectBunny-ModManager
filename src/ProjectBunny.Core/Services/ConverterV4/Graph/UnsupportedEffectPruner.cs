@@ -27,6 +27,10 @@ internal static class UnsupportedEffectPruner
         @"^(?:vs|ps)-cb\d+$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex RtSlotRegex = new(
+        @"^o(?:[0-7]|D)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static void Apply(ModExecutionGraph meg)
     {
         if (!meg.HasActiveInis || meg.AnyDx12)
@@ -50,7 +54,8 @@ internal static class UnsupportedEffectPruner
 
                 case ShaderRegexIntentKind.MatCapArrayOverride:
                     meg.RequiresCharColorFilterIndex1 = true;
-                    meg.SuppressEmptyGlowMapOnPsT7 = true;
+                    // pb_core.ini guards 2D GlowMap replacements with `->array == 1 && width >= 64 && width == height`,
+                    // so EmptyGlowMap never clobbers a Texture2DArray MatCap on ps-t7 and must stay enabled to clear combat W-Engine/Glow slots (ps-t7..t14).
                     if (intent.MatCapHighSlot is int highSlot && intent.TargetNativeMatCapSlot is int nativeSlot)
                     {
                         matCapHighSlotToNative[highSlot] = nativeSlot;
@@ -300,9 +305,40 @@ internal static class UnsupportedEffectPruner
         meg.RemoveSectionsWhere(sec =>
             sec.Kind == IniSectionKind.CustomShader && meg.PrunedSectionNames.Contains(sec.Name));
 
+        // Prune dedicated DX11 G-Buffer / render-target wrapper CommandLists (e.g. `CommandListMSSkinGlossDraw`)
+        // whose only dispatch/draw is a pruned GameCbCoupledEffect/GeometryStageEffect shader and which manipulate
+        // `o0..o7`/`oD`, so zero stray `@o3` / `o3->width` / `o3 = null` probes or save/restore noise survive.
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind != IniSectionKind.CommandList
+                    || meg.PrunedSectionNames.Contains(sec.Name)
+                    || uiOrBakeHelperCmdLists.Contains(sec.Name))
+                {
+                    continue;
+                }
+
+                if (ContainsAnyDrawStmt(sec.Statements)) continue;
+
+                var runTargets = EnumerateAllRuns(sec.Statements).Select(r => r.TargetSection).ToList();
+                var invokesPrunedShader = runTargets.Any(t => prunedShaders.Contains(t));
+                var invokesSurvivingTarget = runTargets.Any(t => !meg.PrunedSectionNames.Contains(t));
+                var manipulatesRtSlot = EnumerateAllAssignments(sec.Statements).Any(a =>
+                    RtSlotRegex.IsMatch(a.LeftTarget.Trim())
+                    || RtSlotRegex.IsMatch((a.CleanTargetExpr ?? a.RightRawValue).Trim()));
+
+                if (invokesPrunedShader && !invokesSurvivingTarget && manipulatesRtSlot)
+                {
+                    meg.PrunedSectionNames.Add(sec.Name);
+                }
+            }
+        }
+
         // --- Phase D: Rewrite & fold AST statements across CommandLists, TextureOverrides, and Present ---
         var preservedVsCb1RelocationAliases = CollectCrossPartVsCb1RelocationAliases(meg.Documents);
         var capturedCbAliases = CollectCapturedCbResourceAliases(meg.Documents, preservedVsCb1RelocationAliases);
+        var capturedRtAliases = CollectCapturedRtResourceAliases(meg.Documents, uiOrBakeHelperCmdLists);
         var highSlotBackupAliases = CollectHighSlotBackupResourceAliases(meg.Documents, uiOrBakeHelperCmdLists);
 
         var changed = true;
@@ -342,6 +378,7 @@ internal static class UnsupportedEffectPruner
                         prunedShadowFilterLiterals,
                         matCapHighSlotToNative,
                         capturedCbAliases,
+                        capturedRtAliases,
                         preservedVsCb1RelocationAliases,
                         highSlotBackupAliases);
 
@@ -715,11 +752,13 @@ internal static class UnsupportedEffectPruner
         HashSet<string> prunedShadowFilterLiterals,
         Dictionary<int, int> matCapHighSlotToNative,
         HashSet<string> capturedCbAliases,
+        HashSet<string> capturedRtAliases,
         HashSet<string> preservedVsCb1RelocationAliases,
         HashSet<string> highSlotBackupAliases)
     {
         var list = new List<IniStmtNode>(stmts.Count);
 
+        var emittedEmptyGlowInBlock = false;
         foreach (var stmt in stmts)
         {
             switch (stmt)
@@ -730,6 +769,10 @@ internal static class UnsupportedEffectPruner
                     if (meg.PrunedSectionNames.Contains(tgt))
                     {
                         continue;
+                    }
+                    if (tgt.EndsWith("SetTextures", StringComparison.OrdinalIgnoreCase))
+                    {
+                        emittedEmptyGlowInBlock = false;
                     }
                     list.Add(r);
                     break;
@@ -745,14 +788,24 @@ internal static class UnsupportedEffectPruner
                         meg.RequiresCharColorFilterIndex1 = true;
                     }
 
-                    // Suppress EmptyGlowMap on ps-t7 when Intent B MatCapArrayOverride binds a custom Texture2DArray on ps-t7.
-                    if (meg.SuppressEmptyGlowMapOnPsT7
-                        && (lhs.Equals(@"Resource\ZZMI\GlowMap", StringComparison.OrdinalIgnoreCase)
+                    // Deduplicate multi-slot ZZMI EmptyGlowMap clears (GlowGradient / GlowMap[2..3] / WengineFx[2..3])
+                    // into a single Resource\ZZMI\GlowMap = ref Resource\ZZMI\EmptyGlowMap per SetTextures batch,
+                    // since pb_core.ini's CommandListSetTextures independently clears all matching 2D glow slots (ps-t7..t14).
+                    if ((lhs.StartsWith(@"Resource\ZZMI\GlowMap", StringComparison.OrdinalIgnoreCase)
                             || lhs.Equals(@"Resource\ZZMI\GlowGradient", StringComparison.OrdinalIgnoreCase)
                             || lhs.StartsWith(@"Resource\ZZMI\WengineFx", StringComparison.OrdinalIgnoreCase))
                         && rhsClean.Equals(@"Resource\ZZMI\EmptyGlowMap", StringComparison.OrdinalIgnoreCase))
                     {
-                        continue;
+                        if (emittedEmptyGlowInBlock)
+                        {
+                            continue;
+                        }
+                        emittedEmptyGlowInBlock = true;
+                        list.Add(a with
+                        {
+                            LeftTarget = @"Resource\ZZMI\GlowMap",
+                        });
+                        break;
                     }
 
                     // Strip GS slot bindings, CBV captures/restores (except cross-part vs-cb1 SkinnedMeshRenderer relocation pairs
@@ -807,6 +860,15 @@ internal static class UnsupportedEffectPruner
                         }
                     }
 
+                    if (!isUiOrBakeContext
+                        && (RtSlotRegex.IsMatch(lhs)
+                            || RtSlotRegex.IsMatch(rhsClean)
+                            || capturedRtAliases.Contains(lhs)
+                            || capturedRtAliases.Contains(rhsClean)))
+                    {
+                        continue;
+                    }
+
                     if (!isUiOrBakeContext && highSlotBackupAliases.Contains(lhs))
                     {
                         continue;
@@ -841,7 +903,7 @@ internal static class UnsupportedEffectPruner
                         {
                             list.AddRange(RewriteBlockStatements(
                                 elseBranch.Body, meg, is3dContext, isUiOrBakeContext,
-                                prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases));
+                                prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases));
                         }
                         continue;
                     }
@@ -885,7 +947,7 @@ internal static class UnsupportedEffectPruner
 
                         var newBody = RewriteBlockStatements(
                             br.Body, meg, is3dContext, isUiOrBakeContext,
-                            prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases);
+                            prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases);
 
                         if (newCond is null || newCond == "1")
                         {
@@ -1414,6 +1476,69 @@ internal static class UnsupportedEffectPruner
             }
         }
         return false;
+    }
+
+    private static IEnumerable<IniRunStmt> EnumerateAllRuns(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var s in stmts)
+        {
+            if (s is IniRunStmt r) yield return r;
+            else if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    foreach (var child in EnumerateAllRuns(br.Body)) yield return child;
+                }
+            }
+        }
+    }
+
+    private static HashSet<string> CollectCapturedRtResourceAliases(
+        IEnumerable<IniDocumentNode> docs,
+        HashSet<string> uiOrBakeHelperCmdLists)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var aliasEdges = new List<(string Lhs, string Rhs)>();
+        foreach (var doc in docs)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind is IniSectionKind.CustomShader or IniSectionKind.Present
+                    || uiOrBakeHelperCmdLists.Contains(sec.Name))
+                {
+                    continue;
+                }
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && RtSlotRegex.IsMatch(rhs))
+                    {
+                        set.Add(lhs);
+                    }
+                    else if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                             && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                             && a.Modifier is IniBindModifier.Copy or IniBindModifier.Ref)
+                    {
+                        aliasEdges.Add((lhs, rhs));
+                    }
+                }
+            }
+        }
+
+        var propagated = true;
+        while (propagated)
+        {
+            propagated = false;
+            foreach (var (lhs, rhs) in aliasEdges)
+            {
+                if (set.Contains(rhs) && set.Add(lhs))
+                {
+                    propagated = true;
+                }
+            }
+        }
+        return set;
     }
 
     private static IEnumerable<IniAssignmentStmt> EnumerateAllAssignments(IReadOnlyList<IniStmtNode> stmts)
