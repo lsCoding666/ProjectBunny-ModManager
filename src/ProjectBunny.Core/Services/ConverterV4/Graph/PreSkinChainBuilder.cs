@@ -662,6 +662,11 @@ internal static class PreSkinChainBuilder
         var outList = new List<IniStmtNode>(stmts.Count);
         foreach (var st in stmts)
         {
+            // Never emit DX11 IA draw calls inside `cs_preskin_command_list` compute schedules.
+            if (st is IniDrawStmt d && d.DrawCommand.Equals("draw", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             if (isInlineDrawType1Branch && st is IniDrawStmt)
             {
                 continue;
@@ -669,10 +674,11 @@ internal static class PreSkinChainBuilder
             if (st is IniAssignmentStmt a)
             {
                 var lhs = a.LeftTarget.Trim();
-                if (isInlineDrawType1Branch
-                    && (lhs.Equals("vb1", StringComparison.OrdinalIgnoreCase)
-                        || lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)
-                        || lhs.Equals("vb3", StringComparison.OrdinalIgnoreCase)))
+                // Strip DX11 IA-only bindings (`vb1`/`vb2`/`vb3`/`handling = skip`) from PreSkin compute drivers.
+                if (lhs.Equals("vb1", StringComparison.OrdinalIgnoreCase)
+                    || lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)
+                    || lhs.Equals("vb3", StringComparison.OrdinalIgnoreCase)
+                    || lhs.Equals("handling", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -1563,7 +1569,8 @@ internal static class PreSkinChainBuilder
         IniSectionNode Section,
         string InputOrigBonesSlot,
         string OutputBonesSlot,
-        string OutputBonesResource);
+        string OutputBonesResource,
+        bool UsesStructuredBones48 = false);
 
     private static void DiscoverAndHoistBonePaletteRewriteChains(ModExecutionGraph meg)
     {
@@ -1633,11 +1640,30 @@ internal static class PreSkinChainBuilder
                     continue;
                 }
 
+                var usesStructuredBones48 = producedByRes.Values.Any(p => p.UsesStructuredBones48);
+                var maxBoneSlots = 512;
+                if (usesStructuredBones48)
+                {
+                    var declaredArray = producedByRes.Values
+                        .Select(p => meg.Resources.TryGetValue(p.OutputBonesResource, out var rNode)
+                                     && rNode.Properties.TryGetValue("array", out var arrStr)
+                                     && int.TryParse(arrStr, out var arr)
+                                     && arr >= 128
+                            ? arr
+                            : 0)
+                        .FirstOrDefault(a => a > 0);
+                    if (declaredArray > 0)
+                    {
+                        maxBoneSlots = Math.Clamp(declaredArray, 128, 512);
+                    }
+                }
+
                 meg.BonePaletteRewriteChainsByVbHash[dx11Hash] = new V4BonePaletteRewriteChain(
                     VbSectionName: sec.Name,
                     VbDx11Hash: dx11Hash,
-                    MaxBoneSlots: 512,
-                    Passes: passes);
+                    MaxBoneSlots: maxBoneSlots,
+                    Passes: passes,
+                    UsesStructuredBones48: usesStructuredBones48);
 
                 foreach (var sh in localHoistedShaders)
                 {
@@ -1771,6 +1797,26 @@ internal static class PreSkinChainBuilder
                     break;
                 }
 
+                case IniIfChainStmt ic:
+                {
+                    foreach (var br in ic.Branches)
+                    {
+                        ScanDrawType1BonePasses(
+                            br.Body,
+                            meg,
+                            boneShaders,
+                            origBoneAliases,
+                            transientBoneResources,
+                            producedByRes,
+                            ref activeVsT0Res,
+                            passes,
+                            localHoistedShaders,
+                            compiledShaderCache,
+                            visitedCmds);
+                    }
+                    break;
+                }
+
                 case IniDrawStmt d when d.Phase != IniStmtPhase.Post
                                         && d.DrawCommand.Equals("draw", StringComparison.OrdinalIgnoreCase):
                 {
@@ -1833,6 +1879,8 @@ internal static class PreSkinChainBuilder
         string? origSlot = null;
         string? outSlot = null;
         string? outRes = null;
+        var origIsStructured = false;
+        var outIsStructured = false;
 
         foreach (var a in EnumeratePreDispatchAssignments(sec.Statements))
         {
@@ -1849,6 +1897,13 @@ internal static class PreSkinChainBuilder
                 {
                     origSlot ??= lhs;
                 }
+                else if (csRefl.BoundResources.Any(b =>
+                             b.BindPoint == tSlot
+                             && b.Kind == HlslResourceKind.Structured))
+                {
+                    origSlot ??= lhs;
+                    origIsStructured = true;
+                }
             }
             else if (lhs.StartsWith("cs-u", StringComparison.Ordinal)
                      && uint.TryParse(lhs[4..], out var uSlot)
@@ -1862,6 +1917,14 @@ internal static class PreSkinChainBuilder
                     outSlot ??= lhs;
                     outRes ??= rhs;
                 }
+                else if (csRefl.BoundResources.Any(b =>
+                             b.BindPoint == uSlot
+                             && b.Kind == HlslResourceKind.UavRwStructured))
+                {
+                    outSlot ??= lhs;
+                    outRes ??= rhs;
+                    outIsStructured = true;
+                }
             }
         }
 
@@ -1870,7 +1933,7 @@ internal static class PreSkinChainBuilder
             return null;
         }
 
-        return new BoneRewriteShaderProducer(info, doc, sec, origSlot, outSlot, outRes);
+        return new BoneRewriteShaderProducer(info, doc, sec, origSlot, outSlot, outRes, UsesStructuredBones48: origIsStructured && outIsStructured);
     }
 
     private static (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)? BuildSanitizedBoneRewriteShader(

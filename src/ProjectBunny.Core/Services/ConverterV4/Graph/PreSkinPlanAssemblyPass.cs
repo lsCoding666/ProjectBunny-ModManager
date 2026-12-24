@@ -165,6 +165,12 @@ internal static class PreSkinPlanAssemblyPass
                 var posStride = posNode.Properties.TryGetValue("stride", out var psStr) && int.TryParse(psStr, out var ps) && ps > 0 ? ps : 40;
                 var rawBlendStride = blendNode.Properties.TryGetValue("stride", out var bsStr) && int.TryParse(bsStr, out var bs) && bs > 0 ? bs : part.PreSkin.BlendStride;
                 var posBytes = vfs.ReadBytes(posNode.ResolvedVfsPath);
+                // DX11 PreSkin morph base position buffers are sometimes declared as `type = Buffer, format = R32_UINT, stride = 4`
+                // so morph CS can index uint words, while actual skinned vertex records remain 40 bytes (float3 pos + float3 normal + float4 tangent).
+                if (posStride < 40 && posBytes.Length >= 40 && posBytes.Length % 40 == 0)
+                {
+                    posStride = 40;
+                }
                 var vCount = Math.Max(1, posBytes.Length / Math.Max(1, posStride));
                 var gX = (vCount + Math.Max(1, part.PreSkin.ThreadsX) - 1) / Math.Max(1, part.PreSkin.ThreadsX);
                 var restShaderFile = rawBlendStride == 4 ? "generic_1bone_skin_dx12.cso" : "generic_lbs_skin_dx12.cso";
@@ -582,8 +588,12 @@ internal static class PreSkinPlanAssemblyPass
             if (meg.BonePaletteRewriteChainsByVbHash.TryGetValue(vg.Dx11Hash, out var brChain)
                 && brChain.Passes.Count > 0)
             {
-                plan.RequiredGenericShaders.Add("generic_dx12_palette_to_dx11_bones.cso");
-                plan.RequiredGenericShaders.Add("generic_dx11_bones_to_dx12_palette.cso");
+                plan.RequiredGenericShaders.Add(brChain.UsesStructuredBones48
+                    ? "generic_dx12_palette_to_dx11_bones48.cso"
+                    : "generic_dx12_palette_to_dx11_bones.cso");
+                plan.RequiredGenericShaders.Add(brChain.UsesStructuredBones48
+                    ? "generic_dx11_bones48_to_dx12_palette.cso"
+                    : "generic_dx11_bones_to_dx12_palette.cso");
                 plan.RequiredGenericShaders.Add("generic_lbs_skin_range_dx12.cso");
 
                 var maxBones = Math.Clamp(brChain.MaxBoneSlots, 128, 512);

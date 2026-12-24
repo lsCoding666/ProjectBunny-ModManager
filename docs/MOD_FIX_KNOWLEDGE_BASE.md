@@ -25,8 +25,11 @@
 | **KB-014** | 含 2D 交互菜单的 Mod 在 V4 转换校验阶段报「引用了未定义的资源」直接阻断 | 作者漏打包可选 UI 装饰图（如 `Header.png`/`Footer.png`），打包阶段删去了缺失文件 `[Resource*]` 但降低阶段仍按已知资源发射 `ps-t100 = Resource...` | 已根治 (`4268604`) | `林德维恩婚纱.zip`（`UIHeader` / `UIFooter`） |
 | **KB-015** | 跨部件 `so0` 借用角色下半身/手臂/躯干错显原版水手服贴图，或分发贴图高光/AO 反相 | `Legs` 等 `so0` 合并消费者未绑定自身 `Diffuse` 且未从 `Body` 生产者继承纠偏贴图；`allClassicTexByHash` 分发的 `ps-t5`/`ps-t6` 未触发通道互换纠偏 | 已根治 (`fc7685e`) | `yzmodori.zip`（浮波柚叶 `Legs` / `Accessory`） |
 | **KB-016** | 含 `$\RabbitFX\RabbitFXFilter` 条件的 Mod 转换校验直接报未定义外部命名空间变量阻断 | `DrawLoweringPass.LowerIfChain` 中和外部库变量后仍复用旧的 `branch.ConditionAst`，把已中和的 `ps != 2` 覆写回原始 `$\RabbitFX\RabbitFXFilter` | 已根治 (`aa61301`) | `remielle_og_variant_seraphic_sin_v02_nsfw.rar` |
-| **KB-017** | 含 `VbStream` 形态/滑块计算着色器的角色 Mod 全部 UI 开关与滑块无反应、模型退回纯原版 | `V4AssetPackager` 重复输出 `filename =` 静态缓冲覆盖 `RWBuffer`；且 DX12 `= copy` 对 `RWBuffer` 创建无 `ALLOW_UNORDERED_ACCESS` 的只读快照致 `cs-u5` 报 `binding_unavailable`、`PreSkin` 未发布 `SkinnedOut` | 已根治 | `lindverneskintoggle_og_foresta_cf170.zip`（林德薇恩 `晴夜闲游`） |
-| **KB-018** | 启用临时切小 IB/VB1 保存恢复（`ref ib`/`ref vb1`）的皮肤后，衣服可见但身体/腿/鞋子整块消失 | DX12 运行时 `ResourceSave = ref ib/vb1` 传入 `boundAllocation=nullptr` 对 Mod 自建上传缓冲查表失败置空，后续 `ib = ResourceSave` 无法恢复主 IB 导致身体与鞋子越界消失；且 `DrawLoweringPass` 误删 `vb1 = ref ResourceSave` | 已根治 | `lindverneskintoggle_og_foresta_cf170.zip`（`BodyA` / `BodyB` / `CommandListq1ac9808228ec`） |
+| **KB-017** | 含 `VbStream` 形态/滑块计算着色器的角色 Mod 全部 UI 开关与滑块无反应、模型退回纯原版 | `V4AssetPackager` 重复输出 `filename =` 静态缓冲覆盖 `RWBuffer`；且 DX12 `= copy` 对 `RWBuffer` 创建无 `ALLOW_UNORDERED_ACCESS` 的只读快照致 `cs-u5` 报 `binding_unavailable`、`PreSkin` 未发布 `SkinnedOut` | 已根治 (`f3be158`) | `lindverneskintoggle_og_foresta_cf170.zip`（林德薇恩 `晴夜闲游`） |
+| **KB-018** | 启用临时切小 IB/VB1 保存恢复（`ref ib`/`ref vb1`）的皮肤后，衣服可见但身体/腿/鞋子整块消失 | DX12 运行时 `ResourceSave = ref ib/vb1` 传入 `boundAllocation=nullptr` 对 Mod 自建上传缓冲查表失败置空，后续 `ib = ResourceSave` 无法恢复主 IB 导致身体与鞋子越界消失；且 `DrawLoweringPass` 误删 `vb1 = ref ResourceSave` | 已根治 (`f3be158`) | `lindverneskintoggle_og_foresta_cf170.zip`（`BodyA` / `BodyB` / `CommandListq1ac9808228ec`） |
+| **KB-019** | 含纯贴图换脸/覆写段的 Mod 在 V4 IR 校验阶段报「引用了未定义的资源段 `*IB`」拦截 | 作者删除 `[Resource*IB]` 将部件改为纯贴图覆写但残留了 `ib = Resource*IB`；`GeometryMergePass` 未过滤未定义 IB 导致误判为 3D 几何并生成空 `handling = skip` | 已根治 (`0ce11d5`) | `eldreda_sunbringer_-_hot_maid_v11_702ee.rar`（Face） |
+| **KB-020** | 按 `/` 可弹 2D 菜单但角色保持 100% 原版、所有修改不生效（且无 `binding_unavailable` 刷屏） | 形态计算着色器源位置缓冲声明为 `R32_UINT / stride = 4`，V4 误将 `SkinnedOut` 生成为 `stride = 4`、`array = 10×` 顶点数，且 `CommandList_PreSkin_*` 残留 `vb2`/`handling = skip`/`draw =` | 已根治 | `Lindverne Silver Tide full ver 4.1.rar`（林德薇恩默认皮肤） |
+| **KB-021** | 含弹性裙摆/防穿模实时骨骼解算 CS 的 Mod 转换后裙摆顶点乱飞、物理骨骼不跟随 | `BonePaletteRewriteCompute` 原先仅识别 `Buffer<float4>`/`RWBuffer<float4>` 且未递归扫描 `if` 守卫（如 `if $rq_skirt_ran == 0`），导致 `StructuredBuffer<BoneMat>`（48B）骨骼重写 CS 被误剪枝 | 已根治 | `remielleracequeen.zip`（蕾米埃尔赛车女郎 `CustomShaderRQSkirtBones`） |
 
 ---
 
@@ -353,6 +356,66 @@
   3. 在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 中，仅当 Mod 实际使用该追踪器时自动在 `TexcoordBlock` / 前置 `ib` / depth-0 `ResourceBindOp` 后同步发射 `Resource_V4_CurIb = ref ...` 与 `Resource_V4_CurVb1 = ref ...`。
   4. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增纯合成回归单测 `V4Converter_LowersIaSlotSaveRestoreBrackets_ToModSideAliasTrackers`。
 - **适用边界**：所有在 `TextureOverride` 或 3D 辅助 `CommandList` 内使用 `ResourceSave = ref ib` / `ResourceSave = ref vb1` 临时切换子网格索引缓冲或 UV 缓冲并恢复的 DX11 Mod。
+
+---
+
+### KB-019：纯贴图覆写段残留已删除的悬空 `ib = Resource*IB` 导致 IR 校验拦截
+
+- **实机症状**：
+  - 挽昼·艾尔妲 `eldreda_sunbringer_-_hot_maid_v11_702ee.rar` 在 V4 转换时直接被拦截：`[IR_DANGLING_RESOURCE] 引用了未定义的资源段：ResourceEldredaFaceAIB / FaceBIB / FaceCIB / FaceZAIB`。
+- **取证与排查过程**：
+  1. 检查源 INI `Eldreda.ini`：`[TextureOverrideEldredaFaceA/B/C/ZA]` 均无 `handling = skip`、无 `drawindexed`，且整包不存在 `[ResourceEldredaFace*IB]` 声明，作者仅通过 `Resource\ZZMI\Diffuse` 切换面部贴图，只是漏删了 `ib = ResourceEldredaFace*IB`。
+  2. 追踪 `GeometryMergePass` 与 `DrawLoweringPass.BuildIbRenameMap`：两者均未校验 `ib` 是否在 `Graph.Resources` 中真实存在，导致 `GeometryMergePass` 把它误判为 `StandardGeometry`（发出无 `drawindexed` 的 `handling = skip`），而 `DrawLoweringPass` 把悬空 `ib = ResourceEldredaFaceAIB` 原样发射。
+- **根本原因**：
+  - DX11 3DMigoto 对未声明的 `ib = <missing>` 静默忽略；V4 几何分类与降低层未剔除不存在或缺失文件的 IB 绑定。
+- **通用修复方案**（Commit `0ce11d5`）：
+  1. 在 [`GeometryMergePass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/GeometryMergePass.cs) 中过滤 `distinctIbs`，仅保留 `Graph.Resources` 中已声明且非缺失文件的资源，使纯贴图段正确落入 `PureTextureRangeDraw`。
+  2. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中使 `BuildIbRenameMap`（及 `BorrowedSo0Draws` 的 `bIbRename`）仅纳入 `knownResources` 中的真实 IB 资源。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_DropsDanglingUndefinedIbBinding_InPureTextureRangeDraw`。
+- **适用边界**：所有作者删掉 IB 资源段改做纯贴图替换、却在 `[TextureOverride*]` 中残留 `ib = Resource*IB` 的 DX11 Mod。
+
+---
+
+### KB-020：`R32_UINT / stride = 4` 形态基础位置缓冲导致 `SkinnedOut` 步长错配与 `CommandList_PreSkin_*` 残留 IA 指令
+
+- **实机症状**：
+  - 林德薇恩 `Lindverne Silver Tide full ver 4.1.rar`（默认皮肤）按 `/` 可呼出 2D 交互菜单，但角色保持 100% 原版、所有选项均无效果；且 `d3d12_log.txt` 无 `binding_unavailable` 刷屏。
+- **取证与排查过程**：
+  1. 实机检查 `pb_pipe_diag.py active-resources`：形态缓冲 `Resource_ns_M74F2_608`（`RWBuffer`, `2,907,240` bytes）和输入缓冲均已加载，但 `BodyA`/`BodyC` 的 IB 与 `Texcoord` 完全未加载。
+  2. 检查 `port_v2.ini` 的 `[Resource_Body_Position]`、`[Resource_Body_SkinnedOut]` 与 `[CommandList_PreSkin_Body]`：
+     - 源 INI 将 `b007.buf`（`2,907,240` bytes = `72,681 × 40`）声明为 `type = Buffer, format = R32_UINT, stride = 4` 以便形态 CS 按 `uint` 词读取；
+     - `PreSkinPlanAssemblyPass` 直接取了 `stride = 4`，算出 `vCount = 2907240 / 4 = 726810`（10 倍），把 `[Resource_Body_SkinnedOut]` 生成为 `stride = 4, array = 726810`、`dispatch = 11357, 1, 1`，与 `generic_lbs_skin_raw40_dx12.cso` 要求的 40 字节 `RWStructuredBuffer<Vertex>` 彻底错配；
+     - 同时源 Mod 将 `vb2 = ref ...` / `handling = skip` / `draw = 72681,0` 写在辅助 `[CommandList680]` 内（`isInlineDrawType1Branch == false`），`RewriteDriverStmtsForPreSkin` 未剥离这些 DX11 IA 指令，使其残留进 `[CommandList_PreSkin_Body]`。
+- **根本原因**：
+  - 绝区零 PreSkin 蒙皮输出顶点记录恒为 40 字节（`float3 pos + float3 normal + float4 tangent`），不能沿用源形态缓冲的 `stride = 4` 词视图步长；且 `cs_preskin_command_list` 内部严禁残留 `draw =`、`handling =` 或 `vb1..vb3`。
+- **通用修复方案**：
+  1. 在 [`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs) 中对 `posStride < 40` 且字节长度整除 40 的 PreSkin 位置缓冲自动归一化为 `posStride = 40`（精确算出 `vCount = 72681`、`dispatch = 1136`）。
+  2. 在 [`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs) 的 `RewriteDriverStmtsForPreSkin` 中，无论是否内联于 `DRAW_TYPE == 1` 分支，均统一剥离 `draw =`、`handling =` 与 `vb1..vb3`。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_NormalizesUint4StridePosBuffer_AndStripsIaDrawStmts_InPreSkinMorphDriver`。
+- **适用边界**：所有以 `Buffer<uint>` / `stride = 4` 声明基础位置缓冲或通过辅助 `CommandList` 驱动 `PreSkinMorph` 的 DX11 Mod。
+
+---
+
+### KB-021：`StructuredBuffer<BoneMat>`（48B）骨骼矩阵重写 CS 与 `if` 守卫未被提升致裙摆乱飞
+
+- **实机症状**：
+  - 蕾米埃尔 `remielleracequeen.zip` 整体模型与贴图正常，但迷你裙裙摆顶点剧烈乱飞、不随角色双腿正确解算。
+- **取证与排查过程**：
+  1. 转换日志显示：`[CustomShaderRQSkirtBones]` 被 `UnsupportedEffectPruner` 按「Reads/rewrites captured game pipeline register (`ResourceRQSkirtOrigBones`)」剥离。
+  2. 解包检查 `RemielleRaceQueen.ini` 与 `rq_skirt_sb19.hlsl`：
+     - `rq_skirt_sb19.hlsl` 是完整的 36 线程弹性裙摆防穿模实时骨骼解算器，输入 `StructuredBuffer<BoneMat> OrigBones : register(t0)`、输出 `RWStructuredBuffer<BoneMat> OutBones : register(u0)`（`BoneMat = 3 × float4 = 48` 字节，与 DX11 `vs-t0` 内存布局完全等价）；
+     - 调用点写在 `if DRAW_TYPE == 1` 内部的 `if $rq_skirt_ran == 0 { ResourceRQSkirtOrigBones = ref vs-t0; run = CustomShaderRQSkirtBones; } endif` 守卫中。
+  3. 核查 V4 代码发现两处遗漏：
+     - `HlslSemanticClassifier.cs` 与 `PreSkinChainBuilder.TryResolveBoneRewriteProducer` 仅识别 `Buffer<float4>` / `RWBuffer<float4>`（Typed），未识别 `StructuredBuffer` / `RWStructuredBuffer`（48B）；
+     - `PreSkinChainBuilder.ScanDrawType1BonePasses` 缺少 `case IniIfChainStmt ic:` 递归分支，跳过了一切写在 `if` 块内的骨骼捕获与重写调用。
+- **根本原因**：
+  - DX11 ZZZ 骨骼调色板（48B/骨）在作者 HLSL 中存在 `Buffer<float4>`（Typed 16B × 3）与 `StructuredBuffer<BoneMat>`（Structured 48B × 1）两种等价视图，V4 原有 `BonePaletteRewrite` 管线只覆盖了前者与顶层语句。
+- **通用修复方案**：
+  1. 新增通用零售签名 SM6 48 字节骨骼桥接着色器 [`generic_dx12_palette_to_dx11_bones48.hlsl`](file:///d:/ProjectBunny-Test/ModManager/bundled-skills/port-dx12-mods/shaders/generic_dx12_palette_to_dx11_bones48.hlsl) 与 [`generic_dx11_bones48_to_dx12_palette.hlsl`](file:///d:/ProjectBunny-Test/ModManager/bundled-skills/port-dx12-mods/shaders/generic_dx11_bones48_to_dx12_palette.hlsl)（及 `.cso`）。
+  2. 在 [`HlslSemanticClassifier.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Reflection/HlslSemanticClassifier.cs) 将 `Structured` + `UavRwStructured` 的 `vs-t0` 重写着色器纳入 `BonePaletteRewriteCompute` 分类。
+  3. 在 [`ModExecutionGraph.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/ModExecutionGraph.cs)、[`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs)、[`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs) 与 [`V4PreSkinEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4PreSkinEmitter.cs) 中增加 `UsesStructuredBones48`（`type = RWStructuredBuffer, stride = 48` + 沿用源 `array` 容量）及 `ScanDrawType1BonePasses` 的 `IniIfChainStmt` 递归扫描。
+  4. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_HoistsStructured48ByteBonePaletteRewrite_InsideIfGuard_ToDx12PreSkin`。
+- **适用边界**：所有基于 `vs-t0` 48 字节 `StructuredBuffer<BoneMat>` / `RWStructuredBuffer<BoneMat>` 实时改写裙摆/物理/弹性骨骼矩阵（含 `if` 单帧防重入守卫）的 DX11 Mod。
 
 ---
 

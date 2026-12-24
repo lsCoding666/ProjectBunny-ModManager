@@ -810,8 +810,8 @@ internal static class HlslSemanticClassifier
                 {
                     if (csRefl.BoundResources.Any(b =>
                             b.BindPoint == tSlot
-                            && b.Kind == HlslResourceKind.Texture
-                            && b.Dimension == HlslSrvDimension.Buffer))
+                            && ((b.Kind == HlslResourceKind.Texture && b.Dimension == HlslSrvDimension.Buffer)
+                                || b.Kind == HlslResourceKind.Structured)))
                     {
                         readsVsT0TypedBuffer = true;
                     }
@@ -822,8 +822,8 @@ internal static class HlslSemanticClassifier
                 {
                     if (csRefl.BoundResources.Any(b =>
                             b.BindPoint == uSlot
-                            && b.Kind == HlslResourceKind.UavRwTyped
-                            && b.Dimension == HlslSrvDimension.Buffer))
+                            && ((b.Kind == HlslResourceKind.UavRwTyped && b.Dimension == HlslSrvDimension.Buffer)
+                                || b.Kind == HlslResourceKind.UavRwStructured)))
                     {
                         writesVsT0TypedUav = true;
                     }

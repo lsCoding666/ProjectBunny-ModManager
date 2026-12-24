@@ -310,8 +310,8 @@ public sealed class ConverterV4FoundationTests
             Assert.True(bake.Sm6SignedDxil);
 
             var jiggle = Assert.Single(rec.ClassifiedShaders, s => s.SectionName == "CustomShaderJiggle");
-            Assert.Equal(HlslSemanticCategory.GameCbCoupledEffect, jiggle.Category);
-            Assert.Contains("ResourceOrigBones", jiggle.Reason);
+            Assert.Equal(HlslSemanticCategory.BonePaletteRewriteCompute, jiggle.Category);
+            Assert.True(jiggle.Sm6CompileSucceeded, jiggle.Sm6CompileError);
         }
         finally
         {

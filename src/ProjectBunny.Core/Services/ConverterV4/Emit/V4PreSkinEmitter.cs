@@ -560,19 +560,38 @@ internal static class V4PreSkinEmitter
         StringBuilder sb)
     {
         var primaryVar = asm.Variants[0];
+        var isBones48 = br.Chain.UsesStructuredBones48;
 
         sb.AppendLine($"[{br.Dx11OrigResName}]");
-        sb.AppendLine("type = RWBuffer");
-        sb.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
-        sb.AppendLine($"array = {br.Float4Count}");
+        if (isBones48)
+        {
+            sb.AppendLine("type = RWStructuredBuffer");
+            sb.AppendLine("stride = 48");
+            sb.AppendLine($"array = {br.MaxBoneSlots}");
+        }
+        else
+        {
+            sb.AppendLine("type = RWBuffer");
+            sb.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
+            sb.AppendLine($"array = {br.Float4Count}");
+        }
         sb.AppendLine("compute_scope = command_list");
         sb.AppendLine("compute_full_write = 1");
         sb.AppendLine();
 
         sb.AppendLine($"[{br.Dx11OutResName}]");
-        sb.AppendLine("type = RWBuffer");
-        sb.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
-        sb.AppendLine($"array = {br.Float4Count}");
+        if (isBones48)
+        {
+            sb.AppendLine("type = RWStructuredBuffer");
+            sb.AppendLine("stride = 48");
+            sb.AppendLine($"array = {br.MaxBoneSlots}");
+        }
+        else
+        {
+            sb.AppendLine("type = RWBuffer");
+            sb.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
+            sb.AppendLine($"array = {br.Float4Count}");
+        }
         sb.AppendLine("compute_scope = command_list");
         sb.AppendLine("compute_full_write = 1");
         sb.AppendLine();
@@ -586,7 +605,9 @@ internal static class V4PreSkinEmitter
         sb.AppendLine();
 
         sb.AppendLine($"[{br.ToDx11SectionName}]");
-        sb.AppendLine("cs = shaders\\generic_dx12_palette_to_dx11_bones.cso");
+        sb.AppendLine(isBones48
+            ? "cs = shaders\\generic_dx12_palette_to_dx11_bones48.cso"
+            : "cs = shaders\\generic_dx12_palette_to_dx11_bones.cso");
         sb.AppendLine($"cs-t0 = {asm.LivePaletteResName}");
         sb.AppendLine($"cs-u0 = {br.Dx11OrigResName}");
         sb.AppendLine($"cs-u1 = {br.Dx11OutResName}");
@@ -594,7 +615,9 @@ internal static class V4PreSkinEmitter
         sb.AppendLine();
 
         sb.AppendLine($"[{br.ToDx12SectionName}]");
-        sb.AppendLine("cs = shaders\\generic_dx11_bones_to_dx12_palette.cso");
+        sb.AppendLine(isBones48
+            ? "cs = shaders\\generic_dx11_bones48_to_dx12_palette.cso"
+            : "cs = shaders\\generic_dx11_bones_to_dx12_palette.cso");
         sb.AppendLine($"cs-t0 = {br.Dx11OutResName}");
         sb.AppendLine($"cs-u0 = {br.ModPaletteResName}");
         sb.AppendLine($"dispatch = {br.BoneDispatch}, 1, 1");

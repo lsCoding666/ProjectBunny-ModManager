@@ -61,7 +61,8 @@ internal sealed record V4BonePaletteRewriteChain(
     string VbSectionName,
     string VbDx11Hash,
     int MaxBoneSlots,
-    IReadOnlyList<V4BonePaletteRewritePass> Passes);
+    IReadOnlyList<V4BonePaletteRewritePass> Passes,
+    bool UsesStructuredBones48 = false);
 
 internal sealed record V4SkeletonCaptureSource(
     string VbSectionName,
