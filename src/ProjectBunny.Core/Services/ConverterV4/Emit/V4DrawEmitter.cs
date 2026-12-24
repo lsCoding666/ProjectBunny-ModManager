@@ -532,6 +532,7 @@ internal static class V4DrawEmitter
                     {
                         PbTextureSlotOp pb => $"{pb.PbSlotResource}={pb.TargetResourceRef ?? "null"}",
                         LegacyTextureSlotOp leg => $"ps-t{leg.PsSlotNumber}={leg.TargetResourceRef}",
+                        RunOp r => $"run={r.TargetSection}",
                         _ => null
                     };
                     if (key is not null && !seenTopLines.Add(key)) continue;
@@ -547,7 +548,13 @@ internal static class V4DrawEmitter
 
             var hasConditionalSkip = ContainsHandlingSkip(boundPtOps);
             var hasSetTextures = ptText.Contains(Dx12ModService.SharedSetTexturesCommandListName, StringComparison.OrdinalIgnoreCase);
-            var hasPbSlot = hasSetTextures || ptText.Contains(@"Resource\PB\", StringComparison.OrdinalIgnoreCase);
+            var callsPbHelper = DrawLoweringPass.EnumerateAllOps(boundPtOps)
+                .OfType<RunOp>()
+                .Any(r => plan.LoweredHelperCommandLists.TryGetValue(r.TargetSection, out var hOps)
+                          && DrawLoweringPass.EnumerateAllOps(hOps).Any(o => o is PbTextureSlotOp));
+            var hasPbSlot = hasSetTextures
+                            || callsPbHelper
+                            || ptText.Contains(@"Resource\PB\", StringComparison.OrdinalIgnoreCase);
             var isFacePart = part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
 
             void EmitPureTexBody(StringBuilder dst)

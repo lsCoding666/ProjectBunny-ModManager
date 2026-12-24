@@ -297,7 +297,6 @@ internal static class Dx11ProfileMatcher
                             var hasDisjointExactTexMatch = false;
                             foreach (var candidatePart in skin.Parts)
                             {
-                                if (replacedPartIbs.Contains(candidatePart.Dx12IbHash)) continue;
                                 if (candidatePart.KnownDx11TextureHashes is null) continue;
                                 foreach (var (slotKey, hashes) in candidatePart.KnownDx11TextureHashes)
                                 {
@@ -318,16 +317,26 @@ internal static class Dx11ProfileMatcher
 
                             if (!hasDisjointExactTexMatch || exactSlotByPartIb.Count > 0)
                             {
+                                var attachedAny = false;
                                 foreach (var ap in assocParts)
                                 {
-                                    var apSlot = exactSlotByPartIb.TryGetValue(ap.Dx12IbHash, out var exactS)
+                                    var hasExact = exactSlotByPartIb.TryGetValue(ap.Dx12IbHash, out var exactS);
+                                    if (!hasExact && HeuristicTexSectionConflictsWithPart(pt.SectionName, ap.PartId))
+                                    {
+                                        continue;
+                                    }
+                                    var apSlot = hasExact
                                         ? exactS
                                         : InferTextureSlotFromSectionName(pt.SectionName, ap.TextureSlotMap);
                                     exactMatchedPurePartIbs.Add(ap.Dx12IbHash);
                                     score += 3;
                                     curPureTex.Add((pt, ap, apSlot));
+                                    attachedAny = true;
                                 }
-                                continue;
+                                if (attachedAny)
+                                {
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1664,6 +1673,31 @@ internal static class Dx11ProfileMatcher
         return null;
     }
 
+    private static bool HeuristicTexSectionConflictsWithPart(string sectionName, string partId)
+    {
+        if (string.IsNullOrWhiteSpace(sectionName)) return false;
+        var s = sectionName;
+        var hasFaceToken = Regex.IsMatch(s, @"(?:Face|Head|Eye|Brow|Mouth|Pupil|Iris)", RegexOptions.IgnoreCase);
+        var hasBodyOrNonFaceToken = Regex.IsMatch(s, @"(?:Body|Legs|Hair|Weapon|Glow|Dash|Wing|Tail|Skirt|Dress|Shoes|Effect|VFX|FX\b)", RegexOptions.IgnoreCase);
+        if (partId.Equals("Face", StringComparison.OrdinalIgnoreCase)
+            || partId.Equals("EyeBrows", StringComparison.OrdinalIgnoreCase))
+        {
+            return hasBodyOrNonFaceToken && !hasFaceToken;
+        }
+        if (partId.Equals("Hair", StringComparison.OrdinalIgnoreCase))
+        {
+            var hasHairToken = Regex.IsMatch(s, @"Hair", RegexOptions.IgnoreCase);
+            return !hasHairToken && Regex.IsMatch(s, @"(?:Body|Legs|Face|Weapon|Glow|Dash|Effect|VFX)", RegexOptions.IgnoreCase);
+        }
+        if (partId.Equals("Body", StringComparison.OrdinalIgnoreCase)
+            || partId.Equals("Legs", StringComparison.OrdinalIgnoreCase))
+        {
+            var hasBodyToken = Regex.IsMatch(s, @"(?:Body|Legs|Torso)", RegexOptions.IgnoreCase);
+            return !hasBodyToken && Regex.IsMatch(s, @"(?:Face|Head|Dash|Weapon|Effect|VFX)", RegexOptions.IgnoreCase);
+        }
+        return false;
+    }
+
     private static string? InferTextureSlotFromSectionName(string sectionName, Dictionary<string, string>? slotMap)
     {
         if (sectionName.EndsWith("NormalMap", StringComparison.OrdinalIgnoreCase))
@@ -1672,6 +1706,8 @@ internal static class Dx11ProfileMatcher
             return Dx11IniSyntax.ResolveTextureSlot("LightMap", slotMap);
         if (sectionName.EndsWith("MaterialMap", StringComparison.OrdinalIgnoreCase))
             return Dx11IniSyntax.ResolveTextureSlot("MaterialMap", slotMap);
+        if (sectionName.Contains("Glow", StringComparison.OrdinalIgnoreCase))
+            return null;
         if (sectionName.EndsWith("Diffuse", StringComparison.OrdinalIgnoreCase))
             return Dx11IniSyntax.ResolveTextureSlot("Diffuse", slotMap);
         return null;

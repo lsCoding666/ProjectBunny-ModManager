@@ -706,6 +706,37 @@ internal static class DrawLoweringPass
         }
 
         // 3. Lower reachable helper CommandLists and referenced caller-blend CustomShaders.
+        var pureTexHelperSlotByName = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var pureTexHelperAmbiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pt in plan.PureTexPlans)
+        {
+            if (pt.Override.IsSkipOnly || pt.Override.IsFlagOnly || pt.Operations is not { Count: > 0 }) continue;
+            var slot = string.IsNullOrWhiteSpace(pt.TargetSlot) ? "ps-t3" : pt.TargetSlot;
+            var ptQ = new Queue<string>();
+            CollectRunTargetsFromOps(pt.Operations, ptQ);
+            var visitedPt = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (ptQ.Count > 0)
+            {
+                var h = ptQ.Dequeue();
+                if (!visitedPt.Add(h) || !callableStmts.TryGetValue(h, out var hBody)) continue;
+                var hasThisAssign = EnumerateAllStmts(hBody).OfType<IniAssignmentStmt>().Any(a =>
+                    a.LeftTarget.Trim().Equals("this", StringComparison.OrdinalIgnoreCase));
+                if (hasThisAssign && !drawOnly3dCmdLists.Contains(h) && !uiCalledCmdLists.Contains(h))
+                {
+                    if (!pureTexHelperSlotByName.TryGetValue(h, out var prevSlot))
+                    {
+                        pureTexHelperSlotByName[h] = slot;
+                    }
+                    else if (!string.Equals(prevSlot, slot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        pureTexHelperAmbiguous.Add(h);
+                    }
+                }
+                CollectRunTargetsFromStmts(hBody, ptQ);
+            }
+        }
+        foreach (var amb in pureTexHelperAmbiguous) pureTexHelperSlotByName.Remove(amb);
+
         var loweredHelperNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var helperQueue = new Queue<string>();
         foreach (var dp in plan.DrawPlans)
@@ -747,6 +778,7 @@ internal static class DrawLoweringPass
             var isFaceHelper = faceCalledCmdLists.Contains(helperName);
             var isRfxHelper = rfxCalledCmdLists.Contains(helperName)
                 || BodyUsesRabbitFxTransitively(hStmts, callableStmts);
+            var isPureTexThisHelper = pureTexHelperSlotByName.TryGetValue(helperName, out var pureTexTargetSlot);
             var is3dHelper = isFaceHelper
                 || isRfxHelper
                 || drawOnly3dCmdLists.Contains(helperName)
@@ -754,7 +786,9 @@ internal static class DrawLoweringPass
                 || ContainsAnyDrawOrTtlOrPbSlot(hStmts, callableStmts);
 
             var hCtx = new DrawLoweringContext(
-                Mode: is3dHelper ? DrawLoweringMode.Helper3D : DrawLoweringMode.HelperUi,
+                Mode: isPureTexThisHelper
+                    ? DrawLoweringMode.PureTexture
+                    : (is3dHelper ? DrawLoweringMode.Helper3D : DrawLoweringMode.HelperUi),
                 SlotMap: null,
                 DrawRemap: null,
                 LineDrawRemap: null,
@@ -778,7 +812,7 @@ internal static class DrawLoweringPass
                 EnableRabbitFxRouting: isRfxHelper,
                 IsTopLevelDrawOverride: false,
                 InitialHasPendingPbSlots: false,
-                TargetSlotOverride: null,
+                TargetSlotOverride: isPureTexThisHelper ? pureTexTargetSlot : null,
                 ReferencedResources: referencedResources,
                 ReferencedCustomShaders: referencedCustomShaders,
                 CapturedAuxPsSlotResources: capturedAuxPsSlotResources,

@@ -36,7 +36,8 @@
 | **KB-025** | 原版热键条件为死变量 `$active == 0` 的 Mod 在转换后所有快捷键均在角色站场时完全失效 | `PresentAndControlFlowPass.ReplaceDeadActiveNodes` 跳过 `== 0` 落入 `IniBinaryExpr` 递归分支，将 `$active == 0` 误改写为倒置条件 `$pb_active > 0 == 0` | 已根治 (`5b7b880`) | `星见雅-歌手服.7z`（`Alt+1/2/5/6`、`F`） |
 | **KB-026** | 多配色皮肤按切换键（如 `Y`）无任何变化，且非 RabbitFX 部位的辅助换图段保留裸 `ps-t3` | `V4AssetPackager.CopyAsset` 按 `checkSameLength` 仅比对字节数，将不同子目录同分辨率同大小的 BC7 DDS 误判为同一文件覆写；3D-only 辅助 `CommandList` 写 `ps-t3..t6` 被误判为 `HelperUi` | 已根治 (`fc39dbe`) | `艾莲-og清凉-贴图错误.7z`（`GreatWhite` / `Megalodon`） |
 | **KB-027** | 早期 `this =` 多文件 Mod 的 `Hair`（含兔耳等头饰）错显原版贴图或杂色条纹，而 `Body`/`Legs` 正常 | 角色指纹 `Hair` 缺失与 `Legs` 共用的 DX11 贴图哈希（`knownDx11TextureHashes = null`），导致 `AllClassicTexByHash` 未将共享图集分发给 `HairA`/`HairB` | 已根治 (`fc39dbe`) | `nsfw__ddeb6.rar`（耀嘉音 `Hair` 共用 `Legs` 图集） |
-| **KB-028** | DBMT 导出的多子部件 Mod（如 `BodyA`/`BodyB` 各自带独立贴图）整体退回原版贴图（如胸口多出原版白布片），且预警十余个未命中纯贴图段 | V4 `IniParser` 丢弃了 `TextureOverride` 段内 DBMT 元数据注释（`; <ibHash>-<count>-<first>-<Slot>.dds`），导致 `AttachClassicXxmiSiblingTextures` 子部件关联落空，且多子部件多哈希又被 `AllClassicTexByHash` 安全网跳过 | 已根治 | `维琳娜时装-og清凉-贴图错误.7z`（`VeSkin.ini` `BodyA`/`BodyB`） |
+| **KB-028** | DBMT 导出的多子部件 Mod（如 `BodyA`/`BodyB` 各自带独立贴图）整体退回原版贴图（如胸口多出原版白布片），且预警十余个未命中纯贴图段 | V4 `IniParser` 丢弃了 `TextureOverride` 段内 DBMT 元数据注释（`; <ibHash>-<count>-<first>-<Slot>.dds`），导致 `AttachClassicXxmiSiblingTextures` 子部件关联落空，且多子部件多哈希又被 `AllClassicTexByHash` 安全网跳过 | 已根治 (`24f56f3`) | `维琳娜时装-og清凉-贴图错误.7z`（`VeSkin.ini` `BodyA`/`BodyB`） |
+| **KB-029** | 早期 Mod 进游戏后角色整张脸变成纯黑空洞（身体/头发正常） | `CommandListSkinTexture` 顺序关联将紧随其后的 `this = null` 特效隐藏段或跨部位 `BodyGlow` 发光图错挂到 `Face`；且纯贴图覆写调用的 `this =` 辅助 `CommandList` 未降为 `Resource\PB\*` | 已根治 | `朱鸳-清凉尻-Hazeker.7z`、`简-Exce - JaneDoe.7z` |
 
 ---
 
@@ -537,6 +538,26 @@
   3. 在 [`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs) 构造 `PureTexOverrideInfo` 时保留 `CommentLines`，使 `AttachClassicXxmiSiblingTextures` 的 DBMT 子部件关联与 `.1024` 伴生去重在 V4 完整生效。
   4. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4SemanticAnalyzer_PreservesDbmtCommentLines_ForMultiSubpartSiblingTextureAttachment`。
 - **适用边界**：所有由 DBMT / ZZZ-Mod-Exporter 导出、通过 `; <ibHash>-<indexCount>-<firstIndex>-<Slot>.dds` 注释关联多子部件贴图的 DX11 Mod。
+
+---
+
+### KB-029：`CommandListSkinTexture` 顺序关联串段致 `Face` 全黑 + 纯贴图 `this =` 辅助段未降低
+
+- **实机症状**：
+  - 朱鸢 `朱鸳-清凉尻-Hazeker.7z` 与简 `简-Exce - JaneDoe.7z` 头发和身体正常，但整张脸呈纯黑空洞。
+- **取证与排查过程**：
+  1. 检查朱鸢 `port_v2.ini`：`[TextureOverride_Face_FaceA_1PureTex]` 在 `run = CommandListFaceADiffuse` 后紧跟 `ps-t3 = null`（源自紧随 `[TextureOverrideFaceIB]` 后的冲刺特效隐藏段 `[TextureOverrideZhuYuanDash]` `this = null`），且 `[CommandListFaceADiffuse]` 内仍保留了 DX12 Draw 段无效的裸 `this = ResourceZhuYuanFaceADiffuse.*`。
+  2. 检查简 `port_v2.ini`：`[TextureOverride_Face_FaceA_1PureTex]` 将 `Resource\PB\Diffuse` 绑定成了 `ResourceJaneBodyGlowADiffuse`（全黑身体发光图），源自紧随 `[TextureOverrideJane.Head.IB]`（`CommandListSkinTexture`）后的 `[TextureOverrideJaneBodyGlowADiffuse]`。
+- **根本原因**：
+  1. `V4SemanticAnalyzer` 将纯 `this = null` 特效隐藏段也挂入了 `AssociatedSkinTextureIbHashes`。
+  2. `Dx11ProfileMatcher` 在无精确贴图哈希命中、走启发式槽位推断时未校验段名跨部位冲突（放行 `BodyGlow`/`Dash` 挂到 `Face`），且 `hasDisjointExactTexMatch` 跳过了已被 3D 替换的部位、`InferTextureSlotFromSectionName` 未将 `*Glow*` 排除出 `Diffuse`。
+  3. `DrawLoweringPass` 未将仅由纯贴图覆写调用的 `this =` 辅助 `CommandList` 以 `PureTexture` + `TargetSlotOverride` 模式降低，且 `V4DrawEmitter` 未对 `partGroup` 内重复 `run =` 去重或为调用 PB 辅助段的纯贴图段补刷 `CommandList\PB\SetTextures`。
+- **通用修复方案**：
+  1. 在 [`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs) 禁止对 `IsPureNullTextureHideBody` 附加 `AssociatedSkinTextureIbHashes`。
+  2. 在 [`Dx11ProfileMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs) 补齐 `HeuristicTexSectionConflictsWithPart` 跨部位冲突拦截、`*Glow*` 槽位排除与全量 `skin.Parts` 排斥检查。
+  3. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 与 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 自动识别并降低纯贴图 `this =` 辅助段为 `Resource\PB\*`，去重重复 `run =` 并补齐 `CommandList\PB\SetTextures`。
+  4. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4Converter_BlocksNullAndBodyGlowLeakOntoFace_AndLowersPureTexThisHelper`。
+- **适用边界**：所有含 `CommandListSkinTexture` 顺序贴图关联、冲刺/特效 `this = null` 段、跨部位 `Glow` 段或通过子 `CommandList` 切换 `this =` 贴图的 DX11 Mod。
 
 ---
 

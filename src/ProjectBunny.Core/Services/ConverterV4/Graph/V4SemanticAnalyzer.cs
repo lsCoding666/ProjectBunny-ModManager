@@ -451,6 +451,7 @@ internal static class V4SemanticAnalyzer
                 {
                     IReadOnlyList<string>? assocIbs = null;
                     if (pendingSkinTexIbHashes.Count > 0
+                        && !Dx11IniSyntax.IsPureNullTextureHideBody(effectiveBody)
                         && Regex.IsMatch(effectiveBody, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                     {
                         assocIbs = pendingSkinTexIbHashes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
