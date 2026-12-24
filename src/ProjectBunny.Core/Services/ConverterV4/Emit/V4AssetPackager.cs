@@ -53,6 +53,7 @@ internal sealed record MaterializedDrawAssets(
     IReadOnlyDictionary<string, string> Vb1RenameMap);
 
 internal sealed record MaterializedBorrowedAssets(
+    int BorrowIndex,
     BorrowedDrawPlan Borrowed,
     string ProducerSkinnedOutRes,
     string? ProducerTexcoordBlock,
@@ -478,10 +479,15 @@ internal static class V4AssetPackager
                     File.WriteAllBytes(Path.Combine(meshesDir, ibFileName), outIbBytes);
                     var ibOutResName = $"Resource_{bp.ProducerPart.PartId}_{bp.ProducerRange.SubpartName}_{drawIdx}_Borrowed{bi + 1}{bSuffix}_Index";
                     bIbRename[srcIbRes] = ibOutResName;
-                    bIbEntries.Add(new MaterializedIbEntry(srcIbRes, ibOutResName, $@"PortMeshes\{ibFileName}", outFmt));
+                    bIbEntries.Add(new MaterializedIbEntry(
+                        srcIbRes,
+                        ibOutResName,
+                        $@"PortMeshes\{ibFileName}",
+                        $"DXGI_FORMAT_{outFmt.ToUpperInvariant()}"));
                 }
 
                 borrowedList.Add(new MaterializedBorrowedAssets(
+                    bi,
                     bp,
                     prodAsm.SkinnedOutResName,
                     prodAsm.TexcoordBlock,

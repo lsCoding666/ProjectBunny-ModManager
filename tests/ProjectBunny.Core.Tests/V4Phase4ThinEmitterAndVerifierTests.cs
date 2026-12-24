@@ -680,4 +680,231 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
             if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void V4Emitter_EmitsProducerIaBindings_ForBorrowedSo0Draw_AndRewritesDeadActiveEqZero()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"pb_v4_borrow_so0_{Guid.NewGuid():N}");
+        var fakeShaders = Path.Combine(Path.GetTempPath(), $"pb_v4_shaders_{Guid.NewGuid():N}");
+        var outDir = Path.Combine(Path.GetTempPath(), $"pb_v4_out_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(fakeShaders);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_1bone_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+
+            const string modIni = """
+                [Constants]
+                global persist $top = 1
+                global $active
+
+                [KeySwapTop]
+                condition = $active == 0
+                key = alt 1
+                type = cycle
+                $top = 1,2
+
+                [KeySwapMirror]
+                condition = 0 == $active && $top == 1
+                key = alt 2
+                type = cycle
+                $top = 1,2
+
+                [Present]
+                post $active = 0
+
+                [TextureOverridePartABlend]
+                hash = 11110001
+                handling = skip
+                vb2 = ResourcePartABlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourcePartAPosition
+                    draw = 6, 0
+                endif
+
+                [TextureOverridePartATexcoord]
+                hash = 11110002
+                vb1 = ResourcePartATexcoord
+
+                [ResourcePartBVB]
+                type = Buffer
+                stride = 40
+
+                [TextureOverridePartBBlend]
+                hash = 22220001
+                handling = skip
+                vb0 = ResourcePartBPosition
+                if DRAW_TYPE == 1
+                    vb2 = ResourcePartBBlend
+                    draw = 3, 0
+                    ResourcePartBVB = copy so0
+                endif
+
+                [TextureOverridePartBTexcoord]
+                hash = 22220002
+                vb1 = ResourcePartBTexcoord
+
+                [TextureOverridePartAIB]
+                hash = 33330001
+                handling = skip
+
+                [TextureOverridePartAA]
+                hash = 33330001
+                match_first_index = 0
+                ib = ResourcePartAAIB
+                Resource\ZZMI\Diffuse = ref ResourcePartADiffuse
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+                ib = ResourcePartBAIB
+                vb0 = ResourcePartBVB
+                vb1 = ResourcePartBTexcoord
+                vb2 = ResourcePartBBlend
+                vb3 = ResourcePartBVB
+                Resource\ZZMI\Diffuse = ref ResourcePartBDiffuse
+                run = CommandList\ZZMI\SetTextures
+                if $top == 1
+                    drawindexed = 3, 0, 0
+                endif
+
+                [TextureOverridePartBIB]
+                hash = 44440001
+                handling = skip
+
+                [TextureOverridePartBA]
+                hash = 44440001
+                match_first_index = 0
+                ib = ResourcePartBAIB
+                Resource\ZZMI\Diffuse = ref ResourcePartBDiffuse
+                run = CommandList\ZZMI\SetTextures
+
+                [ResourcePartAPosition]
+                type = Buffer
+                stride = 40
+                filename = parta_pos.buf
+
+                [ResourcePartABlend]
+                type = Buffer
+                stride = 32
+                filename = parta_blend.buf
+
+                [ResourcePartATexcoord]
+                type = Buffer
+                stride = 20
+                filename = parta_tex.buf
+
+                [ResourcePartAAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = parta.ib
+
+                [ResourcePartBPosition]
+                type = Buffer
+                stride = 40
+                filename = partb_pos.buf
+
+                [ResourcePartBBlend]
+                type = Buffer
+                stride = 32
+                filename = partb_blend.buf
+
+                [ResourcePartBTexcoord]
+                type = Buffer
+                stride = 24
+                filename = partb_tex.buf
+
+                [ResourcePartBAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = partb.ib
+
+                [ResourcePartADiffuse]
+                filename = parta_diff.dds
+
+                [ResourcePartBDiffuse]
+                filename = partb_diff.dds
+                """;
+
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "parta_pos.buf"), new byte[6 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "parta_blend.buf"), new byte[6 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "parta_tex.buf"), new byte[6 * 20]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "partb_pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "partb_blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "partb_tex.buf"), new byte[3 * 24]);
+
+            static byte[] MakeR32Ib(params uint[] indices)
+            {
+                var bytes = new byte[indices.Length * 4];
+                for (var i = 0; i < indices.Length; i++)
+                {
+                    BitConverter.GetBytes(indices[i]).CopyTo(bytes, i * 4);
+                }
+                return bytes;
+            }
+            File.WriteAllBytes(Path.Combine(tmpDir, "parta.ib"), MakeR32Ib(0, 1, 2));
+            File.WriteAllBytes(Path.Combine(tmpDir, "partb.ib"), MakeR32Ib(0, 1, 2));
+            File.WriteAllBytes(Path.Combine(tmpDir, "parta_diff.dds"), new byte[128]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "partb_diff.dds"), new byte[128]);
+
+            var partA = new CharacterPartProfile(
+                PartId: "PartA",
+                DisplayName: "PartA",
+                Dx12IbHash: "aaaa0001",
+                Ranges: [new PartDrawRange("PartAA", 0, 3)],
+                PreSkin: new PreSkinSignature("aaaa1001", "aaaa1002", "aaaa1003"),
+                KnownDx11Hashes: ["33330001"],
+                KnownDx11VbHashes: ["11110001", "11110002"]);
+            var partB = new CharacterPartProfile(
+                PartId: "PartB",
+                DisplayName: "PartB",
+                Dx12IbHash: "bbbb0001",
+                Ranges: [new PartDrawRange("PartBA", 0, 3)],
+                PreSkin: new PreSkinSignature("bbbb1001", "bbbb1002", "bbbb1003"),
+                KnownDx11Hashes: ["44440001"],
+                KnownDx11VbHashes: ["22220001", "22220002"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [partA, partB]);
+            var profile = new CharacterProfile("borrow_so0_test", "BorrowSo0Test", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            OffscreenBakeBuilder.Apply(meg);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "borrow_so0_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+            Assert.True(IrVerificationPass.Verify(plan));
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "BorrowSo0Test");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            // 1. Borrowed so0 draw inside PartA must switch vb0/vb1/vb2/vb3 to PartB's producer buffers before drawing.
+            Assert.Contains("vb0 = Resource_PartB_SkinnedOut", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb1 = Resource_PartB_Texcoord", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb2 = Resource_PartB_Blend", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb3 = Resource_PartB_SkinnedOut", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ib = Resource_PartB_PartBA_1_Borrowed1_Index", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("format = DXGI_FORMAT_R16_UINT", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("format = r16_uint", iniText, StringComparison.Ordinal);
+
+            // 2. Dead `$active == 0` / `0 == $active` must become `$pb_active > 0` (never `$pb_active > 0 == 0`).
+            Assert.Contains("[KeySwapTop]\ncondition = $pb_active > 0\n", iniText.Replace("\r\n", "\n"), StringComparison.Ordinal);
+            Assert.Contains("[KeySwapMirror]\ncondition = $pb_active > 0 && $top == 1\n", iniText.Replace("\r\n", "\n"), StringComparison.Ordinal);
+            Assert.DoesNotContain("$pb_active > 0 == 0", iniText, StringComparison.Ordinal);
+            Assert.DoesNotContain("0 == $pb_active > 0", iniText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            if (Directory.Exists(fakeShaders)) Directory.Delete(fakeShaders, recursive: true);
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }

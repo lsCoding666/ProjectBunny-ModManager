@@ -31,7 +31,9 @@
 | **KB-020** | 按 `/` 可弹 2D 菜单但角色保持 100% 原版、所有修改不生效（且无 `binding_unavailable` 刷屏） | 形态计算着色器源位置缓冲声明为 `R32_UINT / stride = 4`，V4 误将 `SkinnedOut` 生成为 `stride = 4`、`array = 10×` 顶点数，且 `CommandList_PreSkin_*` 残留 `vb2`/`handling = skip`/`draw =` | 已根治 (`3516fe9`) | `Lindverne Silver Tide full ver 4.1.rar`（林德薇恩默认皮肤） |
 | **KB-021** | 含弹性裙摆/防穿模实时骨骼解算 CS 的 Mod 转换后裙摆顶点乱飞、物理骨骼不跟随 | `BonePaletteRewriteCompute` 原先仅识别 `Buffer<float4>`/`RWBuffer<float4>` 且未递归扫描 `if` 守卫（如 `if $rq_skirt_ran == 0`），导致 `StructuredBuffer<BoneMat>`（48B）骨骼重写 CS 被误剪枝 | 已根治 (`3516fe9`) | `remielleracequeen.zip`（蕾米埃尔赛车女郎 `CustomShaderRQSkirtBones`） |
 | **KB-022** | 按快捷键切换隐藏原版部位（如尾巴/配饰）无效、该部位始终处于隐藏状态 | `IsSkipOnly` 仅含 `if $var == 1 / handling = skip / endif` 的条件隐藏段被跳过降低并硬编码输出为无条件 `handling = skip` | 已根治 (`70a3010`) | `jufufu_casual_v112.zip`（橘福福 `Alt + ↑` 尾巴切换） |
-| **KB-023** | 含两阶段面部实时表情重映射（`copy vb0` + `Recover` + `Apply`）的换头/换脸 Mod 被拦报「包含自定义 HLSL 着色器（Recover）」 | `PreSkinChainBuilder` 先于 `V4SemanticAnalyzer` 运行并单独吃掉后半段 `Apply` 着色器，导致前半段 `Recover` 落单无法被 `LiveMorphRetargetPipeline` 配对 | 已根治 | `lindremi.rar`（蕾米埃尔换林德薇恩头 `CustomShaderLRRecover/Apply`） |
+| **KB-023** | 含两阶段面部实时表情重映射（`copy vb0` + `Recover` + `Apply`）的换头/换脸 Mod 被拦报「包含自定义 HLSL 着色器（Recover）」 | `PreSkinChainBuilder` 先于 `V4SemanticAnalyzer` 运行并单独吃掉后半段 `Apply` 着色器，导致前半段 `Recover` 落单无法被 `LiveMorphRetargetPipeline` 配对 | 已根治 (`fdddfe8`) | `lindremi.rar`（蕾米埃尔换林德薇恩头 `CustomShaderLRRecover/Apply`） |
+| **KB-024** | 跨部件 `copy so0` 借用绘制部位（如上衣/裙摆）严重爆面撕裂，但手臂/头发等宿主部位正常 | V4 将 `BorrowedSo0Draws` 直接展平进主 Draw `Operations` 却漏发生产者 `vb0/vb1/vb2/vb3` 绑定且未套用借用段独立 `DrawRemap`，导致借用 IB 索引错读宿主顶点流 | 已根治 | `星见雅-歌手服.7z`（`MiyabiArms` 借用 `MiyabiBody`） |
+| **KB-025** | 原版热键条件为死变量 `$active == 0` 的 Mod 在转换后所有快捷键均在角色站场时完全失效 | `PresentAndControlFlowPass.ReplaceDeadActiveNodes` 跳过 `== 0` 落入 `IniBinaryExpr` 递归分支，将 `$active == 0` 误改写为倒置条件 `$pb_active > 0 == 0` | 已根治 | `星见雅-歌手服.7z`（`Alt+1/2/5/6`、`F`） |
 
 ---
 
@@ -454,12 +456,48 @@
 
 ---
 
+### KB-024：跨部件 `copy so0` 借用绘制漏绑生产者 `vb0/vb1/vb2/vb3` 导致借用部位爆面撕裂
+
+- **实机症状**：
+  - 星见雅 `星见雅-歌手服.7z` 头发与手臂/袖子正常，但整个躯干、上衣与裙摆严重爆面撕裂成碎三角片（显示腿部肤色碎块）。
+- **取证与排查过程**：
+  1. 检查源 `Miyabi.ini`：`[TextureOverrideMiyabiBodyBlend]` 捕获 `ResourceBodyVB = copy so0`，随后 `[TextureOverrideMiyabiArmsA]` 先画完自身手臂/腿部 IB，再切换 `ib = ResourceMiyabiBodyAIB` + `vb0 = ResourceBodyVB` + `vb1 = ResourceMiyabiBodyTexcoord` + `vb2 = ResourceMiyabiBodyBlend` + `vb3 = ResourceBodyVB` 绘制腰带、项链、上衣与裙摆。
+  2. 检查生成 `port_v2.ini`：`[TextureOverride_Body_BodyA_2Draw]` 在 `ib = Resource_Hair_HairA_2_Borrowed1_Index` 之前完全缺失 `vb0/vb1/vb2/vb3` 切换语句，且借用 IB 格式漏写了 `DXGI_FORMAT_` 前缀（`r16_uint`）。
+- **根本原因**：
+  - `V4AssetPackager` 已为每个 `BorrowedSo0Draws` 产出包含 `ProducerSkinnedOutRes`、`ProducerTexcoordBlock`、`ProducerBlendBlock` 与独立 `DrawRemap` 的 `MaterializedBorrowedAssets`，但 `DrawLoweringPass` 直接将借用段 `bOps` 展平拼入主 Draw `dp.Operations`，`V4DrawEmitter` 也从未读取这些生产者 IA 绑定与借用 `DrawRemap`，致使借用 IB 用 0..12712 索引错读了宿主的 52706 顶点流。
+- **通用修复方案**：
+  1. 在 [`V4CompiledPlan.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4CompiledPlan.cs) 新增一等 IR 节点 `BorrowedSo0ScopeOp(int BorrowIndex, IReadOnlyList<LoweredDrawOp> Body)`，并在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs)（含 `EnumerateAllOps`）、[`PresentAndControlFlowPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PresentAndControlFlowPass.cs)（`OptimizeDrawOps`）与 [`LoweredDrawOpPrinter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/LoweredDrawOpPrinter.cs) 中透明遍历。
+  2. 在 [`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs) 为 `MaterializedBorrowedAssets` 记录 `BorrowIndex` 并规范化借用 IB 格式为 `DXGI_FORMAT_<FMT>`。
+  3. 在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 展开 `BorrowedSo0ScopeOp` 时，按 `BorrowIndex` 自动发射生产者 `vb0`/`vb1`/`vb2`/`vb3`、独立 `bAsset.IbRenameMap` 与独立 `bAsset.DrawRemap`（并隔离主 Draw 的 `HasIbAssignInPrimaryOps` 与 `ibRenameMap`）。
+  4. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4Emitter_EmitsProducerIaBindings_ForBorrowedSo0Draw_AndRewritesDeadActiveEqZero`。
+- **适用边界**：所有在宿主 IB 绘制段中通过跨部件 `copy so0` 借用另一部位蒙皮顶点流并切换 IB 绘制的 DX11 Mod。
+
+---
+
+### KB-025：死变量 `$active == 0` 热键条件被误改写为倒置条件 `$pb_active > 0 == 0`
+
+- **实机症状**：
+  - 星见雅 `星见雅-歌手服.7z` 所有衣物切换热键（`Alt+1/2/5/6`、`F`）在角色站场时全部无反应。
+- **取证与排查过程**：
+  1. 检查源 `Miyabi.ini`：作者声明了 `global $active` 且从未在任何段赋值 `$active = 1`，热键条件写作 `condition = $active == 0`（在 DX11 下恒真）。
+  2. 检查生成 `port_v2.ini`：所有热键均被改写成了 `condition = $pb_active > 0 == 0`（即 `$pb_active == 0`，角色在场时反而为假）。
+- **根本原因**：
+  - `PresentAndControlFlowPass.ReplaceDeadActiveNodes` 在第一分支排除了 `num.Value == 0 && b.Operator is "==" or "<="`，却未阻断该二元表达式继续落入第三分支 `case IniBinaryExpr b:` 递归改写左操作数 `$active`；结果仅左操作数被替换为 `$pb_active > 0`，拼出了非法倒置表达式 `$pb_active > 0 == 0`。
+- **通用修复方案**：
+  1. 在 [`PresentAndControlFlowPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PresentAndControlFlowPass.cs) 的 `ReplaceDeadActiveNodes` 中，对未曾被赋予非零值的死 `$*active*` 变量与任意数字字面量的比较（含 `== 0` / `<= 0` 及左右操作数镜像 `0 == $active`）整体替换为 `$pb_active > 0`，不再向内层递归；活跃 `$*active*` 变量仍不受影响。
+  2. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 同一回归单测中同时校验 `$active == 0` 与 `0 == $active && $top == 1` 的重写结果。
+- **适用边界**：所有声明了 `$*active*` 却从未赋非零值、并在 `[Key*]` 条件中写 `condition = $active == 0`（或 `0 == $active`）的 DX11 Mod。
+
+---
+
 ## 常见误报 / 原生预期行为（非转换器 Bug）
 
 排查新 Mod 时先排除以下已知的 DX11 原生行为或预期降级，避免重复查错：
 
-1. **免费基础版（`base ver`）或精简包帮助图/README 列出的按键无响应（如 `ye_shunguang_crimson_moon_white_plume_base_ver_34` 的 `k` 键、`Belle_C2-yyzj- 3.0FixA` 的 `Shift + ↑` 表情键）**：
-   - **原因**：作者复用完整版帮助图或 `readme.txt`，但源 DX11 压缩包实际未打包对应模块或已删去 `[Key*]`（如 `Ye Shunguang.ini` 无 `key = k`、`Belle 3.0FixA` 仅含 `body/3LingC2.ini` 而无 `face/` 目录与 `shift up` 绑定），属于源 Mod 缺失，非 DX12 转换器遗漏。
+1. **免费基础版（`base ver`）或精简包帮助图/README 与实际 INI 键位不一致（如 `ye_shunguang_crimson_moon_white_plume_base_ver_34` 的 `k` 键、`Belle_C2-yyzj- 3.0FixA` 的 `Shift + ↑`、`伊德海莉-Yidhari devil sister v1.01` 的裸腿键）**：
+   - **原因**：作者复用旧版/完整版帮助图或 `readme.txt`，但源 DX11 INI 实际未打包对应模块或改了绑键（如 `0Yidhari.ini` 实际将裸腿 `[Keyleg]` 绑为 `key = f` 而非帮助图所示左箭头），属于源 Mod 差异，非 DX12 转换器遗漏。
+2. **DX11 `ShaderFixes\help.ini` 纯文本按键帮助窗热键无画面（如 `叶瞬光-小龙女.7z` 的 `Ctrl+Alt`）**：
+   - **原因**：源 INI 中 `[KeyHelp]` 仅切换 `$help` 以调用 `pre Resource\ShaderFixes\help.ini\Help = ref ResourceHelp`（依赖 3DMigoto/XXMI DX11 专属 Geometry-Shader 文本渲染器 `help.ini`），不控制任何模型部件；DX12 运行时无此插件，转换器按 `SafeDegraded` 策略安全降级剥离，其余实际换装热键均正常工作。
 2. **Modding Studio 调色滑块色条与模型实际颜色对不上（如 Hue 84% 滑块显品红、毛衣变绿）**：
    - **原因**：`menu.hlsl` 固定用 `ciWheel(amount)` 绘制彩虹色条，但 `recolor.hlsl` 默认 **Mode 0（Shift / 相对色相偏移）** 按 `hue = frac(hue / 6 + (a.y * 2 - 1) * 0.5)` 计算——即 `Hue = 50%` 为原色不偏移、`84%` 是在原贴图底色上顺时针旋转 `+122°`（红底旋 +122° 正好变绿），DX11 下行为完全一致。
    - **验证方式**：在菜单卡片内点模式切换按钮切到 **Mode 1（Tint / 绝对染色）** 或 **Mode 2（Duotone）**，此时直接按 `wheel(Hue)` 绝对取色，成色与滑块条完全一致。

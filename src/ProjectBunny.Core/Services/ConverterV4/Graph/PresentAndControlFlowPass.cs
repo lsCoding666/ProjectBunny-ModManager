@@ -145,6 +145,18 @@ internal static class PresentAndControlFlowPass
             {
                 var op = cur[i];
 
+                if (op is BorrowedSo0ScopeOp bs)
+                {
+                    var optBody = OptimizeDrawOps(bs.Body, maxDnfClauses).ToList();
+                    if (optBody.Count != bs.Body.Count)
+                    {
+                        changed = true;
+                    }
+                    next.Add(bs with { Body = optBody });
+                    i++;
+                    continue;
+                }
+
                 if (op is IfChainOp ic)
                 {
                     var optBranches = new List<LoweredIfBranch>(ic.Branches.Count);
@@ -947,8 +959,15 @@ internal static class PresentAndControlFlowPass
             case IniBinaryExpr b when b.Left is IniIdentifierExpr id
                 && ActiveVarNameRegex.IsMatch(id.Identifier)
                 && !assignedNonZeroVars.Contains(id.Identifier)
-                && b.Right is IniNumberLiteralExpr num
-                && !(num.Value == 0 && b.Operator is "==" or "<=")
+                && b.Right is IniNumberLiteralExpr
+                && b.Operator is "==" or "<=" or ">=" or ">" or "!=":
+                replacedDead = true;
+                return gateAst;
+
+            case IniBinaryExpr b when b.Right is IniIdentifierExpr id
+                && ActiveVarNameRegex.IsMatch(id.Identifier)
+                && !assignedNonZeroVars.Contains(id.Identifier)
+                && b.Left is IniNumberLiteralExpr
                 && b.Operator is "==" or "<=" or ">=" or ">" or "!=":
                 replacedDead = true;
                 return gateAst;

@@ -404,6 +404,10 @@ internal sealed record VarDeclOp(
 
 internal sealed record RawPassthroughOp(string Text) : LoweredDrawOp;
 
+internal sealed record BorrowedSo0ScopeOp(
+    int BorrowIndex,
+    IReadOnlyList<LoweredDrawOp> Body) : LoweredDrawOp;
+
 internal sealed record TextureScopeBinding(
     string ScopeId,
     IReadOnlyList<(string Slot, string ResourceRef)> Bindings,

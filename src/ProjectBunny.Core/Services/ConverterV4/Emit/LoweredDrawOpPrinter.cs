@@ -186,6 +186,13 @@ internal static class LoweredDrawOpPrinter
                     sb.Append(pad).Append(raw.Text.TrimEnd()).Append('\n');
                 }
                 break;
+
+            case BorrowedSo0ScopeOp bs:
+                foreach (var child in bs.Body)
+                {
+                    PrintOp(child, sb, indent);
+                }
+                break;
         }
     }
 

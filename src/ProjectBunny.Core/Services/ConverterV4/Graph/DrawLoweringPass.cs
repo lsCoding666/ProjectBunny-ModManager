@@ -611,10 +611,11 @@ internal static class DrawLoweringPass
                 combinedOps.Add(usesRabbitFx ? new RfxDrawOp(null) : new DrawIndexedOp(null));
             }
 
-            // Borrowed so0 draws attached to this draw plan.
+            // Borrowed so0 draws attached to this draw plan (scoped so emitter binds producer vb0/vb1/vb2/vb3 + per-borrow IB/DrawRemap).
             var anyRfx = usesRabbitFx;
-            foreach (var bPlan in dp.BorrowedSo0Draws)
+            for (var bi = 0; bi < dp.BorrowedSo0Draws.Count; bi++)
             {
+                var bPlan = dp.BorrowedSo0Draws[bi];
                 var bStmts = ParseSyntheticBody(bPlan.Draw.SectionName, bPlan.Draw.Body, bPlan.Draw.SourceIni);
                 var bUsesRfx = usesRabbitFx || BodyUsesRabbitFxTransitively(bStmts, callableStmts);
                 if (bUsesRfx) anyRfx = true;
@@ -638,12 +639,12 @@ internal static class DrawLoweringPass
                     HasCensorSlotOffset = bPlan.ProducerPart.HasCensorSlotOffset
                 };
 
-                var bOps = LowerSection(bStmts, bCtx);
-                combinedOps.AddRange(bOps);
+                var bOps = LowerSection(bStmts, bCtx).ToList();
                 if (!HasTransitiveDrawCallInOps(bOps, callableStmts) && bIbRename.Count > 0)
                 {
-                    combinedOps.Add(bUsesRfx ? new RfxDrawOp(null) : new DrawIndexedOp(null));
+                    bOps.Add(bUsesRfx ? new RfxDrawOp(null) : new DrawIndexedOp(null));
                 }
+                combinedOps.Add(new BorrowedSo0ScopeOp(bi, bOps));
             }
 
             if (anyRfx)
@@ -3099,6 +3100,13 @@ internal static class DrawLoweringPass
                     {
                         yield return child;
                     }
+                }
+            }
+            else if (op is BorrowedSo0ScopeOp bs)
+            {
+                foreach (var child in EnumerateAllOps(bs.Body))
+                {
+                    yield return child;
                 }
             }
         }

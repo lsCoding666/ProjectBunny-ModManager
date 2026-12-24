@@ -384,7 +384,7 @@ internal static class V4DrawEmitter
             else if (drawAssets.So0Merge is null
                      && !isConditionalGeomDraw
                      && drawAssets.IndividualIbs.Count == 1
-                     && !HasIbAssignInOps(dp.Operations))
+                     && !HasIbAssignInPrimaryOps(dp.Operations))
             {
                 bodySb.AppendLine($"ib = {drawAssets.IndividualIbs[0].OutputResName}");
                 if (plan.NeedsCurrentIbTracker) bodySb.AppendLine($"Resource_V4_CurIb = ref {drawAssets.IndividualIbs[0].OutputResName}");
@@ -392,10 +392,9 @@ internal static class V4DrawEmitter
 
             // Build combined resource binding substitution map (typed, ZERO regex!).
             var ibRenameMap = new Dictionary<string, string>(drawAssets.IbRenameMap, StringComparer.OrdinalIgnoreCase);
-            foreach (var b in drawAssets.BorrowedDraws)
-            {
-                foreach (var kv in b.IbRenameMap) ibRenameMap.TryAdd(kv.Key, kv.Value);
-            }
+            Dictionary<int, MaterializedBorrowedAssets>? borrowedByIndex = drawAssets.BorrowedDraws.Count > 0
+                ? drawAssets.BorrowedDraws.ToDictionary(b => b.BorrowIndex)
+                : null;
             var vbRenameMap = new Dictionary<string, string>(dynamicVb0RenameMap, StringComparer.OrdinalIgnoreCase);
             foreach (var kv in drawAssets.Vb1RenameMap) vbRenameMap[kv.Key] = kv.Value;
             foreach (var kv in assets.AllKnownVb2RenameMap) vbRenameMap.TryAdd(kv.Key, kv.Value);
@@ -409,7 +408,8 @@ internal static class V4DrawEmitter
                 matCapSet,
                 isConditionalGeomDraw,
                 plan.NeedsCurrentIbTracker,
-                plan.NeedsCurrentVb1Tracker);
+                plan.NeedsCurrentVb1Tracker,
+                borrowedByIndex);
 
             if (drawAssets.SingleIbDrawRemap is not null)
             {
@@ -1090,7 +1090,8 @@ internal static class V4DrawEmitter
         IReadOnlySet<string> matCapResources,
         bool isConditionalGeom,
         bool trackCurrentIb = false,
-        bool trackCurrentVb1 = false)
+        bool trackCurrentVb1 = false,
+        IReadOnlyDictionary<int, MaterializedBorrowedAssets>? borrowedByIndex = null)
     {
         var result = new List<LoweredDrawOp>(ops.Count);
         foreach (var op in ops)
@@ -1187,10 +1188,70 @@ internal static class V4DrawEmitter
                         .Select(b => b with
                         {
                             ConditionRaw = b.ConditionRaw is not null ? NormalizeZzmiRhs(b.ConditionRaw) : null,
-                            Body = BindOps(b.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1)
+                            Body = BindOps(b.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1, borrowedByIndex)
                         })
                         .ToList();
                     result.Add(new IfChainOp(branches));
+                    break;
+
+                case BorrowedSo0ScopeOp bs:
+                    if (borrowedByIndex is not null && borrowedByIndex.TryGetValue(bs.BorrowIndex, out var bAsset))
+                    {
+                        result.Add(new ResourceBindOp("vb0", bAsset.ProducerSkinnedOutRes));
+                        if (!string.IsNullOrEmpty(bAsset.ProducerTexcoordBlock))
+                        {
+                            var bTexBlock = trackCurrentVb1
+                                ? InjectVb1TrackerIntoTexcoordBlock(bAsset.ProducerTexcoordBlock)
+                                : bAsset.ProducerTexcoordBlock;
+                            foreach (var line in bTexBlock.Replace("\r\n", "\n").Split('\n'))
+                            {
+                                if (!string.IsNullOrWhiteSpace(line))
+                                {
+                                    result.Add(new RawPassthroughOp(line));
+                                }
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(bAsset.ProducerBlendBlock))
+                        {
+                            foreach (var line in bAsset.ProducerBlendBlock.Replace("\r\n", "\n").Split('\n'))
+                            {
+                                if (!string.IsNullOrWhiteSpace(line))
+                                {
+                                    result.Add(new RawPassthroughOp(line));
+                                }
+                            }
+                        }
+                        result.Add(new ResourceBindOp("vb3", bAsset.ProducerSkinnedOutRes));
+                        if (bAsset.IbEntries.Count == 1 && !HasIbAssignInOps(bs.Body))
+                        {
+                            var bIbName = bAsset.IbEntries[0].OutputResName;
+                            result.Add(new ResourceBindOp("ib", bIbName));
+                            if (trackCurrentIb)
+                            {
+                                result.Add(new AssignOp(LoweredDrawPhase.Normal, "Resource_V4_CurIb", $"ref {bIbName}"));
+                            }
+                        }
+                        var boundBorrow = BindOps(
+                            bs.Body,
+                            bAsset.IbRenameMap,
+                            vbRenameMap,
+                            bAsset.DrawRemap,
+                            conditionalPrependedOps: null,
+                            matCapResources,
+                            isConditionalGeom: false,
+                            trackCurrentIb,
+                            trackCurrentVb1,
+                            borrowedByIndex: null);
+                        if (bAsset.DrawRemap is not null)
+                        {
+                            boundBorrow = PresentAndControlFlowPass.OptimizeDrawOps(boundBorrow);
+                        }
+                        result.AddRange(boundBorrow);
+                    }
+                    else
+                    {
+                        result.AddRange(BindOps(bs.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps: null, matCapResources, isConditionalGeom: false, trackCurrentIb, trackCurrentVb1, borrowedByIndex: null));
+                    }
                     break;
 
                 default:
@@ -1205,6 +1266,24 @@ internal static class V4DrawEmitter
         text.Contains(@"Resource\ZZMI\", StringComparison.OrdinalIgnoreCase)
             ? ZzmiRhsSlotRegex.Replace(text, @"Resource\PB\$1")
             : text;
+
+    private static bool HasIbAssignInPrimaryOps(IReadOnlyList<LoweredDrawOp> ops)
+    {
+        foreach (var op in ops)
+        {
+            if (op is BorrowedSo0ScopeOp) continue;
+            if ((op is ResourceBindOp b && b.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase))
+                || (op is AssignOp a && a.Target.Equals("ib", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+            if (op is IfChainOp ic && ic.Branches.Any(br => HasIbAssignInPrimaryOps(br.Body)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static bool HasIbAssignInOps(IReadOnlyList<LoweredDrawOp> ops) =>
         DrawLoweringPass.EnumerateAllOps(ops).Any(o =>
