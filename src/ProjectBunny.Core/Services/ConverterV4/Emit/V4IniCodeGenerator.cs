@@ -20,8 +20,6 @@ internal static class V4IniCodeGenerator
 
     public static ModSourceVfs BuildNormalizedOverlayVfs(ModExecutionGraph meg)
     {
-        NormalizePassiveFlagProbes(meg);
-
         var overrides = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var doc in meg.Documents)
         {
@@ -300,145 +298,6 @@ internal static class V4IniCodeGenerator
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
         return (built, v4Report);
-    }
-
-    /// <summary>
-    /// Strips <c>match_first_index</c> and <c>match_index_count</c> from passive cross-character presence probes
-    /// (sections with no <c>ib</c>, no <c>vb*</c>, no <c>handling = skip</c>, no textures, and no draw calls)
-    /// so <see cref="Dx11ModFrontend"/> classifies them as <c>IsFlagOnly</c> rather than unmatched 3D meshes.
-    /// </summary>
-    private static void NormalizePassiveFlagProbes(ModExecutionGraph meg)
-    {
-        bool SectionContainsRenderSideEffects(IReadOnlyList<IniStmtNode> stmts, HashSet<string> visitedSections)
-        {
-            foreach (var st in EnumerateAllStatements(stmts))
-            {
-                if (st is IniDrawStmt or IniClearStmt)
-                {
-                    return true;
-                }
-                if (st is IniRunStmt rs)
-                {
-                    var tgt = rs.TargetSection.Trim();
-                    // External library CommandLists (`CommandList\ZZMI\...`, `CommandListSkinTexture`, etc.) or CustomShaders perform rendering work.
-                    if (tgt.Contains('\\')
-                        || tgt.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase)
-                        || tgt.Equals("CommandListSkinTexture", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                    if (!visitedSections.Add(tgt))
-                    {
-                        continue;
-                    }
-                    var found = meg.FindSection(tgt);
-                    if (found is null || SectionContainsRenderSideEffects(found.Value.Section.Statements, visitedSections))
-                    {
-                        return true;
-                    }
-                }
-                else if (st is IniAssignmentStmt a)
-                {
-                    var k = a.LeftTarget.Trim().ToLowerInvariant();
-                    if (k is "ib" or "vb0" or "vb1" or "vb2" or "vb3" or "this" or "handling"
-                        || k.StartsWith("ps-t", StringComparison.Ordinal)
-                        || k.StartsWith("vs-t", StringComparison.Ordinal)
-                        || k.StartsWith("cs-t", StringComparison.Ordinal)
-                        || k.StartsWith("cs-u", StringComparison.Ordinal)
-                        || k.StartsWith(@"resource\", StringComparison.Ordinal))
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        bool SectionAssignsAnyVariable(IReadOnlyList<IniStmtNode> stmts, HashSet<string> visitedSections)
-        {
-            foreach (var st in EnumerateAllStatements(stmts))
-            {
-                if (st is IniAssignmentStmt a && a.LeftTarget.TrimStart().StartsWith('$'))
-                {
-                    return true;
-                }
-                if (st is IniRunStmt rs)
-                {
-                    var tgt = rs.TargetSection.Trim();
-                    if (!tgt.Contains('\\')
-                        && !tgt.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase)
-                        && visitedSections.Add(tgt))
-                    {
-                        var found = meg.FindSection(tgt);
-                        if (found is not null && SectionAssignsAnyVariable(found.Value.Section.Statements, visitedSections))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-            return false;
-        }
-
-        // Collect all DX11 hashes that own active 3D mesh/texture/skip overrides so empty ZZMI subpart sections
-        // (e.g. `[TextureOverrideLyndverneBodyB]` with only `hash` + `match_first_index`) are never mistaken for cross-character flag probes.
-        var hashesWithRenderSideEffects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var doc in meg.Documents)
-        {
-            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.TextureOverride))
-            {
-                var hashAssign = sec.Statements.OfType<IniAssignmentStmt>()
-                    .FirstOrDefault(a => a.LeftTarget.Equals("hash", StringComparison.OrdinalIgnoreCase));
-                var rawHash = (hashAssign?.CleanTargetExpr ?? hashAssign?.RightRawValue)?.Trim();
-                if (string.IsNullOrEmpty(rawHash)) continue;
-
-                var visitedCheck = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sec.Name };
-                if (SectionContainsRenderSideEffects(sec.Statements, visitedCheck))
-                {
-                    hashesWithRenderSideEffects.Add(rawHash);
-                }
-            }
-        }
-
-        foreach (var doc in meg.Documents.ToList())
-        {
-            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.TextureOverride).ToList())
-            {
-                var hasRangeFilter = sec.Statements.OfType<IniAssignmentStmt>().Any(a =>
-                {
-                    var k = a.LeftTarget.Trim().ToLowerInvariant();
-                    return k is "match_first_index" or "match_index_count";
-                });
-                if (!hasRangeFilter)
-                {
-                    continue;
-                }
-
-                var hashAssign = sec.Statements.OfType<IniAssignmentStmt>()
-                    .FirstOrDefault(a => a.LeftTarget.Equals("hash", StringComparison.OrdinalIgnoreCase));
-                var secHash = (hashAssign?.CleanTargetExpr ?? hashAssign?.RightRawValue)?.Trim();
-                if (!string.IsNullOrEmpty(secHash) && hashesWithRenderSideEffects.Contains(secHash))
-                {
-                    continue;
-                }
-
-                var visitedRender = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sec.Name };
-                var visitedVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sec.Name };
-                var isPassiveProbe = !SectionContainsRenderSideEffects(sec.Statements, visitedRender)
-                                     && SectionAssignsAnyVariable(sec.Statements, visitedVars);
-
-                if (isPassiveProbe)
-                {
-                    var cleaned = sec.Statements
-                        .Where(s => !(s is IniAssignmentStmt a
-                                      && (a.LeftTarget.Equals("match_first_index", StringComparison.OrdinalIgnoreCase)
-                                          || a.LeftTarget.Equals("match_index_count", StringComparison.OrdinalIgnoreCase)
-                                          || a.LeftTarget.Equals("match_priority", StringComparison.OrdinalIgnoreCase))))
-                        .ToList();
-                    meg.ReplaceSectionStatements(sec, cleaned);
-                }
-            }
-        }
     }
 
     private static string InjectCharacterMainColorShaderFilters(string iniText)
@@ -1750,11 +1609,8 @@ internal static class V4IniCodeGenerator
         return work;
     }
 
-    private static string FormatSingleSection(IniSectionNode section)
-    {
-        var tmpDoc = new IniDocumentNode("sec.ini", string.Empty, null, [], [section], []);
-        return IniParser.FormatDocument(tmpDoc).TrimEnd() + Environment.NewLine;
-    }
+    private static string FormatSingleSection(IniSectionNode section) =>
+        IniParser.FormatSection(section).TrimEnd() + Environment.NewLine;
 
     private static HashSet<string> CollectDefinedSections(string iniText)
     {

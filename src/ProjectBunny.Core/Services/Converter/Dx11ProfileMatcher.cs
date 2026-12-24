@@ -1,11 +1,158 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using ProjectBunny.Core.Models;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Graph;
 
 namespace ProjectBunny.Core.Services.Converter;
 
 internal static class Dx11ProfileMatcher
 {
+    /// <summary>
+    /// Phase 1 graph-native entry point: consumes <see cref="ModExecutionGraph"/> and
+    /// <see cref="V4SemanticAnalysisResult"/> directly without re-parsing INI text,
+    /// populating a <see cref="V4CompiledPlan"/> skeleton while preserving exact Phase 0
+    /// matching parity via the existing matcher core.
+    /// </summary>
+    internal static V4CompiledPlan? MatchFromGraph(
+        ModExecutionGraph meg,
+        V4SemanticAnalysisResult semantics,
+        string sourcePath,
+        IReadOnlyList<CharacterProfile> candidateProfiles,
+        string? characterOverride,
+        string? skinOverride,
+        IReadOnlyList<IReadOnlyList<string>>? multiPartSkeletonGroupsByVbHash,
+        out Dx11MatchedModIr matchedIr)
+    {
+        matchedIr = Match(
+            meg.Vfs,
+            semantics.Frontend,
+            sourcePath,
+            candidateProfiles,
+            characterOverride,
+            skinOverride,
+            multiPartSkeletonGroupsByVbHash);
+
+        if (matchedIr.SelectedProfile is null || matchedIr.SelectedSkin is null)
+        {
+            return null;
+        }
+
+        var plan = new V4CompiledPlan
+        {
+            Graph = meg,
+            Semantics = semantics,
+            LegacyMatch = matchedIr,
+            SelectedProfile = matchedIr.SelectedProfile,
+            SelectedSkin = matchedIr.SelectedSkin,
+            Report = matchedIr.Report
+        };
+
+        // Fallback provenance index for IbDrawInfo instances cloned by RedirectPureSo0BorrowedDrawsToProducerPart.
+        var fallbackSectionsByIniAndName = new Dictionary<(string Ini, string Name), List<IniSectionNode>>();
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                var key = (doc.SourcePath.ToLowerInvariant(), sec.Name.ToLowerInvariant());
+                if (!fallbackSectionsByIniAndName.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    fallbackSectionsByIniAndName[key] = list;
+                }
+                list.Add(sec);
+            }
+        }
+
+        IReadOnlyList<IniSectionNode> ResolveDrawSources(IbDrawInfo draw)
+        {
+            if (semantics.IbDrawSourceSections.TryGetValue(draw, out var exact))
+            {
+                return exact;
+            }
+            if (draw.IsSkipOnlyPreSkinProducer)
+            {
+                return [];
+            }
+            var key = (draw.SourceIni.ToLowerInvariant(), draw.SectionName.ToLowerInvariant());
+            return fallbackSectionsByIniAndName.TryGetValue(key, out var fallback) ? fallback : [];
+        }
+
+        IniSectionNode? ResolveVbSource(VbGroupInfo? vg)
+        {
+            if (vg is null) return null;
+            if (semantics.VbGroupSourceSections.TryGetValue(vg, out var exact))
+            {
+                return exact;
+            }
+            var key = (vg.SourceIni.ToLowerInvariant(), vg.SectionName.ToLowerInvariant());
+            return fallbackSectionsByIniAndName.TryGetValue(key, out var fallback) && fallback.Count > 0
+                ? fallback[0]
+                : null;
+        }
+
+        var preSkinAddedParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (draw, part, range, vg) in matchedIr.MatchedDraws)
+        {
+            plan.DrawPlans.Add(new CompiledDrawPlan
+            {
+                SourceSections = ResolveDrawSources(draw),
+                TargetPart = part,
+                TargetRange = range,
+                VbGroup = vg,
+                SourceDraw = draw
+            });
+
+            if (part.PreSkin is not null && vg is not null && preSkinAddedParts.Add(part.Dx12IbHash))
+            {
+                plan.PreSkinPlans.Add(new CompiledPreSkinPlan(part, vg, ResolveVbSource(vg)));
+            }
+        }
+
+        foreach (var (ov, part, targetSlot) in matchedIr.MatchedPureTextures)
+        {
+            IniSectionNode? srcSec = null;
+            if (!semantics.PureTexSourceSections.TryGetValue(ov, out srcSec))
+            {
+                var key = (ov.SourceIni.ToLowerInvariant(), ov.SectionName.ToLowerInvariant());
+                if (fallbackSectionsByIniAndName.TryGetValue(key, out var fallback) && fallback.Count > 0)
+                {
+                    srcSec = fallback[0];
+                }
+            }
+            plan.PureTexPlans.Add(new CompiledPureTexPlan(srcSec, ov, part, targetSlot));
+        }
+
+        plan.PresentSections.AddRange(semantics.PresentSections);
+        plan.KeySections.AddRange(semantics.KeySections);
+
+        var seenGlobals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var constSec in semantics.ConstantsSections)
+        {
+            foreach (var stmt in constSec.Statements)
+            {
+                if (stmt is IniVarDeclStmt vd && vd.IsGlobal)
+                {
+                    if (seenGlobals.Add(vd.VariableName))
+                    {
+                        plan.MergedConstantsStmts.Add(stmt);
+                    }
+                }
+                else
+                {
+                    plan.MergedConstantsStmts.Add(stmt);
+                }
+            }
+        }
+
+        foreach (var resName in meg.Resources.Keys)
+        {
+            plan.LiveResourceNames.Add(resName);
+        }
+
+        return plan;
+    }
+
     public static Dx11MatchedModIr Match(
         ModSourceVfs vfs,
         Dx11FrontendIr frontend,

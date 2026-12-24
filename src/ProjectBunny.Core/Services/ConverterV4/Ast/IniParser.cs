@@ -177,12 +177,12 @@ public static class IniParser
             Diagnostics: diagnostics);
     }
 
-    public static string FormatDocument(IniDocumentNode doc)
+    public static string FormatDocument(IniDocumentNode doc, bool preferConditionAst = false)
     {
         var sb = new StringBuilder();
         foreach (var h in doc.HeaderStatements)
         {
-            FormatStmt(sb, h, indent: 0);
+            FormatStmt(sb, h, indent: 0, preferConditionAst);
         }
         if (doc.HeaderStatements.Count > 0 && doc.Sections.Count > 0)
         {
@@ -205,7 +205,7 @@ public static class IniParser
             {
                 foreach (var stmt in sec.Statements)
                 {
-                    FormatStmt(sb, stmt, indent: 0);
+                    FormatStmt(sb, stmt, indent: 0, preferConditionAst);
                 }
             }
             if (s + 1 < doc.Sections.Count)
@@ -216,7 +216,36 @@ public static class IniParser
         return sb.ToString();
     }
 
-    private static void FormatStmt(StringBuilder sb, IniStmtNode stmt, int indent)
+    public static string FormatSection(IniSectionNode section, bool preferConditionAst = false)
+    {
+        var sb = new StringBuilder();
+        sb.Append('[').Append(section.Name).Append("]\n");
+        sb.Append(FormatSectionBody(section, preferConditionAst));
+        return sb.ToString();
+    }
+
+    public static string FormatSectionBody(IniSectionNode section, bool preferConditionAst = false)
+    {
+        var sb = new StringBuilder();
+        if (section.RawPayloadBody is not null)
+        {
+            if (section.RawPayloadBody.Length > 0)
+            {
+                sb.Append(section.RawPayloadBody);
+                if (!section.RawPayloadBody.EndsWith('\n')) sb.Append('\n');
+            }
+        }
+        else
+        {
+            foreach (var stmt in section.Statements)
+            {
+                FormatStmt(sb, stmt, indent: 0, preferConditionAst);
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static void FormatStmt(StringBuilder sb, IniStmtNode stmt, int indent, bool preferConditionAst)
     {
         var pad = indent > 0 ? new string(' ', indent * 4) : string.Empty;
         switch (stmt)
@@ -272,13 +301,16 @@ public static class IniParser
                 for (var b = 0; b < ic.Branches.Count; b++)
                 {
                     var br = ic.Branches[b];
+                    var condText = preferConditionAst && br.ConditionAst is not null
+                        ? IniExprPrinter.Print(br.ConditionAst)
+                        : br.ConditionRaw;
                     if (b == 0)
                     {
-                        sb.Append(pad).Append("if ").Append(br.ConditionRaw ?? "1").Append('\n');
+                        sb.Append(pad).Append("if ").Append(condText ?? "1").Append('\n');
                     }
-                    else if (br.ConditionRaw is not null)
+                    else if (condText is not null)
                     {
-                        sb.Append(pad).Append("elif ").Append(br.ConditionRaw).Append('\n');
+                        sb.Append(pad).Append("elif ").Append(condText).Append('\n');
                     }
                     else
                     {
@@ -287,7 +319,7 @@ public static class IniParser
 
                     foreach (var child in br.Body)
                     {
-                        FormatStmt(sb, child, indent + 1);
+                        FormatStmt(sb, child, indent + 1, preferConditionAst);
                     }
                 }
                 sb.Append(pad).Append("endif\n");

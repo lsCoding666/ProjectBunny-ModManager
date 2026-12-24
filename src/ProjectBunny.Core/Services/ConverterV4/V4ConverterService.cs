@@ -46,7 +46,7 @@ public sealed class V4ConverterService
             return uiPlan!.Report;
         }
 
-        var (_, analysis) = BuildGraphAndMatch(vfs, sourcePath, characterOverride, skinOverride);
+        var (_, analysis, _) = BuildGraphAndMatch(vfs, sourcePath, characterOverride, skinOverride);
         return analysis.Report;
     }
 
@@ -63,7 +63,7 @@ public sealed class V4ConverterService
             return ConvertUiTexturePackToDx12Zip(megForUi, uiPlan!, outputZipPath, options);
         }
 
-        var (meg, analysis) = BuildGraphAndMatch(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
+        var (meg, analysis, _) = BuildGraphAndMatch(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
         var report = analysis.Report;
 
         if (report.Readiness == AutoConvertReadiness.AlreadyDx12)
@@ -333,7 +333,7 @@ public sealed class V4ConverterService
         }
     }
 
-    internal (ModExecutionGraph Graph, Dx11MatchedModIr Analysis) BuildGraphAndMatch(
+    internal (ModExecutionGraph Graph, Dx11MatchedModIr Analysis, V4CompiledPlan? Plan) BuildGraphAndMatch(
         ModSourceVfs vfs,
         string sourcePath,
         string? characterOverride,
@@ -342,10 +342,18 @@ public sealed class V4ConverterService
         var meg = ModExecutionGraph.Build(vfs, sourcePath);
         if (!meg.HasActiveInis || meg.AnyDx12)
         {
-            var rawFrontend = Dx11ModFrontend.Parse(vfs);
+            var rawSemantics = V4SemanticAnalyzer.Analyze(meg);
             var profiles = ResolveCandidateProfiles(characterOverride);
-            var rawMatched = Dx11ProfileMatcher.Match(vfs, rawFrontend, sourcePath, profiles, characterOverride, skinOverride);
-            return (meg, rawMatched);
+            var rawPlan = Dx11ProfileMatcher.MatchFromGraph(
+                meg,
+                rawSemantics,
+                sourcePath,
+                profiles,
+                characterOverride,
+                skinOverride,
+                multiPartSkeletonGroupsByVbHash: null,
+                out var rawMatched);
+            return (meg, rawMatched, rawPlan);
         }
 
         // Execute V4 ModExecutionGraph passes in deterministic compiler order:
@@ -355,7 +363,6 @@ public sealed class V4ConverterService
         OffscreenBakeBuilder.Apply(meg);
         TemporalLatchPass.Apply(meg);
 
-        using var overlayVfs = V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
         IEnumerable<string>? syntheticActiveFlags = null;
         if (meg.NamespaceResolution.InjectedSyntheticActive)
         {
@@ -371,23 +378,25 @@ public sealed class V4ConverterService
             .Select(s => s.Name)
             .Concat(meg.EmittedStandaloneMorphShaderSections.Select(s => s.Name))
             .ToList();
-        var frontend = Dx11ModFrontend.Parse(
-            overlayVfs,
-            namespacesAlreadyFlattened: true,
+
+        // Phase 1: Analyze AST directly without BuildNormalizedOverlayVfs -> Dx11ModFrontend.Parse round-trip.
+        var semantics = V4SemanticAnalyzer.Analyze(
+            meg,
             extraActiveFlags: syntheticActiveFlags,
             extraValidCallableSections: extraCallables);
         var candidateProfiles = ResolveCandidateProfiles(characterOverride);
         var multiPartGroups = meg.MultiPartSkeletonAssemblyChains
             .Select(c => (IReadOnlyList<string>)c.CaptureSources.Select(s => s.VbDx11Hash).ToList())
             .ToList();
-        var matched = Dx11ProfileMatcher.Match(
-            overlayVfs,
-            frontend,
+        var plan = Dx11ProfileMatcher.MatchFromGraph(
+            meg,
+            semantics,
             sourcePath,
             candidateProfiles,
             characterOverride,
             skinOverride,
-            multiPartSkeletonGroupsByVbHash: multiPartGroups.Count > 0 ? multiPartGroups : null);
+            multiPartSkeletonGroupsByVbHash: multiPartGroups.Count > 0 ? multiPartGroups : null,
+            out var matched);
 
         // Merge V4 structured compiler warnings into the preflight report without duplication.
         var mergedWarnings = matched.Report.Warnings.ToList();
@@ -411,7 +420,14 @@ public sealed class V4ConverterService
             Warnings = mergedWarnings
         };
 
-        return (meg, matched with { Report = enrichedReport });
+        var enrichedMatch = matched with { Report = enrichedReport };
+        if (plan is not null)
+        {
+            plan.Report = enrichedReport;
+            plan.LegacyMatch = enrichedMatch;
+        }
+
+        return (meg, enrichedMatch, plan);
     }
 
     private IReadOnlyList<CharacterProfile> ResolveCandidateProfiles(string? characterOverride)

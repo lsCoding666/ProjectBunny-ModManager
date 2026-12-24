@@ -733,6 +733,7 @@ public sealed class ConverterV4GraphCompilerTests
 
             using var vfs = ModSourceVfs.Open(tempDir, iniOnly: false);
             var meg = ModExecutionGraph.Build(vfs, tempDir);
+            V4SemanticAnalyzer.NormalizePassiveFlagProbes(meg);
             using var overlay = ProjectBunny.Core.Services.ConverterV4.Emit.V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
             var normalizedText = Encoding.UTF8.GetString(overlay.ReadBytes("subpart.ini"));
 
