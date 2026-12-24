@@ -30,7 +30,8 @@
 | **KB-019** | 含纯贴图换脸/覆写段的 Mod 在 V4 IR 校验阶段报「引用了未定义的资源段 `*IB`」拦截 | 作者删除 `[Resource*IB]` 将部件改为纯贴图覆写但残留了 `ib = Resource*IB`；`GeometryMergePass` 未过滤未定义 IB 导致误判为 3D 几何并生成空 `handling = skip` | 已根治 (`0ce11d5`) | `eldreda_sunbringer_-_hot_maid_v11_702ee.rar`（Face） |
 | **KB-020** | 按 `/` 可弹 2D 菜单但角色保持 100% 原版、所有修改不生效（且无 `binding_unavailable` 刷屏） | 形态计算着色器源位置缓冲声明为 `R32_UINT / stride = 4`，V4 误将 `SkinnedOut` 生成为 `stride = 4`、`array = 10×` 顶点数，且 `CommandList_PreSkin_*` 残留 `vb2`/`handling = skip`/`draw =` | 已根治 (`3516fe9`) | `Lindverne Silver Tide full ver 4.1.rar`（林德薇恩默认皮肤） |
 | **KB-021** | 含弹性裙摆/防穿模实时骨骼解算 CS 的 Mod 转换后裙摆顶点乱飞、物理骨骼不跟随 | `BonePaletteRewriteCompute` 原先仅识别 `Buffer<float4>`/`RWBuffer<float4>` 且未递归扫描 `if` 守卫（如 `if $rq_skirt_ran == 0`），导致 `StructuredBuffer<BoneMat>`（48B）骨骼重写 CS 被误剪枝 | 已根治 (`3516fe9`) | `remielleracequeen.zip`（蕾米埃尔赛车女郎 `CustomShaderRQSkirtBones`） |
-| **KB-022** | 按快捷键切换隐藏原版部位（如尾巴/配饰）无效、该部位始终处于隐藏状态 | `IsSkipOnly` 仅含 `if $var == 1 / handling = skip / endif` 的条件隐藏段被跳过降低并硬编码输出为无条件 `handling = skip` | 已根治 | `jufufu_casual_v112.zip`（橘福福 `Alt + ↑` 尾巴切换） |
+| **KB-022** | 按快捷键切换隐藏原版部位（如尾巴/配饰）无效、该部位始终处于隐藏状态 | `IsSkipOnly` 仅含 `if $var == 1 / handling = skip / endif` 的条件隐藏段被跳过降低并硬编码输出为无条件 `handling = skip` | 已根治 (`70a3010`) | `jufufu_casual_v112.zip`（橘福福 `Alt + ↑` 尾巴切换） |
+| **KB-023** | 含两阶段面部实时表情重映射（`copy vb0` + `Recover` + `Apply`）的换头/换脸 Mod 被拦报「包含自定义 HLSL 着色器（Recover）」 | `PreSkinChainBuilder` 先于 `V4SemanticAnalyzer` 运行并单独吃掉后半段 `Apply` 着色器，导致前半段 `Recover` 落单无法被 `LiveMorphRetargetPipeline` 配对 | 已根治 | `lindremi.rar`（蕾米埃尔换林德薇恩头 `CustomShaderLRRecover/Apply`） |
 
 ---
 
@@ -434,6 +435,22 @@
   2. 在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 中，若 `pt.Operations` 非空则用 `LoweredDrawOpPrinter.PrintOps(pt.Operations)` 输出条件隐藏体，否则保持无条件 `"handling = skip"`。
   3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_PreservesConditionalGuard_OnSkipOnlyTextureOverride`。
 - **适用边界**：所有通过快捷键变量条件控制原版部件（尾巴、配饰、披风、刘海阴影等）显隐的 `IsSkipOnly` DX11 Mod。
+
+---
+
+### KB-023：两阶段面部 `LiveMorphRetargetPipeline` 被单阶段 `PreSkinChainBuilder` 拆单拦截
+
+- **实机症状**：
+  - 蕾米埃尔 `lindremi.rar`（林德薇恩换头 + 实时眼部/面部表情重映射）转换时直接报错阻断：`包含自定义 HLSL 着色器（CustomShaderLRRecover），需要人工/AI 适配 DX12 管线`。
+- **取证与排查过程**：
+  1. 检查源 `Remielle.ini`：`[TextureOverrideRemielleFaceBlend]` 在 `DRAW_TYPE == 1` 中写有 `ResourceLRTargetCurrent = copy vb0` → `run = CustomShaderLRRecover` → `run = CustomShaderLRApply` → `vb0 = ResourceLRLindverneMorphed`，属于标准两阶段 `LiveMorphRetargetPipeline`。
+  2. 追踪 V4 管线执行顺序：`PreSkinChainBuilder.Apply` 先于 `V4SemanticAnalyzer.Analyze`（内含 `HlslDx12Shim.BuildLiveMorphRetargetPipelines`）运行；`BuildPreSkinMorphChain` 单独匹配并消费了写 `vb0` 输出的 `CustomShaderLRApply`，把 `[CustomShaderLRApply]` 从图里删掉，导致随后的 `BuildLiveMorphRetargetPipelines` 找不到配对的 `Apply` 段、令 `CustomShaderLRRecover` 落单报错。
+- **根本原因**：
+  - 单阶段 `BuildPreSkinMorphChain` 未排除「捕获 `vb0`（`copy vb0`）且同驱动链调用第二个非剪枝 `CustomShader`」的两阶段 `LiveMorphRetargetPipeline` 模式。
+- **通用修复方案**：
+  1. 在 [`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs) 的 `BuildPreSkinMorphChain` 增加守护：若驱动语句含 `Resource* = copy vb0` 且调用了除当前 `morphSec` 外的另一个活跃 `CustomShader`，立即返回 `null` 移交 `V4SemanticAnalyzer` / `LiveMorphRetargetPipeline` 整体接管。
+  2. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_DefersTwoStageLiveMorphRetarget_FromSingleStagePreSkinMorphChain`。
+- **适用边界**：所有采用 `ResourceTarget = copy vb0` + `Recover` + `Apply` 两阶段计算着色器实现实时表情/形态重映射的换脸或跨角色换头 DX11 Mod。
 
 ---
 

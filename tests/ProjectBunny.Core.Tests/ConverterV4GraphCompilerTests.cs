@@ -6256,6 +6256,172 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_DefersTwoStageLiveMorphRetarget_FromSingleStagePreSkinMorphChain()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_livemorph_defer_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "neutral.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "probes.buf"), new byte[3 * 12]);
+            File.WriteAllBytes(Path.Combine(srcDir, "weights.buf"), new byte[4 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "morph.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "recover.hlsl"), """
+                struct Vert { float3 p; float3 n; float4 t; };
+                StructuredBuffer<Vert> Cur : register(t50);
+                StructuredBuffer<Vert> Neutral : register(t51);
+                StructuredBuffer<float3> Probes : register(t54);
+                RWStructuredBuffer<float> Weights : register(u6);
+                [numthreads(1, 1, 1)]
+                void main(uint3 tid : SV_DispatchThreadID)
+                {
+                    uint cnt, str;
+                    Cur.GetDimensions(cnt, str);
+                    if (tid.x < 4 && cnt > 0)
+                        Weights[tid.x] = dot(Cur[0].p - Neutral[0].p, Probes[0]);
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "apply.hlsl"), """
+                struct Vert { float3 p; float3 n; float4 t; };
+                StructuredBuffer<Vert> Basis : register(t52);
+                StructuredBuffer<Vert> Delta : register(t54);
+                StructuredBuffer<float> Weights : register(t55);
+                RWByteAddressBuffer OutVerts : register(u0);
+                [numthreads(64, 1, 1)]
+                void main(uint3 tid : SV_DispatchThreadID)
+                {
+                    uint i = tid.x;
+                    if (i < 3)
+                    {
+                        float3 p = Basis[i].p + Weights[0] * Delta[i].p;
+                        OutVerts.Store3(i * 40, asuint(p));
+                        OutVerts.Store3(i * 40 + 12, asuint(Basis[i].n));
+                        OutVerts.Store4(i * 40 + 24, asuint(Basis[i].t));
+                    }
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [TextureOverride_VB_Pos]
+                hash = 8688f9f0
+                handling = skip
+                if DRAW_TYPE == 1
+                    ResourceCur = copy vb0
+                    run = CustomShaderRecover
+                    run = CustomShaderApply
+                    vb0 = ResourceMorphed
+                    vb2 = ResourceBlend
+                    Draw = 3, 0
+                endif
+
+                [TextureOverride_VB_Tc]
+                hash = a41c9122
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_Body]
+                hash = c0975bbf
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [CustomShaderRecover]
+                cs = recover.hlsl
+                cs-t50 = ref ResourceCur
+                cs-t51 = ref ResourceNeutral
+                cs-t54 = ref ResourceProbes
+                cs-u6 = ref ResourceWeights
+                dispatch = 4, 1, 1
+
+                [CustomShaderApply]
+                cs = apply.hlsl
+                cs-t52 = ref ResourceBasis
+                cs-t54 = ref ResourceDelta
+                cs-t55 = ref ResourceWeights
+                cs-u0 = ref ResourceMorphed
+                dispatch = 1, 1, 1
+
+                [ResourceCur]
+                [ResourceNeutral]
+                type = StructuredBuffer
+                stride = 40
+                filename = neutral.buf
+                [ResourceProbes]
+                type = StructuredBuffer
+                stride = 12
+                filename = probes.buf
+                [ResourceWeights]
+                type = StructuredBuffer
+                stride = 4
+                filename = weights.buf
+                [ResourceBasis]
+                type = StructuredBuffer
+                stride = 40
+                filename = pos.buf
+                [ResourceDelta]
+                type = StructuredBuffer
+                stride = 40
+                filename = morph.buf
+                [ResourceMorphed]
+                type = ByteAddressBuffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.Contains("CustomShader_Body_MorphRecover", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("CustomShader_Body_MorphApply", portIni, StringComparison.OrdinalIgnoreCase);
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

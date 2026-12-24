@@ -500,6 +500,19 @@ internal static class PreSkinChainBuilder
             return null;
         }
 
+        // If the driver captures game `vb0` (`ResourceTargetCurrent = copy vb0`) and invokes a second
+        // CustomShader (e.g. Recover + Apply LiveMorphRetargetPipeline), defer to V4SemanticAnalyzer's
+        // LiveMorphRetargetPipeline lowering instead of consuming only the Apply shader and orphaning Recover.
+        if (allDriverAssignments.Any(a =>
+                a.Modifier == IniBindModifier.Copy
+                && a.LeftTarget.Trim().StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("vb0", StringComparison.OrdinalIgnoreCase))
+            && driverShaders.Any(s => !s.Equals(morphSec.Name, StringComparison.OrdinalIgnoreCase)
+                                      && !meg.PrunedSectionNames.Contains(s)))
+        {
+            return null;
+        }
+
         var rawCsPath = (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim();
         var safeStem = Regex.Replace(morphSec.Name, @"[^A-Za-z0-9_]", "_");
         var compiledRel = meg.TryPrecompileShaderToSm6Cso(
