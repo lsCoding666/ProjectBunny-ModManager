@@ -38,7 +38,8 @@
 | **KB-027** | 早期 `this =` 多文件 Mod 的 `Hair`（含兔耳等头饰）错显原版贴图或杂色条纹，而 `Body`/`Legs` 正常 | 角色指纹 `Hair` 缺失与 `Legs` 共用的 DX11 贴图哈希（`knownDx11TextureHashes = null`），导致 `AllClassicTexByHash` 未将共享图集分发给 `HairA`/`HairB` | 已根治 (`fc39dbe`) | `nsfw__ddeb6.rar`（耀嘉音 `Hair` 共用 `Legs` 图集） |
 | **KB-028** | DBMT 导出的多子部件 Mod（如 `BodyA`/`BodyB` 各自带独立贴图）整体退回原版贴图（如胸口多出原版白布片），且预警十余个未命中纯贴图段 | V4 `IniParser` 丢弃了 `TextureOverride` 段内 DBMT 元数据注释（`; <ibHash>-<count>-<first>-<Slot>.dds`），导致 `AttachClassicXxmiSiblingTextures` 子部件关联落空，且多子部件多哈希又被 `AllClassicTexByHash` 安全网跳过 | 已根治 (`24f56f3`) | `维琳娜时装-og清凉-贴图错误.7z`（`VeSkin.ini` `BodyA`/`BodyB`） |
 | **KB-029** | 早期 Mod 进游戏后角色整张脸变成纯黑空洞（身体/头发正常） | `CommandListSkinTexture` 顺序关联将紧随其后的 `this = null` 特效隐藏段或跨部位 `BodyGlow` 发光图错挂到 `Face`；且纯贴图覆写调用的 `this =` 辅助 `CommandList` 未降为 `Resource\PB\*` | 已根治 (`bb268fe`) | `朱鸳-清凉尻-Hazeker.7z`、`简-Exce - JaneDoe.7z` |
-| **KB-030** | 带 `namespace` 与倒计时防抖（`post $active = $active - 1`）的 Mod 进游戏后全部切换热键完全无反应 | `ExtractTopLevelFlagAssignments` 仅放行 `if DRAW_TYPE == 1` 却把 `elif DRAW_TYPE == 1` 视为阻塞丢弃 `$active = 2`；`FilterHoistableActiveFlags` 规则 3 未排除 `[Present]` 自身自减赋值（`LHS == $flag`），将 `$ns_*_active` 从广播标志中剔除 | 已根治 | `维琳娜-母蕴.7z`（`VelinaDiplomat.ini`） |
+| **KB-030** | 带 `namespace` 与倒计时防抖（`post $active = $active - 1`）的 Mod 进游戏后全部切换热键完全无反应 | `ExtractTopLevelFlagAssignments` 仅放行 `if DRAW_TYPE == 1` 却把 `elif DRAW_TYPE == 1` 视为阻塞丢弃 `$active = 2`；`FilterHoistableActiveFlags` 规则 3 未排除 `[Present]` 自身自减赋值（`LHS == $flag`），将 `$ns_*_active` 从广播标志中剔除 | 已根治 (`435172d`) | `维琳娜-母蕴.7z`（`VelinaDiplomat.ini`） |
+| **KB-031** | 多发型变体（14 组）切换失效、默认发型缺贴图/不绘制，且独立子 INI 的 RabbitFX 呼吸发光丢失 | `ExtractVbVariants` 抹除复合 `DRAW_TYPE == 1 && $var` 条件；外层 `drawindexed = auto` 缺显式 draw 分支漏绘；非穷举 `if` 污染 `CollectPreFirstDrawBoundPsSlots` 屏蔽同级贴图；独立子 INI 附加型 RabbitFX 覆写未匹配/内联到 3D 绘制 | 已根治 (`70e1391`) | `星见雅-虚狩套[增加切换]v1.zip`（`Miyabi.ini` / `MiyabiFX.ini`） |
 
 ---
 
@@ -598,7 +599,7 @@
   2. `DrawLoweringPass.LowerIfChain` 缺少「外层 IB 包装段有 `drawindexed = auto` 时，仅对 depth-0 绑定了 `ib` 但自身无显式 draw 的分支在末尾补一次 draw」的精准通道。
   3. `CollectPreFirstDrawBoundPsSlots` 对 `IniIfChainStmt` 未按数据流做「必达赋值（仅穷举含 `else` 时的分支交集）」分析。
   4. 独立子 INI 中的附加型 RabbitFX 覆写（无 `this =`）缺少精确同级贴图哈希 / 已知贴图哈希 / VB 哈希三路归属，以及 `DrawLoweringPass` 1b 内联时的 RabbitFX 路由、去重、`usesRabbitFx` 传播与禁止重发独立 `PureTex` 守卫。
-- **通用修复方案**：
+- **通用修复方案**（Commit `70e1391`）：
   1. [`Dx11ModFrontend.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ModFrontend.cs)：`ExtractVbVariants` 新增 `StripDrawTypeClause`，仅剔除 `DRAW_TYPE == 1` 合取子句并完整保留 `$controlHair == N` 等业务条件。
   2. [`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs)：清理多变体 `texcoordBlock` 中的 `match_*` / `handling*` 头指令。
   3. [`Dx11ProfileMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs)：新增 `IsAdditiveRabbitFxOverlay`，允许独立子 INI 的附加型 RabbitFX 覆写通过已命中 3D 绘制段的同级贴图哈希、`KnownDx11TextureHashes` 或 `KnownDx11VbHashes` 精确挂载到对应 3D 部件。
