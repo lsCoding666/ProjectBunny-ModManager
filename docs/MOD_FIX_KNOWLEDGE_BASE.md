@@ -15,8 +15,8 @@
 | **KB-004** | 3D 角色转换后黑屏/报错或 2D 切换菜单图标/滑块被误裁剪消失 | 3D 绘制残留 DX11 `ps-u*` UAV 绑定；非 `t100` 的 `Draw_2D.hlsl` 被误判剪枝 | 已根治 (`178215a`) | 带 2D 交互菜单的多套皮肤 |
 | **KB-005** | 大世界实机黑丝/薄纱发黑、失去透肉层次或 CBV 材质参数失效 | 角色界面与大世界 shader 槽位差异、CBV Patch 管线与 `u32 -> blend32` 格式兼容 | 已根治 (`e9b93cf`) | 丝袜 / TTL 薄纱 Mod（详见专项复盘） |
 | **KB-006** | 条件分支内贴图漏刷、PureTex 守卫误刷、或非 RabbitFX Mod 多发 `RfxDraw` | IR 降低/发射阶段的状态汇聚与依赖判定过宽或漏合并 | 已根治 (`ff6de67`) | `roxy`、`dracaene`、多分支皮肤 |
-| **KB-007** | 2D 交互菜单某分页滑块位置与鼠标点击坐标严重错位偏移 | 多着色器 2D UI `CustomShader` 仅取单一 `vs` 文件覆盖 `ps`，丢失独立 `ps`（如 `shape_menu.hlsl`） | 已根治 | `sweater_dracaene_fe899`（Page 3） |
-| **KB-008** | 2D 菜单调色/肤色滑块（Modding Studio `MSColor`）完全无效果，Compute 烘焙从未执行 | `pb_core.ini` 的 `Resource\PB\*` 带 `alias_scope = draw`，全局资源 `= ref Resource\PB\Diffuse` 经静态 `AssignNamedReference` 解析为空 | 已根治 | `sweater_dracaene_fe899`（毛衣/高跟鞋/肤色） |
+| **KB-007** | 2D 交互菜单某分页滑块位置与鼠标点击坐标严重错位偏移 | 多着色器 2D UI `CustomShader` 仅取单一 `vs` 文件覆盖 `ps`，丢失独立 `ps`（如 `shape_menu.hlsl`） | 已根治 (`29b0e65`) | `sweater_dracaene_fe899`（Page 3） |
+| **KB-008** | 2D 菜单调色/肤色滑块无效果，或拉动进度条整人变黑 `(0,0,0,0)` | `Resource\PB\*` 带 `alias_scope = draw` 捕获为空 + DX12 Compute UAV 不支持写 `copy_desc`/别名贴图 | 已根治 (`29b0e65`, `827dcee`) | `sweater_dracaene_fe899`（毛衣/高跟鞋/肤色） |
 
 ---
 
@@ -129,7 +129,7 @@
   2. 检查转换产物 `port_v2.ini` 与 `shaders\` 目录，发现 `shape_menu.hlsl` 完全未输出，且 `[CustomShaderMSLb18f2c4ce2HUDShapes]` 被错写为 `vs = shaders\pb_ui_1_menu.hlsl` + `ps = shaders\pb_ui_1_menu.hlsl`。
 - **根本原因**：
   - `V4AssetPackager.cs` 中 `UiShaderRelPaths` 仅记录每个 UI 段一个路径，解析时写死了 `vsM ?? psM`，忽略了 `ps` 与 `vs` 指向不同 HLSL 文件的场景，导致 `V4DrawEmitter.cs` 把 `vs` 文件同时填给了 `vs` 和 `ps`。
-- **通用修复方案**：
+- **通用修复方案**（Commit `29b0e65`）：
   - 将 `UiShaderRelPaths` 改为 `(string VsRel, string PsRel)` 二元组；在 [`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs) 中分别解析与规范化 `vs`、`ps` 阶段着色器（同文件自动复用缓存，异文件分别输出 `pb_ui_1_*.hlsl`、`pb_ui_2_*.hlsl`），并在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 独立发射 `vs = ...` 与 `ps = ...`。
 - **适用边界**：所有 `vs` 与 `ps` 分属不同 `.hlsl` 文件的 2D UI Overlay `CustomShader`（含 Modding Studio 多页 HUD）。
 
@@ -147,12 +147,24 @@
 - **根本原因**：
   - `OffscreenBakeBuilder` 将 3D 绘制期 Compute 贴图烘焙提升到 PreSkin 时，直接把 `Resource\ZZMI\Diffuse` 下沉为 `Resource\PB\Diffuse` 作为全局捕获源，撞上了 DX12 `alias_scope = draw` 的局部作用域隔离。
   - （注：同包内 `CustomShaderMSSkinGloss` 属于耦合 DX11 引擎 3D 光照寄存器的附加 PixelShader，已被 `UnsupportedEffectPruner` 按预期安全剥离为 `PrunedGameCbCoupled`，与本条调色 Compute 烘焙无关。）
-- **通用修复方案**：
+- **通用修复方案**（Commit `29b0e65` + `827dcee`）：
   1. **打破 `alias_scope = draw` 隔离**：在 [`OffscreenBakeBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/OffscreenBakeBuilder.cs) 检测到被提升的 Compute 贴图烘焙源为 `Resource\ZZMI\*` / `Resource\PB\*` 时，自动分配非 draw-local 的全局影子资源 `ResourceV4PbBakeShadow_<Slot>`，在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中同步镜像赋值（烘焙桩除外），让 3D 绘制期捕获到真实的源贴图视图。
   2. **升级 `copy_desc` UAV 目标为持久化 `RWTexture2D`（解决「拉动滑块整人变黑」）**：
      - 实机复测发现打破 `alias_scope = draw` 后，`copy_desc` 已能分配输出贴图并绑定到漫反射槽位，但角色拉动滑块瞬间变成纯黑 `(0,0,0,0)`；核对 `d3d12.dll` `DX12CustomCompute::ResolveTexture`（`DX12CustomCompute.cpp:1380/1431`）证实：DX12 计算管线的 UAV 写入**仅支持带静态 `width`/`height` 的持久化 `RWTexture2D`（`IsPersistentRwTextureConfig`）**，不支持向 `copy_desc` 捕获纹理或 2 跳别名（`ResourceMSColorTarget`）写入 UAV，导致调色 CS 被 `binding_unavailable` 拒跑、残留全黑零初始化缓冲。
      - 现由 `OffscreenBakeBuilder.TryResolveBakeSourceDimensions` 从 VFS 中静态解析各调色调用点真实源贴图（`.dds`/`.png`）的精确 `(width, height)`（如主体 `4096×2048`、面部 `2048×2048`），通过 `meg.ReplaceSectionStatements` 将输出贴图升级为持久化 `type = RWTexture2D`，去掉 `copy_desc` 与 `if @Out != 0`，并在 `*_V4Bake` 中直接绑定 `cs-u* = <OutTex>` 与 `cs-t* = ref ResourceV4TexBakeSrc_*`（同时剥离 `[CustomShader*]` 内冗余的别名槽赋值）。
 - **适用边界**：所有依赖 `Resource\ZZMI\*` / `Resource\PB\*` 或 Mod 自带 `.dds`/`.png` 源贴图、并被 V4 提升至 PreSkin 执行的 Compute 贴图烘焙 / 实时调色 / 肤色 Shader（零改动 `d3d12.dll`）。
+
+---
+
+## 常见误报 / 原生预期行为（非转换器 Bug）
+
+排查新 Mod 时先排除以下已知的 DX11 原生行为或预期降级，避免重复查错：
+
+1. **Modding Studio 调色滑块色条与模型实际颜色对不上（如 Hue 84% 滑块显品红、毛衣变绿）**：
+   - **原因**：`menu.hlsl` 固定用 `ciWheel(amount)` 绘制彩虹色条，但 `recolor.hlsl` 默认 **Mode 0（Shift / 相对色相偏移）** 按 `hue = frac(hue / 6 + (a.y * 2 - 1) * 0.5)` 计算——即 `Hue = 50%` 为原色不偏移、`84%` 是在原贴图底色上顺时针旋转 `+122°`（红底旋 +122° 正好变绿），DX11 下行为完全一致。
+   - **验证方式**：在菜单卡片内点模式切换按钮切到 **Mode 1（Tint / 绝对染色）** 或 **Mode 2（Duotone）**，此时直接按 `wheel(Hue)` 绝对取色，成色与滑块条完全一致。
+2. **Modding Studio `Skin Gloss`（`skin_gloss.hlsl` 油光/水光）滑块无效果**：
+   - **原因**：该效果是绑定到游戏 3D 网格绘制上的附加 PixelShader（`blend = ADD ONE ONE`, `depth_func = equal`），依赖 DX11 引擎 VS 插值与常量缓冲寄存器布局；Converter V4 按预期由 `UnsupportedEffectPruner` 安全剥离为 `PrunedGameCbCoupled`（避免在 DX12 PSO 签名不匹配时黑屏或崩溃）。同页的 **Skin Tone（肤色深浅/饱和/暖度/底色/亮度）** 走 Compute 烘焙，在 DX12 下完全可用。
 
 ---
 
