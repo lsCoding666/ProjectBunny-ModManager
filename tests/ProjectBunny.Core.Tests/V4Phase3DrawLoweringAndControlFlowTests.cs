@@ -511,4 +511,208 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void DrawLoweringPass_PostDrawRelocatedTextures_DoNotSuppressHostSiblingTextures()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb-v4-p3-vivian-sib-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string modIni = """
+                [Constants]
+                global $active = 0
+
+                [TextureOverrideHeadBlend]
+                hash = 11110001
+                handling = skip
+                vb2 = ResourceHeadBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHeadPos
+                    draw = 3, 0
+                endif
+                $active = 1
+
+                [TextureOverrideHeadTexcoord]
+                hash = 11110002
+                vb1 = ResourceHeadTex
+
+                [TextureOverrideBodyBlend]
+                hash = 22220001
+                handling = skip
+                vb2 = ResourceBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceBodyPos
+                    draw = 3, 0
+                endif
+                $active = 1
+
+                [TextureOverrideBodyTexcoord]
+                hash = 22220002
+                vb1 = ResourceBodyTex
+
+                [TextureOverrideHeadIB]
+                hash = c4eb6168
+                handling = skip
+
+                [TextureOverrideHeadA]
+                hash = c4eb6168
+                match_first_index = 0
+                ResourceHeadCB1 = copy vs-cb1 unless_null
+                ib = ResourceHeadAIB
+                ps-t4 = ResourceHeadANormal
+                drawindexed = 0, 0, 0
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideHeadADiffuse]
+                hash = a84d933f
+                this = ResourceHeadADiffuse
+
+                [TextureOverrideHeadALightMap]
+                hash = 2af66072
+                this = ResourceHeadALightMap
+
+                [TextureOverrideHeadAMaterialMap]
+                hash = 8e3a20ea
+                this = ResourceHeadAMaterialMap
+
+                [TextureOverrideBodyIB]
+                hash = cd609d98
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = cd609d98
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                ps-t4 = ResourceBodyANormal
+                drawindexed = 3, 0, 0
+                ib = ResourceHeadAIB
+                ResourceTmpCB1 = ref vs-cb1
+                vs-cb1 = ResourceHeadCB1
+                drawindexed = 3, 3, 0
+                vs-cb1 = ResourceTmpCB1
+
+                [TextureOverrideBodyADiffuse]
+                hash = 0635e2dd
+                this = ResourceBodyADiffuse
+
+                [TextureOverrideBodyALightMap]
+                hash = e21c3a6b
+                this = ResourceBodyALightMap
+
+                [TextureOverrideBodyAMaterialMap]
+                hash = 81f7d37c
+                this = ResourceBodyAMaterialMap
+
+                [ResourceHeadCB1]
+                [ResourceTmpCB1]
+                [ResourceHeadPos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceHeadBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceHeadTex]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceBodyTex]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+                [ResourceHeadAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib.ib
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib.ib
+                [ResourceHeadADiffuse]
+                filename = d.dds
+                [ResourceHeadANormal]
+                filename = d.dds
+                [ResourceHeadALightMap]
+                filename = d.dds
+                [ResourceHeadAMaterialMap]
+                filename = d.dds
+                [ResourceBodyADiffuse]
+                filename = d.dds
+                [ResourceBodyANormal]
+                filename = d.dds
+                [ResourceBodyALightMap]
+                filename = d.dds
+                [ResourceBodyAMaterialMap]
+                filename = d.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[120]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[96]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[60]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib.ib"), new byte[24]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "d.dds"), [0x44, 0x44, 0x53, 0x20]);
+
+            var headPart = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "HeadPart",
+                Dx12IbHash: "be6302cd",
+                Ranges: [new PartDrawRange("BodyA", 0, 3)],
+                PreSkin: new PreSkinSignature("ffff0001", "cccc0001", "dddd0001"),
+                KnownDx11Hashes: ["c4eb6168"],
+                KnownDx11VbHashes: ["11110001", "11110002"]);
+            var bodyPart = new CharacterPartProfile(
+                PartId: "Hair",
+                DisplayName: "BodyPart",
+                Dx12IbHash: "c1500c51",
+                Ranges: [new PartDrawRange("HairA", 0, 3)],
+                PreSkin: new PreSkinSignature("ffff0002", "cccc0002", "dddd0002"),
+                KnownDx11Hashes: ["cd609d98"],
+                KnownDx11VbHashes: ["22220001", "22220002"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [headPart, bodyPart]);
+            var profile = new CharacterProfile("vivian_test", "VivianTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "vivian_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+
+            var producerPlan = plan.DrawPlans.Single(d => d.TargetPart.PartId == "Body");
+            var printed = LoweredDrawOpPrinter.PrintOps(producerPlan.Operations);
+
+            var headDiffIdx = printed.IndexOf(@"Resource\PB\Diffuse = ref ResourceHeadADiffuse", StringComparison.OrdinalIgnoreCase);
+            var headLightIdx = printed.IndexOf(@"Resource\PB\LightMap = ref ResourceHeadALightMap", StringComparison.OrdinalIgnoreCase);
+            var headMatIdx = printed.IndexOf(@"Resource\PB\MaterialMap = ref ResourceHeadAMaterialMap", StringComparison.OrdinalIgnoreCase);
+            var headOwnDrawIdx = printed.IndexOf("drawindexed = 3, 0, 0", StringComparison.OrdinalIgnoreCase);
+            var bodyDiffIdx = printed.IndexOf(@"Resource\PB\Diffuse = ref ResourceBodyADiffuse", StringComparison.OrdinalIgnoreCase);
+            var borrowedDrawIdx = printed.IndexOf("drawindexed = 3, 3, 0", StringComparison.OrdinalIgnoreCase);
+
+            Assert.True(headDiffIdx >= 0, "Host SiblingTexture Diffuse must NOT be suppressed by post-draw relocated textures.");
+            Assert.True(headLightIdx >= 0, "Host SiblingTexture LightMap must NOT be suppressed by post-draw relocated textures.");
+            Assert.True(headMatIdx >= 0, "Host SiblingTexture MaterialMap must NOT be suppressed by post-draw relocated textures.");
+            Assert.True(headDiffIdx < headOwnDrawIdx && headLightIdx < headOwnDrawIdx && headMatIdx < headOwnDrawIdx,
+                "Host SiblingTextures must be bound before host's own draw.");
+            Assert.True(bodyDiffIdx > headOwnDrawIdx && bodyDiffIdx < borrowedDrawIdx,
+                "Relocated consumer Diffuse must be bound after host's own draw and before borrowed draw.");
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

@@ -193,7 +193,8 @@ internal static class DrawLoweringPass
             var vb0RenameMap = BuildVbRenameMap(dp.GeometryMerge?.Vb0AliasProducerPreSkinKeys);
             var vb1RenameMap = BuildVb1RenameMap(dp.GeometryMerge?.AuxVb1Buffers);
 
-            var boundPsSlots = CollectBoundPsSlots(effStmts, part.TextureSlotMap);
+            var boundPsSlots = CollectPreFirstDrawBoundPsSlots(effStmts, part.TextureSlotMap, callableStmts);
+            var anyBoundPsSlots = CollectBoundPsSlots(effStmts, part.TextureSlotMap);
             var preambleOps = new List<LoweredDrawOp>();
             var hasInitialPendingPb = false;
 
@@ -361,6 +362,7 @@ internal static class DrawLoweringPass
                 if (!meg.SuppressEmptyGlowMapOnPsT7
                     && GlowDisableHintRegex.IsMatch(draw.Body)
                     && !boundPsSlots.Contains("ps-t7")
+                    && !anyBoundPsSlots.Contains("ps-t7")
                     && !HasTransitivePsSlotBinding(effStmts, "ps-t7", callableStmts, part.TextureSlotMap))
                 {
                     boundPsSlots.Add("ps-t7");
@@ -2207,6 +2209,98 @@ internal static class DrawLoweringPass
         if (string.IsNullOrWhiteSpace(body)) return [];
         var doc = IniParser.Parse($"[{sectionName}]\n{body}\n", sourceIni);
         return doc.Sections.Count > 0 ? doc.Sections[0].Statements : [];
+    }
+
+    private static HashSet<string> CollectPreFirstDrawBoundPsSlots(
+        IReadOnlyList<IniStmtNode> stmts,
+        Dictionary<string, string>? slotMap,
+        IReadOnlyDictionary<string, IReadOnlyList<IniStmtNode>> callables)
+    {
+        var bound = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static void RecordSlot(IniAssignmentStmt a, Dictionary<string, string>? map, HashSet<string> target)
+        {
+            var lhs = a.LeftTarget.Trim();
+            var zzmi = ZzmiSlotTargetRegex.Match(lhs);
+            if (zzmi.Success)
+            {
+                target.Add(Dx11IniSyntax.ResolveTextureSlot(zzmi.Groups[1].Value, map));
+                return;
+            }
+            var filt = PsFilterTargetRegex.Match(lhs);
+            if (filt.Success && Dx11IniSyntax.TryInferSemanticFromFilterName(filt.Groups[1].Value.Trim(), out var sem))
+            {
+                target.Add(Dx11IniSyntax.ResolveTextureSlot(sem, map));
+                return;
+            }
+            var ps = PsSlotTargetRegex.Match(lhs);
+            if (ps.Success)
+            {
+                target.Add($"ps-t{ps.Groups[1].Value}");
+            }
+        }
+
+        static bool IsNonZeroDraw(IniDrawStmt d)
+        {
+            if (d.IsAuto) return true;
+            if (d.ParsedIndexedArgs is { } parsed && int.TryParse(parsed.Count.Trim(), out var count))
+            {
+                return count > 0;
+            }
+            var raw = d.ArgumentsRaw.Trim();
+            if (raw.StartsWith("0,", StringComparison.Ordinal) || raw.Equals("0", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        bool ScanBlock(IReadOnlyList<IniStmtNode> block)
+        {
+            foreach (var stmt in block)
+            {
+                switch (stmt)
+                {
+                    case IniAssignmentStmt a:
+                        RecordSlot(a, slotMap, bound);
+                        break;
+                    case IniDrawStmt d:
+                        if (IsNonZeroDraw(d))
+                        {
+                            return true;
+                        }
+                        break;
+                    case IniRunStmt r:
+                        var tgt = r.TargetSection.Trim();
+                        if (TtlDrawRunTargetRegex.IsMatch(tgt)
+                            || tgt.Equals(Dx12ModService.SharedTtlDrawCommandListName, StringComparison.OrdinalIgnoreCase)
+                            || tgt.Equals(Dx12ModService.SharedRfxDrawCommandListName, StringComparison.OrdinalIgnoreCase)
+                            || (callables.TryGetValue(tgt, out var cb) && HasTransitiveDrawCallAst(cb, callables)))
+                        {
+                            return true;
+                        }
+                        break;
+                    case IniIfChainStmt ic:
+                        var anyBranchDrew = false;
+                        foreach (var br in ic.Branches)
+                        {
+                            if (ScanBlock(br.Body))
+                            {
+                                anyBranchDrew = true;
+                            }
+                        }
+                        if (anyBranchDrew)
+                        {
+                            return true;
+                        }
+                        break;
+                }
+            }
+            return false;
+        }
+
+        ScanBlock(stmts);
+        return bound;
     }
 
     private static HashSet<string> CollectBoundPsSlots(
