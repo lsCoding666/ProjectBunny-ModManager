@@ -226,6 +226,10 @@ internal static class IrVerificationPass
         }
         foreach (var cb in plan.ComputeBakePlans)
         {
+            if (!string.IsNullOrWhiteSpace(cb.Source.ShadowResourceName))
+            {
+                set.Add(cb.Source.ShadowResourceName);
+            }
             if (!string.IsNullOrWhiteSpace(cb.Source.CapturedSourceAliasResource))
             {
                 set.Add(cb.Source.CapturedSourceAliasResource);

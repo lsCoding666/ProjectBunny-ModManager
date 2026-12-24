@@ -2882,10 +2882,11 @@ public sealed class ConverterV4GraphCompilerTests
             Assert.DoesNotContain("CustomShaderSkinGloss", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("CommandListSkinGloss", iniText, StringComparison.OrdinalIgnoreCase);
 
-            // 3) 3D-draw Compute RWTexture2D baker split & hoisted to PreSkin + RHS ZZMI normalized to PB
+            // 3) 3D-draw Compute RWTexture2D baker split & hoisted to PreSkin + draw-local PB alias shadowed globally
             Assert.Contains("[CommandListRecolorBody_V4Bake]", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("run = CommandListRecolorBody_V4Bake", iniText, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("ResourceV4TexBakeSrc_CommandListRecolorBody = ref Resource\\PB\\Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[ResourceV4PbBakeShadow_Diffuse]", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ResourceV4TexBakeSrc_CommandListRecolorBody = ref ResourceV4PbBakeShadow_Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("Resource\\ZZMI\\", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(Path.Combine(outDir, "shaders", "v4_cs_CustomShaderRecolor.cso")));
 

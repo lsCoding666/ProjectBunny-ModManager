@@ -95,7 +95,7 @@ internal sealed class V4AssetManifest
         = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, Dictionary<string, string>> HelperIbRenameByCmd { get; }
         = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, string> UiShaderRelPaths { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (string VsRel, string PsRel)> UiShaderRelPaths { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> TexComputeShaderFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<MaterializedResourceEntry> LiveResources { get; } = [];
     public bool EmitFlatNormalMap { get; set; }
@@ -616,38 +616,50 @@ internal static class V4AssetPackager
             return outFile;
         }
 
-        foreach (var uiSec in plan.UiOverlayShaderSections)
+        string ResolveUiStageShader(string? rawStagePath, string baseDir, bool isVertexStage, bool distinctStageFiles)
         {
-            var uiBody = IniParser.FormatSectionBody(uiSec);
-            var vsM = Regex.Match(uiBody, @"^[ \t]*vs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            var psM = Regex.Match(uiBody, @"^[ \t]*ps[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            var stagePathRaw = vsM.Success ? vsM.Groups[1].Value.Trim() : (psM.Success ? psM.Groups[1].Value.Trim() : null);
-            var baseDir = plan.Semantics.SectionToDocument.TryGetValue(uiSec, out var uiDoc) ? uiDoc.BaseDirPosix : string.Empty;
-            var resolvedUiVfs = !string.IsNullOrEmpty(stagePathRaw) ? vfs.ResolvePath(baseDir, stagePathRaw) : null;
-
-            var uiShaderRel = "shaders\\generic_draw_2d_dx12.hlsl";
-            var useCustom = false;
-            if (resolvedUiVfs is not null && vfs.HasBytes(resolvedUiVfs))
+            var resolvedVfs = !string.IsNullOrEmpty(rawStagePath) ? vfs.ResolvePath(baseDir, rawStagePath) : null;
+            if (resolvedVfs is not null && vfs.HasBytes(resolvedVfs))
             {
-                var uiHlsl = D3dxIniParser.DecodeUtf8(vfs.ReadBytes(resolvedUiVfs));
-                var uiFileName = Path.GetFileName(resolvedUiVfs);
-                if (uiHlsl.Contains("VERTEX_SHADER", StringComparison.Ordinal)
-                    && uiHlsl.Contains("PIXEL_SHADER", StringComparison.Ordinal)
+                var uiHlsl = D3dxIniParser.DecodeUtf8(vfs.ReadBytes(resolvedVfs));
+                var uiFileName = Path.GetFileName(resolvedVfs);
+                var hasStageMarker = distinctStageFiles
+                    ? (isVertexStage
+                        ? (uiHlsl.Contains("VERTEX_SHADER", StringComparison.Ordinal) || uiHlsl.Contains("main(", StringComparison.Ordinal))
+                        : (uiHlsl.Contains("PIXEL_SHADER", StringComparison.Ordinal) || uiHlsl.Contains("main(", StringComparison.Ordinal)))
+                    : (uiHlsl.Contains("VERTEX_SHADER", StringComparison.Ordinal)
+                        && uiHlsl.Contains("PIXEL_SHADER", StringComparison.Ordinal));
+                if (hasStageMarker
                     && (!uiFileName.Equals("draw_2d.hlsl", StringComparison.OrdinalIgnoreCase)
                         || Regex.IsMatch(uiHlsl, @"IniParams\s*\[\s*(?:88|89|90|91)\s*\]")
                         || !Regex.IsMatch(uiHlsl, @"register\s*\(\s*t100\s*\)", RegexOptions.IgnoreCase)
                         || Regex.IsMatch(uiHlsl, @"register\s*\(\s*t(?!100\b|120\b)\d+\s*\)", RegexOptions.IgnoreCase)))
                 {
-                    var emittedUiFile = EmitNormalizedHlsl(resolvedUiVfs, "pb_ui", isComputeShader: false);
-                    uiShaderRel = $@"shaders\{emittedUiFile}";
-                    useCustom = true;
+                    var emittedUiFile = EmitNormalizedHlsl(resolvedVfs, "pb_ui", isComputeShader: false);
+                    return $@"shaders\{emittedUiFile}";
                 }
             }
-            if (!useCustom)
-            {
-                plan.RequiredGenericShaders.Add("generic_draw_2d_dx12.hlsl");
-            }
-            manifest.UiShaderRelPaths[uiSec.Name] = uiShaderRel;
+            plan.RequiredGenericShaders.Add("generic_draw_2d_dx12.hlsl");
+            return "shaders\\generic_draw_2d_dx12.hlsl";
+        }
+
+        foreach (var uiSec in plan.UiOverlayShaderSections)
+        {
+            var uiBody = IniParser.FormatSectionBody(uiSec);
+            var vsM = Regex.Match(uiBody, @"^[ \t]*vs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            var psM = Regex.Match(uiBody, @"^[ \t]*ps[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            var vsRaw = vsM.Success ? vsM.Groups[1].Value.Trim() : (psM.Success ? psM.Groups[1].Value.Trim() : null);
+            var psRaw = psM.Success ? psM.Groups[1].Value.Trim() : (vsM.Success ? vsM.Groups[1].Value.Trim() : null);
+            var distinctStages = !string.IsNullOrEmpty(vsRaw)
+                && !string.IsNullOrEmpty(psRaw)
+                && !vsRaw.Equals(psRaw, StringComparison.OrdinalIgnoreCase);
+            var baseDir = plan.Semantics.SectionToDocument.TryGetValue(uiSec, out var uiDoc) ? uiDoc.BaseDirPosix : string.Empty;
+
+            var vsRel = ResolveUiStageShader(vsRaw, baseDir, isVertexStage: true, distinctStageFiles: distinctStages);
+            var psRel = distinctStages
+                ? ResolveUiStageShader(psRaw, baseDir, isVertexStage: false, distinctStageFiles: true)
+                : vsRel;
+            manifest.UiShaderRelPaths[uiSec.Name] = (vsRel, psRel);
         }
 
         foreach (var texCs in plan.TextureComputeShaders)

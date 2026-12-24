@@ -729,10 +729,12 @@ internal static class V4DrawEmitter
         // 15. 2D UI Overlay CustomShaders.
         foreach (var uiSec in plan.UiOverlayShaderSections)
         {
-            var shaderRel = assets.UiShaderRelPaths.GetValueOrDefault(uiSec.Name, "shaders\\generic_draw_2d_dx12.hlsl");
+            var (vsRel, psRel) = assets.UiShaderRelPaths.TryGetValue(uiSec.Name, out var shaderPair)
+                ? shaderPair
+                : ("shaders\\generic_draw_2d_dx12.hlsl", "shaders\\generic_draw_2d_dx12.hlsl");
             bodySb.AppendLine($"[{uiSec.Name}]");
-            bodySb.AppendLine($"vs = {shaderRel}");
-            bodySb.AppendLine($"ps = {shaderRel}");
+            bodySb.AppendLine($"vs = {vsRel}");
+            bodySb.AppendLine($"ps = {psRel}");
             foreach (var rawLine in IniParser.FormatSectionBody(uiSec).Split(['\r', '\n']))
             {
                 var t = rawLine.Trim();

@@ -45,7 +45,8 @@ internal sealed record DrawLoweringContext(
     List<TextureScopeBinding>? ScopeRecorder = null,
     string? ScopePrefix = null,
     IReadOnlySet<string>? CapturedAuxPsSlotResources = null,
-    bool? HasCensorSlotOffset = null);
+    bool? HasCensorSlotOffset = null,
+    IReadOnlyDictionary<string, string>? PbBakeShadowBySlot = null);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -150,6 +151,23 @@ internal static class DrawLoweringPass
         var meg = plan.Graph;
         var frontend = plan.Semantics.Frontend;
         var knownResources = BuildKnownResourceNames(plan);
+        var pbBakeShadowBySlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var hoistedBakerDrawStubs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cb in meg.HoistedComputeTextureBakes)
+        {
+            hoistedBakerDrawStubs.Add(cb.SourceCommandListName);
+            if (!string.IsNullOrWhiteSpace(cb.CapturedSourceAliasResource))
+            {
+                knownResources.Add(cb.CapturedSourceAliasResource);
+            }
+            if (!string.IsNullOrWhiteSpace(cb.ShadowedPbSlotResource)
+                && !string.IsNullOrWhiteSpace(cb.ShadowResourceName))
+            {
+                pbBakeShadowBySlot[cb.ShadowedPbSlotResource] = cb.ShadowResourceName;
+                knownResources.Add(cb.ShadowResourceName);
+            }
+        }
+        IReadOnlyDictionary<string, string>? activePbBakeShadows = pbBakeShadowBySlot.Count > 0 ? pbBakeShadowBySlot : null;
         var copyBlockedResources = BuildCopyBlockedResources(meg);
         var uiSavedSlotResources = BuildUiSavedSlotResources(meg, copyBlockedResources);
         var capturedAuxPsSlotResources = BuildCapturedAuxPsSlotResources(meg, copyBlockedResources);
@@ -323,6 +341,10 @@ internal static class DrawLoweringPass
                     if (useSharedCoreFallbackResources && TryMapPsSlotNumToPbResource(slotNum, out var pbSlot))
                     {
                         preambleOps.Add(new PbTextureSlotOp(pbSlot, resName));
+                        if (activePbBakeShadows is not null && activePbBakeShadows.TryGetValue(pbSlot, out var shadowRes))
+                        {
+                            preambleOps.Add(new AssignOp(LoweredDrawPhase.Normal, shadowRes, $"ref {resName}"));
+                        }
                         hasInitialPendingPb = true;
                     }
                     else
@@ -430,7 +452,8 @@ internal static class DrawLoweringPass
                 ScopeRecorder: scopes,
                 ScopePrefix: $"{part.PartId}:{draw.SectionName}",
                 CapturedAuxPsSlotResources: capturedAuxPsSlotResources,
-                HasCensorSlotOffset: part.HasCensorSlotOffset);
+                HasCensorSlotOffset: part.HasCensorSlotOffset,
+                PbBakeShadowBySlot: activePbBakeShadows);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -609,7 +632,8 @@ internal static class DrawLoweringPass
                 TargetSlotOverride: null,
                 ReferencedResources: referencedResources,
                 ReferencedCustomShaders: referencedCustomShaders,
-                CapturedAuxPsSlotResources: capturedAuxPsSlotResources);
+                CapturedAuxPsSlotResources: capturedAuxPsSlotResources,
+                PbBakeShadowBySlot: hoistedBakerDrawStubs.Contains(helperName) ? null : activePbBakeShadows);
 
             var loweredHelper = LowerSection(hStmts, hCtx);
             plan.LoweredHelperCommandLists[helperName] = loweredHelper;
@@ -1809,6 +1833,14 @@ internal static class DrawLoweringPass
         {
             _stagedPbSlots[pbSlotResource] = targetRes ?? "null";
             ops.Add(new PbTextureSlotOp(pbSlotResource, targetRes));
+            if (_ctx.PbBakeShadowBySlot is not null
+                && _ctx.PbBakeShadowBySlot.TryGetValue(pbSlotResource, out var shadowRes))
+            {
+                ops.Add(new AssignOp(
+                    LoweredDrawPhase.Normal,
+                    shadowRes,
+                    string.IsNullOrWhiteSpace(targetRes) ? "null" : $"ref {targetRes}"));
+            }
             HasPendingPbSlots = true;
         }
 

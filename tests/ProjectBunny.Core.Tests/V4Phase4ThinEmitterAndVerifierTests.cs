@@ -462,4 +462,210 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
         Assert.DoesNotContain("ApplyMultiPartSkeletonAssemblyChains", text, StringComparison.Ordinal);
         Assert.DoesNotContain("ApplyVbStreamPreSkinChains", text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void SeparateUiVsPsShaders_AndHoistedComputeBakePbShadow_AreEmittedCleanly()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb-v4-p4-ui-bake-" + Guid.NewGuid().ToString("N"));
+        var fakeShaders = Path.Combine(Path.GetTempPath(), "pb-v4-p4-ui-shd-" + Guid.NewGuid().ToString("N"));
+        var outDir = Path.Combine(Path.GetTempPath(), "pb-v4-p4-ui-out-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(fakeShaders);
+        Directory.CreateDirectory(outDir);
+        File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [1, 2, 3, 4]);
+        try
+        {
+            const string menuHlsl = """
+                #ifdef VERTEX_SHADER
+                float4 main(uint id : SV_VertexID) : SV_Position { return float4(0, 0, 0, 1); }
+                #endif
+                #ifdef PIXEL_SHADER
+                Texture2D<float4> Tex : register(t100);
+                float4 main(float4 p : SV_Position) : SV_Target { return float4(1, 0, 0, 1); }
+                #endif
+                """;
+            const string shapeMenuHlsl = """
+                #ifdef VERTEX_SHADER
+                float4 main(uint id : SV_VertexID) : SV_Position { return float4(0, 0, 0, 1); }
+                #endif
+                #ifdef PIXEL_SHADER
+                Texture2D<float4> Tex : register(t100);
+                float4 main(float4 p : SV_Position) : SV_Target { return float4(0, 1, 0, 1); }
+                #endif
+                """;
+            const string recolorHlsl = """
+                Texture2D<float4> Src : register(t50);
+                RWTexture2D<unorm float4> Dst : register(u5);
+                Texture1D<float4> IniParams : register(t120);
+                [numthreads(8, 8, 1)]
+                void main(uint3 id : SV_DispatchThreadID) {
+                    Dst[id.xy] = Src.Load(int3(id.xy, 0));
+                }
+                """;
+            const string modIni = """
+                [Constants]
+                global $hue = 0.7
+                global $src_id = 0
+                global $last_hue = 0.5
+                global $w = 0
+                global $h = 0
+
+                [Present]
+                run = CustomShaderHudPage3
+
+                [CustomShaderHudPage3]
+                vs = menu.hlsl
+                ps = shape_menu.hlsl
+                blend = ADD SRC_ALPHA INV_SRC_ALPHA
+                cull = none
+                depth_enable = false
+                topology = triangle_strip
+                o0 = set_viewport bb
+                ps-t100 = ResourceUiTex
+                draw = 4, 0
+
+                [CustomShaderRecolor]
+                cs = recolor.hlsl
+                cs-t50 = ref ResourceRecolorSrc
+                cs-u5 = ref ResourceRecolorDst
+                dispatch = ceil($w / 8), ceil($h / 8), 1
+
+                [CommandListRecolor]
+                if $hue != 0.5
+                    local $source = @Resource\ZZMI\Diffuse
+                    if $source != 0
+                        if $src_id != $source || $last_hue != $hue
+                            $w = Resource\ZZMI\Diffuse->width
+                            $h = Resource\ZZMI\Diffuse->height
+                            ResourceRecolorOut = copy_desc Resource\ZZMI\Diffuse
+                            ResourceRecolorSrc = ref Resource\ZZMI\Diffuse
+                            ResourceRecolorDst = ref ResourceRecolorOut
+                            run = CustomShaderRecolor
+                            $src_id = $source
+                            $last_hue = $hue
+                        endif
+                        if $src_id == $source
+                            Resource\ZZMI\Diffuse = ref ResourceRecolorOut
+                        endif
+                    endif
+                endif
+
+                [TextureOverrideBodyBlend]
+                hash = 11110001
+                handling = skip
+                vb2 = ResourceBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceBodyPos
+                    draw = 3, 0
+                endif
+
+                [TextureOverrideBodyTexcoord]
+                hash = 11110002
+                vb1 = ResourceBodyTex
+
+                [TextureOverrideBodyIB]
+                hash = 22220001
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = 22220001
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                Resource\ZZMI\Diffuse = ref ResourceBodyDiffuse
+                run = CommandListRecolor
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceBodyTex]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib.ib
+                [ResourceBodyDiffuse]
+                filename = diff.dds
+                [ResourceUiTex]
+                filename = ui.dds
+                [ResourceRecolorSrc]
+                [ResourceRecolorDst]
+                [ResourceRecolorOut]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                mips = 1
+                bind_flags = shader_resource unordered_access
+                """;
+
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllText(Path.Combine(tmpDir, "menu.hlsl"), menuHlsl);
+            File.WriteAllText(Path.Combine(tmpDir, "shape_menu.hlsl"), shapeMenuHlsl);
+            File.WriteAllText(Path.Combine(tmpDir, "recolor.hlsl"), recolorHlsl);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[120]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[96]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[60]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "diff.dds"), new byte[128]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ui.dds"), new byte[128]);
+
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "be6302cd",
+                Ranges: [new PartDrawRange("BodyA", 0, 3)],
+                PreSkin: new PreSkinSignature("ffff0001", "cccc0001", "dddd0001"),
+                KnownDx11Hashes: ["22220001"],
+                KnownDx11VbHashes: ["11110001", "11110002"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("ui_bake_test", "UiBakeTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            OffscreenBakeBuilder.Apply(meg);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "ui_bake_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+            Assert.True(IrVerificationPass.Verify(plan));
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "UiBakeTest");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            // 1. Separate VS/PS 2D UI shaders must be preserved independently (never clobber PS with VS file).
+            Assert.Contains("vs = shaders\\pb_ui_1_menu.hlsl", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps = shaders\\pb_ui_2_shape_menu.hlsl", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(Path.Combine(outDir, "shaders", "pb_ui_1_menu.hlsl")));
+            Assert.True(File.Exists(Path.Combine(outDir, "shaders", "pb_ui_2_shape_menu.hlsl")));
+
+            // 2. Hoisted compute texture bake must shadow draw-local Resource\PB\Diffuse through a global resource.
+            Assert.Contains("[ResourceV4PbBakeShadow_Diffuse]", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ResourceV4PbBakeShadow_Diffuse = ref ResourceBodyDiffuse", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("local $source = @ResourceV4PbBakeShadow_Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ResourceV4TexBakeSrc_CommandListRecolor = ref ResourceV4PbBakeShadow_Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceV4TexBakeSrc_CommandListRecolor = ref Resource\\PB\\Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
+            // Output bind-back inside CommandListRecolor still writes Resource\PB\Diffuse without polluting shadow.
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceRecolorOut", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceV4PbBakeShadow_Diffuse = ref ResourceRecolorOut", iniText, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            if (Directory.Exists(fakeShaders)) Directory.Delete(fakeShaders, recursive: true);
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }

@@ -799,9 +799,17 @@ internal static class V4PreSkinEmitter
 
     private static void EmitHoistedComputeBakes(V4CompiledPlan plan, StringBuilder sb)
     {
+        var emittedShadows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var emittedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var bake in plan.ComputeBakePlans)
         {
+            if (!string.IsNullOrWhiteSpace(bake.Source.ShadowResourceName)
+                && emittedShadows.Add(bake.Source.ShadowResourceName))
+            {
+                sb.AppendLine($"[{bake.Source.ShadowResourceName}]");
+                sb.AppendLine();
+            }
+
             if (!string.IsNullOrWhiteSpace(bake.Source.CapturedSourceAliasResource))
             {
                 sb.AppendLine($"[{bake.Source.CapturedSourceAliasResource}]");

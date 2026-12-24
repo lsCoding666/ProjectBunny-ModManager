@@ -982,11 +982,28 @@ internal static class OffscreenBakeBuilder
             var aliasResName = srcRes is not null ? $"ResourceV4TexBakeSrc_{safeCmdStem}" : null;
             var hoistedCmdName = $"{cmdName}_V4Bake";
 
+            // In DX12 pb_core.ini, `Resource\PB\*` aliases use `alias_scope = draw` (executor-local),
+            // so `ResourceV4TexBakeSrc_* = ref Resource\PB\Diffuse` cannot resolve via global `gResourceAliases`.
+            // Route draw-time reads/captures through a mod-local non-draw-local shadow resource mirrored on PB slot writes.
+            string? shadowedPbSlot = null;
+            string? shadowResName = null;
+            if (srcRes is not null)
+            {
+                var pbSlotM = Regex.Match(srcRes, @"^Resource\\(?:ZZMI|PB)\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap|MaskMap|MatCap|StockingMap|RampMap)$", RegexOptions.IgnoreCase);
+                if (pbSlotM.Success)
+                {
+                    var slotName = pbSlotM.Groups[1].Value;
+                    shadowedPbSlot = $@"Resource\PB\{slotName}";
+                    shadowResName = $"ResourceV4PbBakeShadow_{slotName}";
+                }
+            }
+
             var drawStmts = RewriteComputeBakerCallerForDraw(
                 cmdSec.Statements,
                 compiledBakerNames,
                 srcRes,
-                aliasResName);
+                aliasResName,
+                shadowResName);
 
             var hoistedStmts = RewriteComputeBakerForPreSkin(
                 cmdSec.Statements,
@@ -999,7 +1016,9 @@ internal static class OffscreenBakeBuilder
                 HoistedCommandListName: hoistedCmdName,
                 CapturedSourceAliasResource: aliasResName,
                 HoistedCommandListStatements: hoistedStmts,
-                EmittedBakeShaderSections: calledCompiled.Select(c => compiledBakers[c]).ToList()));
+                EmittedBakeShaderSections: calledCompiled.Select(c => compiledBakers[c]).ToList(),
+                ShadowedPbSlotResource: shadowedPbSlot,
+                ShadowResourceName: shadowResName));
         }
 
         // Remove raw DX11 `.hlsl` Compute baker sections from intermediate AST so V3ScheduleEmitter does not emit them;
@@ -1123,60 +1142,109 @@ internal static class OffscreenBakeBuilder
         IReadOnlyList<IniStmtNode> stmts,
         HashSet<string> bakerNames,
         string? srcRes,
-        string? aliasResName)
+        string? aliasResName,
+        string? shadowResName)
     {
-        var outList = new List<IniStmtNode>(stmts.Count);
-        foreach (var st in stmts)
-        {
-            if (st is IniRunStmt r && bakerNames.Contains(r.TargetSection.Trim()))
-            {
-                if (aliasResName is not null && srcRes is not null)
-                {
-                    outList.Add(new IniAssignmentStmt(
-                        st.LineNumber,
-                        IniStmtPhase.Normal,
-                        aliasResName,
-                        $"ref {srcRes}",
-                        Modifier: IniBindModifier.Ref,
-                        CleanTargetExpr: srcRes));
-                }
-                continue;
-            }
+        var captureSrc = shadowResName ?? srcRes;
+        var srcTokenRx = srcRes is not null && shadowResName is not null
+            ? new Regex($@"(?<![A-Za-z0-9_\\]){Regex.Escape(srcRes)}(?![A-Za-z0-9_\\])", RegexOptions.IgnoreCase)
+            : null;
 
-            if (st is IniIfChainStmt ic && StatementCallsAny(ic, bakerNames))
+        string? RewriteReadExpr(string? expr) =>
+            expr is null || srcTokenRx is null || shadowResName is null ? expr : srcTokenRx.Replace(expr, shadowResName);
+
+        List<IniStmtNode> Walk(IReadOnlyList<IniStmtNode> list)
+        {
+            var outList = new List<IniStmtNode>(list.Count);
+            foreach (var st in list)
             {
-                var writesSrc = srcRes is not null && StatementWritesTarget(ic, srcRes);
-                if (!writesSrc)
+                if (st is IniRunStmt r && bakerNames.Contains(r.TargetSection.Trim()))
                 {
-                    // Inner dirty-check compute dispatch block: replace with lightweight alias capture in 3D Draw.
-                    if (aliasResName is not null && srcRes is not null)
+                    if (aliasResName is not null && captureSrc is not null)
                     {
                         outList.Add(new IniAssignmentStmt(
                             st.LineNumber,
                             IniStmtPhase.Normal,
                             aliasResName,
-                            $"ref {srcRes}",
+                            $"ref {captureSrc}",
                             Modifier: IniBindModifier.Ref,
-                            CleanTargetExpr: srcRes));
+                            CleanTargetExpr: captureSrc));
                     }
                     continue;
                 }
 
-                // Outer wrapper `if` (contains both compute block and draw-time bind-back): recurse into branches.
-                var newBranches = ic.Branches
-                    .Select(br => br with { Body = RewriteComputeBakerCallerForDraw(br.Body, bakerNames, srcRes, aliasResName) })
-                    .Where(br => br.Body.Count > 0 || br.ConditionRaw is null)
-                    .ToList();
-                if (newBranches.Count > 0)
+                if (st is IniIfChainStmt ic)
                 {
-                    outList.Add(ic with { Branches = newBranches });
-                }
-                continue;
-            }
+                    if (StatementCallsAny(ic, bakerNames))
+                    {
+                        var writesSrc = srcRes is not null && StatementWritesTarget(ic, srcRes);
+                        if (!writesSrc)
+                        {
+                            // Inner dirty-check compute dispatch block: replace with lightweight alias capture in 3D Draw.
+                            if (aliasResName is not null && captureSrc is not null)
+                            {
+                                outList.Add(new IniAssignmentStmt(
+                                    st.LineNumber,
+                                    IniStmtPhase.Normal,
+                                    aliasResName,
+                                    $"ref {captureSrc}",
+                                    Modifier: IniBindModifier.Ref,
+                                    CleanTargetExpr: captureSrc));
+                            }
+                            continue;
+                        }
+                    }
 
-            outList.Add(st);
+                    var newBranches = ic.Branches
+                        .Select(br =>
+                        {
+                            var condRaw = RewriteReadExpr(br.ConditionRaw);
+                            var condAst = condRaw != br.ConditionRaw && condRaw is not null
+                                ? IniExprParser.TryParse(condRaw, out _) ?? br.ConditionAst
+                                : br.ConditionAst;
+                            return br with
+                            {
+                                ConditionRaw = condRaw,
+                                ConditionAst = condAst,
+                                Body = Walk(br.Body)
+                            };
+                        })
+                        .Where(br => br.Body.Count > 0 || br.ConditionRaw is null)
+                        .ToList();
+                    if (newBranches.Count > 0)
+                    {
+                        outList.Add(ic with { Branches = newBranches });
+                    }
+                    continue;
+                }
+
+                if (st is IniVarDeclStmt vd && srcTokenRx is not null && vd.InitialValueExpr is not null)
+                {
+                    var newInit = RewriteReadExpr(vd.InitialValueExpr);
+                    outList.Add(newInit != vd.InitialValueExpr ? vd with { InitialValueExpr = newInit } : vd);
+                    continue;
+                }
+
+                if (st is IniAssignmentStmt a && srcTokenRx is not null)
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    // Keep output bind-back writes targeting `<srcRes>` (`Resource\ZZMI\Diffuse = ref ResourceMSColor_*`) intact,
+                    // while rewriting reads of `<srcRes>` on the RHS to `<shadowResName>`.
+                    var newRhs = RewriteReadExpr(a.RightRawValue) ?? a.RightRawValue;
+                    var newClean = RewriteReadExpr(a.CleanTargetExpr);
+                    if (newRhs != a.RightRawValue || newClean != a.CleanTargetExpr)
+                    {
+                        outList.Add(a with { RightRawValue = newRhs, CleanTargetExpr = newClean });
+                        continue;
+                    }
+                }
+
+                outList.Add(st);
+            }
+            return outList;
         }
-        return outList;
+
+        return Walk(stmts);
     }
 
     private static List<IniStmtNode> RewriteComputeBakerForPreSkin(

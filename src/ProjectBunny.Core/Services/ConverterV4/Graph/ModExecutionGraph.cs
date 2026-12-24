@@ -100,7 +100,9 @@ internal sealed record V4HoistedComputeTextureBakePlan(
     string HoistedCommandListName,
     string? CapturedSourceAliasResource,
     IReadOnlyList<IniStmtNode> HoistedCommandListStatements,
-    IReadOnlyList<IniSectionNode> EmittedBakeShaderSections);
+    IReadOnlyList<IniSectionNode> EmittedBakeShaderSections,
+    string? ShadowedPbSlotResource = null,
+    string? ShadowResourceName = null);
 
 internal sealed record V4VbStreamPreSkinChain(
     string VbSectionName,

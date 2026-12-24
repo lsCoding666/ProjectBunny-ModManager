@@ -15,6 +15,8 @@
 | **KB-004** | 3D 角色转换后黑屏/报错或 2D 切换菜单图标/滑块被误裁剪消失 | 3D 绘制残留 DX11 `ps-u*` UAV 绑定；非 `t100` 的 `Draw_2D.hlsl` 被误判剪枝 | 已根治 (`178215a`) | 带 2D 交互菜单的多套皮肤 |
 | **KB-005** | 大世界实机黑丝/薄纱发黑、失去透肉层次或 CBV 材质参数失效 | 角色界面与大世界 shader 槽位差异、CBV Patch 管线与 `u32 -> blend32` 格式兼容 | 已根治 (`e9b93cf`) | 丝袜 / TTL 薄纱 Mod（详见专项复盘） |
 | **KB-006** | 条件分支内贴图漏刷、PureTex 守卫误刷、或非 RabbitFX Mod 多发 `RfxDraw` | IR 降低/发射阶段的状态汇聚与依赖判定过宽或漏合并 | 已根治 (`ff6de67`) | `roxy`、`dracaene`、多分支皮肤 |
+| **KB-007** | 2D 交互菜单某分页滑块位置与鼠标点击坐标严重错位偏移 | 多着色器 2D UI `CustomShader` 仅取单一 `vs` 文件覆盖 `ps`，丢失独立 `ps`（如 `shape_menu.hlsl`） | 已根治 | `sweater_dracaene_fe899`（Page 3） |
+| **KB-008** | 2D 菜单调色/肤色滑块（Modding Studio `MSColor`）完全无效果，Compute 烘焙从未执行 | `pb_core.ini` 的 `Resource\PB\*` 带 `alias_scope = draw`，全局资源 `= ref Resource\PB\Diffuse` 经静态 `AssignNamedReference` 解析为空 | 已根治 | `sweater_dracaene_fe899`（毛衣/高跟鞋/肤色） |
 
 ---
 
@@ -115,6 +117,40 @@
   - `V4DrawEmitter` 严格校验 `hasPbSlot` 决定是否刷槽；
   - `BodyUsesRabbitFxTransitively` 仅认 `CommandList\RabbitFX\Run`；
   - `PreSkinPlanAssemblyPass` 在计划收尾阶段重建 `LiveResourceNames` 并由 `IrVerificationPass` 守门。
+
+---
+
+### KB-007：多文件 2D UI `CustomShader`（独立 `vs` / `ps`）被单文件覆盖导致分页滑块坐标错位
+
+- **实机症状**：
+  - 德蕾琪娜 `sweater_dracaene_fe899` 的 Modding Studio 菜单前两页正常，切换到 **Page 3**（Skin Gloss / Skin Tone 滑块页）后，画面上的滑块轨道位置与鼠标实际点击/拖拽判定区域明显偏移错位。
+- **取证与排查过程**：
+  1. 核对源 DX11 `Dracaene.ini`，发现 Page 3 调用 `[CustomShaderMSLb18f2c4ce2HUDShapes]`，其声明为 `vs = StudioSliders/menu.hlsl` 与 **`ps = StudioSliders/shape_menu.hlsl`**（两个不同文件）。
+  2. 检查转换产物 `port_v2.ini` 与 `shaders\` 目录，发现 `shape_menu.hlsl` 完全未输出，且 `[CustomShaderMSLb18f2c4ce2HUDShapes]` 被错写为 `vs = shaders\pb_ui_1_menu.hlsl` + `ps = shaders\pb_ui_1_menu.hlsl`。
+- **根本原因**：
+  - `V4AssetPackager.cs` 中 `UiShaderRelPaths` 仅记录每个 UI 段一个路径，解析时写死了 `vsM ?? psM`，忽略了 `ps` 与 `vs` 指向不同 HLSL 文件的场景，导致 `V4DrawEmitter.cs` 把 `vs` 文件同时填给了 `vs` 和 `ps`。
+- **通用修复方案**：
+  - 将 `UiShaderRelPaths` 改为 `(string VsRel, string PsRel)` 二元组；在 [`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs) 中分别解析与规范化 `vs`、`ps` 阶段着色器（同文件自动复用缓存，异文件分别输出 `pb_ui_1_*.hlsl`、`pb_ui_2_*.hlsl`），并在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 独立发射 `vs = ...` 与 `ps = ...`。
+- **适用边界**：所有 `vs` 与 `ps` 分属不同 `.hlsl` 文件的 2D UI Overlay `CustomShader`（含 Modding Studio 多页 HUD）。
+
+---
+
+### KB-008：提升至 PreSkin 的 Compute 贴图烘焙捕获 `alias_scope = draw` 资源（`Resource\PB\*`）始终为空
+
+- **实机症状**：
+  - 德蕾琪娜 `sweater_dracaene_fe899` 的毛衣颜色、高跟鞋颜色与 Page 3 肤色（Skin Tone）滑块调节完全无效果；查看实机 `d3d12_log.txt` 发现 `CustomShaderMSColor` 与 `ResourceV4TexBakeSrc_*` 零次触发。
+- **取证与排查过程**：
+  1. 检查 `port_v2.ini`，`CommandListMSColor_*` 在 3D 绘制期执行 `ResourceV4TexBakeSrc_* = ref Resource\PB\Diffuse`，随后 `[CommandList_PreSkin_Body]` 中的 `*_V4Bake` 读取 `@ResourceV4TexBakeSrc_*` 并调用 `copy_desc` + `CustomShaderMSColor`。
+  2. 核对 `pb_core.ini` 与 `d3d12.dll` 源码（`DX12CommandListExecutor.h:6670`、`DX12CommandListExecutor.cpp:3861`）：
+     - `Resource\PB\Diffuse` 声明了 **`alias_scope = draw`**，赋值只写入执行器局部表 `mLocalResourceAliases`，从不写入全局 `gResourceAliases`；
+     - 而目标 `ResourceV4TexBakeSrc_*` 是全局资源（非 `alias_scope = draw`），其 `= ref Resource\PB\Diffuse` 落入静态函数 `DX12CommandListExecutor::AssignNamedReference`，仅查全局 `gResourceAliases.Resolve(...)`，结果永远解析为空！
+- **根本原因**：
+  - `OffscreenBakeBuilder` 将 3D 绘制期 Compute 贴图烘焙提升到 PreSkin 时，直接把 `Resource\ZZMI\Diffuse` 下沉为 `Resource\PB\Diffuse` 作为全局捕获源，撞上了 DX12 `alias_scope = draw` 的局部作用域隔离。
+  - （注：同包内 `CustomShaderMSSkinGloss` 属于耦合 DX11 引擎 3D 光照寄存器的附加 PixelShader，已被 `UnsupportedEffectPruner` 按预期安全剥离为 `PrunedGameCbCoupled`，与本条调色 Compute 烘焙无关。）
+- **通用修复方案**：
+  - 在 [`OffscreenBakeBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/OffscreenBakeBuilder.cs) 检测到被提升的 Compute 贴图烘焙源为 `Resource\ZZMI\*` / `Resource\PB\*` 时，自动分配非 draw-local 的全局影子资源 `ResourceV4PbBakeShadow_<Slot>`，将烘焙绘制桩内的读/捕获改为读取影子资源（同时保留对 `Resource\PB\<Slot>` 的烘焙结果回写）。
+  - 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中，对非烘焙绘制桩里的 `PbTextureSlotOp` 自动补发同步赋值 `ResourceV4PbBakeShadow_<Slot> = ref <Target>`；在 [`V4PreSkinEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4PreSkinEmitter.cs) 与 [`IrVerificationPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/IrVerificationPass.cs) 中声明并放行该影子资源。
+- **适用边界**：所有依赖 `Resource\ZZMI\*` / `Resource\PB\*` 作为源贴图并被 V4 提升至 PreSkin 执行的 Compute 贴图烘焙 / 实时调色 / 肤色 Shader（零改动 `d3d12.dll`）。
 
 ---
 
