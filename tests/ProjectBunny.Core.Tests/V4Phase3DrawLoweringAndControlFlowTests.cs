@@ -715,4 +715,214 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void DdsChannelSampler_DetectsSwappedLightMapAndMaterialMap_AndDrawLoweringAutoFixes()
+    {
+        static byte[] BuildRgba8Dds(int width, int height, Func<int, (byte R, byte G, byte B)> pixelFn)
+        {
+            var buf = new byte[148 + width * height * 4];
+            BitConverter.GetBytes(0x20534444u).CopyTo(buf, 0); // "DDS "
+            BitConverter.GetBytes(124u).CopyTo(buf, 4);
+            BitConverter.GetBytes(0x1007u).CopyTo(buf, 8);
+            BitConverter.GetBytes((uint)height).CopyTo(buf, 12);
+            BitConverter.GetBytes((uint)width).CopyTo(buf, 16);
+            BitConverter.GetBytes(32u).CopyTo(buf, 76);
+            BitConverter.GetBytes(0x4u).CopyTo(buf, 80); // DDPF_FOURCC
+            BitConverter.GetBytes(0x30315844u).CopyTo(buf, 84); // "DX10"
+            BitConverter.GetBytes(28u).CopyTo(buf, 128); // DXGI_FORMAT_R8G8B8A8_UNORM
+            BitConverter.GetBytes(3u).CopyTo(buf, 132);
+            BitConverter.GetBytes(1u).CopyTo(buf, 140);
+            for (var i = 0; i < width * height; i++)
+            {
+                var (r, g, b) = pixelFn(i);
+                var off = 148 + i * 4;
+                buf[off] = r;
+                buf[off + 1] = g;
+                buf[off + 2] = b;
+                buf[off + 3] = 255;
+            }
+            return buf;
+        }
+
+        // Authentic ZZZ MaterialMap: flat R≈255, G=92 (hair material ID), low B
+        var realMaterialMapDds = BuildRgba8Dds(16, 16, i => (254, 92, 4));
+        // Authentic ZZZ LightMap: varying AO R (120..255), low G≈10
+        var realLightMapDds = BuildRgba8Dds(16, 16, i => ((byte)(120 + (i % 8) * 18), 10, 4));
+
+        Assert.True(DdsChannelSampler.TrySampleRgbStats(realMaterialMapDds, out var mmStats));
+        Assert.True(DdsChannelSampler.TrySampleRgbStats(realLightMapDds, out var lmStats));
+        Assert.False(DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(lmStats, mmStats));
+        Assert.True(DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(mmStats, lmStats));
+
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb-v4-p3-swap-lm-mm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string modIni = """
+                [Constants]
+                global $active = 0
+
+                [TextureOverrideHeadBlend]
+                hash = 11110001
+                handling = skip
+                vb2 = ResourceHeadBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHeadPos
+                    draw = 3, 0
+                endif
+                $active = 1
+
+                [TextureOverrideHeadTexcoord]
+                hash = 11110002
+                vb1 = ResourceHeadTex
+
+                [TextureOverrideHeadIB]
+                hash = c4eb6168
+                handling = skip
+
+                [TextureOverrideHeadA]
+                hash = c4eb6168
+                match_first_index = 0
+                ib = ResourceHeadAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideHeadAMaterialMap]
+                hash = 8e3a20ea
+                this = ResourceHeadAMaterialMap
+
+                [TextureOverrideHeadALightMap]
+                hash = 2af66072
+                this = ResourceHeadALightMap
+
+                [ResourceHeadPos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceHeadBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceHeadTex]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+                [ResourceHeadAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib.ib
+                [ResourceHeadALightMap]
+                filename = swapped_lm.dds
+                [ResourceHeadAMaterialMap]
+                filename = swapped_mm.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[120]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[96]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[60]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib.ib"), new byte[12]);
+            // Intentionally swapped filenames: LightMap holds MaterialMap bytes and vice versa.
+            File.WriteAllBytes(Path.Combine(tmpDir, "swapped_lm.dds"), realMaterialMapDds);
+            File.WriteAllBytes(Path.Combine(tmpDir, "swapped_mm.dds"), realLightMapDds);
+
+            // Intentionally include poisoned auto-learned KnownDx11TextureHashes matching the swapped section names,
+            // to verify physical DDS channel inspection overrides poisoned local learned-dx11.json entries.
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "be6302cd",
+                Ranges: [new PartDrawRange("BodyA", 0, 3)],
+                PreSkin: new PreSkinSignature("ffff0001", "cccc0001", "dddd0001"),
+                KnownDx11Hashes: ["c4eb6168"],
+                KnownDx11VbHashes: ["11110001", "11110002"],
+                KnownDx11TextureHashes: new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["ps-t5"] = ["2af66072"],
+                    ["ps-t6"] = ["8e3a20ea"]
+                });
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("swap_test", "SwapTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "swap_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+
+            var printed = LoweredDrawOpPrinter.PrintOps(plan.DrawPlans.Single().Operations);
+            Assert.Contains(@"Resource\PB\LightMap = ref ResourceHeadAMaterialMap", printed, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(@"Resource\PB\MaterialMap = ref ResourceHeadALightMap", printed, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(meg.Diagnostics.Entries, d => d.Code == "V4_SWAPPED_LIGHTMAP_MATERIALMAP_AUTOFIXED");
+
+            // Verify sibling IR was normalized in place so CollectLearnedMappings learns the corrected ps-t5/ps-t6 hashes.
+            var learned = Dx11ProfileMatcher.CollectLearnedMappings(plan.LegacyMatch);
+            var bodyLearned = Assert.Single(learned);
+            Assert.NotNull(bodyLearned.Dx11TextureHashes);
+            Assert.Contains("8e3a20ea", bodyLearned.Dx11TextureHashes!["ps-t5"]);
+            Assert.Contains("2af66072", bodyLearned.Dx11TextureHashes!["ps-t6"]);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+
+        // Also verify BC7 Mode 5 block decoding (7-bit RGB endpoints + 8-bit A + channel rotation).
+        static byte[] BuildBc7Mode5Dds(int blocksX, int blocksY, Func<int, (int R7, int G7, int B7, int A8, int Rot)> blockFn)
+        {
+            var totalBlocks = blocksX * blocksY;
+            var buf = new byte[148 + totalBlocks * 16];
+            BitConverter.GetBytes(0x20534444u).CopyTo(buf, 0);
+            BitConverter.GetBytes(124u).CopyTo(buf, 4);
+            BitConverter.GetBytes(0x1007u).CopyTo(buf, 8);
+            BitConverter.GetBytes((uint)(blocksY * 4)).CopyTo(buf, 12);
+            BitConverter.GetBytes((uint)(blocksX * 4)).CopyTo(buf, 16);
+            BitConverter.GetBytes(32u).CopyTo(buf, 76);
+            BitConverter.GetBytes(0x4u).CopyTo(buf, 80);
+            BitConverter.GetBytes(0x30315844u).CopyTo(buf, 84);
+            BitConverter.GetBytes(98u).CopyTo(buf, 128); // DXGI_FORMAT_BC7_UNORM
+            BitConverter.GetBytes(3u).CopyTo(buf, 132);
+            BitConverter.GetBytes(1u).CopyTo(buf, 140);
+
+            for (var bi = 0; bi < totalBlocks; bi++)
+            {
+                var (r7, g7, b7, a8, rot) = blockFn(bi);
+                ulong lo = 0, hi = 0;
+                var pos = 0;
+                void WriteBits(int val, int count)
+                {
+                    for (var k = 0; k < count; k++)
+                    {
+                        if (((val >> k) & 1) != 0)
+                        {
+                            if (pos < 64) lo |= 1UL << pos;
+                            else hi |= 1UL << (pos - 64);
+                        }
+                        pos++;
+                    }
+                }
+                WriteBits(0b100000, 6); // BC7 Mode 5 (5 zero bits followed by 1)
+                WriteBits(rot, 2);
+                WriteBits(r7, 7); WriteBits(r7, 7);
+                WriteBits(g7, 7); WriteBits(g7, 7);
+                WriteBits(b7, 7); WriteBits(b7, 7);
+                WriteBits(a8, 8); WriteBits(a8, 8);
+                BitConverter.GetBytes(lo).CopyTo(buf, 148 + bi * 16);
+                BitConverter.GetBytes(hi).CopyTo(buf, 148 + bi * 16 + 8);
+            }
+            return buf;
+        }
+
+        // BC7 Mode 5 with rotation=1 (swaps R and A): stored A=255 becomes R=255 after rotation!
+        var bc7MatMap = BuildBc7Mode5Dds(8, 8, _ => (R7: 127, G7: 46, B7: 2, A8: 255, Rot: 1));
+        var bc7LightMap = BuildBc7Mode5Dds(8, 8, i => (R7: 60 + (i % 8) * 9, G7: 6, B7: 2, A8: 255, Rot: 0));
+        Assert.True(DdsChannelSampler.TrySampleRgbStats(bc7MatMap, out var bc7MmStats));
+        Assert.True(DdsChannelSampler.TrySampleRgbStats(bc7LightMap, out var bc7LmStats));
+        Assert.True(bc7MmStats.MeanR >= 254.0 && bc7MmStats.MeanG >= 90.0);
+        Assert.True(DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(bc7MmStats, bc7LmStats));
+        Assert.False(DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(bc7LmStats, bc7MmStats));
+    }
 }

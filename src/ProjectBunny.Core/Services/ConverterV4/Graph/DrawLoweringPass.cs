@@ -198,10 +198,16 @@ internal static class DrawLoweringPass
             var preambleOps = new List<LoweredDrawOp>();
             var hasInitialPendingPb = false;
 
-            // 1a. Classic XXMI sibling texture overrides.
+            // 1a. Classic XXMI sibling texture overrides (with automatic swapped LightMap/MaterialMap repair).
             if (draw.SiblingTextures is { Count: > 0 })
             {
-                foreach (var (slotKind, rawTexBody, _) in draw.SiblingTextures)
+                var resolvedSiblings = ResolveAndNormalizeSiblingTextures(
+                    plan,
+                    draw,
+                    part,
+                    draw.SiblingTextures);
+
+                foreach (var (slotKind, rawTexBody, _) in resolvedSiblings)
                 {
                     var slotName = Dx11IniSyntax.ResolveTextureSlot(slotKind, part.TextureSlotMap);
                     if (boundPsSlots.Contains(slotName)) continue;
@@ -2209,6 +2215,145 @@ internal static class DrawLoweringPass
         if (string.IsNullOrWhiteSpace(body)) return [];
         var doc = IniParser.Parse($"[{sectionName}]\n{body}\n", sourceIni);
         return doc.Sections.Count > 0 ? doc.Sections[0].Statements : [];
+    }
+
+    private static IReadOnlyList<(string SlotKind, string RawBody, string? Dx11TexHash)> ResolveAndNormalizeSiblingTextures(
+        V4CompiledPlan plan,
+        IbDrawInfo draw,
+        CharacterPartProfile part,
+        IReadOnlyList<(string SlotKind, string RawBody, string? Dx11TexHash)> siblings)
+    {
+        var list = siblings.ToList();
+        var ddsConfirmed = new bool[list.Count];
+        var changed = false;
+
+        // Priority 1: Sample DDS coarse-block RGB distributions when a (LightMap, MaterialMap) pair exists.
+        // Physical pixel evidence takes precedence over auto-learned KnownDx11TextureHashes, because
+        // local learned-dx11.json can itself have recorded author-swapped legacy XXMI section names.
+        var lmIndices = new List<int>();
+        var mmIndices = new List<int>();
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i].SlotKind.Equals("LightMap", StringComparison.OrdinalIgnoreCase)) lmIndices.Add(i);
+            else if (list[i].SlotKind.Equals("MaterialMap", StringComparison.OrdinalIgnoreCase)) mmIndices.Add(i);
+        }
+
+        if (lmIndices.Count == 1 && mmIndices.Count == 1)
+        {
+            var lmIdx = lmIndices[0];
+            var mmIdx = mmIndices[0];
+            if (TryExtractSingleThisResourceName(list[lmIdx].RawBody, out var lmResName)
+                && TryExtractSingleThisResourceName(list[mmIdx].RawBody, out var mmResName)
+                && !lmResName.Equals(mmResName, StringComparison.OrdinalIgnoreCase)
+                && TrySampleResourceDdsStats(plan.Graph, lmResName, out var lmStats)
+                && TrySampleResourceDdsStats(plan.Graph, mmResName, out var mmStats))
+            {
+                if (DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(lmStats, mmStats))
+                {
+                    list[lmIdx] = ("MaterialMap", list[lmIdx].RawBody, list[lmIdx].Dx11TexHash);
+                    list[mmIdx] = ("LightMap", list[mmIdx].RawBody, list[mmIdx].Dx11TexHash);
+                    ddsConfirmed[lmIdx] = true;
+                    ddsConfirmed[mmIdx] = true;
+                    changed = true;
+                    plan.Graph.Diagnostics.AddInfo(
+                        "V4_SWAPPED_LIGHTMAP_MATERIALMAP_AUTOFIXED",
+                        "DrawLoweringPass",
+                        draw.SectionName,
+                        $"检测到旧版 XXMI 贴图段 [{draw.SectionName}] 的 LightMap({lmResName}) 与 MaterialMap({mmResName}) 命名互反，已按通道特征自动纠偏互换。");
+                }
+                else if (DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(mmStats, lmStats))
+                {
+                    // Physically confirmed in canonical order; prevent poisoned auto-learn hashes from flipping it.
+                    ddsConfirmed[lmIdx] = true;
+                    ddsConfirmed[mmIdx] = true;
+                }
+            }
+        }
+
+        // Priority 2: Fallback to KnownDx11TextureHashes when DDS sampling was inconclusive or only one map is present.
+        if (part.KnownDx11TextureHashes is { Count: > 0 })
+        {
+            part.KnownDx11TextureHashes.TryGetValue("ps-t5", out var lmHashes);
+            part.KnownDx11TextureHashes.TryGetValue("ps-t6", out var mmHashes);
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (ddsConfirmed[i]) continue;
+                var (kind, body, texHash) = list[i];
+                if (string.IsNullOrWhiteSpace(texHash)) continue;
+                if (!kind.Equals("LightMap", StringComparison.OrdinalIgnoreCase)
+                    && !kind.Equals("MaterialMap", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var isKnownLm = lmHashes?.Any(h => h.Equals(texHash, StringComparison.OrdinalIgnoreCase)) == true;
+                var isKnownMm = mmHashes?.Any(h => h.Equals(texHash, StringComparison.OrdinalIgnoreCase)) == true;
+                if (isKnownLm && !isKnownMm && !kind.Equals("LightMap", StringComparison.OrdinalIgnoreCase))
+                {
+                    list[i] = ("LightMap", body, texHash);
+                    changed = true;
+                }
+                else if (isKnownMm && !isKnownLm && !kind.Equals("MaterialMap", StringComparison.OrdinalIgnoreCase))
+                {
+                    list[i] = ("MaterialMap", body, texHash);
+                    changed = true;
+                }
+            }
+        }
+
+        // Write normalized slot kinds back onto the draw IR so downstream auto-learn records corrected ps-t5/ps-t6 hashes.
+        if (changed && draw.SiblingTextures is not null && draw.SiblingTextures.Count == list.Count)
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                draw.SiblingTextures[i] = list[i];
+            }
+        }
+
+        return list;
+    }
+
+    private static readonly Regex SiblingThisAssignRegex = new(
+        @"^this[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static bool TryExtractSingleThisResourceName(string rawBody, out string resourceName)
+    {
+        resourceName = string.Empty;
+        string? found = null;
+        foreach (var rawLine in rawBody.Split(['\r', '\n']))
+        {
+            var t = rawLine.Split(';')[0].Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+            var m = SiblingThisAssignRegex.Match(t);
+            if (!m.Success) continue;
+            var candidate = m.Groups[1].Value.Trim();
+            if (candidate.Equals("null", StringComparison.OrdinalIgnoreCase)) continue;
+            if (found is not null && !found.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                return false; // multi-variant conditional texture: do not guess
+            }
+            found = candidate;
+        }
+        if (string.IsNullOrWhiteSpace(found)) return false;
+        resourceName = found;
+        return true;
+    }
+
+    private static bool TrySampleResourceDdsStats(
+        ModExecutionGraph meg,
+        string resourceName,
+        out DdsRgbChannelStats stats)
+    {
+        stats = default;
+        if (!meg.Resources.TryGetValue(resourceName, out var node)
+            || string.IsNullOrWhiteSpace(node.ResolvedVfsPath)
+            || !node.ResolvedVfsPath.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)
+            || !meg.Vfs.HasBytes(node.ResolvedVfsPath))
+        {
+            return false;
+        }
+        return DdsChannelSampler.TrySampleRgbStats(meg.Vfs.ReadBytes(node.ResolvedVfsPath), out stats);
     }
 
     private static HashSet<string> CollectPreFirstDrawBoundPsSlots(
