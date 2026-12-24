@@ -342,6 +342,7 @@ internal static class Dx11ProfileMatcher
                     }
 
                     string? targetSlot = null;
+                    var isAdditiveRfx = !pt.IsSkipOnly && !pt.IsFlagOnly && IsAdditiveRabbitFxOverlay(pt.Body);
                     var part = skin.Parts.FirstOrDefault(p =>
                         p.KnownDx11Hashes is not null
                         && p.KnownDx11Hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
@@ -349,20 +350,44 @@ internal static class Dx11ProfileMatcher
 
                     if (part is null && !pt.IsSkipOnly && !pt.IsFlagOnly)
                     {
-                        foreach (var candidatePart in skin.Parts)
+                        if (isAdditiveRfx)
                         {
-                            if (replacedPartIbs.Contains(candidatePart.Dx12IbHash)) continue;
-                            if (candidatePart.KnownDx11TextureHashes is null) continue;
-                            foreach (var (slotKey, hashes) in candidatePart.KnownDx11TextureHashes)
+                            // Additive RabbitFX overlays (e.g. separate `MiyabiFX.ini` hooking `09a2bbd1` Diffuse hash or
+                            // `bc586fd9` VB hash without `this =`) attach onto 3D-replaced parts via exact sibling texture hash,
+                            // KnownDx11TextureHashes, or KnownDx11VbHashes.
+                            part = curMatches
+                                .FirstOrDefault(m => m.Draw.SiblingTextures is { Count: > 0 }
+                                    && m.Draw.SiblingTextures.Any(t =>
+                                        !string.IsNullOrWhiteSpace(t.Dx11TexHash)
+                                        && t.Dx11TexHash.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))
+                                .Part;
+
+                            part ??= skin.Parts.FirstOrDefault(p =>
+                                p.KnownDx11TextureHashes is not null
+                                && p.KnownDx11TextureHashes.Values.Any(hashes =>
+                                    hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase))));
+
+                            part ??= skin.Parts.FirstOrDefault(p =>
+                                p.KnownDx11VbHashes is not null
+                                && p.KnownDx11VbHashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
+                        }
+                        else
+                        {
+                            foreach (var candidatePart in skin.Parts)
                             {
-                                if (hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))
+                                if (replacedPartIbs.Contains(candidatePart.Dx12IbHash)) continue;
+                                if (candidatePart.KnownDx11TextureHashes is null) continue;
+                                foreach (var (slotKey, hashes) in candidatePart.KnownDx11TextureHashes)
                                 {
-                                    part = candidatePart;
-                                    targetSlot = slotKey;
-                                    break;
+                                    if (hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        part = candidatePart;
+                                        targetSlot = slotKey;
+                                        break;
+                                    }
                                 }
+                                if (part is not null) break;
                             }
-                            if (part is not null) break;
                         }
                     }
 
@@ -379,7 +404,7 @@ internal static class Dx11ProfileMatcher
                                 IsSkipOnly = true
                             };
                         }
-                        else
+                        else if (!isAdditiveRfx)
                         {
                             targetSlot ??= InferTextureSlotFromSectionName(pt.SectionName, part.TextureSlotMap);
                         }
@@ -1671,6 +1696,19 @@ internal static class Dx11ProfileMatcher
         }
 
         return null;
+    }
+
+    private static bool IsAdditiveRabbitFxOverlay(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        if (Regex.IsMatch(body, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            return false;
+        }
+        return Regex.IsMatch(
+            body,
+            @"(?:CommandList\\RabbitFX\\Run|\$\\RabbitFX\\|Resource\\RabbitFX\\|^[ \t]*ps-t1[78][ \t]*=)",
+            RegexOptions.Multiline | RegexOptions.IgnoreCase);
     }
 
     private static bool HeuristicTexSectionConflictsWithPart(string sectionName, string partId)

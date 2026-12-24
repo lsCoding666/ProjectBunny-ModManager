@@ -47,7 +47,8 @@ internal sealed record DrawLoweringContext(
     IReadOnlySet<string>? CapturedAuxPsSlotResources = null,
     bool? HasCensorSlotOffset = null,
     IReadOnlyDictionary<string, string>? PbBakeShadowBySlot = null,
-    IReadOnlySet<string>? MatCapArrayResourceNames = null);
+    IReadOnlySet<string>? MatCapArrayResourceNames = null,
+    bool IbWrapperHasDrawAuto = false);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -197,6 +198,7 @@ internal static class DrawLoweringPass
 
         var referencedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var referencedCustomShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var inlinedPureTexPlans = new HashSet<CompiledPureTexPlan>(ReferenceEqualityComparer.Instance);
 
         // 1. Lower every matched Draw plan.
         foreach (var dp in plan.DrawPlans)
@@ -264,13 +266,30 @@ internal static class DrawLoweringPass
             {
                 var seenInlinedSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var seenTopLevelKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var hasInlinedRabbitFxOverlay = false;
                 foreach (var ptPlan in partPureTexList)
                 {
                     var pt = ptPlan.Override;
-                    if (!string.IsNullOrWhiteSpace(ptPlan.TargetSlot))
+                    var ptStmts = ptPlan.SourceSection?.Statements
+                        ?? ParseSyntheticBody(pt.SectionName, pt.Body, pt.SourceIni);
+                    var ptUsesRabbitFx = BodyUsesRabbitFxTransitively(ptStmts, callableStmts);
+                    var ptHasThisAssign = EnumerateAllStmts(ptStmts).OfType<IniAssignmentStmt>().Any(a =>
+                        a.LeftTarget.Trim().Equals("this", StringComparison.OrdinalIgnoreCase));
+                    var isAdditiveRfx = ptUsesRabbitFx && !ptHasThisAssign;
+
+                    if (isAdditiveRfx)
+                    {
+                        inlinedPureTexPlans.Add(ptPlan);
+                        if (hasInlinedRabbitFxOverlay)
+                        {
+                            continue;
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(ptPlan.TargetSlot))
                     {
                         if (boundPsSlots.Contains(ptPlan.TargetSlot) || !seenInlinedSlots.Add(ptPlan.TargetSlot))
                         {
+                            inlinedPureTexPlans.Add(ptPlan);
                             continue;
                         }
                     }
@@ -279,12 +298,11 @@ internal static class DrawLoweringPass
                         var ptSlots = Dx11IniSyntax.CollectBoundPsSlots(pt.Body, part.TextureSlotMap);
                         if (ptSlots.Count > 0 && ptSlots.All(boundPsSlots.Contains))
                         {
+                            inlinedPureTexPlans.Add(ptPlan);
                             continue;
                         }
                     }
 
-                    var ptStmts = ptPlan.SourceSection?.Statements
-                        ?? ParseSyntheticBody(pt.SectionName, pt.Body, pt.SourceIni);
                     var ptCtx = CreateSubContext(
                         DrawLoweringMode.PureTexture,
                         part.TextureSlotMap,
@@ -294,21 +312,32 @@ internal static class DrawLoweringPass
                         uiSavedSlotResources,
                         preservedCbPatch,
                         useSharedCoreFallbackResources,
-                        ptPlan.TargetSlot,
+                        isAdditiveRfx ? null : ptPlan.TargetSlot,
                         referencedResources,
-                        referencedCustomShaders);
+                        referencedCustomShaders,
+                        enableRabbitFxRouting: ptUsesRabbitFx);
                     var ptOps = LowerSection(ptStmts, ptCtx);
                     if (ptOps.Count == 0) continue;
 
-                    if (!string.IsNullOrWhiteSpace(ptPlan.TargetSlot))
+                    inlinedPureTexPlans.Add(ptPlan);
+                    if (isAdditiveRfx && ContainsRfxOp(ptOps))
                     {
-                        boundPsSlots.Add(ptPlan.TargetSlot);
+                        usesRabbitFx = true;
+                        hasInlinedRabbitFxOverlay = true;
                     }
-                    else
+
+                    if (!isAdditiveRfx)
                     {
-                        foreach (var s in Dx11IniSyntax.CollectBoundPsSlots(pt.Body, part.TextureSlotMap))
+                        if (!string.IsNullOrWhiteSpace(ptPlan.TargetSlot))
                         {
-                            boundPsSlots.Add(s);
+                            boundPsSlots.Add(ptPlan.TargetSlot);
+                        }
+                        else
+                        {
+                            foreach (var s in Dx11IniSyntax.CollectBoundPsSlots(pt.Body, part.TextureSlotMap))
+                            {
+                                boundPsSlots.Add(s);
+                            }
                         }
                     }
 
@@ -550,6 +579,9 @@ internal static class DrawLoweringPass
                 : null;
             var appendAutoAfterCondIb = isConditionalGeomDraw
                 && !HasTransitiveDrawCallAst(effStmts, callableStmts);
+            var ibWrapperHasDrawAuto = !appendAutoAfterCondIb
+                && ibRenameMap.Count > 1
+                && frontend.IbWrapperHasDrawAutoHashes.Contains(draw.Dx11Hash);
 
             var bodyCtx = new DrawLoweringContext(
                 Mode: DrawLoweringMode.Draw3D,
@@ -573,6 +605,7 @@ internal static class DrawLoweringPass
                 TtlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers,
                 ConditionalIbPrependedOps: conditionalIbPrep,
                 AppendDrawAutoAfterConditionalIb: appendAutoAfterCondIb,
+                IbWrapperHasDrawAuto: ibWrapperHasDrawAuto,
                 UseFaceOutlineRouting: isFaceDrawWithOutline,
                 UseSharedCoreFallbackResources: useSharedCoreFallbackResources,
                 EnableRabbitFxRouting: usesRabbitFx,
@@ -635,6 +668,7 @@ internal static class DrawLoweringPass
                     LineDrawRemap = null,
                     ConditionalIbPrependedOps = null,
                     AppendDrawAutoAfterConditionalIb = false,
+                    IbWrapperHasDrawAuto = false,
                     EnableRabbitFxRouting = bUsesRfx,
                     IsTopLevelDrawOverride = false,
                     InitialHasPendingPbSlots = false,
@@ -663,7 +697,7 @@ internal static class DrawLoweringPass
         for (var i = 0; i < plan.PureTexPlans.Count; i++)
         {
             var ptPlan = plan.PureTexPlans[i];
-            if (ptPlan.Override.IsFlagOnly)
+            if (ptPlan.Override.IsFlagOnly || inlinedPureTexPlans.Contains(ptPlan))
             {
                 continue;
             }
@@ -807,6 +841,7 @@ internal static class DrawLoweringPass
                 TtlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers,
                 ConditionalIbPrependedOps: null,
                 AppendDrawAutoAfterConditionalIb: false,
+                IbWrapperHasDrawAuto: false,
                 UseFaceOutlineRouting: isFaceHelper,
                 UseSharedCoreFallbackResources: useSharedCoreFallbackResources,
                 EnableRabbitFxRouting: isRfxHelper,
@@ -1048,6 +1083,14 @@ internal static class DrawLoweringPass
             {
                 state.FlushPendingConditionalAutoDraw(brOps);
             }
+            else if (ctx.IbWrapperHasDrawAuto
+                     && depth == 0
+                     && EnumerateAllOps(brOps).Any(o => o is ResourceBindOp b && b.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase))
+                     && !HasTransitiveDrawCallInOps(brOps, EmptyCallableStmts))
+            {
+                state.FlushPendingPbSlots(brOps, LoweredDrawPhase.Normal);
+                EmitDrawOrRfx(ctx, brOps, null);
+            }
 
             if (entrySnapshot.TtlMaskEmittedForCurrentDraw && !state.TtlMaskEmittedForCurrentDraw)
             {
@@ -1210,6 +1253,8 @@ internal static class DrawLoweringPass
         var argsRaw = draw.ArgumentsRaw.Trim();
         if (draw.IsAuto || argsRaw.StartsWith("auto", StringComparison.OrdinalIgnoreCase))
         {
+            state.PendingConditionalAutoDraw = false;
+            state.PendingConditionalAutoDrawDepth = -1;
             state.FlushPendingPbSlots(ops, LoweredDrawPhase.Normal);
             state.RecordTextureScope(ctx.ScopePrefix, "drawindexed:auto");
             if (ctx.LineDrawRemap is not null && ctx.LineDrawRemap.TryGetValue(draw.LineNumber, out var autoMapped))
@@ -1233,6 +1278,8 @@ internal static class DrawLoweringPass
             && int.TryParse(parsed.Start, out var dStart)
             && int.TryParse(parsed.Base ?? "0", out var dBase))
         {
+            state.PendingConditionalAutoDraw = false;
+            state.PendingConditionalAutoDrawDepth = -1;
             state.FlushPendingPbSlots(ops, LoweredDrawPhase.Normal);
             state.RecordTextureScope(ctx.ScopePrefix, $"drawindexed:{dCount},{dStart},{dBase}");
 
@@ -1290,6 +1337,7 @@ internal static class DrawLoweringPass
         if (ctx.Mode == DrawLoweringMode.PureTexture)
         {
             if (PureTexDropKeyRegex.IsMatch(lhs)) return;
+            if (TryLowerRabbitFxAssignment(lhs, rhs, cleanRhs, ctx, ops)) return;
             if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(rawLine, rawLine, preserveStandardRabbitFxPbrSlots: true)) return;
 
             if (lhs.Equals("this", StringComparison.OrdinalIgnoreCase))
@@ -1525,66 +1573,9 @@ internal static class DrawLoweringPass
         // 5. RabbitFX FXMap (ps-t18) / GlowMap (ps-t17) / params.
         // Skip routing literal ps-t17/ps-t18 when the RHS is a captured save/restore backup buffer
         // (e.g. ModSmith `Resource* = ref ps-t17/18` restore helpers).
-        if (ctx.EnableRabbitFxRouting && ctx.UseSharedCoreFallbackResources)
+        if (TryLowerRabbitFxAssignment(lhs, rhs, cleanRhs, ctx, ops))
         {
-            var isCapturedAuxBackup = ctx.CapturedAuxPsSlotResources is not null
-                                      && ctx.CapturedAuxPsSlotResources.Contains(cleanRhs);
-            if (lhs.Equals(@"Resource\RabbitFX\FXMap", StringComparison.OrdinalIgnoreCase)
-                || (lhs.Equals("ps-t18", StringComparison.OrdinalIgnoreCase) && !isCapturedAuxBackup))
-            {
-                if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
-                {
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingMaskResourceName, "null"));
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasFxVarName, "0"));
-                }
-                else if (ctx.KnownResourceNames is null || ctx.KnownResourceNames.Contains(cleanRhs))
-                {
-                    ctx.ReferencedResources.Add(cleanRhs);
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingMaskResourceName, $"ref {cleanRhs}"));
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasFxVarName, "1"));
-                }
-                return;
-            }
-
-            if (lhs.Equals(@"Resource\RabbitFX\GlowMap", StringComparison.OrdinalIgnoreCase)
-                || (lhs.Equals("ps-t17", StringComparison.OrdinalIgnoreCase) && !isCapturedAuxBackup))
-            {
-                if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
-                {
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingGlowResourceName, "null"));
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasGlowVarName, "0"));
-                }
-                else if (ctx.KnownResourceNames is null || ctx.KnownResourceNames.Contains(cleanRhs))
-                {
-                    ctx.ReferencedResources.Add(cleanRhs);
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingGlowResourceName, $"ref {cleanRhs}"));
-                    ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasGlowVarName, "1"));
-                }
-                return;
-            }
-
-            var rfxPm = RfxParamVarRegex.Match(lhs);
-            if (rfxPm.Success)
-            {
-                var paramVal = ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(rhs);
-                if (!string.IsNullOrEmpty(paramVal))
-                {
-                    var dstVar = rfxPm.Groups[1].Value.ToLowerInvariant() switch
-                    {
-                        "brightness" => Dx12ModService.SharedRfxPendingBrightnessVarName,
-                        "interpolate" => Dx12ModService.SharedRfxPendingInterpolateVarName,
-                        "h" => Dx12ModService.SharedRfxPendingHVarName,
-                        "s" => Dx12ModService.SharedRfxPendingSVarName,
-                        "v" => Dx12ModService.SharedRfxPendingVVarName,
-                        _ => null
-                    };
-                    if (dstVar is not null)
-                    {
-                        ops.Add(new RfxParamOp(dstVar, paramVal));
-                    }
-                }
-                return;
-            }
+            return;
         }
 
         if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(rawLine, rawLine, preserveStandardRabbitFxPbrSlots: true))
@@ -2499,7 +2490,8 @@ internal static class DrawLoweringPass
         string? targetSlotOverride,
         HashSet<string> referencedResources,
         HashSet<string> referencedCustomShaders,
-        bool? hasCensorSlotOffset = null) => new(
+        bool? hasCensorSlotOffset = null,
+        bool enableRabbitFxRouting = false) => new(
             Mode: mode,
             SlotMap: slotMap,
             DrawRemap: null,
@@ -2519,9 +2511,10 @@ internal static class DrawLoweringPass
             TtlNeedsCallerMaskHelpers: null,
             ConditionalIbPrependedOps: null,
             AppendDrawAutoAfterConditionalIb: false,
+            IbWrapperHasDrawAuto: false,
             UseFaceOutlineRouting: false,
             UseSharedCoreFallbackResources: useSharedCoreFallbackResources,
-            EnableRabbitFxRouting: false,
+            EnableRabbitFxRouting: enableRabbitFxRouting,
             IsTopLevelDrawOverride: false,
             InitialHasPendingPbSlots: false,
             TargetSlotOverride: targetSlotOverride,
@@ -2731,14 +2724,14 @@ internal static class DrawLoweringPass
             return true;
         }
 
-        bool ScanBlock(IReadOnlyList<IniStmtNode> block)
+        bool ScanBlock(IReadOnlyList<IniStmtNode> block, HashSet<string> outBound)
         {
             foreach (var stmt in block)
             {
                 switch (stmt)
                 {
                     case IniAssignmentStmt a:
-                        RecordSlot(a, slotMap, bound);
+                        RecordSlot(a, slotMap, outBound);
                         break;
                     case IniDrawStmt d:
                         if (IsNonZeroDraw(d))
@@ -2758,12 +2751,30 @@ internal static class DrawLoweringPass
                         break;
                     case IniIfChainStmt ic:
                         var anyBranchDrew = false;
+                        var hasElse = ic.Branches.Any(b => b.ConditionRaw is null);
+                        HashSet<string>? definiteBranchSlots = null;
                         foreach (var br in ic.Branches)
                         {
-                            if (ScanBlock(br.Body))
+                            var branchBound = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            if (ScanBlock(br.Body, branchBound))
                             {
                                 anyBranchDrew = true;
                             }
+                            if (hasElse)
+                            {
+                                if (definiteBranchSlots is null)
+                                {
+                                    definiteBranchSlots = branchBound;
+                                }
+                                else
+                                {
+                                    definiteBranchSlots.IntersectWith(branchBound);
+                                }
+                            }
+                        }
+                        if (definiteBranchSlots is { Count: > 0 })
+                        {
+                            outBound.UnionWith(definiteBranchSlots);
                         }
                         if (anyBranchDrew)
                         {
@@ -2775,8 +2786,98 @@ internal static class DrawLoweringPass
             return false;
         }
 
-        ScanBlock(stmts);
+        ScanBlock(stmts, bound);
         return bound;
+    }
+
+    private static bool TryLowerRabbitFxAssignment(
+        string lhs,
+        string rhs,
+        string cleanRhs,
+        DrawLoweringContext ctx,
+        List<LoweredDrawOp> ops)
+    {
+        if (!ctx.EnableRabbitFxRouting || !ctx.UseSharedCoreFallbackResources)
+        {
+            return false;
+        }
+
+        var isCapturedAuxBackup = ctx.CapturedAuxPsSlotResources is not null
+                                  && ctx.CapturedAuxPsSlotResources.Contains(cleanRhs);
+        if (lhs.Equals(@"Resource\RabbitFX\FXMap", StringComparison.OrdinalIgnoreCase)
+            || (lhs.Equals("ps-t18", StringComparison.OrdinalIgnoreCase) && !isCapturedAuxBackup))
+        {
+            if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingMaskResourceName, "null"));
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasFxVarName, "0"));
+            }
+            else if (ctx.KnownResourceNames is null || ctx.KnownResourceNames.Contains(cleanRhs))
+            {
+                ctx.ReferencedResources.Add(cleanRhs);
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingMaskResourceName, $"ref {cleanRhs}"));
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasFxVarName, "1"));
+            }
+            return true;
+        }
+
+        if (lhs.Equals(@"Resource\RabbitFX\GlowMap", StringComparison.OrdinalIgnoreCase)
+            || (lhs.Equals("ps-t17", StringComparison.OrdinalIgnoreCase) && !isCapturedAuxBackup))
+        {
+            if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingGlowResourceName, "null"));
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasGlowVarName, "0"));
+            }
+            else if (ctx.KnownResourceNames is null || ctx.KnownResourceNames.Contains(cleanRhs))
+            {
+                ctx.ReferencedResources.Add(cleanRhs);
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingGlowResourceName, $"ref {cleanRhs}"));
+                ops.Add(new RfxParamOp(Dx12ModService.SharedRfxPendingHasGlowVarName, "1"));
+            }
+            return true;
+        }
+
+        var rfxPm = RfxParamVarRegex.Match(lhs);
+        if (rfxPm.Success)
+        {
+            var paramVal = ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(rhs);
+            if (!string.IsNullOrEmpty(paramVal))
+            {
+                var dstVar = rfxPm.Groups[1].Value.ToLowerInvariant() switch
+                {
+                    "brightness" => Dx12ModService.SharedRfxPendingBrightnessVarName,
+                    "interpolate" => Dx12ModService.SharedRfxPendingInterpolateVarName,
+                    "h" => Dx12ModService.SharedRfxPendingHVarName,
+                    "s" => Dx12ModService.SharedRfxPendingSVarName,
+                    "v" => Dx12ModService.SharedRfxPendingVVarName,
+                    _ => null
+                };
+                if (dstVar is not null)
+                {
+                    ops.Add(new RfxParamOp(dstVar, paramVal));
+                }
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsRfxOp(IReadOnlyList<LoweredDrawOp> ops)
+    {
+        foreach (var op in ops)
+        {
+            if (op is RfxParamOp or RfxRunOp or RfxDrawOp)
+            {
+                return true;
+            }
+            if (op is IfChainOp ic && ic.Branches.Any(b => ContainsRfxOp(b.Body)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static HashSet<string> CollectBoundPsSlots(

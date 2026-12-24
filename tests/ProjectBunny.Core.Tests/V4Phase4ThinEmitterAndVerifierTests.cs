@@ -1532,4 +1532,234 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
             if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void V4Converter_PreservesCompoundDrawType1VariantConds_AndFlushesWrapperAutoIbBranch()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"pb_v4_compound_dt1_{Guid.NewGuid():N}");
+        var fakeShaders = Path.Combine(Path.GetTempPath(), $"pb_v4_shaders_{Guid.NewGuid():N}");
+        var outDir = Path.Combine(Path.GetTempPath(), $"pb_v4_out_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(fakeShaders);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_1bone_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+
+            const string modIni = """
+                [Constants]
+                global persist $controlHair = 0
+                global $active = 0
+
+                [Present]
+                post $active = 0
+
+                [TextureOverrideHairBlend]
+                hash = 11110001
+                handling = skip
+                if $controlHair == 0
+                    vb2 = ResourceHairBlend1
+                endif
+                if $controlHair == 1
+                    vb2 = ResourceHairBlend2
+                endif
+                if DRAW_TYPE == 1 && $controlHair == 0
+                    vb0 = ResourceHairPos1
+                    draw = 3, 0
+                endif
+                if DRAW_TYPE == 1 && $controlHair == 1
+                    vb0 = ResourceHairPos2
+                    draw = 3, 0
+                endif
+                $active = 1
+
+                [TextureOverrideHairTexcoord]
+                hash = 11110002
+                match_priority = 0
+                if $controlHair == 0
+                    vb1 = ResourceHairTc1
+                endif
+                if $controlHair == 1
+                    vb1 = ResourceHairTc2
+                endif
+
+                [TextureOverrideHairIB]
+                hash = 22220001
+                handling = skip
+                drawindexed = auto
+
+                [TextureOverrideHairA]
+                hash = 22220001
+                match_first_index = 0
+                if $controlHair == 0
+                    ib = ResourceHairAIB1
+                    ps-t4 = ResourceHairNorm1
+                endif
+                if $controlHair == 1
+                    ib = ResourceHairAIB2
+                    ps-t3 = ResourceHairDiff2
+                    drawindexed = auto
+                endif
+
+                [TextureOverrideHairADiffuse]
+                hash = 09a2bbd1
+                this = ResourceHairDiff1
+
+                [TextureOverrideHairADiffuse1024]
+                hash = 1a3644e7
+                this = ResourceHairDiff1
+
+                [ResourceHairPos1]
+                type = Buffer
+                stride = 40
+                filename = pos1.buf
+
+                [ResourceHairPos2]
+                type = Buffer
+                stride = 40
+                filename = pos2.buf
+
+                [ResourceHairBlend1]
+                type = Buffer
+                stride = 32
+                filename = blend1.buf
+
+                [ResourceHairBlend2]
+                type = Buffer
+                stride = 32
+                filename = blend2.buf
+
+                [ResourceHairTc1]
+                type = Buffer
+                stride = 20
+                filename = tc1.buf
+
+                [ResourceHairTc2]
+                type = Buffer
+                stride = 20
+                filename = tc2.buf
+
+                [ResourceHairAIB1]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib1.ib
+
+                [ResourceHairAIB2]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib2.ib
+
+                [ResourceHairDiff1]
+                filename = diff1.dds
+
+                [ResourceHairNorm1]
+                filename = norm1.dds
+
+                [ResourceHairDiff2]
+                filename = diff2.dds
+                """;
+
+            const string fxIni = """
+                [Constants]
+                global persist $bodyPaint = 1
+
+                [TextureOverrideHairGlow2048]
+                hash = 09a2bbd1
+                if $bodyPaint == 1
+                    $\RabbitFX\brightness = 10
+                    ps-t17 = ResourceGlowFX
+                endif
+                run = CommandList\RabbitFX\Run
+
+                [TextureOverrideHairGlow1024]
+                hash = 1a3644e7
+                if $bodyPaint == 1
+                    $\RabbitFX\brightness = 10
+                    ps-t17 = ResourceGlowFX
+                endif
+                run = CommandList\RabbitFX\Run
+
+                [ResourceGlowFX]
+                filename = glowfx.dds
+                """;
+
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            Directory.CreateDirectory(Path.Combine(tmpDir, "FX"));
+            File.WriteAllText(Path.Combine(tmpDir, "FX", "fx.ini"), fxIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "FX", "glowfx.dds"), [0x44, 0x44, 0x53, 0x20, 9]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos1.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos2.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend1.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend2.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tc1.buf"), new byte[3 * 20]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tc2.buf"), new byte[3 * 20]);
+            var ibBytes = new byte[12];
+            BitConverter.GetBytes(0u).CopyTo(ibBytes, 0);
+            BitConverter.GetBytes(1u).CopyTo(ibBytes, 4);
+            BitConverter.GetBytes(2u).CopyTo(ibBytes, 8);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib1.ib"), ibBytes);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib2.ib"), ibBytes);
+            File.WriteAllBytes(Path.Combine(tmpDir, "diff1.dds"), [0x44, 0x44, 0x53, 0x20, 1]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "norm1.dds"), [0x44, 0x44, 0x53, 0x20, 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "diff2.dds"), [0x44, 0x44, 0x53, 0x20, 2]);
+
+            var part = new CharacterPartProfile(
+                PartId: "Hair",
+                DisplayName: "Hair",
+                Dx12IbHash: "cccc0001",
+                Ranges: [new PartDrawRange("HairA", 0, 3)],
+                PreSkin: new PreSkinSignature("cccc1001", "cccc1002", "cccc1003"),
+                KnownDx11Hashes: ["22220001"],
+                KnownDx11VbHashes: ["11110001", "11110002"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("compound_dt1_test", "CompoundDt1Test", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            OffscreenBakeBuilder.Apply(meg);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "compound_dt1_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+            Assert.True(IrVerificationPass.Verify(plan));
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "CompoundDt1Test");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            // 1. Compound `DRAW_TYPE == 1 && $controlHair == 0/1` must preserve `$controlHair == 0/1` (never `if 1 == 1`).
+            Assert.DoesNotContain("if 1 == 1", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("elif 1 == 1", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("if $controlHair == 0\r\n    run = CustomShader_Hair_Skin_v1", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("elif $controlHair == 1\r\n    run = CustomShader_Hair_Skin_v2", iniText, StringComparison.OrdinalIgnoreCase);
+
+            // 2. Branch 0 (wrapper-auto IB without explicit drawindexed) must emit a draw while Branch 1 must not double-draw,
+            //    sibling `ResourceHairDiff1` must NOT be suppressed by conditional `$controlHair == 1`'s `ps-t3`,
+            //    separate-INI additive RabbitFX glow (`09a2bbd1`/`1a3644e7`) must inline once onto the 3D draw with RFXDraw/RFXReset
+            //    and never emit a duplicate standalone `PureTex` section, and `match_priority` must not leak.
+            Assert.DoesNotContain("match_priority", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("PureTex]", iniText, StringComparison.OrdinalIgnoreCase);
+            var drawStart = iniText.IndexOf("[TextureOverride_Hair_HairA_1Draw]", StringComparison.Ordinal);
+            var drawEnd = iniText.IndexOf("\n[", drawStart + 1, StringComparison.Ordinal);
+            Assert.True(drawStart >= 0 && drawEnd > drawStart);
+            var drawSec = iniText[drawStart..drawEnd];
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceHairDiff1", drawSec, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\RFXPendingGlow = ref ResourceGlowFX", drawSec, StringComparison.OrdinalIgnoreCase);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(drawSec, @"run\s*=\s*CommandList\\PB\\RFXRun", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(drawSec, @"run\s*=\s*CommandList\\PB\\RFXDraw", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count);
+            Assert.Contains("run = CommandList\\PB\\RFXReset", drawSec, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            if (Directory.Exists(fakeShaders)) Directory.Delete(fakeShaders, recursive: true);
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }

@@ -572,11 +572,40 @@
 - **根本原因**：
   1. `Dx11ModFrontend.ExtractTopLevelFlagAssignments` 仅对 `if DRAW_TYPE == 1` 解除嵌套阻塞，遇到 `elif DRAW_TYPE == 1` / `else if DRAW_TYPE == 1` 时一律压入 `true` 阻塞标志，直接丢弃了该分支内的 `$active = 2`。
   2. `Dx11ModFrontend.FilterHoistableActiveFlags` 规则 3 检查 `[Present]` 赋值右值是否出现 `$flag`，但未排除「左值即自身（`LHS == $flag`）」的倒计时自减语句 `post $ns_*_active = $ns_*_active - 1`，将带命名空间的 `$ns_VelinaDiplomat_active` 误判为跨变量边沿追踪标志并剔除。
-- **通用修复方案**：
+- **通用修复方案**（Commit `435172d`）：
   1. 在 [`Dx11ModFrontend.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ModFrontend.cs) 的 `ExtractTopLevelFlagAssignments` 中对 `elif / else if DRAW_TYPE == 1` 同样放行提取，完整保留原始赋值（如 `= 2`）。
   2. 在 `FilterHoistableActiveFlags` 规则 3 中记录 `(Lhs, Rhs)` 并在 `Lhs == flag` 时跳过过滤，仅在**其他变量**读取 `$flag`（如 `post $prev_ult_state = $ult_active`）时将其视为瞬态状态标志。
   3. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4Converter_HoistsNamespacedActiveFlag_WithPresentSelfDecrementCountdown`。
 - **适用边界**：所有在 `elif DRAW_TYPE == 1` 中赋值 `$active = N` 或在 `[Present]` 中使用 `post $active = $active - 1` 倒计时防抖（含 `namespace` 前缀）的 DX11 Mod。
+
+---
+
+### KB-031：复合 `DRAW_TYPE == 1 && $var` 变体抹除、外层 `drawindexed = auto` 漏绘、非穷举 `if` 误屏蔽同级贴图与独立子 INI 附加 RabbitFX 发光丢失
+
+- **实机症状**：
+  - 星见雅 `星见雅-虚狩套[增加切换]v1.zip`（含 14 组发型变体 + `MiyabiFX\MiyabiFX.ini` 呼吸发光子 INI）在转换预检与实机测试中先后暴露 5 类结构问题：
+    1. `[CommandList_PreSkin_Part3]` 出现 `if 1 == 1 / elif 1 == 1`，导致 14 套发型变体（`$controlHair` / `$Hair` / `$Bangs`）死码；
+    2. `Part3A`（`$controlHair == 0`）漏掉 `drawindexed = auto` 且丢失 `MiyabiHairADiffuse/LightMap/MaterialMap`；
+    3. `Part3B` 绘制段透出无意义的 `match_priority = 0`；
+    4. 独立子文件 `MiyabiFX\MiyabiFX.ini` 挂在 `09a2bbd1`/`1a3644e7`（主贴图哈希）和 `bc586fd9`（Legs VB 哈希）上的 `ps-t17 = ResourceMiyabiFX` 呼吸发光完全丢失。
+- **取证与排查过程**：
+  1. 源 `Miyabi.ini` 在 `[TextureOverrideMiyabiHairBlend]` 中写复合条件 `if DRAW_TYPE == 1 && $controlHair == 0/1/2`，`Dx11ModFrontend.ExtractVbVariants` 直接将整条含 `DRAW_TYPE == 1` 的条件置空为 `1 == 1`。
+  2. `[TextureOverrideMiyabiHairIB]` 外层写了 `drawindexed = auto`，`[TextureOverrideMiyabiHairA]` 的 `$controlHair == 0` 分支只绑 `ib =` 未写 `drawindexed`，而 `$controlHair == 1/2` 分支写了显式 `drawindexed = auto`；若粗暴复用 `AppendDrawAutoAfterConditionalIb` 会在内嵌 `if $swapHairColor` 前产生双重绘制。
+  3. `CollectPreFirstDrawBoundPsSlots` 将同一 `bound` 集合传入所有非穷举 `if` 分支，导致后方 `if $controlHair == 1` 的 `ps-t3/t5/t6` 污染前置集合，把 `$controlHair == 0` 所需的同级 `SiblingTextures` 误跳过。
+  4. `MiyabiFX\MiyabiFX.ini` 不含 `this =`，仅通过 `ps-t17` + `$\RabbitFX\*` + `CommandList\RabbitFX\Run` 叠加发光，且挂在已 3D 替换部件的贴图哈希与 VB 哈希上：`Dx11ProfileMatcher` 对 `replacedPartIbs` 跳过了贴图哈希匹配且未匹配 VB 哈希，而 `DrawLoweringPass` 在 `PureTexture` 模式下直接跳过 RabbitFX 路由并被 `ShouldDropExternalStatementLine` 丢弃。
+- **根本原因**：
+  1. `ExtractVbVariants` 缺少只剥离 `DRAW_TYPE == 1` 合取项的 `StripDrawTypeClause` 逻辑。
+  2. `DrawLoweringPass.LowerIfChain` 缺少「外层 IB 包装段有 `drawindexed = auto` 时，仅对 depth-0 绑定了 `ib` 但自身无显式 draw 的分支在末尾补一次 draw」的精准通道。
+  3. `CollectPreFirstDrawBoundPsSlots` 对 `IniIfChainStmt` 未按数据流做「必达赋值（仅穷举含 `else` 时的分支交集）」分析。
+  4. 独立子 INI 中的附加型 RabbitFX 覆写（无 `this =`）缺少精确同级贴图哈希 / 已知贴图哈希 / VB 哈希三路归属，以及 `DrawLoweringPass` 1b 内联时的 RabbitFX 路由、去重、`usesRabbitFx` 传播与禁止重发独立 `PureTex` 守卫。
+- **通用修复方案**：
+  1. [`Dx11ModFrontend.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ModFrontend.cs)：`ExtractVbVariants` 新增 `StripDrawTypeClause`，仅剔除 `DRAW_TYPE == 1` 合取子句并完整保留 `$controlHair == N` 等业务条件。
+  2. [`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs)：清理多变体 `texcoordBlock` 中的 `match_*` / `handling*` 头指令。
+  3. [`Dx11ProfileMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs)：新增 `IsAdditiveRabbitFxOverlay`，允许独立子 INI 的附加型 RabbitFX 覆写通过已命中 3D 绘制段的同级贴图哈希、`KnownDx11TextureHashes` 或 `KnownDx11VbHashes` 精确挂载到对应 3D 部件。
+  4. [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs)：新增 `IbWrapperHasDrawAuto` 分支末尾单次补绘；`CollectPreFirstDrawBoundPsSlots` 改为每分支独立扫描、仅含 `else` 穷举时取交集；提取 `TryLowerRabbitFxAssignment` 同时支持 `PureTexture` 与 `Draw3D` 模式，并在 1b 内联时开启 `EnableRabbitFxRouting`、去重同部位 LOD 副本、向上传播 `usesRabbitFx` 并屏蔽重复独立 `PureTex` 发射。
+  5. [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs)：新增合成回归测试 `V4Converter_PreservesCompoundDrawType1VariantConds_AndFlushesWrapperAutoIbBranch`（覆盖全部 5 项修复，全量 Release 单测 **402 / 402 通过**）。
+- **适用边界**：所有含复合 `DRAW_TYPE == 1 && <cond>` 多变体、`drawindexed = auto` 包装混合显式 draw、条件分支局部覆写贴图，以及独立子 INI 附加 RabbitFX 发光/镂空层的 DX11 Mod。
+- **附注（原作者 INI 自身已知现象）**：该 Mod 原版 `MiyabiFX.ini` 中 `]` 键条件误写为 `$maxBrightness < 0.0`、`=` 键误写为 `$bodyPaint = 0,1 - $bodyPaint`，且 `MiyabiFX.dds` 发光区域（占 0.24%）主要位于背面后领与背饰；实机验证 `[` / `.` 与背面呼吸发光、`6` / `7` 胸牌及全部 14 组发型变体均正常生效。
 
 ---
 

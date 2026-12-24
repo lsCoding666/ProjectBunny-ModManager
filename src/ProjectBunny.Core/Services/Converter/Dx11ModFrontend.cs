@@ -1359,13 +1359,25 @@ internal static class Dx11ModFrontend
             stackClauses.Any(c =>
                 Regex.IsMatch(c.Trim(), @"^(?:vb0\s*===?\s*null|!\s*\(\s*vb0\s*!==?\s*null\s*\))$", RegexOptions.IgnoreCase));
 
+        static string? StripDrawTypeClause(string clause)
+        {
+            if (string.IsNullOrWhiteSpace(clause)) return null;
+            if (!clause.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase)) return clause.Trim();
+            if (clause.Contains("||", StringComparison.Ordinal)) return null;
+            var parts = clause.Split(["&&"], StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => p.Trim())
+                .Where(p => !string.IsNullOrEmpty(p) && !p.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            return parts.Count == 0 ? null : string.Join(" && ", parts);
+        }
+
         string? BuildEffectiveCond()
         {
             var nonDraw = condStack.Reverse()
-                .Select(f => f.Current)
+                .Select(f => StripDrawTypeClause(f.Current))
                 .Where(c => !string.IsNullOrWhiteSpace(c)
-                    && !c.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase)
-                    && !IsDx11Vb0NullCheckClause(c))
+                    && !IsDx11Vb0NullCheckClause(c!))
+                .Select(c => c!)
                 .ToList();
             return nonDraw.Count == 0 ? null : string.Join(" && ", nonDraw);
         }

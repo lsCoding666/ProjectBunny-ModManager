@@ -417,7 +417,11 @@ internal static class PreSkinPlanAssemblyPass
                         foreach (var line in vg.TexcoordSectionBody.Split(['\r', '\n']))
                         {
                             var t = line.Trim();
-                            if (string.IsNullOrEmpty(t) || t.StartsWith(';') || t.StartsWith("hash", StringComparison.OrdinalIgnoreCase))
+                            if (string.IsNullOrEmpty(t)
+                                || t.StartsWith(';')
+                                || t.StartsWith("hash", StringComparison.OrdinalIgnoreCase)
+                                || t.StartsWith("match_", StringComparison.OrdinalIgnoreCase)
+                                || t.StartsWith("handling", StringComparison.OrdinalIgnoreCase))
                             {
                                 continue;
                             }
