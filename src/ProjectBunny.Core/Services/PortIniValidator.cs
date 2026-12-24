@@ -136,8 +136,11 @@ public static class PortIniValidator
                 if (Regex.IsMatch(stripped, @"^[ \t]*(?:cs\s*=\s*(?!null\b)\S+|dispatch\s*=)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
                     computeCustomShaders.Add(name);
-                    var uavMatches = Regex.Matches(stripped, @"^[ \t]*cs-u\d+\s*=\s*(?:ref\s+|copy\s+)*([^\s;\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-                    if (uavMatches.Count > 0 && uavMatches.All(m => commandListScopedResources.Contains(m.Groups[1].Value.Trim())))
+                    var boundUavTargets = Regex.Matches(stripped, @"^[ \t]*cs-u\d+\s*=\s*(?:ref\s+|copy\s+)*([^\s;\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                        .Select(m => m.Groups[1].Value.Trim())
+                        .Where(r => !r.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    if (boundUavTargets.Count > 0 && boundUavTargets.All(commandListScopedResources.Contains))
                     {
                         commandListScopedComputeShaders.Add(name);
                     }

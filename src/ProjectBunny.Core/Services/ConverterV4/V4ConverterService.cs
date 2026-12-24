@@ -367,7 +367,11 @@ public sealed class V4ConverterService
                 .ToList();
             syntheticActiveFlags = resolvedActives.Count > 0 ? resolvedActives : ["$active"];
         }
-        var frontend = Dx11ModFrontend.Parse(overlayVfs, namespacesAlreadyFlattened: true, extraActiveFlags: syntheticActiveFlags);
+        var frontend = Dx11ModFrontend.Parse(
+            overlayVfs,
+            namespacesAlreadyFlattened: true,
+            extraActiveFlags: syntheticActiveFlags,
+            extraValidCallableSections: meg.EmittedCbvPatchShaderSections.Select(s => s.Name));
         var candidateProfiles = ResolveCandidateProfiles(characterOverride);
         var matched = Dx11ProfileMatcher.Match(overlayVfs, frontend, sourcePath, candidateProfiles, characterOverride, skinOverride);
 

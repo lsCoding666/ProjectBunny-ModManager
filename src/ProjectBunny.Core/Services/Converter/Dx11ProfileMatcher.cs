@@ -412,7 +412,11 @@ internal static class Dx11ProfileMatcher
         var preCheckedBoneParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (draw, part, _, vg) in bestMatches)
         {
-            if (part.PreSkin?.BoneCount is not int liveBoneCount || liveBoneCount <= 0 || draw.IsNullIb || vg?.BlendResource is null)
+            if (part.PreSkin?.BoneCount is not int liveBoneCount
+                || liveBoneCount <= 0
+                || draw.IsNullIb
+                || string.IsNullOrEmpty(draw.IndexResource)
+                || vg?.BlendResource is null)
             {
                 continue;
             }
@@ -472,6 +476,7 @@ internal static class Dx11ProfileMatcher
             if (part.PreSkin?.BoneCount is int liveBoneCount
                 && liveBoneCount > 0
                 && !draw.IsNullIb
+                && !string.IsNullOrEmpty(draw.IndexResource)
                 && vg?.BlendResource is not null
                 && blendKv is not null
                 && blendKv.TryGetValue("filename", out var blendRawFile)

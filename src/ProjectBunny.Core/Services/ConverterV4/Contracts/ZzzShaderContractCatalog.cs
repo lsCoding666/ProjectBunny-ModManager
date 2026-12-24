@@ -100,8 +100,9 @@ public static class ZzzShaderContractCatalog
             work = Regex.Replace(work, @"\bDRAW_TYPE\s*==\s*[24]\b", "1", RegexOptions.IgnoreCase);
         }
 
-        // 4. Neutralize DX11 GBuffer MRT / high-slot array probes in 3D draw overrides (`o3 !== null`, `ps-t7->Array > 1`, `vs != 8940.22`)
-        // so native DX12 `descriptor_native_palette_views = 1` relies cleanly on `ps == 1..4` without expensive or unmapped GBuffer probes.
+        // 4. Neutralize DX11 GBuffer MRT probes in 3D draw overrides (`o3 !== null`, `vs != 8940.22`)
+        // while preserving live `ps-t7/t8->array` probes (normalized to lowercase for d3d12.dll's case-sensitive evaluator)
+        // so 7-slot Character Screen vs 8-slot Combat/Overworld censor-shifted MaterialMap/LightMap layouts remain accurate.
         if (neutralize3dGbufferPassProbes)
         {
             work = Regex.Replace(work, @"\bvs\s*!==?\s*[0-9]+\.[0-9]+\b", "1", RegexOptions.IgnoreCase);
@@ -110,10 +111,16 @@ public static class ZzzShaderContractCatalog
             work = Regex.Replace(work, @"\bo[0-7D]\s*===\?\s*null\b", "0", RegexOptions.IgnoreCase);
             work = Regex.Replace(work, @"\bps-t\d+\s*!==?\s*null\b", "1", RegexOptions.IgnoreCase);
             work = Regex.Replace(work, @"\bps-t\d+\s*===\?\s*null\b", "0", RegexOptions.IgnoreCase);
-            work = Regex.Replace(work, @"\bps-t[78]->Array\s*>\s*1\b", "(ps == 1)", RegexOptions.IgnoreCase);
-            work = Regex.Replace(work, @"\bps-t[78]->Array\s*==\s*1\b", "0", RegexOptions.IgnoreCase);
             work = Regex.Replace(work, @"\bps-t[346]->Width\s*==\s*4096\b", "1", RegexOptions.IgnoreCase);
         }
+
+        // Normalize resource property names (`->Array`, `->Width`, `->Height`, `->Depth`, `->Format`) to lowercase
+        // because d3d12.dll's FuzzyNumericMatch matches lowercase field tokens (`wcsncmp(..., L"array", 5)`).
+        work = Regex.Replace(
+            work,
+            @"->(Array|Width|Height|Depth|Format)\b",
+            m => "->" + m.Groups[1].Value.ToLowerInvariant(),
+            RegexOptions.IgnoreCase);
 
         // Simplify trivial boolean identities (`1 && X`, `X && 1`, `0 || X`, `X || 0`).
         work = SimplifyBooleanTrivialities(work);

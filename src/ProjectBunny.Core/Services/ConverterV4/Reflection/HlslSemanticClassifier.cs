@@ -11,14 +11,19 @@ internal sealed record HlslPackageFlowContext(
     HashSet<string>? VsT0CapturedResources = null,
     HashSet<string>? VsT0ReboundResources = null,
     HashSet<string>? NonBoneTaintedGameResources = null,
-    HashSet<string>? CallerNonBoneTaintedCustomShaders = null);
+    HashSet<string>? CallerNonBoneTaintedCustomShaders = null,
+    HashSet<string>? CbCapturedResources = null,
+    HashSet<string>? CbWrittenBackResources = null,
+    HashSet<string>? NonCbTaintedGameResources = null);
 
 internal static class HlslSemanticClassifier
 {
-    // Only game graphics pipeline registers (vs/ps/gs/hs/ds cb* or t*, plus DX11 G-Buffer/depth targets o0..o7/oD)
-    // are live game state; cs-t* and cs-u* are Mod compute scratch/output slots (e.g. `ResourcePosRW = ref cs-u5`).
+    // Only game graphics pipeline registers (vs/ps/gs/hs/ds cb* or low SRV slots t0..t31, plus DX11 G-Buffer/depth targets o0..o7/oD)
+    // are live game state; cs-t* and cs-u* are Mod compute scratch/output slots (e.g. `ResourcePosRW = ref cs-u5`),
+    // and high graphics SRV slots (t32..t127, e.g. `ps-t80`/`ps-t81` cross-mod roster interop or `ps-t100` 2D UI texture backup)
+    // are 3DMigoto/ZZMI mod-private slots rather than live DX11 game engine bindings.
     private static readonly Regex GameGraphicsRegisterSlotRegex = new(
-        @"^(?:(?:vs|ps|gs|hs|ds)-(?:cb|t)\d+|o[0-7]|oD)$",
+        @"^(?:(?:vs|ps|gs|hs|ds)-(?:cb\d+|t(?:[0-2]?\d|3[01]))|o[0-7]|oD)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex GameGraphicsCBufferSlotRegex = new(
@@ -33,6 +38,8 @@ internal static class HlslSemanticClassifier
         var docList = docs.ToList();
         var tainted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var nonBoneTainted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nonCbTainted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cbCaptured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var vsT0Captured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var vsT0Rebound = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var writtenBackToGameCb = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -59,6 +66,15 @@ internal static class HlslSemanticClassifier
                         else
                         {
                             nonBoneTainted.Add(lhs);
+                        }
+
+                        if (GameGraphicsCBufferSlotRegex.IsMatch(rhs))
+                        {
+                            cbCaptured.Add(lhs);
+                        }
+                        else
+                        {
+                            nonCbTainted.Add(lhs);
                         }
                     }
                     else if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
@@ -99,6 +115,14 @@ internal static class HlslSemanticClassifier
                     taintPropagated = true;
                 }
                 if (nonBoneTainted.Contains(rhs) && nonBoneTainted.Add(lhs))
+                {
+                    taintPropagated = true;
+                }
+                if (nonCbTainted.Contains(rhs) && nonCbTainted.Add(lhs))
+                {
+                    taintPropagated = true;
+                }
+                if (cbCaptured.Contains(rhs) && cbCaptured.Add(lhs))
                 {
                     taintPropagated = true;
                 }
@@ -147,7 +171,10 @@ internal static class HlslSemanticClassifier
             vsT0Captured,
             vsT0Rebound,
             nonBoneTainted,
-            callerNonBoneTaintedShaders);
+            callerNonBoneTaintedShaders,
+            cbCaptured,
+            writtenBackToGameCb,
+            nonCbTainted);
     }
 
     private static void ScanCallerTaintedRuns(
@@ -526,7 +553,83 @@ internal static class HlslSemanticClassifier
             isBonePaletteRewriteCs = !hasNonBoneGameSource && readsVsT0TypedBuffer && writesVsT0TypedUav;
         }
 
-        if (!isBonePaletteRewriteCs && (unboundGameCbs.Count > 0 || capturedGameSource is not null || isCallerTainted))
+        var cbCaptured = flowContext?.CbCapturedResources;
+        var cbWrittenBack = flowContext?.CbWrittenBackResources;
+        var nonCbTainted = flowContext?.NonCbTaintedGameResources;
+
+        // Detect 1D captured-CBV patch Compute Shaders (e.g. material-palette row patching):
+        // Pure 1D compute reading explicitly bound `cs-cb*` from captured `ps-cb*`/`vs-cb*` (no unbound game CBs,
+        // no non-CB game registers) and writing a buffer UAV (`RWBuffer`/`RWStructuredBuffer`) that is copied/rebound
+        // back to `ps-cb*`/`vs-cb*`. Natively supported by Project Bunny DX12 via DX12CaptureBoundSlotBufferSnapshot + ApplyGraphicsCbvSnapshot.
+        var isCbvPatchCs = false;
+        if (csRefl is not null
+            && reflections.All(r => r.Stage == HlslStageKind.Compute)
+            && csRefl.ThreadGroupSize is { X: >= 1, Y: 1, Z: 1 }
+            && cbCaptured is { Count: > 0 }
+            && cbWrittenBack is { Count: > 0 })
+        {
+            var hasNonCbGameSource = false;
+            var readsCapturedCb = false;
+            var writesCbvBufferUav = false;
+            var allReadCbsBound = true;
+
+            foreach (var (slot, rhs) in preBoundBySlot)
+            {
+                if (GameGraphicsRegisterSlotRegex.IsMatch(rhs) && !GameGraphicsCBufferSlotRegex.IsMatch(rhs))
+                {
+                    hasNonCbGameSource = true;
+                    break;
+                }
+                if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && nonCbTainted is not null
+                    && nonCbTainted.Contains(rhs))
+                {
+                    hasNonCbGameSource = true;
+                    break;
+                }
+
+                if (slot.StartsWith("cs-cb", StringComparison.Ordinal)
+                    && uint.TryParse(slot[5..], out var cbSlot)
+                    && cbCaptured.Contains(rhs)
+                    && readCbs.Contains(cbSlot))
+                {
+                    readsCapturedCb = true;
+                }
+                else if (slot.StartsWith("cs-u", StringComparison.Ordinal)
+                         && uint.TryParse(slot[4..], out var uSlot)
+                         && cbWrittenBack.Contains(rhs)
+                         && csRefl.BoundResources.Any(b =>
+                             b.BindPoint == uSlot
+                             && (b.Kind is HlslResourceKind.UavRwStructured or HlslResourceKind.UavRwByteAddress
+                                 || (b.Kind == HlslResourceKind.UavRwTyped && b.Dimension == HlslSrvDimension.Buffer))))
+                {
+                    writesCbvBufferUav = true;
+                }
+            }
+
+            if (!hasNonCbGameSource)
+            {
+                foreach (var cb in readCbs.Where(c => c <= 13))
+                {
+                    if (!preBoundBySlot.TryGetValue($"cs-cb{cb}", out var cbRhs)
+                        || !cbRhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        allReadCbsBound = false;
+                        break;
+                    }
+                }
+            }
+
+            isCbvPatchCs = !hasNonCbGameSource && allReadCbsBound && readsCapturedCb && writesCbvBufferUav;
+        }
+
+        var hasPs = reflections.Any(r => r.Stage == HlslStageKind.Pixel);
+        var isPureUiOverlay2D = targetsBackbuffer && hasPs && unboundGameCbs.Count == 0 && capturedGameSource is null;
+
+        if (!isBonePaletteRewriteCs
+            && !isCbvPatchCs
+            && !isPureUiOverlay2D
+            && (unboundGameCbs.Count > 0 || capturedGameSource is not null || isCallerTainted))
         {
             var cbReason = unboundGameCbs.Count > 0
                 ? $"Reads game native ConstantBuffer slot(s): cb{string.Join(", cb", unboundGameCbs)}"
@@ -541,12 +644,15 @@ internal static class HlslSemanticClassifier
         HlslSemanticCategory category = HlslSemanticCategory.SelfContainedAuxiliaryShader;
         string reason = "Self-contained custom shader stage";
 
-        var hasPs = reflections.Any(r => r.Stage == HlslStageKind.Pixel);
-
         if (isBonePaletteRewriteCs)
         {
             category = HlslSemanticCategory.BonePaletteRewriteCompute;
             reason = "DX11 vs-t0 bone-palette rewrite compute (Buffer<float4> -> RWBuffer<float4>)";
+        }
+        else if (isCbvPatchCs)
+        {
+            category = HlslSemanticCategory.CbvPatchCompute;
+            reason = "1D captured-CBV patch compute (ps-cb/vs-cb -> RWBuffer -> ps-cb/vs-cb)";
         }
         else if (hasPs && targetsModRenderTargets)
         {

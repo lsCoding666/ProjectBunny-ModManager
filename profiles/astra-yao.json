@@ -142,13 +142,16 @@
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
             "ps-t3": [
-              "e634238a"
+              "e634238a",
+              "2daa2443"
             ],
             "ps-t5": [
-              "34f0706c"
+              "34f0706c",
+              "b53b2e12"
             ],
             "ps-t6": [
-              "883a578f"
+              "883a578f",
+              "b085765e"
             ]
           },
           "knownDx12IbHashes": [

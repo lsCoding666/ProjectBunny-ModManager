@@ -141,7 +141,8 @@ internal static class UnsupportedEffectPruner
             && !nativeArmRegexNames.Contains(sec.Name));
 
         // --- Phase B: Classify & prune unsupported CustomShaders + coupled runtime-vb0 / dynamic-IB compute ---
-        var runtimeCopiedVbResources = CollectRuntimeCopiedVbResources(meg.Documents);
+        var preSkinStreamEligibleWorkResources = CollectEligiblePreSkinVbStreamWorkResources(meg);
+        var runtimeCopiedVbResources = CollectRuntimeCopiedVbResources(meg.Documents, preSkinStreamEligibleWorkResources);
         foreach (var rv in runtimeCopiedVbResources)
         {
             meg.PrunedRuntimeVbResources.Add(rv);
@@ -203,7 +204,8 @@ internal static class UnsupportedEffectPruner
                 {
                     var uavs = CollectWrittenUavResources(meg, secName);
                     var touchesRuntimeVbCopy = uavs.Any(meg.PrunedRuntimeVbResources.Contains);
-                    var coInvokedWithGameCb = IsCoInvokedWithPrunedShader(meg, secName, prunedShaders);
+                    var coInvokedWithGameCb = !HasOnlyStaticFileBackedSrvInputs(meg, secName)
+                        && IsCoInvokedWithPrunedShader(meg, secName, prunedShaders);
                     if (touchesRuntimeVbCopy || coInvokedWithGameCb)
                     {
                         prunedShaders.Add(secName);
@@ -241,7 +243,8 @@ internal static class UnsupportedEffectPruner
             {
                 continue;
             }
-            if (IsCoInvokedWithPrunedShader(meg, secName, prunedShaders))
+            if (!HasOnlyStaticFileBackedSrvInputs(meg, secName)
+                && IsCoInvokedWithPrunedShader(meg, secName, prunedShaders))
             {
                 prunedShaders.Add(secName);
                 foreach (var u in CollectWrittenUavResources(meg, secName))
@@ -337,7 +340,15 @@ internal static class UnsupportedEffectPruner
 
         // --- Phase D: Rewrite & fold AST statements across CommandLists, TextureOverrides, and Present ---
         var preservedVsCb1RelocationAliases = CollectCrossPartVsCb1RelocationAliases(meg.Documents);
-        var capturedCbAliases = CollectCapturedCbResourceAliases(meg.Documents, preservedVsCb1RelocationAliases);
+        var preservedCbPatchAliases = CollectPreservedCbPatchAliases(meg);
+        foreach (var alias in preservedCbPatchAliases)
+        {
+            meg.RetainedExtraResourceNames.Add(alias);
+            meg.PreservedCbPatchAliases.Add(alias);
+        }
+        var allPreservedCbAliases = new HashSet<string>(preservedVsCb1RelocationAliases, StringComparer.OrdinalIgnoreCase);
+        allPreservedCbAliases.UnionWith(preservedCbPatchAliases);
+        var capturedCbAliases = CollectCapturedCbResourceAliases(meg.Documents, allPreservedCbAliases);
         var capturedRtAliases = CollectCapturedRtResourceAliases(meg.Documents, uiOrBakeHelperCmdLists);
         var highSlotBackupAliases = CollectHighSlotBackupResourceAliases(meg.Documents, uiOrBakeHelperCmdLists);
 
@@ -380,6 +391,7 @@ internal static class UnsupportedEffectPruner
                         capturedCbAliases,
                         capturedRtAliases,
                         preservedVsCb1RelocationAliases,
+                        preservedCbPatchAliases,
                         highSlotBackupAliases);
 
                     if (sec.Kind == IniSectionKind.CommandList && rewritten.Count == 0)
@@ -754,6 +766,7 @@ internal static class UnsupportedEffectPruner
         HashSet<string> capturedCbAliases,
         HashSet<string> capturedRtAliases,
         HashSet<string> preservedVsCb1RelocationAliases,
+        HashSet<string> preservedCbPatchAliases,
         HashSet<string> highSlotBackupAliases)
     {
         var list = new List<IniStmtNode>(stmts.Count);
@@ -809,11 +822,15 @@ internal static class UnsupportedEffectPruner
                     }
 
                     // Strip GS slot bindings, CBV captures/restores (except cross-part vs-cb1 SkinnedMeshRenderer relocation pairs
-                    // consumed downstream by V3ScheduleEmitter.RelocateCrossPartVsCb1BorrowedDraws), and pruned runtime-copied VB swaps.
+                    // and surviving CbvPatchCompute palette-patch pipelines), and pruned runtime-copied VB swaps.
                     var isPreservedVsCb1Relocation =
                         (lhs.Equals("vs-cb1", StringComparison.OrdinalIgnoreCase) && preservedVsCb1RelocationAliases.Contains(rhsClean))
                         || (rhsClean.Equals("vs-cb1", StringComparison.OrdinalIgnoreCase) && preservedVsCb1RelocationAliases.Contains(lhs));
+                    var isPreservedCbPatch =
+                        (VsPsCbSlotRegex.IsMatch(lhs) && preservedCbPatchAliases.Contains(rhsClean))
+                        || (VsPsCbSlotRegex.IsMatch(rhsClean) && preservedCbPatchAliases.Contains(lhs));
                     if (!isPreservedVsCb1Relocation
+                        && !isPreservedCbPatch
                         && (GsRegisterSlotRegex.IsMatch(lhs)
                             || GsRegisterSlotRegex.IsMatch(rhsClean)
                             || VsPsCbSlotRegex.IsMatch(lhs)
@@ -825,12 +842,14 @@ internal static class UnsupportedEffectPruner
                     }
 
                     if (meg.PrunedRuntimeVbResources.Contains(lhs)
-                        || (lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) && meg.PrunedRuntimeVbResources.Contains(rhsClean)))
+                        || ((lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) || lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase))
+                            && meg.PrunedRuntimeVbResources.Contains(rhsClean)))
                     {
                         continue;
                     }
 
-                    // Intent B: `ps-t38 = ref Resource026` -> `if ps == 1 / ps-t7 = ref Resource026 / endif`
+                    // Intent B: `ps-t38 = ref Resource026` -> route dynamically to `ps-t8` (8-slot censor layout) or `ps-t7` (7-slot layout)
+                    // so a Texture2DArray MatCap override never clobbers `ps-t7` MaterialMap in Combat/Overworld scenes.
                     var highPsM = HighPsSrvSlotRegex.Match(lhs);
                     if (highPsM.Success && int.TryParse(highPsM.Groups["slot"].Value, out var psSlot))
                     {
@@ -840,17 +859,53 @@ internal static class UnsupportedEffectPruner
                         {
                             meg.RetainedExtraResourceNames.Add(rhsClean);
                             meg.MatCapArrayResourceNames.Add(rhsClean);
-                            var bindStmt = new IniAssignmentStmt(
-                                a.LineNumber,
-                                IniStmtPhase.Normal,
-                                $"ps-t{nativeSlot}",
-                                $"ref {rhsClean}",
-                                IniBindModifier.Ref,
-                                CleanTargetExpr: rhsClean);
-                            list.Add(new IniIfChainStmt(a.LineNumber,
-                            [
-                                new IniIfBranch(a.LineNumber, "ps == 1", IniExprParser.TryParse("ps == 1", out _), [bindStmt])
-                            ]));
+                            if (nativeSlot == 7)
+                            {
+                                var bindT8 = new IniAssignmentStmt(
+                                    a.LineNumber,
+                                    IniStmtPhase.Normal,
+                                    "ps-t8",
+                                    $"ref {rhsClean}",
+                                    IniBindModifier.Ref,
+                                    CleanTargetExpr: rhsClean);
+                                var bindT7 = new IniAssignmentStmt(
+                                    a.LineNumber,
+                                    IniStmtPhase.Normal,
+                                    "ps-t7",
+                                    $"ref {rhsClean}",
+                                    IniBindModifier.Ref,
+                                    CleanTargetExpr: rhsClean);
+                                var routeChain = new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, "ps-t8->array > 1", IniExprParser.TryParse("ps-t8->array > 1", out _), [bindT8]),
+                                    new IniIfBranch(a.LineNumber, "ps-t7->array > 1", IniExprParser.TryParse("ps-t7->array > 1", out _), [bindT7]),
+                                ]);
+                                // Guard against outline passes (`ps == 2 || ps == 4`) rather than whitelisting `ps == 1`,
+                                // because Overworld/Cutscene color passes use different PS hashes (`ps == 0`) while still
+                                // binding a Texture2DArray MatCap (`array > 1`) at `ps-t8` (8-slot) or `ps-t7` (7-slot).
+                                list.Add(new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, "ps != 2 && ps != 4", IniExprParser.TryParse("ps != 2 && ps != 4", out _), [routeChain])
+                                ]));
+                            }
+                            else
+                            {
+                                var bindStmt = new IniAssignmentStmt(
+                                    a.LineNumber,
+                                    IniStmtPhase.Normal,
+                                    $"ps-t{nativeSlot}",
+                                    $"ref {rhsClean}",
+                                    IniBindModifier.Ref,
+                                    CleanTargetExpr: rhsClean);
+                                var arrayGuard = new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, $"ps-t{nativeSlot}->array > 1", IniExprParser.TryParse($"ps-t{nativeSlot}->array > 1", out _), [bindStmt])
+                                ]);
+                                list.Add(new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, "ps != 2 && ps != 4", IniExprParser.TryParse("ps != 2 && ps != 4", out _), [arrayGuard])
+                                ]));
+                            }
                             continue;
                         }
 
@@ -895,7 +950,7 @@ internal static class UnsupportedEffectPruner
 
                 case IniIfChainStmt ic:
                 {
-                    // Fold `if Resource225M3->Size == ...` (captured CBV size dispatch) directly to its `else` fallback!
+                    // Fold `if Resource225M3->Size == ...` (pruned captured CBV size dispatch) directly to its `else` fallback!
                     if (ic.Branches.Any(b => b.ConditionRaw is not null && ReferencesCapturedCbProperty(b.ConditionRaw, capturedCbAliases)))
                     {
                         var elseBranch = ic.Branches.FirstOrDefault(b => b.ConditionRaw is null);
@@ -903,10 +958,17 @@ internal static class UnsupportedEffectPruner
                         {
                             list.AddRange(RewriteBlockStatements(
                                 elseBranch.Body, meg, is3dContext, isUiOrBakeContext,
-                                prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases));
+                                prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, preservedCbPatchAliases, highSlotBackupAliases));
                         }
                         continue;
                     }
+
+                    // For surviving CbvPatchCompute size dispatch chains (`if Resource->Size == N`), DX12 aligns CBV sizes
+                    // to 256-byte boundaries (`(N + 255) & ~255`). Compute the largest N per `(resource, alignedSize)` bucket
+                    // so the aligned size routes to the branch covering the full row count without truncation.
+                    var maxUnalignedByCbBucket = preservedCbPatchAliases.Count > 0
+                        ? CollectMaxUnalignedCbSizesByBucket(ic, preservedCbPatchAliases)
+                        : null;
 
                     var rebuiltBranches = new List<IniIfBranch>(ic.Branches.Count);
                     var hitUnconditionalTrue = false;
@@ -938,6 +1000,10 @@ internal static class UnsupportedEffectPruner
                                 prunedShadowFilterLiterals,
                                 neutralize3dGbufferPassProbes: is3dContext,
                                 foldSkinnedDrawTypeToTrue: allowFoldDrawType);
+                            if (maxUnalignedByCbBucket is { Count: > 0 } && newCond is not null)
+                            {
+                                newCond = ExpandPreservedCbSizeAlignment(newCond, preservedCbPatchAliases, maxUnalignedByCbBucket);
+                            }
                         }
 
                         if (newCond == "0")
@@ -947,7 +1013,7 @@ internal static class UnsupportedEffectPruner
 
                         var newBody = RewriteBlockStatements(
                             br.Body, meg, is3dContext, isUiOrBakeContext,
-                            prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, highSlotBackupAliases);
+                            prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, preservedCbPatchAliases, highSlotBackupAliases);
 
                         if (newCond is null || newCond == "1")
                         {
@@ -1047,6 +1113,112 @@ internal static class UnsupportedEffectPruner
         return false;
     }
 
+    private static readonly Regex ResourceCbSizeEqRegex = new(
+        @"(?<res>Resource[A-Za-z0-9_\\]+)\s*->\s*(?:size|byte_size)\s*==\s*(?<num>\d+)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static HashSet<string> CollectPreservedCbPatchAliases(ModExecutionGraph meg)
+    {
+        var preserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (secName, info) in meg.ClassifiedShaders)
+        {
+            if (info.Category != HlslSemanticCategory.CbvPatchCompute
+                || meg.PrunedSectionNames.Contains(secName))
+            {
+                continue;
+            }
+
+            var found = meg.FindSection(secName);
+            if (found is null) continue;
+
+            foreach (var a in EnumerateAllAssignments(found.Value.Section.Statements))
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    preserved.Add(lhs);
+                }
+                if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    preserved.Add(rhs);
+                }
+            }
+        }
+        return preserved;
+    }
+
+    private static Dictionary<(string Resource, int AlignedSize), int> CollectMaxUnalignedCbSizesByBucket(
+        IniIfChainStmt ic,
+        HashSet<string> preservedCbPatchAliases)
+    {
+        var maxByBucket = new Dictionary<(string Resource, int AlignedSize), int>();
+        foreach (var br in ic.Branches)
+        {
+            if (br.ConditionRaw is null) continue;
+            foreach (Match m in ResourceCbSizeEqRegex.Matches(br.ConditionRaw))
+            {
+                var res = m.Groups["res"].Value;
+                if (!preservedCbPatchAliases.Contains(res)) continue;
+                if (!int.TryParse(m.Groups["num"].Value, out var size) || size <= 0 || (size % 256) == 0) continue;
+
+                var aligned = ((size + 255) / 256) * 256;
+                var key = (res.ToLowerInvariant(), aligned);
+                if (!maxByBucket.TryGetValue(key, out var prev) || size > prev)
+                {
+                    maxByBucket[key] = size;
+                }
+            }
+        }
+        return maxByBucket;
+    }
+
+    private static string ExpandPreservedCbSizeAlignment(
+        string cond,
+        HashSet<string> preservedCbPatchAliases,
+        Dictionary<(string Resource, int AlignedSize), int> maxUnalignedByCbBucket)
+    {
+        var existingPairs = new HashSet<(string Resource, int Size)>();
+        foreach (Match em in ResourceCbSizeEqRegex.Matches(cond))
+        {
+            if (int.TryParse(em.Groups["num"].Value, out var existingSize) && existingSize > 0)
+            {
+                existingPairs.Add((em.Groups["res"].Value.ToLowerInvariant(), existingSize));
+            }
+        }
+
+        return ResourceCbSizeEqRegex.Replace(cond, m =>
+        {
+            var res = m.Groups["res"].Value;
+            if (!preservedCbPatchAliases.Contains(res))
+            {
+                return m.Value;
+            }
+
+            if (!int.TryParse(m.Groups["num"].Value, out var size) || size <= 0)
+            {
+                return m.Value;
+            }
+
+            if ((size % 256) == 0)
+            {
+                return $"{res}->size == {size}";
+            }
+
+            var aligned = ((size + 255) / 256) * 256;
+            var key = (res.ToLowerInvariant(), aligned);
+            if (maxUnalignedByCbBucket.TryGetValue(key, out var maxSize)
+                && maxSize == size
+                && !existingPairs.Contains(key))
+            {
+                existingPairs.Add(key);
+                return $"({res}->size == {size} || {res}->size == {aligned})";
+            }
+
+            return $"{res}->size == {size}";
+        });
+    }
+
     private static bool ReferencesCapturedCbProperty(string cond, HashSet<string> capturedCbAliases)
     {
         foreach (var alias in capturedCbAliases)
@@ -1085,7 +1257,184 @@ internal static class UnsupportedEffectPruner
         return false;
     }
 
-    private static HashSet<string> CollectRuntimeCopiedVbResources(IEnumerable<IniDocumentNode> docs)
+    private static HashSet<string> CollectEligiblePreSkinVbStreamWorkResources(ModExecutionGraph meg)
+    {
+        var eligibleCmdLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ibCallerCmdLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var vbSections = new List<IniSectionNode>();
+
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.TextureOverride))
+            {
+                var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var st in sec.Statements.OfType<IniAssignmentStmt>())
+                {
+                    if (st.Phase == IniStmtPhase.Normal && !props.ContainsKey(st.LeftTarget.Trim()))
+                    {
+                        props[st.LeftTarget.Trim()] = (st.CleanTargetExpr ?? st.RightRawValue).Trim();
+                    }
+                }
+                if (!props.ContainsKey("hash")) continue;
+
+                var isIbDraw = props.ContainsKey("ib") || props.ContainsKey("match_first_index") || props.ContainsKey("match_index_count");
+                if (isIbDraw)
+                {
+                    CollectTransitiveCalledCommandLists(meg, sec.Statements, ibCallerCmdLists);
+                }
+                else
+                {
+                    vbSections.Add(sec);
+                }
+            }
+        }
+
+        // Collect CommandLists called inside `DRAW_TYPE == 1` branches OR top-level static `vb2`-patch helpers of VB sections.
+        foreach (var vbSec in vbSections)
+        {
+            var dt1Cmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ic in EnumerateIfChainsRecursive(vbSec.Statements))
+            {
+                foreach (var br in ic.Branches)
+                {
+                    if (br.ConditionRaw is not null && Regex.IsMatch(br.ConditionRaw, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase))
+                    {
+                        CollectTransitiveCalledCommandLists(meg, br.Body, dt1Cmds);
+                    }
+                }
+            }
+            if (dt1Cmds.Count == 0) continue;
+
+            // Also include pre-branch top-level `CommandList`s on the same VB section that assign a static `vb2` and copy `vb2`.
+            foreach (var st in vbSec.Statements)
+            {
+                if (st is IniRunStmt r)
+                {
+                    var found = meg.FindSection(r.TargetSection);
+                    if (found is { Section.Kind: IniSectionKind.CommandList } f && AssignsVbStreamCopy(f.Section.Statements, "vb2"))
+                    {
+                        CollectTransitiveCalledCommandLists(meg, [r], dt1Cmds);
+                    }
+                }
+            }
+
+            foreach (var cmdName in dt1Cmds)
+            {
+                if (!ibCallerCmdLists.Contains(cmdName))
+                {
+                    eligibleCmdLists.Add(cmdName);
+                }
+            }
+        }
+
+        if (eligibleCmdLists.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        // Collect all `ResourceX = copy vb0/vb2` targets inside eligible CommandLists.
+        var candidateWorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var writersByRes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cmdName in eligibleCmdLists)
+        {
+            var found = meg.FindSection(cmdName);
+            if (found is null) continue;
+            foreach (var a in EnumerateAllAssignments(found.Value.Section.Statements))
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                    && (a.Modifier == IniBindModifier.Copy || a.Modifier == IniBindModifier.Ref)
+                    && (rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) || rhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)))
+                {
+                    candidateWorkRes.Add(lhs);
+                }
+            }
+        }
+
+        // Index all CustomShader writers per resource.
+        foreach (var (csName, _) in meg.ClassifiedShaders)
+        {
+            foreach (var u in CollectWrittenUavResources(meg, csName))
+            {
+                if (!writersByRes.TryGetValue(u, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    writersByRes[u] = set;
+                }
+                set.Add(csName);
+            }
+        }
+
+        var eligibleWork = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var res in candidateWorkRes)
+        {
+            if (!writersByRes.TryGetValue(res, out var writers) || writers.Count == 0)
+            {
+                continue;
+            }
+            var allPortable = writers.All(w =>
+                meg.ClassifiedShaders.TryGetValue(w, out var info)
+                && info.Category == HlslSemanticCategory.VertexMorphCompute
+                && info.Sm6CompileSucceeded
+                && HasOnlyStaticFileBackedSrvInputs(meg, w));
+            if (allPortable)
+            {
+                eligibleWork.Add(res);
+            }
+        }
+        return eligibleWork;
+    }
+
+    private static bool AssignsVbStreamCopy(IReadOnlyList<IniStmtNode> stmts, string vbReg)
+    {
+        return EnumerateAllAssignments(stmts).Any(a =>
+            a.LeftTarget.Trim().StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+            && a.Modifier == IniBindModifier.Copy
+            && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals(vbReg, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void CollectTransitiveCalledCommandLists(
+        ModExecutionGraph meg,
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> visited)
+    {
+        foreach (var r in EnumerateAllRuns(stmts))
+        {
+            var tgt = r.TargetSection.Trim();
+            if (!tgt.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase) || !visited.Add(tgt))
+            {
+                continue;
+            }
+            var found = meg.FindSection(tgt);
+            if (found is { Section.Kind: IniSectionKind.CommandList } f)
+            {
+                CollectTransitiveCalledCommandLists(meg, f.Section.Statements, visited);
+            }
+        }
+    }
+
+    private static IEnumerable<IniIfChainStmt> EnumerateIfChainsRecursive(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var st in stmts)
+        {
+            if (st is IniIfChainStmt ic)
+            {
+                yield return ic;
+                foreach (var br in ic.Branches)
+                {
+                    foreach (var nested in EnumerateIfChainsRecursive(br.Body))
+                    {
+                        yield return nested;
+                    }
+                }
+            }
+        }
+    }
+
+    private static HashSet<string> CollectRuntimeCopiedVbResources(
+        IEnumerable<IniDocumentNode> docs,
+        HashSet<string> eligiblePreSkinWorkResources)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var doc in docs)
@@ -1098,11 +1447,13 @@ internal static class UnsupportedEffectPruner
                     var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
                     if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
                         && (a.Modifier == IniBindModifier.Copy || a.Modifier == IniBindModifier.Ref)
-                        && rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase))
+                        && (rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase)
+                            || rhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)))
                     {
-                        // Note: only treat as post-skin runtime copy when the section also restores `vb0` or runs inside a CommandList
-                        // (preserve cross-part `so0` alias captures on TextureOverride VB sections).
-                        if (sec.Kind == IniSectionKind.CommandList)
+                        // Note: only treat as post-skin runtime copy when inside a CommandList
+                        // and NOT part of an eligible static-file-backed DRAW_TYPE==1 PreSkin stream pipeline.
+                        if (sec.Kind == IniSectionKind.CommandList
+                            && !eligiblePreSkinWorkResources.Contains(lhs))
                         {
                             set.Add(lhs);
                         }
@@ -1293,6 +1644,31 @@ internal static class UnsupportedEffectPruner
             }
         }
         return list;
+    }
+
+    private static bool HasOnlyStaticFileBackedSrvInputs(ModExecutionGraph meg, string shaderName)
+    {
+        var found = meg.FindSection(shaderName);
+        if (found is null) return false;
+        var seenAnySrv = false;
+        foreach (var st in found.Value.Section.Statements)
+        {
+            if (st is IniDrawStmt ds && ds.DrawCommand.Trim().StartsWith("dispatch", StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+            if (st is not IniAssignmentStmt a) continue;
+            var lhs = a.LeftTarget.Trim();
+            if (!lhs.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase)) continue;
+            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase)) continue;
+            seenAnySrv = true;
+            if (!meg.Resources.TryGetValue(rhs, out var rNode) || rNode.ResolvedVfsPath is null)
+            {
+                return false;
+            }
+        }
+        return seenAnySrv;
     }
 
     private static bool IsCoInvokedWithPrunedShader(

@@ -60,7 +60,8 @@ internal static class V3ScheduleEmitter
         Dx11MatchedModIr analysis,
         string pkgRoot,
         string shadersDir,
-        AutoConvertOptions options)
+        AutoConvertOptions options,
+        HashSet<string>? preservedCbPatchResources = null)
     {
         var profile = analysis.SelectedProfile!;
         var skin = analysis.SelectedSkin!;
@@ -2068,7 +2069,8 @@ internal static class V3ScheduleEmitter
                 vb2RenameMap: drawVb2RenameMap,
                 isTopLevelDrawOverride: true,
                 ttlDrawingHelpers: ttlDrawingHelpers,
-                ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers);
+                ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers,
+                preservedCbPatchResources: preservedCbPatchResources);
             translatedBody = Dx11IniSyntax.SanitizeUnbalancedControlFlow(translatedBody);
 
             if (extraPbTexLines.Count > 0)
@@ -2155,7 +2157,8 @@ internal static class V3ScheduleEmitter
                     pbSlotSettingCmdLists: pbSlotSettingCmdLists,
                     drawingCmdLists: drawingCmdLists,
                     ttlDrawingHelpers: ttlDrawingHelpers,
-                    ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers);
+                    ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers,
+                preservedCbPatchResources: preservedCbPatchResources);
                 bTranslated = Dx11IniSyntax.SanitizeUnbalancedControlFlow(bTranslated);
                 if (!string.IsNullOrWhiteSpace(bTranslated))
                 {
@@ -2724,7 +2727,8 @@ internal static class V3ScheduleEmitter
                 drawingCmdLists: drawingCmdLists,
                 vb1RenameMap: cmdVb1RenameMap,
                 ttlDrawingHelpers: ttlDrawingHelpers,
-                ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers);
+                ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers,
+                preservedCbPatchResources: preservedCbPatchResources);
             sb.AppendLine($"[{cmdName}]");
             sb.AppendLine(rewritten);
             sb.AppendLine();
@@ -2830,7 +2834,8 @@ internal static class V3ScheduleEmitter
                 useSharedCoreFallbackResources: options.UseSharedCoreFallbackResources,
                 enableRabbitFxRouting: modUsesRabbitFx,
                 ttlDrawingHelpers: ttlDrawingHelpers,
-                ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers);
+                ttlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers,
+                preservedCbPatchResources: preservedCbPatchResources);
             rewritten = SanitizeCallerBlendCustomShader(rewritten);
             sb.AppendLine($"[{csName}]");
             sb.AppendLine(rewritten);
@@ -3017,7 +3022,8 @@ internal static class V3ScheduleEmitter
         Dictionary<string, string>? vb2RenameMap = null,
         bool isTopLevelDrawOverride = false,
         HashSet<string>? ttlDrawingHelpers = null,
-        HashSet<string>? ttlNeedsCallerMaskHelpers = null)
+        HashSet<string>? ttlNeedsCallerMaskHelpers = null,
+        HashSet<string>? preservedCbPatchResources = null)
     {
         var sb = new StringBuilder();
         var lines = body.Split(['\r', '\n']);
@@ -3361,11 +3367,33 @@ internal static class V3ScheduleEmitter
                         sb.AppendLine($"{ttlIndent}drawindexed = {finalCount}, {finalStart}, {finalBase}");
                     }
                 }
-                else if (ttlUseAutoDraw || ttlArg1 is null)
+                else if (ttlUseAutoDraw)
                 {
                     if (useSharedCoreFallbackResources)
                     {
                         sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlAutoVarName} = 1");
+                        sb.AppendLine($"{ttlIndent}run = {Dx12ModService.SharedTtlDrawCommandListName}");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{ttlIndent}drawindexed = auto");
+                    }
+                }
+                else if (ttlArg1 is null)
+                {
+                    if (useSharedCoreFallbackResources)
+                    {
+                        if (ttlArg2 is not null)
+                        {
+                            sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlStartVarName} = {ttlArg2.Value}");
+                        }
+                        if (ttlArg3 is not null)
+                        {
+                            sb.AppendLine($"{ttlIndent}{Dx12ModService.SharedTtlBaseVarName} = {ttlArg3.Value}");
+                        }
+                        sb.AppendLine($"{ttlIndent}if {Dx12ModService.SharedTtlCountVarName} <= 0");
+                        sb.AppendLine($"{ttlIndent}    {Dx12ModService.SharedTtlAutoVarName} = 1");
+                        sb.AppendLine($"{ttlIndent}endif");
                         sb.AppendLine($"{ttlIndent}run = {Dx12ModService.SharedTtlDrawCommandListName}");
                     }
                     else
@@ -3604,6 +3632,26 @@ internal static class V3ScheduleEmitter
                         sb.AppendLine($"{runIndent}{Dx12ModService.SharedTtlMaskTexResourceName} = {persistentTtlMaskExpr}");
                         sb.AppendLine($"{runIndent}{Dx12ModService.SharedTtlHasMaskVarName} = 1");
                     }
+                    if (ttlArg1 is > 0)
+                    {
+                        var key = (ttlArg1.Value, ttlArg2 ?? 0, ttlArg3 ?? 0);
+                        var (finalCount, finalStart, finalBase) = drawRemap is not null && drawRemap.TryGetValue(key, out var mapped)
+                            ? mapped
+                            : key;
+                        sb.AppendLine($"{runIndent}{Dx12ModService.SharedTtlCountVarName} = {finalCount}");
+                        sb.AppendLine($"{runIndent}{Dx12ModService.SharedTtlStartVarName} = {finalStart}");
+                        sb.AppendLine($"{runIndent}{Dx12ModService.SharedTtlBaseVarName} = {finalBase}");
+                        sb.AppendLine($"{runIndent}{Dx12ModService.SharedTtlAutoVarName} = 0");
+                        ttlArg1 = null;
+                        ttlArg2 = null;
+                        ttlArg3 = null;
+                        ttlUseAutoDraw = false;
+                    }
+                    else if (ttlUseAutoDraw)
+                    {
+                        sb.AppendLine($"{runIndent}{Dx12ModService.SharedTtlAutoVarName} = 1");
+                        ttlUseAutoDraw = false;
+                    }
                     // Any helper that executes CommandList\PB\TTLDraw clears pb_core's TTLMaskTex at the end.
                     ttlMaskEmittedForCurrentDraw = false;
                 }
@@ -3615,21 +3663,38 @@ internal static class V3ScheduleEmitter
 
             // Strip illegal DX11 `DestScratchOrRwTexture = copy SourceResource` assignments (e.g. BC7 -> R8G8B8A8 UAV or stripped GS text buffer copies).
             var copyResMatch = Regex.Match(trimmed, @"^(Resource[^\s=]+)[ \t]*=[ \t]*copy\b", RegexOptions.IgnoreCase);
-            if (copyResMatch.Success && copyBlockedResources is not null && copyBlockedResources.Contains(copyResMatch.Groups[1].Value.Trim()))
+            if (copyResMatch.Success
+                && copyBlockedResources is not null
+                && copyBlockedResources.Contains(copyResMatch.Groups[1].Value.Trim())
+                && preservedCbPatchResources?.Contains(copyResMatch.Groups[1].Value.Trim()) != true)
             {
                 continue;
             }
 
             // Neutralize DX11 per-instance @vb0 / @so0 pointer, #Pool* lookup, and cross-part vs-cb* swap boilerplate in 3D draw sections
             // (DX12 v3 PreSkin + CrossPartSo0Merge already produce unified pre-skinned buffers; swapping vs-cb1 to an empty DX11 capture corrupts vertices).
+            // Exception: preserve CBV-patch capture/copy/restore lines for V4-compiled CbvPatchCompute shaders.
             if (is3dDrawSection)
             {
                 if (Regex.IsMatch(trimmed, @"#Pool[A-Za-z0-9_.-]+\[", RegexOptions.IgnoreCase))
                 {
                     continue;
                 }
-                if (Regex.IsMatch(trimmed, @"^(?:pre[ \t]+|post[ \t]+)?(?:(?:vs|ps)-cb\d+[ \t]*=|Resource[^\s=]+[ \t]*=[ \t]*(?:ref|copy)[ \t]+(?:vs|ps)-cb\d+\b)", RegexOptions.IgnoreCase))
+                var cbAssignMatch = Regex.Match(
+                    trimmed,
+                    @"^(?:pre[ \t]+|post[ \t]+)?(?:(?:vs|ps)-cb\d+[ \t]*=[ \t]*(?:(?:ref|copy)[ \t]+)?([^\s;]+)|(Resource[^\s=]+)[ \t]*=[ \t]*(?:ref|copy)[ \t]+(?:vs|ps)-cb\d+\b)",
+                    RegexOptions.IgnoreCase);
+                if (cbAssignMatch.Success)
                 {
+                    var cbRes = cbAssignMatch.Groups[1].Success
+                        ? cbAssignMatch.Groups[1].Value.Trim()
+                        : cbAssignMatch.Groups[2].Value.Trim();
+                    if (preservedCbPatchResources is not null && preservedCbPatchResources.Contains(cbRes))
+                    {
+                        referencedResources.Add(cbRes);
+                        sb.AppendLine(rawLine.TrimEnd());
+                        continue;
+                    }
                     continue;
                 }
                 if (Regex.IsMatch(trimmed, @"^local[ \t]+\$[A-Za-z0-9_]+[ \t]*=[ \t]*@(?:vb\d+|so\d+)\b", RegexOptions.IgnoreCase))
@@ -3904,7 +3969,13 @@ internal static class V3ScheduleEmitter
                 referencedResources.Add(rm.Groups[1].Value);
             }
 
-            sb.AppendLine(rawLine.TrimEnd());
+            var emittedLine = rawLine.TrimEnd();
+            if (useSharedCoreFallbackResources && emittedLine.Contains(@"Resource\TTL\", StringComparison.OrdinalIgnoreCase))
+            {
+                emittedLine = Regex.Replace(emittedLine, @"Resource\\TTL\\TransparencyTex\b", Dx12ModService.SharedTtlMaskTexResourceName, RegexOptions.IgnoreCase);
+                emittedLine = Regex.Replace(emittedLine, @"Resource\\TTL\\CutoutTex\b", Dx12ModService.SharedTtlCutoutTexResourceName, RegexOptions.IgnoreCase);
+            }
+            sb.AppendLine(emittedLine);
         }
         FlushPendingConditionalAutoDraw();
         if (is3dDrawSection)

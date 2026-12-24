@@ -8,7 +8,8 @@ internal static class Dx11ModFrontend
     public static Dx11FrontendIr Parse(
         ModSourceVfs vfs,
         bool namespacesAlreadyFlattened = false,
-        IEnumerable<string>? extraActiveFlags = null)
+        IEnumerable<string>? extraActiveFlags = null,
+        IEnumerable<string>? extraValidCallableSections = null)
     {
         var iniPaths = vfs.ListActiveIniPaths();
         var blockers = new List<string>();
@@ -580,7 +581,7 @@ internal static class Dx11ModFrontend
         {
             warnings.Add($"已自动识别并升级 DX11 自定义 LBS 蒙皮着色器（{string.Join(", ", customLbsSkinShaders)}）为原生 DX12 v3 PreSkin 管线。");
         }
-        CollectUnsupportedPresentCommandLists(docs, strippedSections);
+        CollectUnsupportedPresentCommandLists(docs, strippedSections, extraValidCallableSections);
 
         if (hasCustomHlsl)
         {
@@ -1493,9 +1494,17 @@ internal static class Dx11ModFrontend
 
     public static void CollectUnsupportedPresentCommandLists(
         List<ParsedIniDoc> docs,
-        HashSet<string> strippedOut)
+        HashSet<string> strippedOut,
+        IEnumerable<string>? extraValidCallableSections = null)
     {
         var definedLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (extraValidCallableSections is not null)
+        {
+            foreach (var name in extraValidCallableSections)
+            {
+                if (!string.IsNullOrWhiteSpace(name)) definedLists.Add(name.Trim());
+            }
+        }
         foreach (var doc in docs)
         {
             foreach (var (sName, _) in doc.Sections)

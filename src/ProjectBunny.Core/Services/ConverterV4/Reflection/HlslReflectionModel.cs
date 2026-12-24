@@ -82,6 +82,7 @@ public enum HlslSemanticCategory
     SelfContainedOffscreenBake,
     VertexMorphCompute,
     BonePaletteRewriteCompute,
+    CbvPatchCompute,
     CustomLbsSkinning,
     DynamicIbOrTopologyCompute,
     SelfContainedAuxiliaryShader,
@@ -111,6 +112,7 @@ public sealed record ClassifiedCustomShaderInfo(
             or HlslSemanticCategory.SelfContainedOffscreenBake
             or HlslSemanticCategory.VertexMorphCompute
             or HlslSemanticCategory.BonePaletteRewriteCompute
+            or HlslSemanticCategory.CbvPatchCompute
             or HlslSemanticCategory.DynamicIbOrTopologyCompute
             or HlslSemanticCategory.SelfContainedAuxiliaryShader;
 }

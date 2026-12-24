@@ -78,6 +78,29 @@ internal sealed record V4HoistedComputeTextureBakePlan(
     IReadOnlyList<IniStmtNode> HoistedCommandListStatements,
     IReadOnlyList<IniSectionNode> EmittedBakeShaderSections);
 
+internal sealed record V4VbStreamPreSkinChain(
+    string VbSectionName,
+    string VbDx11Hash,
+    string SafeStem,
+    string BasePositionResource,
+    string BasePositionVfsPath,
+    string BaseBlendResource,
+    string BaseBlendVfsPath,
+    string? TexcoordResource,
+    int VertexCount,
+    string Vb0CurAliasName,
+    string Vb2CurAliasName,
+    string Vb0U32BaseResourceName,
+    string Vb2U32BaseResourceName,
+    bool ModifiesVb0,
+    bool ModifiesVb2,
+    IReadOnlyList<string> ShaderSectionNames,
+    IReadOnlyList<IniSectionNode> EmittedWorkBufferSections,
+    IReadOnlyList<IniSectionNode> EmittedShaderSections,
+    IReadOnlyList<IniSectionNode> EmittedHelperCommandLists,
+    IReadOnlyList<IniStmtNode> PreSkinDriverStatements,
+    IReadOnlyList<string> RequiredExtraResources);
+
 /// <summary>
 /// Unified Mod Execution Graph (MEG) for Converter V4.
 /// Owns parsed &amp; namespace-flattened AST documents, resource descriptors, call graph,
@@ -103,13 +126,16 @@ internal sealed class ModExecutionGraph
     public HashSet<string> PrunedDynamicIbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> PrunedRuntimeVbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> RetainedExtraResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> PreservedCbPatchAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> MatCapArrayResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4PrecompiledShaderArtifact> PrecompiledShaders { get; } = [];
     public Dictionary<string, V4PreSkinMorphChain> PreSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, V4PostSkinMorphChain> PostSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, V4BonePaletteRewriteChain> BonePaletteRewriteChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, V4VbStreamPreSkinChain> VbStreamPreSkinChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4OffscreenGraphicsBakePlan> HoistedOffscreenGraphicsBakes { get; } = [];
     public List<V4HoistedComputeTextureBakePlan> HoistedComputeTextureBakes { get; } = [];
+    public List<IniSectionNode> EmittedCbvPatchShaderSections { get; } = [];
 
     public bool RequiresCharColorFilterIndex1 { get; set; }
     public bool SuppressEmptyGlowMapOnPsT7 { get; set; }

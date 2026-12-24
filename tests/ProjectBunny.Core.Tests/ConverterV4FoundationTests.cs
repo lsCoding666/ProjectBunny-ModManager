@@ -318,4 +318,72 @@ public sealed class ConverterV4FoundationTests
             try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void HlslClassifier_UiOverlay2D_NotPrunedByHighSlotInteropOrCallerTaint()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb-v4-ui-taint-test-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tmpDir, "menu_ui.hlsl"), """
+                Texture1D<float4> IniParams : register(t120);
+                Texture2D<float4> tex : register(t100);
+                struct vs2ps { float4 pos : SV_Position0; float2 uv : TEXCOORD1; };
+                #ifdef VERTEX_SHADER
+                void main(out vs2ps output, uint vertex : SV_VertexID) {
+                    output.pos = float4(0, 0, 0, 1);
+                    output.uv = float2(0, 0);
+                }
+                #endif
+                #ifdef PIXEL_SHADER
+                void main(vs2ps input, out float4 result : SV_Target0) {
+                    result = tex.Load(int3(0, 0, 0)) + IniParams.Load(int2(0, 0));
+                }
+                #endif
+                """, new UTF8Encoding(false));
+
+            const string ini = """
+                [CommandListRosterHost]
+                Resource\Roster\MediumPanel = ref ps-t80
+                Resource\Roster\MediumControls = ref ps-t81
+
+                [CommandListMenuMain]
+                ResourceBackup100 = reference ps-t100
+                ps-t100 = ref ResourceStaticMenu
+                run = CustomShaderMenu
+                ps-t100 = ResourceBackup100
+
+                [CommandListMenuInterop]
+                ps-t100 = ref Resource\Roster\MediumControls
+                run = CustomShaderMenu
+
+                [CustomShaderMenu]
+                vs = menu_ui.hlsl
+                ps = menu_ui.hlsl
+                o0 = set_viewport bb
+                topology = triangle_strip
+                draw = 4, 0
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini, new UTF8Encoding(false));
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: true);
+            var doc = IniParser.Parse(ini, "mod.ini");
+            var flow = HlslSemanticClassifier.CollectPackageFlowContext([doc]);
+
+            Assert.DoesNotContain("ResourceBackup100", flow.TaintedGameResources);
+            Assert.DoesNotContain(@"Resource\Roster\MediumPanel", flow.TaintedGameResources);
+            Assert.DoesNotContain(@"Resource\Roster\MediumControls", flow.TaintedGameResources);
+            Assert.DoesNotContain("CustomShaderMenu", flow.CallerTaintedCustomShaders);
+
+            var sec = doc.Sections.Single(s => s.Name == "CustomShaderMenu");
+            var info = HlslSemanticClassifier.TryClassifySection(vfs, doc, sec, verifySm6WithDxc: false, flowContext: flow);
+            Assert.NotNull(info);
+            Assert.Equal(HlslSemanticCategory.UiOverlay2D, info!.Category);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
 }

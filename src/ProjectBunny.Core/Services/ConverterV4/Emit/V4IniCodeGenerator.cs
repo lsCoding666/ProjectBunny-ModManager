@@ -41,7 +41,13 @@ internal static class V4IniCodeGenerator
         AutoConvertOptions options)
     {
         // 1. Emit base DX12 v3 Single-PreSkin package via battle-tested profile/mesh/asset pipeline.
-        var built = V3ScheduleEmitter.EmitPackage(overlayVfs, analysis, pkgRoot, shadersDir, options);
+        var built = V3ScheduleEmitter.EmitPackage(
+            overlayVfs,
+            analysis,
+            pkgRoot,
+            shadersDir,
+            options,
+            preservedCbPatchResources: meg.PreservedCbPatchAliases);
 
         var outShadersDir = Path.Combine(pkgRoot, "shaders");
         var outMeshesDir = Path.Combine(pkgRoot, "PortMeshes");
@@ -134,6 +140,21 @@ internal static class V4IniCodeGenerator
                 newlyReferencedResources);
         }
 
+        // 4d. Inject V4 multi-stage VB-stream (`vb0`/`vb2`) PreSkin Compute chains (sliders, blend-weight lerps, LVD1/LVD2 tables).
+        if (meg.VbStreamPreSkinChainsByVbHash.Count > 0)
+        {
+            iniText = ApplyVbStreamPreSkinChains(
+                iniText,
+                meg,
+                analysis,
+                shadersDir,
+                outShadersDir,
+                outMeshesDir,
+                extraInjectedBlocks,
+                newlyReferencedCallables,
+                newlyReferencedResources);
+        }
+
         // 5. Inject V4 hoisted `[Present]` Offscreen Graphics MRT Bakers (`CustomShader028` + `CommandList088`).
         if (meg.HoistedOffscreenGraphicsBakes.Count > 0)
         {
@@ -154,6 +175,20 @@ internal static class V4IniCodeGenerator
                 extraInjectedBlocks,
                 newlyReferencedCallables,
                 newlyReferencedResources);
+        }
+
+        // 5c. Inject V4 precompiled SM6 CBV patch Compute Shaders (e.g. runtime material parameter patch CS).
+        if (meg.EmittedCbvPatchShaderSections.Count > 0)
+        {
+            var emittedCbvNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cbvSec in meg.EmittedCbvPatchShaderSections)
+            {
+                if (emittedCbvNames.Add(cbvSec.Name))
+                {
+                    extraInjectedBlocks.AppendLine(FormatSingleSection(cbvSec));
+                    CollectReferencedSymbolsFromStatements(cbvSec.Statements, newlyReferencedCallables, newlyReferencedResources);
+                }
+            }
         }
 
         // 6. Emit any transitive helper CommandLists referenced by V4 PreSkin morph drivers, hoisted bakers,
@@ -190,6 +225,11 @@ internal static class V4IniCodeGenerator
         if (extraInjectedBlocks.Length > 0)
         {
             iniText = iniText.TrimEnd() + Environment.NewLine + Environment.NewLine + extraInjectedBlocks.ToString().TrimEnd() + Environment.NewLine;
+        }
+
+        if (meg.EmittedCbvPatchShaderSections.Count > 0)
+        {
+            iniText = EnsureCbvPatchUavComputeScope(iniText, meg.EmittedCbvPatchShaderSections);
         }
 
         // 8. Guard shared PureTex sections (e.g. Face / Hair makeup) with `$pb_skin_active == 1` when this mod owns
@@ -981,6 +1021,199 @@ internal static class V4IniCodeGenerator
         return iniText;
     }
 
+    private static string ApplyVbStreamPreSkinChains(
+        string iniText,
+        ModExecutionGraph meg,
+        Dx11MatchedModIr analysis,
+        string shadersDir,
+        string outShadersDir,
+        string outMeshesDir,
+        StringBuilder extraBlocks,
+        HashSet<string> newlyReferencedCallables,
+        HashSet<string> newlyReferencedResources)
+    {
+        foreach (var (vbHash, chain) in meg.VbStreamPreSkinChainsByVbHash)
+        {
+            var matched = analysis.MatchedDraws
+                .Where(m => m.VbGroup is not null
+                            && m.Part?.PreSkin is not null
+                            && m.VbGroup.Dx11Hash.Equals(vbHash, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(m => m.Draw.IsNullIb ? 1 : 0)
+                .FirstOrDefault();
+            if (matched.Part?.PreSkin is null)
+            {
+                continue;
+            }
+
+            var partId = matched.Part.PartId;
+            var skinSecName = $"CustomShader_{partId}_Skin";
+            var preSkinCmdName = $"CommandList_PreSkin_{partId}";
+
+            var skinSecRx = new Regex(
+                $@"^\[{Regex.Escape(skinSecName)}\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var skinMatch = skinSecRx.Match(iniText);
+            if (!skinMatch.Success)
+            {
+                continue;
+            }
+
+            var skinBody = skinMatch.Groups["body"].Value;
+            var skinKv = Dx11IniSyntax.ParseAssignments(skinBody);
+            if (!skinKv.TryGetValue("cs-t1", out var blendRes)
+                || !skinKv.TryGetValue("cs-t2", out var paletteRes)
+                || !skinKv.TryGetValue("cs-u0", out var skinnedOutRes)
+                || !skinKv.TryGetValue("dispatch", out var dispatchArgs))
+            {
+                continue;
+            }
+
+            var restShaderCso = skinKv.GetValueOrDefault("cs", "shaders\\generic_lbs_skin_dx12.cso");
+            var is1Bone = restShaderCso.Contains("1bone", StringComparison.OrdinalIgnoreCase);
+            var streamSkinShaderFile = is1Bone ? "generic_1bone_skin_raw40_dx12.cso" : "generic_lbs_skin_raw40_dx12.cso";
+            var srcSkin = Path.Combine(shadersDir, streamSkinShaderFile);
+            if (File.Exists(srcSkin))
+            {
+                File.Copy(srcSkin, Path.Combine(outShadersDir, streamSkinShaderFile), overwrite: true);
+            }
+
+            // Copy typed R32_UINT clones of static vb0/vb2 source files into PortMeshes\ with unique safe names.
+            var posOutName = $"v4_{chain.SafeStem}_vb0_u32.buf";
+            var blendOutName = $"v4_{chain.SafeStem}_vb2_u32.buf";
+            File.WriteAllBytes(Path.Combine(outMeshesDir, posOutName), meg.Vfs.ReadBytes(chain.BasePositionVfsPath));
+            File.WriteAllBytes(Path.Combine(outMeshesDir, blendOutName), meg.Vfs.ReadBytes(chain.BaseBlendVfsPath));
+
+            extraBlocks.AppendLine($"[{chain.Vb0U32BaseResourceName}]");
+            extraBlocks.AppendLine("type = Buffer");
+            extraBlocks.AppendLine("format = R32_UINT");
+            extraBlocks.AppendLine($"filename = PortMeshes\\{posOutName}");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{chain.Vb2U32BaseResourceName}]");
+            extraBlocks.AppendLine("type = Buffer");
+            extraBlocks.AppendLine("format = R32_UINT");
+            extraBlocks.AppendLine($"filename = PortMeshes\\{blendOutName}");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{chain.Vb0CurAliasName}]");
+            extraBlocks.AppendLine();
+            extraBlocks.AppendLine($"[{chain.Vb2CurAliasName}]");
+            extraBlocks.AppendLine();
+
+            // Emit optional U32 -> StructuredBuffer<Influence> (32B) bridge for vb2 modifications.
+            string streamBlendInputRes = blendRes;
+            string? u32ToBlendCsName = null;
+            if (chain.ModifiesVb2)
+            {
+                const string bridgeFile = "generic_u32_to_blend32_dx12.cso";
+                var srcBridge = Path.Combine(shadersDir, bridgeFile);
+                if (File.Exists(srcBridge))
+                {
+                    File.Copy(srcBridge, Path.Combine(outShadersDir, bridgeFile), overwrite: true);
+                }
+                var blendStructRes = $"ResourceV4_{chain.SafeStem}_BlendStruct";
+                u32ToBlendCsName = $"CustomShader_V4_{partId}_U32ToBlend32";
+                var dispatch64 = (chain.VertexCount + 63) / 64;
+
+                extraBlocks.AppendLine($"[{blendStructRes}]");
+                extraBlocks.AppendLine("type = RWStructuredBuffer");
+                extraBlocks.AppendLine("stride = 32");
+                extraBlocks.AppendLine($"array = {chain.VertexCount}");
+                extraBlocks.AppendLine("compute_scope = command_list");
+                extraBlocks.AppendLine("compute_full_write = 1");
+                extraBlocks.AppendLine();
+
+                extraBlocks.AppendLine($"[{u32ToBlendCsName}]");
+                extraBlocks.AppendLine($"cs = shaders\\{bridgeFile}");
+                extraBlocks.AppendLine($"cs-t0 = {chain.Vb2CurAliasName}");
+                extraBlocks.AppendLine($"cs-u0 = {blendStructRes}");
+                extraBlocks.AppendLine($"dispatch = {dispatch64}, 1, 1");
+                extraBlocks.AppendLine("cs-u0 = null");
+                extraBlocks.AppendLine("cs-t0 = null");
+                extraBlocks.AppendLine();
+
+                streamBlendInputRes = blendStructRes;
+            }
+
+            // Emit working RWBuffer<uint> sections, sanitized SM6 shaders, and cloned PreSkin helper CommandLists.
+            foreach (var wSec in chain.EmittedWorkBufferSections)
+            {
+                extraBlocks.AppendLine(FormatSingleSection(wSec));
+            }
+            foreach (var csSec in chain.EmittedShaderSections)
+            {
+                extraBlocks.AppendLine(FormatSingleSection(csSec));
+                CollectReferencedSymbolsFromStatements(csSec.Statements, newlyReferencedCallables, newlyReferencedResources);
+            }
+            foreach (var hSec in chain.EmittedHelperCommandLists)
+            {
+                extraBlocks.AppendLine(FormatSingleSection(hSec));
+                CollectReferencedSymbolsFromStatements(hSec.Statements, newlyReferencedCallables, newlyReferencedResources);
+            }
+            foreach (var req in chain.RequiredExtraResources)
+            {
+                newlyReferencedResources.Add(req);
+            }
+
+            // Replace `[CustomShader_<Part>_Skin]` with `_Stream` reading Vb0Cur + BlendStruct.
+            var streamSkinSecName = $"{skinSecName}_Stream";
+            var newSkinSecs = new StringBuilder();
+            newSkinSecs.AppendLine($"[{streamSkinSecName}]");
+            newSkinSecs.AppendLine($"cs = shaders\\{streamSkinShaderFile}");
+            newSkinSecs.AppendLine($"cs-t0 = {chain.Vb0CurAliasName}");
+            newSkinSecs.AppendLine($"cs-t1 = {streamBlendInputRes}");
+            newSkinSecs.AppendLine($"cs-t2 = {paletteRes}");
+            newSkinSecs.AppendLine($"cs-u0 = {skinnedOutRes}");
+            newSkinSecs.AppendLine($"dispatch = {dispatchArgs}");
+            newSkinSecs.AppendLine();
+            iniText = skinSecRx.Replace(iniText, newSkinSecs.ToString(), 1);
+
+            // Format driver statements and expand `__PB_PRESKIN_STREAM__` marker.
+            var driverDoc = new IniDocumentNode("driver.ini", string.Empty, null, [],
+                [new IniSectionNode("Tmp", IniSectionKind.CommandList, 0, 0, chain.PreSkinDriverStatements)], []);
+            var driverLines = IniParser.FormatDocument(driverDoc)
+                .Replace("\r\n", "\n")
+                .Split('\n')
+                .Skip(1)
+                .Where(l => !string.IsNullOrWhiteSpace(l))
+                .ToList();
+
+            var expanded = new List<string>(driverLines.Count + 2);
+            foreach (var line in driverLines)
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Equals("run = __PB_PRESKIN_STREAM__", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (u32ToBlendCsName is not null)
+                    {
+                        expanded.Add($"run = {u32ToBlendCsName}");
+                    }
+                    expanded.Add($"run = {streamSkinSecName}");
+                }
+                else
+                {
+                    expanded.Add(trimmed);
+                }
+            }
+
+            var preSkinCmdRx = new Regex(
+                $@"^(\[{Regex.Escape(preSkinCmdName)}\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)",
+                RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            iniText = preSkinCmdRx.Replace(iniText, m =>
+            {
+                var body = m.Groups["body"].Value;
+                var replacedBody = Regex.Replace(
+                    body,
+                    $@"^[ \t]*run[ \t]*=[ \t]*{Regex.Escape(skinSecName)}\b[^\r\n]*",
+                    string.Join(Environment.NewLine, expanded),
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                return m.Groups[1].Value + replacedBody;
+            }, 1);
+        }
+
+        return iniText;
+    }
+
     private static string ApplyHoistedOffscreenGraphicsBakes(
         string iniText,
         ModExecutionGraph meg,
@@ -1561,6 +1794,129 @@ internal static class V4IniCodeGenerator
                     break;
             }
         }
+    }
+
+    private static string EnsureCbvPatchUavComputeScope(
+        string iniText,
+        IReadOnlyList<IniSectionNode> cbvPatchSections)
+    {
+        var uavResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sec in cbvPatchSections)
+        {
+            foreach (var stmt in EnumerateAllStatements(sec.Statements))
+            {
+                if (stmt is IniAssignmentStmt a
+                    && Regex.IsMatch(a.LeftTarget.Trim(), @"^cs-u\d+$", RegexOptions.IgnoreCase))
+                {
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uavResources.Add(rhs);
+                    }
+                }
+            }
+        }
+
+        if (uavResources.Count == 0)
+        {
+            return iniText;
+        }
+
+        foreach (var resName in uavResources)
+        {
+            var pattern = $@"(?ms)(^\[{Regex.Escape(resName)}\][ \t]*\r?\n)(?<body>.*?)(?=^\[|\z)";
+            iniText = Regex.Replace(
+                iniText,
+                pattern,
+                m =>
+                {
+                    var header = m.Groups[1].Value;
+                    var body = m.Groups["body"].Value;
+                    var originalBody = body;
+
+                    // DX12 Constant Buffer Views require a 256-byte aligned size; pad CBV patch RWBuffer array counts up to a 256B boundary.
+                    var elemBytes = TryResolveBufferElementByteSize(body);
+                    if (elemBytes > 0 && (256 % elemBytes) == 0)
+                    {
+                        var alignElems = 256 / elemBytes;
+                        body = Regex.Replace(
+                            body,
+                            @"(^[ \t]*array[ \t]*=[ \t]*)(\d+)([ \t]*\r?$)",
+                            am =>
+                            {
+                                if (!int.TryParse(am.Groups[2].Value, out var count) || count <= 0)
+                                {
+                                    return am.Value;
+                                }
+                                var alignedCount = ((count + alignElems - 1) / alignElems) * alignElems;
+                                return alignedCount != count
+                                    ? am.Groups[1].Value + alignedCount + am.Groups[3].Value
+                                    : am.Value;
+                            },
+                            RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    }
+
+                    var additions = new StringBuilder();
+                    if (!Regex.IsMatch(body, @"^[ \t]*compute_scope[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        additions.AppendLine("compute_scope = command_list");
+                    }
+                    if (!Regex.IsMatch(body, @"^[ \t]*compute_full_write[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        additions.AppendLine("compute_full_write = 1");
+                    }
+                    if (additions.Length == 0 && body == originalBody)
+                    {
+                        return m.Value;
+                    }
+                    if (additions.Length == 0)
+                    {
+                        return header + body;
+                    }
+                    var trimmedBody = body.TrimEnd('\r', '\n');
+                    var trailing = body[trimmedBody.Length..];
+                    if (string.IsNullOrEmpty(trailing))
+                    {
+                        trailing = Environment.NewLine;
+                    }
+                    return header
+                        + (trimmedBody.Length > 0 ? trimmedBody + Environment.NewLine : string.Empty)
+                        + additions.ToString().TrimEnd('\r', '\n')
+                        + trailing;
+                },
+                RegexOptions.IgnoreCase);
+        }
+
+        return iniText;
+    }
+
+    private static int TryResolveBufferElementByteSize(string resourceBody)
+    {
+        var strideMatch = Regex.Match(resourceBody, @"^[ \t]*stride[ \t]*=[ \t]*(\d+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        if (strideMatch.Success && int.TryParse(strideMatch.Groups[1].Value, out var stride) && stride > 0)
+        {
+            return stride;
+        }
+
+        var fmtMatch = Regex.Match(resourceBody, @"^[ \t]*format[ \t]*=[ \t]*([A-Za-z0-9_]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        if (!fmtMatch.Success)
+        {
+            return 0;
+        }
+
+        var fmt = fmtMatch.Groups[1].Value.ToUpperInvariant();
+        if (fmt.StartsWith("DXGI_FORMAT_", StringComparison.Ordinal))
+        {
+            fmt = fmt["DXGI_FORMAT_".Length..];
+        }
+
+        if (fmt.StartsWith("R32G32B32A32_", StringComparison.Ordinal)) return 16;
+        if (fmt.StartsWith("R32G32B32_", StringComparison.Ordinal)) return 12;
+        if (fmt.StartsWith("R32G32_", StringComparison.Ordinal) || fmt.StartsWith("R16G16B16A16_", StringComparison.Ordinal)) return 8;
+        if (fmt.StartsWith("R32_", StringComparison.Ordinal) || fmt.StartsWith("R16G16_", StringComparison.Ordinal) || fmt.StartsWith("R8G8B8A8_", StringComparison.Ordinal) || fmt.StartsWith("B8G8R8A8_", StringComparison.Ordinal)) return 4;
+        if (fmt.StartsWith("R16_", StringComparison.Ordinal) || fmt.StartsWith("R8G8_", StringComparison.Ordinal)) return 2;
+        if (fmt.StartsWith("R8_", StringComparison.Ordinal)) return 1;
+        return 0;
     }
 
     private static IEnumerable<IniStmtNode> EnumerateAllStatements(IReadOnlyList<IniStmtNode> stmts)

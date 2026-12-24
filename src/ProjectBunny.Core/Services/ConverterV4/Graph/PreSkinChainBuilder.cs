@@ -55,6 +55,7 @@ internal static class PreSkinChainBuilder
 
         // Map VertexLimitRaise override_vertex_count by stem or order, and inspect all VB TextureOverride sections.
         var knownVertexCountsByPosRes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var consumedMorphSectionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var doc in meg.Documents.ToList())
         {
@@ -90,7 +91,7 @@ internal static class PreSkinChainBuilder
                 var cmdVb2Candidates = new List<string>();
                 var calledMorphShaders = new List<string>();
 
-                foreach (var runStmt in sec.Statements.OfType<IniRunStmt>())
+                foreach (var runStmt in EnumerateRunStmtsRecursive(sec.Statements))
                 {
                     var foundCmd = meg.FindSection(runStmt.TargetSection);
                     if (foundCmd is null || foundCmd.Value.Section.Kind != IniSectionKind.CommandList)
@@ -210,7 +211,11 @@ internal static class PreSkinChainBuilder
                     var posStride = posNode.Properties.TryGetValue("stride", out var psStr) && int.TryParse(psStr, out var ps) && ps > 0
                         ? ps
                         : 40;
-                    var vertexCount = (int)(posNode.VfsByteLength / posStride);
+                    // Typed `Buffer<uint>` rest position streams (e.g. `format = R32_UINT`, `stride = 4`) still pack 40 bytes per vertex.
+                    var effectiveVertexStride = (posStride < 40 && 40 % posStride == 0 && posNode.VfsByteLength % 40 == 0)
+                        ? 40
+                        : posStride;
+                    var vertexCount = (int)(posNode.VfsByteLength / effectiveVertexStride);
                     if (vertexCount <= 0)
                     {
                         continue;
@@ -299,27 +304,12 @@ internal static class PreSkinChainBuilder
                         }
                         else if (driverCmdSec is not null)
                         {
-                            // Rewrite the VB TextureOverride section to bind clean static `vb0` + `vb2` (and strip `run = driverCmdName` from VB section)
-                            var normalizedVbStmts = new List<IniStmtNode>();
-                            var insertedVb0 = false;
-                            foreach (var st in sec.Statements)
+                            // Rewrite the VB TextureOverride section to bind clean static `vb0` + `vb2` (and strip `run = driverCmdName` recursively)
+                            var normalizedVbStmts = StripRunTargetRecursive(sec.Statements, driverCmdName!);
+                            if (topVb0 is null)
                             {
-                                if (st is IniRunStmt rs && rs.TargetSection.Equals(driverCmdName, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    if (!insertedVb0)
-                                    {
-                                        normalizedVbStmts.Add(new IniAssignmentStmt(
-                                            rs.LineNumber, IniStmtPhase.Normal, "vb0", $"ref {fileBackedVb0}",
-                                            IniBindModifier.Ref, CleanTargetExpr: fileBackedVb0));
-                                        insertedVb0 = true;
-                                    }
-                                    continue;
-                                }
-                                normalizedVbStmts.Add(st);
-                            }
-                            if (!insertedVb0 && topVb0 is null)
-                            {
-                                normalizedVbStmts.Insert(1, new IniAssignmentStmt(
+                                var insertAt = Math.Min(1, normalizedVbStmts.Count);
+                                normalizedVbStmts.Insert(insertAt, new IniAssignmentStmt(
                                     sec.StartLine, IniStmtPhase.Normal, "vb0", $"ref {fileBackedVb0}",
                                     IniBindModifier.Ref, CleanTargetExpr: fileBackedVb0));
                             }
@@ -333,9 +323,8 @@ internal static class PreSkinChainBuilder
                             meg.ReplaceSectionStatements(sec.Name, normalizedVbStmts);
                             meg.PrunedSectionNames.Add(driverCmdSec.Name);
                             meg.PrunedSectionNames.Add(morphTarget.Section.Name);
-                            meg.RemoveSectionsWhere(s =>
-                                s.Name.Equals(driverCmdSec.Name, StringComparison.OrdinalIgnoreCase)
-                                || s.Name.Equals(morphTarget.Section.Name, StringComparison.OrdinalIgnoreCase));
+                            consumedMorphSectionNames.Add(driverCmdSec.Name);
+                            consumedMorphSectionNames.Add(morphTarget.Section.Name);
                         }
                     }
                 }
@@ -359,6 +348,11 @@ internal static class PreSkinChainBuilder
             }
         }
 
+        if (consumedMorphSectionNames.Count > 0)
+        {
+            meg.RemoveSectionsWhere(s => consumedMorphSectionNames.Contains(s.Name));
+        }
+
         // Second pass over standalone `vb1`-only Texcoord TextureOverride sections: infer exact stride (e.g. 24B Hair Texcoord `b013.buf`)
         // and link obfuscated numeric VLR + VB + Texcoord triplets (`TextureOverride013/014/016`) by exact unique vertex count!
         InferStandaloneTexcoordStrides(meg, knownVertexCountsByPosRes);
@@ -371,6 +365,10 @@ internal static class PreSkinChainBuilder
         // Fourth pass: discover & hoist DX11 `DRAW_TYPE == 1` vs-t0 BonePaletteRewriteCompute chains
         // (`OrigBones = ref vs-t0` -> `OutBones = copy vs-t0` -> `CustomShader` -> `vs-t0 = ref OutBones` -> `Draw = count, start`).
         DiscoverAndHoistBonePaletteRewriteChains(meg);
+
+        // Fifth pass: discover & hoist multi-stage DRAW_TYPE==1 VB-stream (`vb0` stride=40 and/or `vb2` stride=32)
+        // static-file-backed Compute pipelines (e.g. shape sliders, blend-weight lerps, LVD1/LVD2 state-table patches).
+        DiscoverAndHoistVbStreamPreSkinChains(meg);
     }
 
     private static void LinkObfuscatedNumericVbTripletsByUniqueVertexCount(ModExecutionGraph meg)
@@ -744,7 +742,7 @@ internal static class PreSkinChainBuilder
                     var topTc = CleanResourceToken(rawVb1);
                     if (topTc is not null) vb1Candidates.Add(topTc);
                 }
-                foreach (var runStmt in sec.Statements.OfType<IniRunStmt>())
+                foreach (var runStmt in EnumerateRunStmtsRecursive(sec.Statements))
                 {
                     var foundCmd = meg.FindSection(runStmt.TargetSection);
                     if (foundCmd is null || foundCmd.Value.Section.Kind != IniSectionKind.CommandList) continue;
@@ -810,6 +808,53 @@ internal static class PreSkinChainBuilder
         var updated = node.Section.Statements.ToList();
         updated.Insert(0, new IniAssignmentStmt(0, IniStmtPhase.Normal, "stride", stride.ToString(), CleanTargetExpr: stride.ToString()));
         meg.ReplaceSectionStatements(resName, updated);
+    }
+
+    private static IEnumerable<IniRunStmt> EnumerateRunStmtsRecursive(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var st in stmts)
+        {
+            if (st is IniRunStmt rs)
+            {
+                yield return rs;
+            }
+            else if (st is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    foreach (var nested in EnumerateRunStmtsRecursive(br.Body))
+                    {
+                        yield return nested;
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<IniStmtNode> StripRunTargetRecursive(IReadOnlyList<IniStmtNode> stmts, string targetSection)
+    {
+        var outList = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            if (st is IniRunStmt rs && rs.TargetSection.Trim().Equals(targetSection, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (st is IniIfChainStmt ic)
+            {
+                var rebuilt = ic.Branches
+                    .Select(br => br with { Body = StripRunTargetRecursive(br.Body, targetSection) })
+                    .Where(br => br.Body.Count > 0)
+                    .ToList();
+                if (rebuilt.Count > 0)
+                {
+                    outList.Add(ic with { Branches = rebuilt });
+                }
+                continue;
+            }
+            outList.Add(st);
+        }
+        return outList;
     }
 
     private static void CollectVbBindingsRecursive(
@@ -1935,5 +1980,708 @@ internal static class PreSkinChainBuilder
             }
         }
         return result;
+    }
+
+    private static IEnumerable<IniIfChainStmt> EnumerateIfChainsRecursive(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var st in stmts)
+        {
+            if (st is IniIfChainStmt ic)
+            {
+                yield return ic;
+                foreach (var br in ic.Branches)
+                {
+                    foreach (var nested in EnumerateIfChainsRecursive(br.Body))
+                    {
+                        yield return nested;
+                    }
+                }
+            }
+        }
+    }
+
+    private static void DiscoverAndHoistVbStreamPreSkinChains(ModExecutionGraph meg)
+    {
+        var survivingMorphShaders = meg.ClassifiedShaders
+            .Where(kv => !meg.PrunedSectionNames.Contains(kv.Key)
+                         && kv.Value.Category == HlslSemanticCategory.VertexMorphCompute
+                         && kv.Value.Sm6CompileSucceeded)
+            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+        if (survivingMorphShaders.Count == 0)
+        {
+            return;
+        }
+
+        // Track sections consumed across hoisted VB-stream pipelines so we strip them cleanly from the normalized AST.
+        var consumedSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var streamIdx = 0;
+
+        foreach (var doc in meg.Documents.ToList())
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.TextureOverride).ToList())
+            {
+                var props = CollectTopLevelProperties(sec.Statements);
+                if (!props.TryGetValue("hash", out var dx11Hash) || string.IsNullOrWhiteSpace(dx11Hash)) continue;
+                dx11Hash = dx11Hash.Trim().ToLowerInvariant();
+                if (props.ContainsKey("ib") || props.ContainsKey("match_first_index") || props.ContainsKey("match_index_count")) continue;
+                if (meg.PreSkinMorphChainsByVbHash.ContainsKey(dx11Hash)
+                    || meg.PostSkinMorphChainsByVbHash.ContainsKey(dx11Hash)
+                    || meg.BonePaletteRewriteChainsByVbHash.ContainsKey(dx11Hash)
+                    || meg.VbStreamPreSkinChainsByVbHash.ContainsKey(dx11Hash))
+                {
+                    continue;
+                }
+
+                // Locate `if DRAW_TYPE == 1` branch inside VB TextureOverride.
+                IniIfChainStmt? dt1IfChain = null;
+                IniIfBranch? dt1Branch = null;
+                foreach (var ic in sec.Statements.OfType<IniIfChainStmt>())
+                {
+                    var br = ic.Branches.FirstOrDefault(b =>
+                        b.ConditionRaw is not null && Regex.IsMatch(b.ConditionRaw, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase));
+                    if (br is not null)
+                    {
+                        dt1IfChain = ic;
+                        dt1Branch = br;
+                        break;
+                    }
+                }
+                if (dt1IfChain is null || dt1Branch is null) continue;
+
+                // Collect pre-DRAW_TYPE==1 statements (e.g. `$q6a24 = ...`, `run = CommandList<vb2_patch>`) and DRAW_TYPE==1 body.
+                var dt1Index = sec.Statements.ToList().IndexOf(dt1IfChain);
+                var preDt1Stmts = sec.Statements.Take(dt1Index)
+                    .Where(s => s is not IniAssignmentStmt a
+                                || (!a.LeftTarget.Equals("hash", StringComparison.OrdinalIgnoreCase)
+                                    && !a.LeftTarget.Equals("handling", StringComparison.OrdinalIgnoreCase)
+                                    && !a.LeftTarget.Equals("match_priority", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                var allCmdNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var allShaderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                CollectCallsRecursive(meg, preDt1Stmts, allCmdNames, allShaderNames);
+                CollectCallsRecursive(meg, dt1Branch.Body, allCmdNames, allShaderNames);
+
+                var activeMorphNames = allShaderNames
+                    .Where(survivingMorphShaders.ContainsKey)
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (activeMorphNames.Count == 0) continue;
+
+                // Resolve static file-backed base vb0 (stride=40) and base vb2 (stride=32).
+                string? basePosRes = null;
+                string? baseBlendRes = null;
+                foreach (var st in preDt1Stmts.Concat(dt1Branch.Body))
+                {
+                    ResolveStaticBaseVbResources(meg, st, ref basePosRes, ref baseBlendRes, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                }
+                foreach (var cmdName in allCmdNames)
+                {
+                    var foundCmd = meg.FindSection(cmdName);
+                    if (foundCmd is null) continue;
+                    ResolveStaticBaseVbResources(meg, foundCmd.Value.Section.Statements, ref basePosRes, ref baseBlendRes, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                }
+                if (basePosRes is null || baseBlendRes is null) continue;
+                if (!meg.Resources.TryGetValue(basePosRes, out var posNode) || posNode.ResolvedVfsPath is null || posNode.VfsByteLength < 40) continue;
+                if (!meg.Resources.TryGetValue(baseBlendRes, out var blendNode) || blendNode.ResolvedVfsPath is null || blendNode.VfsByteLength < 32) continue;
+                if (posNode.VfsByteLength % 40 != 0) continue;
+
+                var vertexCount = (int)(posNode.VfsByteLength / 40);
+                if (vertexCount <= 0 || blendNode.VfsByteLength != vertexCount * 32L) continue;
+
+                // Ensure explicit strides on base static resources.
+                EnsureResourceExplicitStride(meg, basePosRes, 40);
+                EnsureResourceExplicitStride(meg, baseBlendRes, 32);
+
+                // Classify which working buffers are vb0 (stride=40) vs vb2 (stride=32).
+                var vb0WorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var vb2WorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var cmdName in allCmdNames)
+                {
+                    var foundCmd = meg.FindSection(cmdName);
+                    if (foundCmd is null) continue;
+                    foreach (var a in EnumerateAllAssignments(foundCmd.Value.Section.Statements))
+                    {
+                        var lhs = a.LeftTarget.Trim();
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && a.Modifier == IniBindModifier.Copy)
+                        {
+                            if (rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase)) vb0WorkRes.Add(lhs);
+                            else if (rhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)) vb2WorkRes.Add(lhs);
+                        }
+                    }
+                }
+                if (vb0WorkRes.Count == 0 && vb2WorkRes.Count == 0) continue;
+
+                // Precompile and sanitize every participating VertexMorphCompute shader.
+                var emittedShaders = new List<IniSectionNode>();
+                var requiredExtras = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var allShadersOk = true;
+                var shaderBackupAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var csName in activeMorphNames)
+                {
+                    var foundCs = meg.FindSection(csName);
+                    if (foundCs is null) { allShadersOk = false; break; }
+                    var csInfo = survivingMorphShaders[csName];
+                    var csSec = foundCs.Value.Section;
+                    var csDoc = foundCs.Value.Doc;
+                    var csProps = CollectTopLevelProperties(csSec.Statements);
+                    if (!csProps.TryGetValue("cs", out var rawCsPath) || string.IsNullOrWhiteSpace(rawCsPath))
+                    {
+                        allShadersOk = false;
+                        break;
+                    }
+
+                    var safeCsStem = Regex.Replace(csSec.Name, @"[^A-Za-z0-9_]", "_");
+                    var compiledRel = meg.TryPrecompileShaderToSm6Cso(csDoc.BaseDirPosix, rawCsPath, HlslStageKind.Compute, $"v4_cs_{safeCsStem}");
+                    if (compiledRel is null)
+                    {
+                        allShadersOk = false;
+                        break;
+                    }
+
+                    var localBackups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var a in EnumerateAllAssignments(csSec.Statements))
+                    {
+                        var lhs = a.LeftTarget.Trim();
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && CsSlotRegex.IsMatch(rhs))
+                        {
+                            localBackups.Add(lhs);
+                            shaderBackupAliases.Add(lhs);
+                        }
+                    }
+
+                    var sanStmts = new List<IniStmtNode>
+                    {
+                        new IniAssignmentStmt(csSec.StartLine, IniStmtPhase.Normal, "cs", compiledRel, CleanTargetExpr: compiledRel),
+                        new IniAssignmentStmt(csSec.StartLine, IniStmtPhase.Normal, "cache_on_iniparams", "auto", CleanTargetExpr: "auto")
+                    };
+                    var hitDispatch = false;
+                    foreach (var st in csSec.Statements)
+                    {
+                        if (st is IniAssignmentStmt a)
+                        {
+                            var lhs = a.LeftTarget.Trim();
+                            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                            if (lhs.Equals("cs", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (localBackups.Contains(lhs) || localBackups.Contains(rhs)) continue;
+
+                            if (CsSlotRegex.IsMatch(lhs))
+                            {
+                                if (hitDispatch)
+                                {
+                                    sanStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "null", CleanTargetExpr: "null"));
+                                    continue;
+                                }
+                                if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (!vb0WorkRes.Contains(rhs) && !vb2WorkRes.Contains(rhs))
+                                    {
+                                        requiredExtras.Add(rhs);
+                                        meg.RetainedExtraResourceNames.Add(rhs);
+                                    }
+                                    sanStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, rhs, CleanTargetExpr: rhs));
+                                    continue;
+                                }
+                            }
+                        }
+                        else if (st is IniDrawStmt ds && ds.DrawCommand.Equals("dispatch", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hitDispatch = true;
+                        }
+                        sanStmts.Add(st);
+                    }
+
+                    emittedShaders.Add(csSec with { Statements = sanStmts });
+                    meg.Diagnostics.RecordShaderDecision(
+                        csSec.Name,
+                        HlslSemanticCategory.VertexMorphCompute,
+                        "PrecompiledSm6VbStreamPreSkin",
+                        SignedDxil(meg, compiledRel),
+                        $"Hoisted into PreSkin VB-stream pipeline for {sec.Name}");
+                }
+                if (!allShadersOk) continue;
+
+                streamIdx++;
+                var safeStem = Regex.Replace(dx11Hash, @"[^A-Za-z0-9_]", "_");
+                var vb0CurAlias = $"ResourceV4_{safeStem}_{streamIdx}_Vb0Cur";
+                var vb2CurAlias = $"ResourceV4_{safeStem}_{streamIdx}_Vb2Cur";
+                var vb0U32Base = $"ResourceV4_{safeStem}_{streamIdx}_Vb0U32Base";
+                var vb2U32Base = $"ResourceV4_{safeStem}_{streamIdx}_Vb2U32Base";
+
+                // Detect dirty-cached working buffers (assigned via `vb* = ref ResourceWork` outside the `copy` branch
+                // when a cached state flag matches on subsequent frames): those MUST be persistent UAV buffers
+                // (never `compute_scope = command_list` transient scratch buffers!).
+                var dirtyCachedWorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var cmdName in allCmdNames)
+                {
+                    var foundCmd = meg.FindSection(cmdName);
+                    if (foundCmd is null) continue;
+                    foreach (var ic in EnumerateIfChainsRecursive(foundCmd.Value.Section.Statements))
+                    {
+                        foreach (var br in ic.Branches)
+                        {
+                            var copiedInBranch = EnumerateAllAssignments(br.Body)
+                                .Where(a => a.Modifier == IniBindModifier.Copy)
+                                .Select(a => a.LeftTarget.Trim())
+                                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                            foreach (var a in EnumerateAllAssignments(br.Body))
+                            {
+                                var lhs = a.LeftTarget.Trim();
+                                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                                if ((lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) || lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase))
+                                    && rhs is not null
+                                    && (vb0WorkRes.Contains(rhs) || vb2WorkRes.Contains(rhs))
+                                    && !copiedInBranch.Contains(rhs))
+                                {
+                                    dirtyCachedWorkRes.Add(rhs);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Emit RWBuffer<uint> work buffers: persistent for dirty-cached buffers, transient command_list for per-frame scratch.
+                var emittedWorkBuffers = new List<IniSectionNode>();
+                var allWorkRes = new HashSet<string>(vb0WorkRes, StringComparer.OrdinalIgnoreCase);
+                allWorkRes.UnionWith(vb2WorkRes);
+                foreach (var wr in vb0WorkRes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    var stmts = new List<IniStmtNode>
+                    {
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "type", "RWBuffer", CleanTargetExpr: "RWBuffer"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "format", "R32_UINT", CleanTargetExpr: "R32_UINT"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "array", (vertexCount * 10).ToString(), CleanTargetExpr: (vertexCount * 10).ToString())
+                    };
+                    if (!dirtyCachedWorkRes.Contains(wr))
+                    {
+                        stmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "compute_scope", "command_list", CleanTargetExpr: "command_list"));
+                        stmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "compute_full_write", "1", CleanTargetExpr: "1"));
+                    }
+                    emittedWorkBuffers.Add(new IniSectionNode(wr, IniSectionKind.Resource, 0, 0, stmts));
+                }
+                foreach (var wr in vb2WorkRes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    var stmts = new List<IniStmtNode>
+                    {
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "type", "RWBuffer", CleanTargetExpr: "RWBuffer"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "format", "R32_UINT", CleanTargetExpr: "R32_UINT"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "array", (vertexCount * 8).ToString(), CleanTargetExpr: (vertexCount * 8).ToString())
+                    };
+                    if (!dirtyCachedWorkRes.Contains(wr))
+                    {
+                        stmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "compute_scope", "command_list", CleanTargetExpr: "command_list"));
+                        stmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "compute_full_write", "1", CleanTargetExpr: "1"));
+                    }
+                    emittedWorkBuffers.Add(new IniSectionNode(wr, IniSectionKind.Resource, 0, 0, stmts));
+                }
+
+                var posBytes = posNode.VfsByteLength;
+                var blendBytes = blendNode.VfsByteLength;
+
+                // Clone and rewrite participating helper CommandLists to operate on Vb0Cur/Vb2Cur aliases.
+                var emittedHelpers = new List<IniSectionNode>();
+                var helperCmdMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var cmdName in allCmdNames)
+                {
+                    helperCmdMap[cmdName] = $"{cmdName}_V4PreSkin";
+                }
+                foreach (var cmdName in allCmdNames.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    var foundCmd = meg.FindSection(cmdName);
+                    if (foundCmd is null) continue;
+                    var rewritten = RewriteVbStreamStatements(
+                        foundCmd.Value.Section.Statements,
+                        basePosRes,
+                        baseBlendRes,
+                        vb0U32Base,
+                        vb2U32Base,
+                        vb0CurAlias,
+                        vb2CurAlias,
+                        allWorkRes,
+                        helperCmdMap,
+                        posBytes,
+                        blendBytes,
+                        replaceDrawWithMarker: false,
+                        requiredExtras);
+                    emittedHelpers.Add(new IniSectionNode(helperCmdMap[cmdName], IniSectionKind.CommandList, 0, 0, rewritten));
+                }
+
+                // Rewrite hoisted PreSkin driver statements: init Vb0Cur/Vb2Cur -> pre-DT1 -> DT1 (draw -> __PB_PRESKIN_STREAM__).
+                var preSkinDriver = new List<IniStmtNode>
+                {
+                    new IniAssignmentStmt(0, IniStmtPhase.Normal, vb0CurAlias, $"ref {vb0U32Base}", IniBindModifier.Ref, CleanTargetExpr: vb0U32Base),
+                    new IniAssignmentStmt(0, IniStmtPhase.Normal, vb2CurAlias, $"ref {vb2U32Base}", IniBindModifier.Ref, CleanTargetExpr: vb2U32Base)
+                };
+                preSkinDriver.AddRange(RewriteVbStreamStatements(
+                    preDt1Stmts,
+                    basePosRes,
+                    baseBlendRes,
+                    vb0U32Base,
+                    vb2U32Base,
+                    vb0CurAlias,
+                    vb2CurAlias,
+                    allWorkRes,
+                    helperCmdMap,
+                    posBytes,
+                    blendBytes,
+                    replaceDrawWithMarker: false,
+                    requiredExtras));
+                preSkinDriver.AddRange(RewriteVbStreamStatements(
+                    dt1Branch.Body,
+                    basePosRes,
+                    baseBlendRes,
+                    vb0U32Base,
+                    vb2U32Base,
+                    vb0CurAlias,
+                    vb2CurAlias,
+                    allWorkRes,
+                    helperCmdMap,
+                    posBytes,
+                    blendBytes,
+                    replaceDrawWithMarker: true,
+                    requiredExtras));
+
+                // Normalize the original VB TextureOverride section to clean static (vb0, vb2, draw) for downstream profile matching!
+                var cleanDt1Body = new List<IniStmtNode>
+                {
+                    new IniAssignmentStmt(dt1Branch.LineNumber, IniStmtPhase.Normal, "vb0", $"ref {basePosRes}", IniBindModifier.Ref, CleanTargetExpr: basePosRes),
+                    new IniAssignmentStmt(dt1Branch.LineNumber, IniStmtPhase.Normal, "vb2", $"ref {baseBlendRes}", IniBindModifier.Ref, CleanTargetExpr: baseBlendRes)
+                };
+                foreach (var ds in dt1Branch.Body.OfType<IniDrawStmt>())
+                {
+                    cleanDt1Body.Add(ds);
+                }
+
+                // Keep top-level hash/handling/match_priority plus clean if-chain (strip pre-DT1 run = CommandList<vb2_patch>).
+                var normalizedVbStmts = new List<IniStmtNode>();
+                foreach (var st in sec.Statements)
+                {
+                    if (ReferenceEquals(st, dt1IfChain))
+                    {
+                        normalizedVbStmts.Add(dt1IfChain with
+                        {
+                            Branches = dt1IfChain.Branches.Select(b =>
+                                ReferenceEquals(b, dt1Branch) ? b with { Body = cleanDt1Body } : b).ToList()
+                        });
+                    }
+                    else if (st is IniRunStmt r && allCmdNames.Contains(r.TargetSection.Trim()))
+                    {
+                        continue;
+                    }
+                    else
+                    {
+                        normalizedVbStmts.Add(st);
+                    }
+                }
+                meg.ReplaceSectionStatements(sec.Name, normalizedVbStmts);
+
+                foreach (var csName in activeMorphNames)
+                {
+                    meg.PrunedSectionNames.Add(csName);
+                    consumedSections.Add(csName);
+                }
+                foreach (var cmdName in allCmdNames)
+                {
+                    meg.PrunedSectionNames.Add(cmdName);
+                    consumedSections.Add(cmdName);
+                }
+
+                // Resolve optional texcoord resource (`vb1`) if referenced inside sibling branches.
+                string? tcRes = null;
+                foreach (var ic in sec.Statements.OfType<IniIfChainStmt>())
+                {
+                    foreach (var br in ic.Branches)
+                    {
+                        if (ReferenceEquals(br, dt1Branch)) continue;
+                        var tcs = new List<string>();
+                        CollectVbBindingsRecursive(br.Body, [], tcs, [], [], new Dictionary<string, (ClassifiedCustomShaderInfo, IniDocumentNode, IniSectionNode)>());
+                        tcRes ??= tcs.FirstOrDefault();
+                    }
+                }
+
+                meg.VbStreamPreSkinChainsByVbHash[dx11Hash] = new V4VbStreamPreSkinChain(
+                    VbSectionName: sec.Name,
+                    VbDx11Hash: dx11Hash,
+                    SafeStem: safeStem,
+                    BasePositionResource: basePosRes,
+                    BasePositionVfsPath: posNode.ResolvedVfsPath,
+                    BaseBlendResource: baseBlendRes,
+                    BaseBlendVfsPath: blendNode.ResolvedVfsPath,
+                    TexcoordResource: tcRes,
+                    VertexCount: vertexCount,
+                    Vb0CurAliasName: vb0CurAlias,
+                    Vb2CurAliasName: vb2CurAlias,
+                    Vb0U32BaseResourceName: vb0U32Base,
+                    Vb2U32BaseResourceName: vb2U32Base,
+                    ModifiesVb0: vb0WorkRes.Count > 0,
+                    ModifiesVb2: vb2WorkRes.Count > 0,
+                    ShaderSectionNames: activeMorphNames,
+                    EmittedWorkBufferSections: emittedWorkBuffers,
+                    EmittedShaderSections: emittedShaders,
+                    EmittedHelperCommandLists: emittedHelpers,
+                    PreSkinDriverStatements: preSkinDriver,
+                    RequiredExtraResources: requiredExtras.ToList());
+
+                meg.Diagnostics.AddInfo(
+                    "V4_VB_STREAM_PRESKIN_HOISTED",
+                    nameof(PreSkinChainBuilder),
+                    sec.Name,
+                    $"已将 {activeMorphNames.Count} 个 vb0/vb2 顶点/权重计算着色器（含滑块插值与 LVD 状态表补丁）编译为 SM6 DXIL 并完整提升至 DX12 原生 PreSkin 管线。");
+            }
+        }
+
+        if (consumedSections.Count > 0)
+        {
+            meg.RemoveSectionsWhere(s => consumedSections.Contains(s.Name));
+        }
+    }
+
+    private static void CollectCallsRecursive(
+        ModExecutionGraph meg,
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> cmdNames,
+        HashSet<string> csNames)
+    {
+        foreach (var r in EnumerateRunStmtsRecursive(stmts))
+        {
+            var tgt = r.TargetSection.Trim();
+            if (tgt.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))
+            {
+                csNames.Add(tgt);
+            }
+            else if (tgt.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase) && cmdNames.Add(tgt))
+            {
+                var found = meg.FindSection(tgt);
+                if (found is { Section.Kind: IniSectionKind.CommandList } f)
+                {
+                    CollectCallsRecursive(meg, f.Section.Statements, cmdNames, csNames);
+                }
+            }
+        }
+    }
+
+    private static void ResolveStaticBaseVbResources(
+        ModExecutionGraph meg,
+        IniStmtNode stmt,
+        ref string? basePosRes,
+        ref string? baseBlendRes,
+        HashSet<string> visitedCmds)
+    {
+        ResolveStaticBaseVbResources(meg, [stmt], ref basePosRes, ref baseBlendRes, visitedCmds);
+    }
+
+    private static void ResolveStaticBaseVbResources(
+        ModExecutionGraph meg,
+        IReadOnlyList<IniStmtNode> stmts,
+        ref string? basePosRes,
+        ref string? baseBlendRes,
+        HashSet<string> visitedCmds)
+    {
+        foreach (var st in stmts)
+        {
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                if (rhs is not null && meg.Resources.TryGetValue(rhs, out var rn) && rn.ResolvedVfsPath is not null)
+                {
+                    if (lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) && basePosRes is null && rn.VfsByteLength % 40 == 0)
+                    {
+                        basePosRes = rhs;
+                    }
+                    else if (lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase) && baseBlendRes is null && rn.VfsByteLength % 32 == 0)
+                    {
+                        baseBlendRes = rhs;
+                    }
+                }
+            }
+            else if (st is IniRunStmt r && r.TargetSection.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase) && visitedCmds.Add(r.TargetSection))
+            {
+                var found = meg.FindSection(r.TargetSection);
+                if (found is { Section.Kind: IniSectionKind.CommandList } f)
+                {
+                    ResolveStaticBaseVbResources(meg, f.Section.Statements, ref basePosRes, ref baseBlendRes, visitedCmds);
+                }
+            }
+            else if (st is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    ResolveStaticBaseVbResources(meg, br.Body, ref basePosRes, ref baseBlendRes, visitedCmds);
+                }
+            }
+        }
+    }
+
+    private static List<IniStmtNode> RewriteVbStreamStatements(
+        IReadOnlyList<IniStmtNode> stmts,
+        string basePosRes,
+        string baseBlendRes,
+        string vb0U32Base,
+        string vb2U32Base,
+        string vb0CurAlias,
+        string vb2CurAlias,
+        HashSet<string> workResources,
+        Dictionary<string, string> helperCmdMap,
+        long posBytes,
+        long blendBytes,
+        bool replaceDrawWithMarker,
+        HashSet<string> requiredExtras)
+    {
+        var output = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            switch (st)
+            {
+                case IniDrawStmt when replaceDrawWithMarker:
+                    output.Add(new IniRunStmt(st.LineNumber, IniStmtPhase.Normal, "__PB_PRESKIN_STREAM__"));
+                    break;
+
+                case IniRunStmt r:
+                {
+                    var tgt = r.TargetSection.Trim();
+                    var mapped = helperCmdMap.TryGetValue(tgt, out var newName) ? newName : tgt;
+                    output.Add(r with { TargetSection = mapped });
+                    break;
+                }
+
+                case IniAssignmentStmt a:
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rawRhs = a.RightRawValue.Trim();
+
+                    // Drop `ResourceWork = null` right before `copy` so DX12 reuses persistent RWBuffer UAVs.
+                    if (workResources.Contains(lhs) && rawRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    // Rewrite `vb0` / `vb2` LHS to Vb0Cur / Vb2Cur aliases.
+                    var newLhs = lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase)
+                        ? vb0CurAlias
+                        : (lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase) ? vb2CurAlias : lhs);
+
+                    // Rewrite RHS references to vb0/vb2 and base static resources.
+                    var newRawRhs = RewriteVbTokensInExpr(rawRhs, basePosRes, baseBlendRes, vb0U32Base, vb2U32Base, vb0CurAlias, vb2CurAlias, workResources, posBytes, blendBytes);
+                    var newClean = a.CleanTargetExpr is null
+                        ? null
+                        : RewriteVbTokensInExpr(a.CleanTargetExpr, basePosRes, baseBlendRes, vb0U32Base, vb2U32Base, vb0CurAlias, vb2CurAlias, workResources, posBytes, blendBytes);
+
+                    // Always bind `ref` for `Vb0Cur` / `Vb2Cur` alias updates (avoids unintended copy of entire VB).
+                    var newMod = a.Modifier;
+                    if ((newLhs.Equals(vb0CurAlias, StringComparison.OrdinalIgnoreCase) || newLhs.Equals(vb2CurAlias, StringComparison.OrdinalIgnoreCase))
+                        && newMod == IniBindModifier.Direct
+                        && !newRawRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        newRawRhs = $"ref {newRawRhs}";
+                        newMod = IniBindModifier.Ref;
+                    }
+
+                    // Track any non-work Resource aliases referenced (e.g. save/restore backup slots).
+                    foreach (Match rm in Regex.Matches(newLhs + " " + newRawRhs, @"\b(Resource[A-Za-z0-9_\\]+)\b"))
+                    {
+                        var tok = rm.Groups[1].Value;
+                        if (!workResources.Contains(tok)
+                            && !tok.Equals(vb0CurAlias, StringComparison.OrdinalIgnoreCase)
+                            && !tok.Equals(vb2CurAlias, StringComparison.OrdinalIgnoreCase)
+                            && !tok.Equals(vb0U32Base, StringComparison.OrdinalIgnoreCase)
+                            && !tok.Equals(vb2U32Base, StringComparison.OrdinalIgnoreCase))
+                        {
+                            requiredExtras.Add(tok);
+                        }
+                    }
+
+                    output.Add(a with { LeftTarget = newLhs, RightRawValue = newRawRhs, Modifier = newMod, CleanTargetExpr = newClean });
+                    break;
+                }
+
+                case IniIfChainStmt ic:
+                {
+                    var newBranches = new List<IniIfBranch>(ic.Branches.Count);
+                    foreach (var br in ic.Branches)
+                    {
+                        var newCond = br.ConditionRaw is null
+                            ? null
+                            : RewriteVbTokensInExpr(br.ConditionRaw, basePosRes, baseBlendRes, vb0U32Base, vb2U32Base, vb0CurAlias, vb2CurAlias, workResources, posBytes, blendBytes);
+                        var newBody = RewriteVbStreamStatements(
+                            br.Body,
+                            basePosRes,
+                            baseBlendRes,
+                            vb0U32Base,
+                            vb2U32Base,
+                            vb0CurAlias,
+                            vb2CurAlias,
+                            workResources,
+                            helperCmdMap,
+                            posBytes,
+                            blendBytes,
+                            replaceDrawWithMarker,
+                            requiredExtras);
+                        if (br.ConditionRaw is not null)
+                        {
+                            foreach (Match rm in Regex.Matches(newCond ?? string.Empty, @"\b(Resource[A-Za-z0-9_\\]+)\b"))
+                            {
+                                var tok = rm.Groups[1].Value;
+                                if (!workResources.Contains(tok)
+                                    && !tok.Equals(vb0CurAlias, StringComparison.OrdinalIgnoreCase)
+                                    && !tok.Equals(vb2CurAlias, StringComparison.OrdinalIgnoreCase)
+                                    && !tok.Equals(vb0U32Base, StringComparison.OrdinalIgnoreCase)
+                                    && !tok.Equals(vb2U32Base, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    requiredExtras.Add(tok);
+                                }
+                            }
+                        }
+                        newBranches.Add(br with { ConditionRaw = newCond, Body = newBody });
+                    }
+                    output.Add(ic with { Branches = newBranches });
+                    break;
+                }
+
+                default:
+                    output.Add(st);
+                    break;
+            }
+        }
+        return output;
+    }
+
+    private static string RewriteVbTokensInExpr(
+        string expr,
+        string basePosRes,
+        string baseBlendRes,
+        string vb0U32Base,
+        string vb2U32Base,
+        string vb0CurAlias,
+        string vb2CurAlias,
+        HashSet<string> workResources,
+        long posBytes,
+        long blendBytes)
+    {
+        var s = expr;
+        // Neutralize DX11-only buffer metadata guards against exact known static byte sizes/strides/zero-offset.
+        s = Regex.Replace(s, @"\b(?:vb0|vb2)->Offset\s*==\s*0\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\b(?:vb0|Resource[A-Za-z0-9_\\]+)->Stride\s*==\s*40\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\b(?:vb2|Resource[A-Za-z0-9_\\]+)->Stride\s*==\s*32\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, $@"\b(?:vb0|Resource[A-Za-z0-9_\\]+)->Size\s*==\s*{posBytes}\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, $@"\b(?:vb2|Resource[A-Za-z0-9_\\]+)->Size\s*==\s*{blendBytes}\b", "1", RegexOptions.IgnoreCase);
+
+        // Replace `@ResourceWork` presence checks (our persistent RWBuffer work buffers are always allocated).
+        foreach (var wr in workResources)
+        {
+            s = Regex.Replace(s, $@"@{Regex.Escape(wr)}\b", "1", RegexOptions.IgnoreCase);
+        }
+
+        // Replace base static buffer tokens with typed R32_UINT clones so RWBuffer<uint> copies match format cleanly.
+        s = Regex.Replace(s, $@"\b{Regex.Escape(basePosRes)}\b", vb0U32Base, RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, $@"\b{Regex.Escape(baseBlendRes)}\b", vb2U32Base, RegexOptions.IgnoreCase);
+
+        // Replace remaining standalone vb0/vb2 tokens with Vb0Cur/Vb2Cur aliases.
+        s = Regex.Replace(s, @"\bvb0\b", vb0CurAlias, RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\bvb2\b", vb2CurAlias, RegexOptions.IgnoreCase);
+        return s;
     }
 }

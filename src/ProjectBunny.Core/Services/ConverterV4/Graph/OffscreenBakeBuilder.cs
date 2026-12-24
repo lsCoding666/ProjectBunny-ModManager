@@ -24,6 +24,10 @@ internal static class OffscreenBakeBuilder
         @"^ps-t\d+$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex ThreeDDrawSlotRegex = new(
+        @"^(?:ib|vb\d+|ps-t\d+|ps-cb\d+|vs-t\d+|vs-cb\d+|gs-t\d+|gs-cb\d+|hs-t\d+|ds-t\d+|o(?:[0-7]|D)|handling)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static void Apply(ModExecutionGraph meg)
     {
         if (!meg.HasActiveInis || meg.AnyDx12)
@@ -55,6 +59,53 @@ internal static class OffscreenBakeBuilder
                 meg.Diagnostics.RecordShaderDecision(secName, info.Category, "UpgradedToNativePreSkinLbs", true, info.Reason);
                 continue;
             }
+
+            if (info.Category == HlslSemanticCategory.CbvPatchCompute)
+            {
+                var foundCbv = meg.FindSection(secName);
+                if (foundCbv is not null)
+                {
+                    var csAssign = foundCbv.Value.Section.Statements.OfType<IniAssignmentStmt>()
+                        .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
+                    if (csAssign is not null)
+                    {
+                        var safeStem = Regex.Replace(secName, @"[^A-Za-z0-9_]", "_");
+                        var csRel = meg.TryPrecompileShaderToSm6Cso(
+                            foundCbv.Value.Doc.BaseDirPosix,
+                            (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim(),
+                            HlslStageKind.Compute,
+                            $"v4_cs_{safeStem}");
+                        if (csRel is not null)
+                        {
+                            var sanitized = SanitizeComputeTextureBakerSection(foundCbv.Value.Section, csRel);
+                            foreach (var res in CollectReferencedResources(sanitized.Statements))
+                            {
+                                meg.RetainedExtraResourceNames.Add(res);
+                            }
+                            meg.EmittedCbvPatchShaderSections.Add(sanitized);
+                            meg.Diagnostics.RecordShaderDecision(
+                                secName,
+                                info.Category,
+                                "NativeDx12CbvPatchCompute",
+                                true,
+                                $"Precompiled SM6 CS ({csRel}) for in-place CBV patch");
+                            continue;
+                        }
+                    }
+                }
+                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "NativeDx12CbvPatchCompute", info.Sm6SignedDxil, info.Reason);
+                continue;
+            }
+        }
+
+        if (meg.EmittedCbvPatchShaderSections.Count > 0)
+        {
+            var compiledCbvNames = meg.EmittedCbvPatchShaderSections
+                .Select(s => s.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // Remove raw DX11 `.hlsl` CBV patch sections from intermediate AST so Dx11ModFrontend / V3ScheduleEmitter
+            // do not flag them as unhandled HLSL; V4IniCodeGenerator emits the precompiled SM6 `.cso` sections directly.
+            meg.RemoveSectionsWhere(s => s.Kind == IniSectionKind.CustomShader && compiledCbvNames.Contains(s.Name));
         }
 
         // Partition surviving SelfContainedOffscreenBake shaders into Graphics MRT vs Compute RWTexture2D.
@@ -807,7 +858,7 @@ internal static class OffscreenBakeBuilder
     }
 
     private static readonly Regex ComputeSlotRegex = new(
-        @"^cs-(?:t|u)\d+$",
+        @"^cs-(?:t|u|cb)\d+$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>
@@ -825,14 +876,16 @@ internal static class OffscreenBakeBuilder
     {
         var bakerByName = computeTexBakers.ToDictionary(x => x.Section.Name, x => x, StringComparer.OrdinalIgnoreCase);
 
-        // Collect all sections transitively reachable from 3D Draw `[TextureOverride*]` sections.
+        // Collect all sections transitively reachable from 3D Draw `[TextureOverride*]` or `[Present]` sections
+        // (DX12 cannot run Compute Dispatch inside 3D Draw OR inside Present 2D overlay passes).
         var reachableFrom3dDraw = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var queue = new Queue<string>();
         foreach (var doc in meg.Documents)
         {
             foreach (var sec in doc.Sections)
             {
-                if (sec.Kind == IniSectionKind.TextureOverride && !meg.PrunedSectionNames.Contains(sec.Name))
+                if ((sec.Kind == IniSectionKind.TextureOverride || sec.Kind == IniSectionKind.Present)
+                    && !meg.PrunedSectionNames.Contains(sec.Name))
                 {
                     if (reachableFrom3dDraw.Add(sec.Name))
                     {
@@ -1148,10 +1201,46 @@ internal static class OffscreenBakeBuilder
             {
                 switch (st)
                 {
+                    case IniDrawStmt d:
+                    {
+                        // Drop 3D mesh draw commands (`drawindexed`, `draw`, `drawindexedinstanced`) when a compute
+                        // texture baker is inlined inside a 3D IB/VB draw CommandList; keep only compute `dispatch`.
+                        if (!d.DrawCommand.Trim().StartsWith("dispatch", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        outList.Add(d);
+                        break;
+                    }
+                    case IniRunStmt r:
+                    {
+                        // Drop 3D material/framework calls (e.g., `CommandList\ZZMI\SetTextures`, `CommandList\PB\SetTextures`,
+                        // `BuiltInCommandList*`) that belong exclusively to 3D draw passes.
+                        var target = r.TargetSection.Trim();
+                        if (target.StartsWith(@"CommandList\ZZMI\", StringComparison.OrdinalIgnoreCase)
+                            || target.StartsWith(@"CommandList\PB\", StringComparison.OrdinalIgnoreCase)
+                            || target.StartsWith("BuiltInCommandList", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        outList.Add(r);
+                        break;
+                    }
                     case IniAssignmentStmt a:
                     {
+                        var lhs = a.LeftTarget.Trim();
+                        var rhsClean = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
                         // Drop 3D-draw bind-back assignments that write to `<SrcRes>` (e.g. `Resource\ZZMI\Diffuse = ref Out unless_null`).
-                        if (srcRes is not null && a.LeftTarget.Trim().Equals(srcRes, StringComparison.OrdinalIgnoreCase))
+                        if (srcRes is not null && lhs.Equals(srcRes, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        // Drop 3D mesh/material pipeline bindings (`ib`, `vb*`, `ps-t*`, `Resource\ZZMI\*`, `Resource\PB\*`)
+                        // and 3D slot save/restore aliases (`ResourceTmp = ref vb0`) when hoisted from a 3D draw CommandList.
+                        if (ThreeDDrawSlotRegex.IsMatch(lhs)
+                            || ThreeDDrawSlotRegex.IsMatch(rhsClean)
+                            || lhs.StartsWith(@"Resource\ZZMI\", StringComparison.OrdinalIgnoreCase)
+                            || lhs.StartsWith(@"Resource\PB\", StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
                         }
