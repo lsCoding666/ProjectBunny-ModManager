@@ -697,7 +697,20 @@
             "f8b92870"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "2daa2443",
+              "e634238a"
+            ],
+            "ps-t5": [
+              "b53b2e12",
+              "34f0706c"
+            ],
+            "ps-t6": [
+              "b085765e",
+              "883a578f"
+            ]
+          },
           "knownDx12IbHashes": [
             "db75a5fb"
           ],
