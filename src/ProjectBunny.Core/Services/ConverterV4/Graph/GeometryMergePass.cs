@@ -57,7 +57,10 @@ internal static class GeometryMergePass
             }
 
             var stmts = CrossPartBorrowPass.GetEffectiveStatements(dp);
-            var distinctIbs = CollectDistinctIbResources(stmts, draw.IndexResource);
+            var distinctIbs = CollectDistinctIbResources(stmts, draw.IndexResource)
+                .Where(ib => plan.Graph.Resources.TryGetValue(ib, out var ibNode)
+                             && (!ibNode.Properties.ContainsKey("filename") || !string.IsNullOrEmpty(ibNode.ResolvedVfsPath)))
+                .ToList();
             var hasReplacedPreSkin = part.PreSkin is not null
                 && !string.IsNullOrWhiteSpace(part.PreSkin.T0PositionHash)
                 && backedPreSkinKeys.Contains(part.PreSkin.T0PositionHash.ToLowerInvariant());

@@ -5751,6 +5751,103 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_DropsDanglingUndefinedIbBinding_InPureTextureRangeDraw()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_dangling_ib_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "face_d.dds"), CreateMinimalDdsBytes());
+
+            // Author deleted [ResourceMissingFaceIB] to turn Face into pure-texture override but left `ib = ResourceMissingFaceIB`.
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [TextureOverride_VB_Pos]
+                hash = f01b4f96
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                if DRAW_TYPE == 1
+                    draw = 3, 0
+                endif
+
+                [TextureOverride_VB_Tc]
+                hash = 0cd61bf8
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_Body]
+                hash = 0a2f8d89
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_FaceA]
+                hash = 7bc7dc59
+                match_first_index = 5418
+                ib = ResourceMissingFaceIB
+                Resource\ZZMI\Diffuse = ref ResourceFaceD
+                run = CommandList\ZZMI\SetTextures
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                [ResourceFaceD]
+                filename = face_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.DoesNotContain("ResourceMissingFaceIB", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ResourceFaceD", portIni, StringComparison.OrdinalIgnoreCase);
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

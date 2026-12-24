@@ -208,7 +208,7 @@ internal static class DrawLoweringPass
             var isFaceDrawWithOutline = hasFaceOutlineFilter && part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
             var usesRabbitFx = BodyUsesRabbitFxTransitively(effStmts, callableStmts);
 
-            var ibRenameMap = BuildIbRenameMap(dp, draw);
+            var ibRenameMap = BuildIbRenameMap(dp, draw, knownResources);
             var vb0RenameMap = BuildVbRenameMap(dp.GeometryMerge?.Vb0AliasProducerPreSkinKeys);
             var vb1RenameMap = BuildVb1RenameMap(dp.GeometryMerge?.AuxVb1Buffers);
 
@@ -620,7 +620,7 @@ internal static class DrawLoweringPass
                 if (bUsesRfx) anyRfx = true;
 
                 var bIbRename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                if (!string.IsNullOrEmpty(bPlan.Draw.IndexResource))
+                if (!string.IsNullOrEmpty(bPlan.Draw.IndexResource) && knownResources.Contains(bPlan.Draw.IndexResource))
                 {
                     bIbRename[bPlan.Draw.IndexResource] = bPlan.Draw.IndexResource;
                 }
@@ -2368,17 +2368,23 @@ internal static class DrawLoweringPass
         return (face, nonFace, rfx);
     }
 
-    private static Dictionary<string, string> BuildIbRenameMap(CompiledDrawPlan dp, IbDrawInfo draw)
+    private static Dictionary<string, string> BuildIbRenameMap(
+        CompiledDrawPlan dp,
+        IbDrawInfo draw,
+        HashSet<string> knownResources)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (dp.GeometryMerge?.DistinctIbResources is { Count: > 0 } distinct)
         {
             foreach (var ib in distinct)
             {
-                map[ib] = ib;
+                if (knownResources.Contains(ib))
+                {
+                    map[ib] = ib;
+                }
             }
         }
-        if (!string.IsNullOrEmpty(draw.IndexResource))
+        if (!string.IsNullOrEmpty(draw.IndexResource) && knownResources.Contains(draw.IndexResource))
         {
             map.TryAdd(draw.IndexResource, draw.IndexResource);
         }
