@@ -6148,6 +6148,114 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_PreservesConditionalGuard_OnSkipOnlyTextureOverride()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_cond_skip_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            // Lindverne default skin: Body (8688f9f0 / c0975bbf) + conditional skip on Part4 (579862b0).
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global persist $HidePart = 0
+
+                [KeyTogglePart]
+                key = alt VK_UP
+                type = cycle
+                $HidePart = 0, 1
+
+                [TextureOverride_VB_Pos]
+                hash = 8688f9f0
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                if DRAW_TYPE == 1
+                    draw = 3, 0
+                endif
+
+                [TextureOverride_VB_Tc]
+                hash = a41c9122
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_Body]
+                hash = c0975bbf
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_HidePart4]
+                hash = 579862b0
+                if $HidePart == 1
+                    handling = skip
+                endif
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            var skipSec = System.Text.RegularExpressions.Regex.Match(
+                portIni,
+                @"^\[TextureOverride_Part4_Skip_1\]\r?\n(?<body>.*?)(?=^\[|\z)",
+                System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(skipSec.Success);
+            Assert.Contains("if $HidePart == 1", skipSec.Groups["body"].Value, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("handling = skip", skipSec.Groups["body"].Value, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("endif", skipSec.Groups["body"].Value, StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

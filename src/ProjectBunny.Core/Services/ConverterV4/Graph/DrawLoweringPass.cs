@@ -655,17 +655,31 @@ internal static class DrawLoweringPass
             dp.TextureScopes = scopes;
         }
 
-        // 2. Lower PureTex override plans.
+        // 2. Lower PureTex override plans (including conditional `IsSkipOnly` overrides like `if $Tail == 1 / handling = skip / endif`).
         for (var i = 0; i < plan.PureTexPlans.Count; i++)
         {
             var ptPlan = plan.PureTexPlans[i];
-            if (ptPlan.Override.IsSkipOnly || ptPlan.Override.IsFlagOnly)
+            if (ptPlan.Override.IsFlagOnly)
             {
                 continue;
             }
 
             var ptStmts = ptPlan.SourceSection?.Statements
                 ?? ParseSyntheticBody(ptPlan.Override.SectionName, ptPlan.Override.Body, ptPlan.Override.SourceIni);
+
+            if (ptPlan.Override.IsSkipOnly)
+            {
+                var hasConditionalSkip = ptStmts.Any(s => s is IniIfChainStmt)
+                    && EnumerateAllStmts(ptStmts).Any(s =>
+                        s is IniAssignmentStmt a
+                        && a.LeftTarget.Trim().Equals("handling", StringComparison.OrdinalIgnoreCase)
+                        && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("skip", StringComparison.OrdinalIgnoreCase));
+                if (!hasConditionalSkip)
+                {
+                    continue;
+                }
+            }
+
             var ptCtx = CreateSubContext(
                 DrawLoweringMode.PureTexture,
                 ptPlan.TargetPart.TextureSlotMap,

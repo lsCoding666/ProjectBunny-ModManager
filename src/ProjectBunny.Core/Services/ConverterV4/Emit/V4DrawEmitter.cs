@@ -424,12 +424,19 @@ internal static class V4DrawEmitter
             bodySb.AppendLine();
         }
 
-        // 10. Standalone `Skip` PureTex overrides.
+        // 10. Standalone `Skip` PureTex overrides (unconditional or conditional `if $var == 1 / handling = skip / endif`).
         var ptIdx = 0;
         foreach (var pt in plan.PureTexPlans.Where(p => p.Override.IsSkipOnly))
         {
             ptIdx++;
             var drawHash = GetDrawMatchHash(pt.TargetPart);
+            var skipBody = pt.Operations is { Count: > 0 }
+                ? LoweredDrawOpPrinter.PrintOps(pt.Operations).TrimEnd()
+                : "handling = skip";
+            if (string.IsNullOrWhiteSpace(skipBody))
+            {
+                skipBody = "handling = skip";
+            }
             var skipRanges = pt.TargetPart.Ranges
                 .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
                 .ToList();
@@ -442,7 +449,7 @@ internal static class V4DrawEmitter
                     var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
                     bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}{rangeSuffix}]");
                     EmitDrawMatchHeaders(bodySb, pt.TargetPart, rng);
-                    bodySb.AppendLine("handling = skip");
+                    bodySb.AppendLine(skipBody);
                     bodySb.AppendLine();
                 }
             }
@@ -450,7 +457,7 @@ internal static class V4DrawEmitter
             {
                 bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}]");
                 EmitDrawMatchHeaders(bodySb, pt.TargetPart);
-                bodySb.AppendLine("handling = skip");
+                bodySb.AppendLine(skipBody);
                 bodySb.AppendLine();
             }
         }

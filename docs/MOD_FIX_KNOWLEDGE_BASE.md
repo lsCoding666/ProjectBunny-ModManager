@@ -28,8 +28,9 @@
 | **KB-017** | 含 `VbStream` 形态/滑块计算着色器的角色 Mod 全部 UI 开关与滑块无反应、模型退回纯原版 | `V4AssetPackager` 重复输出 `filename =` 静态缓冲覆盖 `RWBuffer`；且 DX12 `= copy` 对 `RWBuffer` 创建无 `ALLOW_UNORDERED_ACCESS` 的只读快照致 `cs-u5` 报 `binding_unavailable`、`PreSkin` 未发布 `SkinnedOut` | 已根治 (`f3be158`) | `lindverneskintoggle_og_foresta_cf170.zip`（林德薇恩 `晴夜闲游`） |
 | **KB-018** | 启用临时切小 IB/VB1 保存恢复（`ref ib`/`ref vb1`）的皮肤后，衣服可见但身体/腿/鞋子整块消失 | DX12 运行时 `ResourceSave = ref ib/vb1` 传入 `boundAllocation=nullptr` 对 Mod 自建上传缓冲查表失败置空，后续 `ib = ResourceSave` 无法恢复主 IB 导致身体与鞋子越界消失；且 `DrawLoweringPass` 误删 `vb1 = ref ResourceSave` | 已根治 (`f3be158`) | `lindverneskintoggle_og_foresta_cf170.zip`（`BodyA` / `BodyB` / `CommandListq1ac9808228ec`） |
 | **KB-019** | 含纯贴图换脸/覆写段的 Mod 在 V4 IR 校验阶段报「引用了未定义的资源段 `*IB`」拦截 | 作者删除 `[Resource*IB]` 将部件改为纯贴图覆写但残留了 `ib = Resource*IB`；`GeometryMergePass` 未过滤未定义 IB 导致误判为 3D 几何并生成空 `handling = skip` | 已根治 (`0ce11d5`) | `eldreda_sunbringer_-_hot_maid_v11_702ee.rar`（Face） |
-| **KB-020** | 按 `/` 可弹 2D 菜单但角色保持 100% 原版、所有修改不生效（且无 `binding_unavailable` 刷屏） | 形态计算着色器源位置缓冲声明为 `R32_UINT / stride = 4`，V4 误将 `SkinnedOut` 生成为 `stride = 4`、`array = 10×` 顶点数，且 `CommandList_PreSkin_*` 残留 `vb2`/`handling = skip`/`draw =` | 已根治 | `Lindverne Silver Tide full ver 4.1.rar`（林德薇恩默认皮肤） |
-| **KB-021** | 含弹性裙摆/防穿模实时骨骼解算 CS 的 Mod 转换后裙摆顶点乱飞、物理骨骼不跟随 | `BonePaletteRewriteCompute` 原先仅识别 `Buffer<float4>`/`RWBuffer<float4>` 且未递归扫描 `if` 守卫（如 `if $rq_skirt_ran == 0`），导致 `StructuredBuffer<BoneMat>`（48B）骨骼重写 CS 被误剪枝 | 已根治 | `remielleracequeen.zip`（蕾米埃尔赛车女郎 `CustomShaderRQSkirtBones`） |
+| **KB-020** | 按 `/` 可弹 2D 菜单但角色保持 100% 原版、所有修改不生效（且无 `binding_unavailable` 刷屏） | 形态计算着色器源位置缓冲声明为 `R32_UINT / stride = 4`，V4 误将 `SkinnedOut` 生成为 `stride = 4`、`array = 10×` 顶点数，且 `CommandList_PreSkin_*` 残留 `vb2`/`handling = skip`/`draw =` | 已根治 (`3516fe9`) | `Lindverne Silver Tide full ver 4.1.rar`（林德薇恩默认皮肤） |
+| **KB-021** | 含弹性裙摆/防穿模实时骨骼解算 CS 的 Mod 转换后裙摆顶点乱飞、物理骨骼不跟随 | `BonePaletteRewriteCompute` 原先仅识别 `Buffer<float4>`/`RWBuffer<float4>` 且未递归扫描 `if` 守卫（如 `if $rq_skirt_ran == 0`），导致 `StructuredBuffer<BoneMat>`（48B）骨骼重写 CS 被误剪枝 | 已根治 (`3516fe9`) | `remielleracequeen.zip`（蕾米埃尔赛车女郎 `CustomShaderRQSkirtBones`） |
+| **KB-022** | 按快捷键切换隐藏原版部位（如尾巴/配饰）无效、该部位始终处于隐藏状态 | `IsSkipOnly` 仅含 `if $var == 1 / handling = skip / endif` 的条件隐藏段被跳过降低并硬编码输出为无条件 `handling = skip` | 已根治 | `jufufu_casual_v112.zip`（橘福福 `Alt + ↑` 尾巴切换） |
 
 ---
 
@@ -416,6 +417,23 @@
   3. 在 [`ModExecutionGraph.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/ModExecutionGraph.cs)、[`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs)、[`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs) 与 [`V4PreSkinEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4PreSkinEmitter.cs) 中增加 `UsesStructuredBones48`（`type = RWStructuredBuffer, stride = 48` + 沿用源 `array` 容量）及 `ScanDrawType1BonePasses` 的 `IniIfChainStmt` 递归扫描。
   4. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_HoistsStructured48ByteBonePaletteRewrite_InsideIfGuard_ToDx12PreSkin`。
 - **适用边界**：所有基于 `vs-t0` 48 字节 `StructuredBuffer<BoneMat>` / `RWStructuredBuffer<BoneMat>` 实时改写裙摆/物理/弹性骨骼矩阵（含 `if` 单帧防重入守卫）的 DX11 Mod。
+
+---
+
+### KB-022：条件隐藏段（`if $var == 1` / `handling = skip`）被压扁为无条件 `handling = skip`
+
+- **实机症状**：
+  - 橘福福 `jufufu_casual_v112.zip` 按 `Alt + ↑`（`[KeySwapTail]` 切换 `$Tail = 0, 1`）无反应，尾巴始终隐藏。
+- **取证与排查过程**：
+  1. 检查源 `Jufufu.ini`：`[TextureOverrideJufufuTail]`（`hash = f8ab3141`）主体为 `if $Tail == 1\n    handling = skip\nendif`。
+  2. 检查生成 `port_v2.ini`：`[TextureOverride_Tail_Skip_2]` 直接输出了无条件 `handling = skip`，完全丢弃了 `if $Tail == 1` 分支。
+- **根本原因**：
+  - `V4SemanticAnalyzer` 将不含 `ib`/`vb`/`ps-t*`、仅含 `handling = skip` 的段统一归类为 `IsSkipOnly = true`；但 `DrawLoweringPass` 直接 `continue` 跳过了 `IsSkipOnly` 段的 AST 降低，且 `V4DrawEmitter` 对所有 `IsSkipOnly` 段硬编码输出单行 `"handling = skip"`。
+- **通用修复方案**：
+  1. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中，对包含 `IniIfChainStmt` 与 `handling = skip` 的 `IsSkipOnly` 段执行标准 `PureTexture` 降低（`PureTexDropKeyRegex` 天然保留 `handling = skip`），产出带条件的 `Operations`。
+  2. 在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 中，若 `pt.Operations` 非空则用 `LoweredDrawOpPrinter.PrintOps(pt.Operations)` 输出条件隐藏体，否则保持无条件 `"handling = skip"`。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_PreservesConditionalGuard_OnSkipOnlyTextureOverride`。
+- **适用边界**：所有通过快捷键变量条件控制原版部件（尾巴、配饰、披风、刘海阴影等）显隐的 `IsSkipOnly` DX11 Mod。
 
 ---
 
