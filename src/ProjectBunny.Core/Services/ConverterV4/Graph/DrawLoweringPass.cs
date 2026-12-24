@@ -1672,6 +1672,10 @@ internal static class DrawLoweringPass
                 && !IsPbBuiltinTextureResource(resName)
                 && !ctx.KnownResourceNames.Contains(resName))
             {
+                if (!isPureOrSibling && slotNum >= 50)
+                {
+                    ops.Add(new LegacyTextureSlotOp(phase, slotNum, "null"));
+                }
                 return;
             }
             ctx.ReferencedResources.Add(resName);
@@ -1935,8 +1939,27 @@ internal static class DrawLoweringPass
 
     private static HashSet<string> BuildKnownResourceNames(V4CompiledPlan plan)
     {
-        var set = new HashSet<string>(plan.Graph.Resources.Keys, StringComparer.OrdinalIgnoreCase);
-        foreach (var r in plan.LiveResourceNames) set.Add(r);
+        static bool IsMissingFileResource(ModExecutionGraph meg, string name) =>
+            meg.Resources.TryGetValue(name, out var node)
+            && node.Section.RawPayloadBody is null
+            && node.Properties.ContainsKey("filename")
+            && string.IsNullOrEmpty(node.ResolvedVfsPath);
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in plan.Graph.Resources.Keys)
+        {
+            if (!IsMissingFileResource(plan.Graph, name))
+            {
+                set.Add(name);
+            }
+        }
+        foreach (var r in plan.LiveResourceNames)
+        {
+            if (!IsMissingFileResource(plan.Graph, r))
+            {
+                set.Add(r);
+            }
+        }
         foreach (var r in plan.Graph.RetainedExtraResourceNames) set.Add(r);
         return set;
     }

@@ -5021,6 +5021,139 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_BindsNullForMissingFileUiTextureResource_InsteadOfFailingUndefinedResourceValidation()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_missing_ui_res_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extract");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), CreateValidBlendBuffer(3));
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 20]);
+            var ib = new byte[3 * 4];
+            BitConverter.GetBytes(0u).CopyTo(ib, 0);
+            BitConverter.GetBytes(1u).CopyTo(ib, 4);
+            BitConverter.GetBytes(2u).CopyTo(ib, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), ib);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "btn.png"), new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+            File.WriteAllText(Path.Combine(srcDir, "draw_2d.hlsl"), """
+                Texture1D<float4> IniParams : register(t120);
+                struct vs2ps { float4 pos : SV_Position0; float2 uv : TEXCOORD1; };
+                #ifdef VERTEX_SHADER
+                void main(out vs2ps o, uint v : SV_VertexID) { o.pos = float4(0, 0, 0, 1); o.uv = float2(0, 0); }
+                #endif
+                #ifdef PIXEL_SHADER
+                Texture2D<float4> tex : register(t100);
+                void main(vs2ps i, out float4 r : SV_Target0) { r = tex.Load(int3(0, 0, 0)); }
+                #endif
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global $active = 0
+                global $show_ui = 1
+
+                [Present]
+                post $active = 0
+                if $active == 1 && $show_ui == 1
+                    run = CommandListDrawUi
+                endif
+
+                [CommandListDrawUi]
+                ps-t100 = ResourceUiButton
+                run = CustomShaderDrawUi
+                ps-t100 = ResourceMissingHeader
+                run = CustomShaderDrawUi
+
+                [CustomShaderDrawUi]
+                vs = draw_2d.hlsl
+                ps = draw_2d.hlsl
+                blend = ADD SRC_ALPHA INV_SRC_ALPHA
+                cull = none
+                topology = triangle_strip
+                o0 = set_viewport bb
+                Draw = 4, 0
+                clear = ps-t100
+
+                [TextureOverride_VB_c209c22b_Position]
+                hash = 79c7949c
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                $active = 1
+                handling = skip
+                draw = 3, 0
+
+                [TextureOverride_VB_c209c22b_Texcoord]
+                hash = cf0b69fc
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_c209c22b]
+                hash = c209c22b
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 20
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                [ResourceUiButton]
+                filename = btn.png
+                [ResourceMissingHeader]
+                filename = missing_header.png
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.DoesNotContain("ResourceMissingHeader", portIni, StringComparison.Ordinal);
+            Assert.Contains("ps-t100 = null", portIni, StringComparison.Ordinal);
+            Assert.Contains("ResourceUiButton", portIni, StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

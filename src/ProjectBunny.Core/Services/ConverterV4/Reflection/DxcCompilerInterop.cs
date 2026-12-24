@@ -112,7 +112,7 @@ internal static class DxcCompilerInterop
         out IntPtr ppIncludeSource);
 
     private static readonly object LoadLock = new();
-    private static bool _loadAttempted;
+    private static volatile bool _loadAttempted;
     private static DxcCreateInstanceDelegate? _createInstance;
     private static string? _loadedDxcDirectory;
 
@@ -140,7 +140,6 @@ internal static class DxcCompilerInterop
                 return _createInstance is not null;
             }
 
-            _loadAttempted = true;
             foreach (var dir in EnumerateCandidateDirectories())
             {
                 var dxcPath = Path.Combine(dir, "dxcompiler.dll");
@@ -162,10 +161,12 @@ internal static class DxcCompilerInterop
                 {
                     _createInstance = Marshal.GetDelegateForFunctionPointer<DxcCreateInstanceDelegate>(exportPtr);
                     _loadedDxcDirectory = dir;
+                    _loadAttempted = true;
                     return true;
                 }
             }
 
+            _loadAttempted = true;
             return false;
         }
     }
