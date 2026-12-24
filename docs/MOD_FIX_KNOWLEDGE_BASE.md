@@ -17,6 +17,9 @@
 | **KB-006** | 条件分支内贴图漏刷、PureTex 守卫误刷、或非 RabbitFX Mod 多发 `RfxDraw` | IR 降低/发射阶段的状态汇聚与依赖判定过宽或漏合并 | 已根治 (`ff6de67`) | `roxy`、`dracaene`、多分支皮肤 |
 | **KB-007** | 2D 交互菜单某分页滑块位置与鼠标点击坐标严重错位偏移 | 多着色器 2D UI `CustomShader` 仅取单一 `vs` 文件覆盖 `ps`，丢失独立 `ps`（如 `shape_menu.hlsl`） | 已根治 (`29b0e65`) | `sweater_dracaene_fe899`（Page 3） |
 | **KB-008** | 2D 菜单调色/肤色滑块无效果，或拉动进度条整人变黑 `(0,0,0,0)` | `Resource\PB\*` 带 `alias_scope = draw` 捕获为空 + DX12 Compute UAV 不支持写 `copy_desc`/别名贴图 | 已根治 (`29b0e65`, `827dcee`) | `sweater_dracaene_fe899`（毛衣/高跟鞋/肤色） |
+| **KB-009** | 丝袜正常但鞋子/鞋头或后续子绘制变灰、变棕（场景不同发色不同） | 高槽位 MatCap 备份/还原被剥离导致丝袜 MatCap `2darray` 泄漏到后续子绘制，且直接槽位误经 `GlowMap` 触发多余 `SetTextures` | 已根治 (`f7fdd02`) | `eldreda-sunbringer-night-vine-4.2`（鞋子） |
+| **KB-010** | 角色界面与战斗丝袜透肉正常，但大世界丝袜变厚黑/暗灰不透肉 | DX11 `ShaderRegex` 强切 `MatRow 1` 至 MatCap slice `7.0` 并绕过 `< 50.0` 门控，配套 `CbvPatchCompute` 未改写 `cb4[11].x` | 已根治 (`f7fdd02`) | `eldreda-sunbringer-night-vine-4.2`（大世界丝袜） |
+| **KB-011** | 角色界面单面斗篷/裙摆背面正常，但从正面看内侧变成原版角色贴图（大世界与战斗正常） | `pb_core.ini` 的 `if ps == 2`（`ShaderOverride_PS_CharOutline`）分支漏绑 `ps-t2`（Diffuse）与 `ps-t3`（LightMap） | 已根治 (`f7fdd02`) | `eldreda-sunbringer-night-vine-4.2`（角色界面斗篷内侧） |
 
 ---
 
@@ -153,6 +156,67 @@
      - 实机复测发现打破 `alias_scope = draw` 后，`copy_desc` 已能分配输出贴图并绑定到漫反射槽位，但角色拉动滑块瞬间变成纯黑 `(0,0,0,0)`；核对 `d3d12.dll` `DX12CustomCompute::ResolveTexture`（`DX12CustomCompute.cpp:1380/1431`）证实：DX12 计算管线的 UAV 写入**仅支持带静态 `width`/`height` 的持久化 `RWTexture2D`（`IsPersistentRwTextureConfig`）**，不支持向 `copy_desc` 捕获纹理或 2 跳别名（`ResourceMSColorTarget`）写入 UAV，导致调色 CS 被 `binding_unavailable` 拒跑、残留全黑零初始化缓冲。
      - 现由 `OffscreenBakeBuilder.TryResolveBakeSourceDimensions` 从 VFS 中静态解析各调色调用点真实源贴图（`.dds`/`.png`）的精确 `(width, height)`（如主体 `4096×2048`、面部 `2048×2048`），通过 `meg.ReplaceSectionStatements` 将输出贴图升级为持久化 `type = RWTexture2D`，去掉 `copy_desc` 与 `if @Out != 0`，并在 `*_V4Bake` 中直接绑定 `cs-u* = <OutTex>` 与 `cs-t* = ref ResourceV4TexBakeSrc_*`（同时剥离 `[CustomShader*]` 内冗余的别名槽赋值）。
 - **适用边界**：所有依赖 `Resource\ZZMI\*` / `Resource\PB\*` 或 Mod 自带 `.dds`/`.png` 源贴图、并被 V4 提升至 PreSkin 执行的 Compute 贴图烘焙 / 实时调色 / 肤色 Shader（零改动 `d3d12.dll`）。
+
+---
+
+### KB-009：高槽位 MatCap 备份/还原被剥离导致丝袜 MatCap 泄漏至后续鞋子等子绘制
+
+- **实机症状**：
+  - 挽昼·艾尔妲 `eldreda-sunbringer-night-vine-full-ver-4-2-v4` 鞋子在原本应为纯黑（`d051.dds`）的情况下，在大世界与角色界面发灰、在战斗里发棕。
+- **取证与排查过程**：
+  1. 解析网格与贴图：`CL041`（鞋子，在 `Body` 主绘制内位于丝袜 `CommandList225C` 之后绘制）使用 `d051.dds` + `d053.dds`（`MatRow = 3`）+ `d052.dds`（`MaterialMap.b = 253/255`，满权重采样 MatCap）。
+  2. 对比源 DX11 `a.ini` 与转换后的 `port_v2.ini`：
+     - 源 `a.ini` 的 `[CommandList225C]` 对高槽位 MatCap 执行了完整的备份与还原：`Resource228S = ref ps-t38` → `ps-t38 = ref Resource026` → 绘丝袜 → `ps-t38 = ref Resource228S` → `Resource228S = null`。
+     - 转换前 `UnsupportedEffectPruner` 把 `ps-t38` 映射成了原生 `ps-t7/ps-t8`，却把 `Resource228S` 当成普通高槽位备份直接剥离，同时 `DrawLoweringPass` 把直接 `ps-t7/ps-t8` 绑定绕进了 `Resource\PB\GlowMap` 并注入了多余 `run = CommandList\PB\SetTextures`。
+  3. 结果丝袜绘制结束后，`ps-t7` 上仍残留丝袜专用 MatCap 数组 `Resource026`（`d062.dds`），后续绘制的鞋子（`MatRow = 3`）被迫采样了错误的 MatCap 层，随场景光照呈现灰/棕色。
+- **根本原因**：
+  - `UnsupportedEffectPruner.CollectHighSlotBackupResourceAliases` 将被映射到原生槽位的 MatCap 高槽位备份别名与待剥离高槽位备份混为一谈，导致缺少绘制后还原；`DrawLoweringPass.EmitDirectPsSlotBinding` 又未区分 `MatCapArrayResourceNames` 的直绑语义。
+- **通用修复方案**（Commit `f7fdd02`）：
+  1. 在 [`UnsupportedEffectPruner.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/UnsupportedEffectPruner.cs) 中拆分 `matCapBackupAliases`，对 `MatCapArrayOverride` 映射的高槽位自动降低为原生 `ps-t8`/`ps-t7`（带 `ps != 2 && ps != 4` 及 `->array > 1` 守卫）的完整保存、绑定、还原与置空链路，并保留备份 `[Resource*]` 声明。
+  2. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 的 `DrawLoweringContext` 引入 `MatCapArrayResourceNames`，直接发射 `AssignOp` 绑定 `ps-t7`/`ps-t8`，不再经过 `Resource\PB\GlowMap` 或污染 `SetTextures`。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归单测 `V4Converter_PreservesMatCapHighSlotSaveRestore_AndPreventsLeakToSubsequentSubDraws`。
+- **适用边界**：所有通过高槽位 `Texture2DArray` 替换局部部件 MatCap、并在同一 `TextureOverride` 内继续绘制其他子网格的 DX11 Mod。
+
+---
+
+### KB-010：大世界丝袜不透肉（DX11 `ShaderRegex` 强切 MatCap Slice 未同步进 `CbvPatchCompute`）
+
+- **实机症状**：
+  - 艾尔妲 `eldreda-sunbringer-night-vine-full-ver-4-2-v4` 在角色界面与战斗中丝袜透肉质感正确，但切入大世界后丝袜变成不透肉的光滑暗灰/厚黑色，且实机管道确认 `CustomShader2253`（`dispatch(3,1,1)`）已正常执行。
+- **取证与排查过程**：
+  1. 通过命名管道 `TRACE_ARM` + `SHADER_BYTES` + `dxc.exe -dumpbin` 实机反汇编大世界主体着色器 `1fac259c32de9969` 与角色界面着色器 `36b2c3c37e57ca47`，确认两者均以 `cb[row + 10].x < 50.0` 门控 MatCap 并用 `cb[11].x` 作为 `t7`（`Texture2DArray`）采样层索引。
+  2. 拆解 `Resource026`（`d062.dds`，`R16G16B16A16_FLOAT` 14 层 `2darray`）：**唯有 slice 7** 为透肤暖肉色且 `alpha = 2.0`（`(0.583, 0.477, 0.459, 1.998)`），其余 13 层全为冷灰/中性灰且 `alpha = 1.0`。
+  3. 回看源 DX11 `a.ini` 的 `[ShaderRegex009]` 与 `s014.hlsl`：
+     - `s014.hlsl`（`CustomShader2250..2253`）只改写了 `NV_DIFFUSE`、`NV_SHADOW`、`NV_WIDTH`，并注明 `// Preserve native reflection indices.`——故意不改 `originalRows[11].x`；
+     - DX11 依靠 `[ShaderRegex009]` 在像素着色器中强行把 `row == 1` 的 `< 50.0` 判断置真并强制 `mov silk.z, l(7.0)` 采样 slice 7。
+  4. DX12 剥离 DXBC `ShaderRegex009` 后，大世界原版 `cb4[11].x` 并非 `7.0`（或 `>= 50.0`），导致大世界丝袜采样了灰冷层或跳过 MatCap。
+- **根本原因**：
+  - V4 编译器在将 `MatCapArrayOverride` 类 `ShaderRegex` 降低为原生 `ps-t7/ps-t8` 替换时，只移植了贴图槽位替换，遗漏了该 `ShaderRegex` 对目标材质行（`row`）强制指定 `MatCap` slice 与绕过 `< 50.0` 门控的语义。
+- **通用修复方案**（Commit `f7fdd02`）：
+  1. 在 [`ShaderRegexIntentMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Contracts/ShaderRegexIntentMatcher.cs) 中为 `MatCapArrayOverride` 通用提取 `MatCapOverrideCbvRow`（从 `.Pattern` 的 `cb[34][row + base].x` 与 `.Replace` 的 `ieq ..., ${row}, l(rowIdx)` 计算 `base + rowIdx`）及 `MatCapOverrideSlice`（从 `mov *.z, l(slice)` 提取）。
+  2. 在 [`ModExecutionGraph.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/ModExecutionGraph.cs) 为 `TryPrecompileShaderToSm6Cso` 扩展可选的源码变换委托（同时覆盖主文件与 `#include` 头文件）。
+  3. 在 [`OffscreenBakeBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/OffscreenBakeBuilder.cs) 预编译 `CbvPatchCompute` 时，自动在原有调色板守卫 `if (...) { ... }` 块内注入 `if (index == <row>) row.x = asuint(<slice>);`（实机验证 `v4_cs_CustomShader2253.cso` 已包含 `index == 11 -> 0x40E00000 (7.0f)`）。
+  4. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归单测 `V4Converter_InjectsMatCapSliceOverride_FromShaderRegexIntoCbvPatchCompute`。
+- **适用边界**：所有组合使用 `MatCapArrayOverride` `ShaderRegex`（强指定 `row` 与 slice）+ `CbvPatchCompute`（`RWBuffer<uint4>` 材质 CBV 拷贝改写）的丝袜/布料/反光材质 Mod。
+
+---
+
+### KB-011：角色界面单面斗篷/裙摆正面内侧露出原版贴图（`pb_core.ini` `if ps == 2` 漏绑 Diffuse/LightMap）
+
+- **实机症状**：
+  - 艾尔妲 `eldreda-sunbringer-night-vine-full-ver-4-2-v4` 在**大世界**与**战斗**中斗篷内外均为正常的黑底花纹；但在**角色界面**中，从背面看黑色皮革斗篷正常，从正面看腿后的斗篷内侧却变成原版艾尔妲的亮蓝+猩红贴图（背面右侧蝠翼边缘也泛红）。
+- **取证与排查过程**：
+  1. 在角色界面实机执行 `TRACE_ARM op=draw_indexed`，确认斗篷（`cd8acd51`，`19665` 索引）全场仅有 2 次绘制：主色 `36b2c3c37e57ca47`（`ev=9`）与描边 `6ca74992200d35ca`（`ev=20`，所有角色指纹均标为 `ShaderOverride_PS_CharOutline`，`filter_index = 2`），不存在任何未跳过的原版斗篷网格。
+  2. 反汇编 `6ca74992200d35ca`（`outlineFragment`）证实：该 Pass 不仅用 `CULL_FRONT` 绘制反面，且在像素着色器中直接采样 **`t2`（Diffuse）** 与 **`t3`（LightMap）** 参与最终着色。
+  3. 对比大世界/战斗描边 Pass（`1535d3f1a8b3e11f`，未被标为 `ps == 2`）与角色界面描边 Pass（`ps == 2`）在 `pb_core.ini` 中命中的分支：
+     - 大世界/战斗命中 `elif ps-t4->format == 53 || 54 || 56`，正确替换了 `ps-t2 = ref Resource\PB\Diffuse` 与 `ps-t3 = ref Resource\PB\LightMap`；
+     - 角色界面命中 `if ps == 2`，该分支**仅写了 `$pb_is_outline_pass = 1`**，漏掉了 `ps-t2`/`ps-t3` 绑定！
+- **根本原因**：
+  - 绝区零的反转法线描边 Pass（`CULL_FRONT`）对封闭实体仅露出 1 像素轮廓，但对**单面片网格（斗篷/飘带/裙摆）**在正面视角下会直接渲染整块朝向镜头的内表面；`pb_core.ini` 的 `if ps == 2` 分支遗漏了 `Diffuse`（`ps-t2`）与 `LightMap`（`ps-t3`）替换，导致所有使用单面片斗篷/裙摆的角色 Mod 在角色界面内侧均暴露原版贴图。
+- **通用修复方案**（Commit `f7fdd02`）：
+  1. 在 [`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs#L679-L690) 生成的共享 `pb_core.ini` 中，为 `if ps == 2` 分支补齐带深度格式守卫（`format != 53 && format != 54 && format != 56`）的 `ps-t2 = ref Resource\PB\Diffuse unless_null` 与 `ps-t3 = ref Resource\PB\LightMap unless_null`。
+  2. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增回归单测 `SharedCoreIni_CharOutlineBranchPs2_BindsDiffuseAndLightMapForSingleSidedBackfaces`。
+- **适用边界**：全角色通用修复（更新 `pb_core.ini` 即对所有角色 Mod 生效，无需重转历史 Mod；覆盖所有 `filter_index = 2` 角色描边 Pass）。
 
 ---
 
