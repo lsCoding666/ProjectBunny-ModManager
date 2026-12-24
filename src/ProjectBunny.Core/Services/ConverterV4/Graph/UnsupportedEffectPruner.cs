@@ -472,7 +472,11 @@ internal static class UnsupportedEffectPruner
         allPreservedCbAliases.UnionWith(preservedCbPatchAliases);
         var capturedCbAliases = CollectCapturedCbResourceAliases(meg.Documents, allPreservedCbAliases);
         var capturedRtAliases = CollectCapturedRtResourceAliases(meg.Documents, uiOrBakeHelperCmdLists);
-        var highSlotBackupAliases = CollectHighSlotBackupResourceAliases(meg.Documents, uiOrBakeHelperCmdLists);
+        var highSlotBackupAliases = CollectHighSlotBackupResourceAliases(
+            meg.Documents,
+            uiOrBakeHelperCmdLists,
+            matCapHighSlotToNative,
+            out var matCapBackupAliases);
 
         var changed = true;
         var guard = 0;
@@ -514,7 +518,8 @@ internal static class UnsupportedEffectPruner
                         capturedRtAliases,
                         preservedVsCb1RelocationAliases,
                         preservedCbPatchAliases,
-                        highSlotBackupAliases);
+                        highSlotBackupAliases,
+                        matCapBackupAliases);
 
                     if (sec.Kind == IniSectionKind.CommandList && rewritten.Count == 0)
                     {
@@ -889,7 +894,8 @@ internal static class UnsupportedEffectPruner
         HashSet<string> capturedRtAliases,
         HashSet<string> preservedVsCb1RelocationAliases,
         HashSet<string> preservedCbPatchAliases,
-        HashSet<string> highSlotBackupAliases)
+        HashSet<string> highSlotBackupAliases,
+        Dictionary<string, int> matCapBackupAliases)
     {
         var list = new List<IniStmtNode>(stmts.Count);
 
@@ -971,8 +977,68 @@ internal static class UnsupportedEffectPruner
                         continue;
                     }
 
-                    // Intent B: `ps-t38 = ref Resource026` -> route dynamically to `ps-t8` (8-slot censor layout) or `ps-t7` (7-slot layout)
-                    // so a Texture2DArray MatCap override never clobbers `ps-t7` MaterialMap in Combat/Overworld scenes.
+                    // Intent B (Save): `Resource228S = ref ps-t38` -> dynamically save active native MatCap slot (`ps-t8` or `ps-t7`)
+                    // so the subsequent restore prevents the custom MatCap array from leaking into later sub-draws (e.g. shoes/armor).
+                    if (matCapBackupAliases.ContainsKey(lhs))
+                    {
+                        var rhsHighM = HighPsSrvSlotRegex.Match(rhsClean);
+                        if (rhsHighM.Success
+                            && int.TryParse(rhsHighM.Groups["slot"].Value, out var rhsSlot)
+                            && matCapHighSlotToNative.TryGetValue(rhsSlot, out var saveNativeSlot))
+                        {
+                            meg.RetainedExtraResourceNames.Add(lhs);
+                            meg.MatCapArrayResourceNames.Add(lhs);
+                            if (saveNativeSlot == 7)
+                            {
+                                var saveT8 = new IniAssignmentStmt(
+                                    a.LineNumber,
+                                    IniStmtPhase.Normal,
+                                    lhs,
+                                    "ref ps-t8",
+                                    IniBindModifier.Ref,
+                                    CleanTargetExpr: "ps-t8");
+                                var saveT7 = new IniAssignmentStmt(
+                                    a.LineNumber,
+                                    IniStmtPhase.Normal,
+                                    lhs,
+                                    "ref ps-t7",
+                                    IniBindModifier.Ref,
+                                    CleanTargetExpr: "ps-t7");
+                                var saveChain = new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, "ps-t8->array > 1", IniExprParser.TryParse("ps-t8->array > 1", out _), [saveT8]),
+                                    new IniIfBranch(a.LineNumber, "ps-t7->array > 1", IniExprParser.TryParse("ps-t7->array > 1", out _), [saveT7]),
+                                ]);
+                                list.Add(new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, "ps != 2 && ps != 4", IniExprParser.TryParse("ps != 2 && ps != 4", out _), [saveChain])
+                                ]));
+                            }
+                            else
+                            {
+                                var saveStmt = new IniAssignmentStmt(
+                                    a.LineNumber,
+                                    IniStmtPhase.Normal,
+                                    lhs,
+                                    $"ref ps-t{saveNativeSlot}",
+                                    IniBindModifier.Ref,
+                                    CleanTargetExpr: $"ps-t{saveNativeSlot}");
+                                var arrayGuard = new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, $"ps-t{saveNativeSlot}->array > 1", IniExprParser.TryParse($"ps-t{saveNativeSlot}->array > 1", out _), [saveStmt])
+                                ]);
+                                list.Add(new IniIfChainStmt(a.LineNumber,
+                                [
+                                    new IniIfBranch(a.LineNumber, "ps != 2 && ps != 4", IniExprParser.TryParse("ps != 2 && ps != 4", out _), [arrayGuard])
+                                ]));
+                            }
+                            continue;
+                        }
+                    }
+
+                    // Intent B (Bind / Restore): `ps-t38 = ref Resource026` or `ps-t38 = ref Resource228S` -> route dynamically
+                    // to `ps-t8` (8-slot censor layout) or `ps-t7` (7-slot layout) so a Texture2DArray MatCap override never clobbers
+                    // `ps-t7` MaterialMap in Combat/Overworld scenes and is cleanly restored after its draw.
                     var highPsM = HighPsSrvSlotRegex.Match(lhs);
                     if (highPsM.Success && int.TryParse(highPsM.Groups["slot"].Value, out var psSlot))
                     {
@@ -1083,7 +1149,7 @@ internal static class UnsupportedEffectPruner
                         {
                             list.AddRange(RewriteBlockStatements(
                                 elseBranch.Body, meg, is3dContext, isUiOrBakeContext,
-                                prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, preservedCbPatchAliases, highSlotBackupAliases));
+                                prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, preservedCbPatchAliases, highSlotBackupAliases, matCapBackupAliases));
                         }
                         continue;
                     }
@@ -1138,7 +1204,7 @@ internal static class UnsupportedEffectPruner
 
                         var newBody = RewriteBlockStatements(
                             br.Body, meg, is3dContext, isUiOrBakeContext,
-                            prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, preservedCbPatchAliases, highSlotBackupAliases);
+                            prunedShadowFilterLiterals, matCapHighSlotToNative, capturedCbAliases, capturedRtAliases, preservedVsCb1RelocationAliases, preservedCbPatchAliases, highSlotBackupAliases, matCapBackupAliases);
 
                         if (newCond is null || newCond == "1")
                         {
@@ -1728,9 +1794,12 @@ internal static class UnsupportedEffectPruner
 
     private static HashSet<string> CollectHighSlotBackupResourceAliases(
         IEnumerable<IniDocumentNode> docs,
-        HashSet<string> uiOrBakeHelperCmdLists)
+        HashSet<string> uiOrBakeHelperCmdLists,
+        Dictionary<int, int> matCapHighSlotToNative,
+        out Dictionary<string, int> matCapBackupAliases)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        matCapBackupAliases = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var doc in docs)
         {
             foreach (var sec in doc.Sections)
@@ -1750,10 +1819,21 @@ internal static class UnsupportedEffectPruner
                         && int.TryParse(m.Groups["slot"].Value, out var slot)
                         && slot >= 35)
                     {
-                        set.Add(lhs);
+                        if (matCapHighSlotToNative.ContainsKey(slot))
+                        {
+                            matCapBackupAliases[lhs] = slot;
+                        }
+                        else
+                        {
+                            set.Add(lhs);
+                        }
                     }
                 }
             }
+        }
+        foreach (var mcAlias in matCapBackupAliases.Keys)
+        {
+            set.Remove(mcAlias);
         }
         return set;
     }

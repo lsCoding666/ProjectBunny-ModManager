@@ -46,7 +46,8 @@ internal sealed record DrawLoweringContext(
     string? ScopePrefix = null,
     IReadOnlySet<string>? CapturedAuxPsSlotResources = null,
     bool? HasCensorSlotOffset = null,
-    IReadOnlyDictionary<string, string>? PbBakeShadowBySlot = null);
+    IReadOnlyDictionary<string, string>? PbBakeShadowBySlot = null,
+    IReadOnlySet<string>? MatCapArrayResourceNames = null);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -453,7 +454,8 @@ internal static class DrawLoweringPass
                 ScopePrefix: $"{part.PartId}:{draw.SectionName}",
                 CapturedAuxPsSlotResources: capturedAuxPsSlotResources,
                 HasCensorSlotOffset: part.HasCensorSlotOffset,
-                PbBakeShadowBySlot: activePbBakeShadows);
+                PbBakeShadowBySlot: activePbBakeShadows,
+                MatCapArrayResourceNames: meg.MatCapArrayResourceNames);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -633,7 +635,8 @@ internal static class DrawLoweringPass
                 ReferencedResources: referencedResources,
                 ReferencedCustomShaders: referencedCustomShaders,
                 CapturedAuxPsSlotResources: capturedAuxPsSlotResources,
-                PbBakeShadowBySlot: hoistedBakerDrawStubs.Contains(helperName) ? null : activePbBakeShadows);
+                PbBakeShadowBySlot: hoistedBakerDrawStubs.Contains(helperName) ? null : activePbBakeShadows,
+                MatCapArrayResourceNames: meg.MatCapArrayResourceNames);
 
             var loweredHelper = LowerSection(hStmts, hCtx);
             plan.LoweredHelperCommandLists[helperName] = loweredHelper;
@@ -1672,6 +1675,16 @@ internal static class DrawLoweringPass
                 return;
             }
             ctx.ReferencedResources.Add(resName);
+        }
+
+        if (!isPureOrSibling
+            && Is3dMode(ctx.Mode)
+            && slotNum is 7 or 8
+            && ctx.MatCapArrayResourceNames is not null
+            && ctx.MatCapArrayResourceNames.Contains(resName))
+        {
+            ops.Add(new AssignOp(phase, $"ps-t{slotNum}", $"ref {resName}"));
+            return;
         }
 
         if (ctx.UseSharedCoreFallbackResources

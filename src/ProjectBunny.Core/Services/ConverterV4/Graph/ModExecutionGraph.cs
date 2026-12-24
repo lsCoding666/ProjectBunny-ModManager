@@ -413,7 +413,8 @@ internal sealed class ModExecutionGraph
         string baseDirPosix,
         string rawShaderRef,
         HlslStageKind stage,
-        string artifactStem)
+        string artifactStem,
+        Func<byte[], byte[]>? sourceTransform = null)
     {
         var vfsPath = Vfs.ResolvePath(baseDirPosix, rawShaderRef);
         if (vfsPath is null || !Vfs.HasBytes(vfsPath))
@@ -429,6 +430,11 @@ internal sealed class ModExecutionGraph
             return relExisting;
         }
 
+        if (sourceTransform is not null)
+        {
+            rawBytes = sourceTransform(rawBytes);
+        }
+
         var shaderDir = Dx11IniSyntax.GetPosixParent(vfsPath);
         var res = DxcCompilerInterop.CompileToSm6(
             rawBytes,
@@ -438,7 +444,12 @@ internal sealed class ModExecutionGraph
             includeResolver: incRel =>
             {
                 var resolvedInc = Vfs.ResolvePath(shaderDir, incRel) ?? Vfs.ResolvePath(baseDirPosix, incRel);
-                return resolvedInc is not null && Vfs.HasBytes(resolvedInc) ? Vfs.ReadBytes(resolvedInc) : null;
+                if (resolvedInc is null || !Vfs.HasBytes(resolvedInc))
+                {
+                    return null;
+                }
+                var incBytes = Vfs.ReadBytes(resolvedInc);
+                return sourceTransform is not null ? sourceTransform(incBytes) : incBytes;
             });
 
         if (!res.Succeeded || res.DxilBytecode is null)

@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Contracts;
 using ProjectBunny.Core.Services.ConverterV4.Reflection;
 
 namespace ProjectBunny.Core.Services.ConverterV4.Graph;
@@ -71,12 +73,23 @@ internal static class OffscreenBakeBuilder
                         .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
                     if (csAssign is not null)
                     {
+                        var matCapSliceOverrides = meg.ShaderRegexIntents
+                            .Where(i => i.Kind == ShaderRegexIntentKind.MatCapArrayOverride
+                                        && i.MatCapOverrideCbvRow is not null
+                                        && i.MatCapOverrideSlice is not null)
+                            .Select(i => (Row: i.MatCapOverrideCbvRow!.Value, Slice: i.MatCapOverrideSlice!.Value))
+                            .Distinct()
+                            .ToList();
+                        Func<byte[], byte[]>? cbvTransform = matCapSliceOverrides.Count > 0
+                            ? bytes => InjectMatCapSliceOverridesIntoCbvPatchHlsl(bytes, matCapSliceOverrides)
+                            : null;
                         var safeStem = Regex.Replace(secName, @"[^A-Za-z0-9_]", "_");
                         var csRel = meg.TryPrecompileShaderToSm6Cso(
                             foundCbv.Value.Doc.BaseDirPosix,
                             (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim(),
                             HlslStageKind.Compute,
-                            $"v4_cs_{safeStem}");
+                            $"v4_cs_{safeStem}",
+                            sourceTransform: cbvTransform);
                         if (csRel is not null)
                         {
                             var sanitized = SanitizeComputeTextureBakerSection(foundCbv.Value.Section, csRel);
@@ -507,6 +520,86 @@ internal static class OffscreenBakeBuilder
                 }
             }
         }
+    }
+
+    private static readonly Regex CbvPatchStoreRegex = new(
+        @"(?<outBuf>[A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(?<idxVar>[A-Za-z_][A-Za-z0-9_]*)\s*\]\s*=\s*(?<rowVar>[A-Za-z_][A-Za-z0-9_]*)\s*;",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// When a DX11 mod pairs a MatCap <c>Texture2DArray</c> override <c>[ShaderRegex*]</c> (forcing
+    /// <c>cb[row+10].x</c> to a specific slice and bypassing the <c>&lt; 50.0</c> gate in the pixel shader)
+    /// with a <c>CbvPatchCompute</c> material-palette copy/patch shader, DX12 cannot run the DXBC PS regex.
+    /// Injects the corresponding <c>if (index == row) row.x = asuint(slice);</c> directly into the SM6
+    /// CBV-patch compute shader before compilation so Overworld / Combat / Character-Screen palettes that
+    /// have a different native slice (or disabled MatCap &gt;= 50.0) select the intended MatCap slice cleanly.
+    /// </summary>
+    private static byte[] InjectMatCapSliceOverridesIntoCbvPatchHlsl(
+        byte[] rawBytes,
+        IReadOnlyList<(int Row, float Slice)> overrides)
+    {
+        if (overrides.Count == 0 || rawBytes.Length == 0)
+        {
+            return rawBytes;
+        }
+
+        var text = Encoding.UTF8.GetString(rawBytes);
+        if (!text.Contains("RWBuffer<uint4>", StringComparison.OrdinalIgnoreCase))
+        {
+            return rawBytes;
+        }
+
+        var storeMatch = CbvPatchStoreRegex.Match(text);
+        if (!storeMatch.Success)
+        {
+            return rawBytes;
+        }
+
+        var idxVar = storeMatch.Groups["idxVar"].Value;
+        var rowVar = storeMatch.Groups["rowVar"].Value;
+
+        var pending = new List<(int Row, float Slice)>();
+        foreach (var ov in overrides)
+        {
+            var alreadyPatched = Regex.IsMatch(
+                text,
+                $@"\b{Regex.Escape(idxVar)}\s*==\s*{ov.Row}\b",
+                RegexOptions.CultureInvariant);
+            if (!alreadyPatched)
+            {
+                pending.Add(ov);
+            }
+        }
+
+        if (pending.Count == 0)
+        {
+            return rawBytes;
+        }
+
+        var injectSb = new StringBuilder();
+        foreach (var (row, slice) in pending)
+        {
+            var sliceLit = slice.ToString("0.0####", CultureInfo.InvariantCulture);
+            injectSb.AppendLine($"        if ({idxVar} == {row})");
+            injectSb.AppendLine($"            {rowVar}.x = asuint({sliceLit});");
+        }
+        var snippet = injectSb.ToString();
+
+        var prefix = text[..storeMatch.Index];
+        var guardMatch = Regex.Match(
+            prefix,
+            @"if\s*\([^\r\n;{}]+\)\s*\{(?<body>[^{}]*)\}\s*$",
+            RegexOptions.Singleline);
+        if (guardMatch.Success
+            && guardMatch.Groups["body"].Value.Contains(rowVar, StringComparison.Ordinal))
+        {
+            var bodyStart = guardMatch.Groups["body"].Index;
+            var rewritten = text.Insert(bodyStart, "\n" + snippet);
+            return Encoding.UTF8.GetBytes(rewritten);
+        }
+
+        var fallback = text.Insert(storeMatch.Index, snippet);
+        return Encoding.UTF8.GetBytes(fallback);
     }
 
     private static IniSectionNode SanitizeGraphicsBakerSection(

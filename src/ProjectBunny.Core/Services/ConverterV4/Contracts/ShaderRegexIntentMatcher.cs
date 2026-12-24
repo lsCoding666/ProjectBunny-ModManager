@@ -31,7 +31,9 @@ public sealed record MatchedShaderRegexIntent(
     int? MatCapHighSlot,
     int? TargetNativeMatCapSlot,
     int? SplitParamBufferSlot = null,
-    int SplitParamAlphaComponent = 2);
+    int SplitParamAlphaComponent = 2,
+    int? MatCapOverrideCbvRow = null,
+    float? MatCapOverrideSlice = null);
 
 /// <summary>
 /// Semantic pattern analyzer for DX11 3DMigoto <c>[ShaderRegex*]</c> DXBC assembly patch blocks.
@@ -52,6 +54,18 @@ public static class ShaderRegexIntentMatcher
     private static readonly Regex NativeTex2DArrayTargetRegex = new(
         @"sample_indexable\(texture2darray\).*?\bt(?<native>\[78\]|7|8)\b",
         RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex MatCapBaseRowRegex = new(
+        @"cb(?:\[34\]|[34])[^\r\n]*?\+[^\d\r\n]*?(?<base>\d+)\\?\]\\?\.x\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex MatCapOverrideRowRegex = new(
+        @"ieq\s+[^,\r\n]+,\s*(?:\$\{[^}]+\}|r\d+\.[xyzw]),\s*l\(\s*(?<rowIdx>\d+)\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex MatCapOverrideSliceRegex = new(
+        @"mov\s+[^,\r\n]+\.z,\s*l\(\s*(?<slice>\d+(?:\.\d+)?)\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static List<MatchedShaderRegexIntent> AnalyzeDocuments(IEnumerable<IniDocumentNode> docs)
     {
@@ -195,6 +209,23 @@ public static class ShaderRegexIntentMatcher
             && (NativeTex2DArrayTargetRegex.IsMatch(pat) || rep.Contains("sample_indexable(texture2darray)", StringComparison.OrdinalIgnoreCase)))
         {
             var highSlot = tex2DArrayHighSlots[0];
+            int? overrideCbvRow = null;
+            float? overrideSlice = null;
+            var baseMatch = MatCapBaseRowRegex.Match(pat);
+            var rowMatch = MatCapOverrideRowRegex.Match(rep);
+            var sliceMatch = MatCapOverrideSliceRegex.Match(rep);
+            if (baseMatch.Success && rowMatch.Success && sliceMatch.Success
+                && int.TryParse(baseMatch.Groups["base"].Value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var baseRow)
+                && int.TryParse(rowMatch.Groups["rowIdx"].Value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var rowIdx)
+                && float.TryParse(sliceMatch.Groups["slice"].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sliceVal)
+                && baseRow is >= 0 and <= 64
+                && rowIdx is >= 0 and <= 15
+                && sliceVal is >= 0f and < 50f)
+            {
+                overrideCbvRow = baseRow + rowIdx;
+                overrideSlice = sliceVal;
+            }
+
             return new MatchedShaderRegexIntent(
                 baseName,
                 sourceIniPath,
@@ -205,7 +236,9 @@ public static class ShaderRegexIntentMatcher
                 highSlots,
                 [],
                 MatCapHighSlot: highSlot,
-                TargetNativeMatCapSlot: 7);
+                TargetNativeMatCapSlot: 7,
+                MatCapOverrideCbvRow: overrideCbvRow,
+                MatCapOverrideSlice: overrideSlice);
         }
 
         // Intent C: High-slot multi-texture baked MRT / mipmap surface overlay (`t41, t48, t49, t62..t76`).

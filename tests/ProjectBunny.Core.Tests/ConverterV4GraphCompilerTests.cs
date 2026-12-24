@@ -4370,6 +4370,344 @@ public sealed class ConverterV4GraphCompilerTests
         Assert.True(borrowedDrawIdx > consumerDiffIdx && borrowedDrawIdx > consumerNormIdx, "Consumer textures must be bound before the relocated drawindexed call.");
     }
 
+    [Fact]
+    public void V4Converter_PreservesMatCapHighSlotSaveRestore_AndPreventsLeakToSubsequentSubDraws()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_matcap_sr_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            const int vCount = 4;
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[vCount * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[vCount * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[vCount * 20]);
+            var ibBytes = new byte[12 * 4];
+            for (var i = 0; i < 12; i++) BitConverter.TryWriteBytes(ibBytes.AsSpan(i * 4, 4), (uint)(i % vCount));
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), ibBytes);
+            File.WriteAllBytes(Path.Combine(srcDir, "matcap.dds"), new byte[256]);
+            File.WriteAllBytes(Path.Combine(srcDir, "shoes.dds"), new byte[256]);
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [TextureOverrideBodyPos]
+                hash = 84ee898b
+                override_byte_stride = 40
+                override_vertex_count = 4
+
+                [TextureOverrideBodyDraw]
+                hash = 2cab3bb8
+                vb0 = ref ResourcePos
+                vb2 = ref ResourceBlend
+                handling = skip
+                draw = 4, 0
+
+                [TextureOverrideBodyTc]
+                hash = 03f36789
+                vb1 = ref ResourceTc
+
+                [TextureOverrideBodyIb]
+                hash = 31c1e79c
+                match_first_index = 0
+                handling = skip
+                ib = ref ResourceBodyIb
+                run = CommandListStockingsMatCap
+                Resource\ZZMI\Diffuse = ref ResourceShoesDiff
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 6, 6, 0
+
+                [CommandListStockingsMatCap]
+                if !$\SlotFix\is_outline_shader && (ps-t7->Array > 1 || ps-t8->Array > 1)
+                    ResourceSavedMatCap = ref ps-t38
+                    ps-t38 = ref ResourceMatCap
+                    drawindexed = 6, 0, 0
+                    ps-t38 = ref ResourceSavedMatCap
+                    ResourceSavedMatCap = null
+                else
+                    drawindexed = 6, 0, 0
+                endif
+
+                [ShaderRegexMatCap]
+                shader_model = ps_5_0
+                [ShaderRegexMatCap.Pattern]
+                sample_indexable(texture2darray)(float,float,float,float) r0.xyzw, r0.xyzx, t7.xyzw, s0
+                [ShaderRegexMatCap.InsertDeclarations]
+                dcl_resource_texture2darray (float,float,float,float) t38
+                [ShaderRegexMatCap.Replace]
+                sample_indexable(texture2darray)(float,float,float,float) r0.xyzw, r0.xyzx, t38.xyzw, s0
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 20
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceMatCap]
+                filename = matcap.dds
+                [ResourceShoesDiff]
+                filename = shoes.dds
+                [ResourceSavedMatCap]
+                """, Encoding.UTF8);
+
+            var profilesDir = FindRepoProfilesDirectory();
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIni = File.ReadAllText(Path.Combine(extractDir, "port_v2.ini"), Encoding.UTF8);
+
+            Assert.Contains("[ResourceSavedMatCap]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ResourceSavedMatCap = ref ps-t8", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ResourceSavedMatCap = ref ps-t7", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps-t8 = ref ResourceMatCap", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps-t7 = ref ResourceMatCap", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps-t8 = ref ResourceSavedMatCap", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps-t7 = ref ResourceSavedMatCap", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ResourceSavedMatCap = null", portIni, StringComparison.OrdinalIgnoreCase);
+
+            var helperIdx = portIni.IndexOf("[CommandListStockingsMatCap]", StringComparison.OrdinalIgnoreCase);
+            var nextSecIdx = portIni.IndexOf("\n[", helperIdx + 1, StringComparison.Ordinal);
+            var helperSection = nextSecIdx > helperIdx ? portIni[helperIdx..nextSecIdx] : portIni[helperIdx..];
+            Assert.DoesNotContain(@"CommandList\PB\SetTextures", helperSection, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"Resource\PB\GlowMap", helperSection, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_InjectsMatCapSliceOverride_FromShaderRegexIntoCbvPatchCompute()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_matcap_slice_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(Path.Combine(srcDir, "hlsl"));
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[40 * 3]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[32 * 3]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[20 * 3]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[4 * 3]);
+            File.WriteAllBytes(Path.Combine(srcDir, "matcap.dds"), new byte[128]);
+
+            File.WriteAllText(Path.Combine(srcDir, "hlsl", "patch_common.hlsl"), """
+                cbuffer Material : register(b0)
+                {
+                    uint4 originalRows[NV_ROWS];
+                };
+                RWBuffer<uint4> outputRows : register(u0);
+
+                [numthreads(64, 1, 1)]
+                void main(uint3 thread : SV_DispatchThreadID)
+                {
+                    uint index = thread.x;
+                    if (index >= NV_ROWS)
+                        return;
+                    uint4 row = originalRows[index];
+                    float4 optical = asfloat(originalRows[11]);
+                    bool fabricPalette = abs(optical.y - 0.85) < 0.005 && abs(optical.z - 0.50) < 0.005;
+                    if (fabricPalette)
+                    {
+                        if (index == NV_DIFFUSE || index == NV_SHADOW)
+                            row.xyz = asuint(float3(1.0, 1.0, 1.0));
+                        if (index == NV_WIDTH)
+                            row[NV_CHANNEL] = asuint(0.10);
+                    }
+                    outputRows[index] = row;
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "hlsl", "patch_world.hlsl"), """
+                #define NV_ROWS 172
+                #define NV_DIFFUSE 61
+                #define NV_SHADOW 66
+                #define NV_WIDTH 137
+                #define NV_CHANNEL 1
+                #include "patch_common.hlsl"
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [ShaderRegexMatCap]
+                shader_model = ps_5_0
+                temps = silk
+
+                [ShaderRegexMatCap.Pattern]
+                (?<gate>lt (?<test>r\d+\.[xyzw]), (?<palette>cb[34])\[(?<row>r\d+\.[xyzw])\h*\+\h*10\]\.x, l\(50\.000000\)\n)
+                (?<before>mov (?<coord>r\d+)\.z, \k<palette>\[\k<row>\h*\+\h*10\]\.x\n)
+                (?<stock>sample_indexable\(texture2darray\)\(float,float,float,float\) (?<result>r\d+\.[xyzw]+), \k<coord>\.[xyzw]+, t[78]\.xyzw, (?<sampler>s\d+)\n)
+
+                [ShaderRegexMatCap.InsertDeclarations]
+                dcl_resource_texture2darray (float,float,float,float) t38
+                dcl_resource_buffer (float,float,float,float) t40
+
+                [ShaderRegexMatCap.Pattern.Replace]
+                ${gate}
+                ld_indexable(buffer)(float,float,float,float) ${silk}.x, l(0,0,0,0), t40.xxxx\n
+                eq ${silk}.x, ${silk}.x, l(8406.875)\n
+                ieq ${silk}.y, ${row}, l(1)\n
+                and ${silk}.x, ${silk}.x, ${silk}.y\n
+                or ${test}, ${test}, ${silk}.x\n
+                ${before}
+                if_nz ${silk}.x\n
+                    mov ${silk}.xy, ${coord}.xyxx\n
+                    mov ${silk}.z, l(7.0)\n
+                    sample_indexable(texture2darray)(float,float,float,float) ${result}, ${silk}.xyzx, t38.xyzw, ${sampler}\n
+                else\n
+                ${stock}
+                endif\n
+
+                [TextureOverrideBodyPos]
+                hash = 2cab3bb8
+                vb0 = ref ResourcePos
+                vb2 = ref ResourceBlend
+                handling = skip
+                draw = 3, 0
+
+                [TextureOverrideBodyTc]
+                hash = 03f36789
+                vb1 = ref ResourceTc
+
+                [TextureOverrideBodyIb]
+                hash = 31c1e79c
+                match_first_index = 0
+                handling = skip
+                run = CommandListPatchDraw
+
+                [CommandListPatchDraw]
+                if ps-t7->Array > 1
+                    ResourceSavedT7 = ref ps-t38
+                    ps-t38 = ref ResourceMatCap
+                    ResourceMatCb = ref ps-cb4
+                    if ResourceMatCb->Size == 2752
+                        run = CustomShaderPatchWorld
+                        ps-cb4 = copy ResourceOutCb
+                        ib = ResourceBodyIb
+                        drawindexed = 3, 0, 0
+                        ps-cb4 = ref ResourceMatCb
+                    endif
+                    ps-t38 = ref ResourceSavedT7
+                    ResourceSavedT7 = null
+                    ResourceMatCb = null
+                endif
+
+                [CustomShaderPatchWorld]
+                cs = hlsl/patch_world.hlsl
+                cs-cb0 = ref ResourceMatCb
+                cs-u0 = ref ResourceOutCb
+                dispatch = 3, 1, 1
+                cs-cb0 = null
+                cs-u0 = null
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 20
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceMatCap]
+                filename = matcap.dds
+                [ResourceSavedT7]
+                [ResourceMatCb]
+                [ResourceOutCb]
+                type = RWBuffer
+                format = R32G32B32A32_UINT
+                array = 176
+                """, Encoding.UTF8);
+
+            var profilesDir = FindRepoProfilesDirectory();
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var csoPath = Path.Combine(extractDir, "shaders", "v4_cs_CustomShaderPatchWorld.cso");
+            Assert.True(File.Exists(csoPath), "Expected precompiled CBV patch SM6 CSO.");
+
+            var csoBytes = File.ReadAllBytes(csoPath);
+            Assert.True(DxcCompilerInterop.IsDxilContainer(csoBytes, out _));
+            var astDocs = new[] { IniParser.Parse(File.ReadAllText(Path.Combine(srcDir, "mod.ini")), "mod.ini") };
+            var intents = ShaderRegexIntentMatcher.AnalyzeDocuments(astDocs);
+            var mc = Assert.Single(intents, i => i.Kind == ShaderRegexIntentKind.MatCapArrayOverride);
+            Assert.Equal(11, mc.MatCapOverrideCbvRow);
+            Assert.Equal(7.0f, mc.MatCapOverrideSlice);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void SharedCoreIni_CharOutlineBranchPs2_BindsDiffuseAndLightMapForSingleSidedBackfaces()
+    {
+        var tempGameDir = Path.Combine(Path.GetTempPath(), $"pb_core_ps2_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempGameDir);
+        try
+        {
+            Dx12ModService.EnsureSharedCoreResources(tempGameDir, mountInD3dxIni: false);
+            var coreIni = File.ReadAllText(Path.Combine(tempGameDir, "DX12ModManager", "core", "pb_core.ini"), Encoding.UTF8);
+
+            var ps2Idx = coreIni.IndexOf("if ps == 2", StringComparison.Ordinal);
+            Assert.True(ps2Idx >= 0, "Expected `if ps == 2` branch in pb_core.ini");
+            var ps4Idx = coreIni.IndexOf("elif ps == 4", ps2Idx, StringComparison.Ordinal);
+            Assert.True(ps4Idx > ps2Idx, "Expected `elif ps == 4` after `if ps == 2`");
+
+            var ps2Branch = coreIni[ps2Idx..ps4Idx];
+            Assert.Contains("$pb_is_outline_pass = 1", ps2Branch, StringComparison.Ordinal);
+            Assert.Contains(@"ps-t2 = ref Resource\PB\Diffuse unless_null", ps2Branch, StringComparison.Ordinal);
+            Assert.Contains(@"ps-t3 = ref Resource\PB\LightMap unless_null", ps2Branch, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempGameDir))
+            {
+                Directory.Delete(tempGameDir, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

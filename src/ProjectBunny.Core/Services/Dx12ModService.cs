@@ -678,6 +678,16 @@ public sealed class Dx12ModService
             "$pb_is_outline_pass = 0\r\n" +
             "if ps == 2\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        if ps-t2->width > 0 && ps-t2->format != 53 && ps-t2->format != 54 && ps-t2->format != 56\r\n" +
+            "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\LightMap->width > 0\r\n" +
+            "        if ps-t3->width > 0 && ps-t3->format != 53 && ps-t3->format != 54 && ps-t3->format != 56\r\n" +
+            "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
             "elif ps == 4\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
