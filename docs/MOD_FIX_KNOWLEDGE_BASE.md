@@ -37,7 +37,8 @@
 | **KB-026** | 多配色皮肤按切换键（如 `Y`）无任何变化，且非 RabbitFX 部位的辅助换图段保留裸 `ps-t3` | `V4AssetPackager.CopyAsset` 按 `checkSameLength` 仅比对字节数，将不同子目录同分辨率同大小的 BC7 DDS 误判为同一文件覆写；3D-only 辅助 `CommandList` 写 `ps-t3..t6` 被误判为 `HelperUi` | 已根治 (`fc39dbe`) | `艾莲-og清凉-贴图错误.7z`（`GreatWhite` / `Megalodon`） |
 | **KB-027** | 早期 `this =` 多文件 Mod 的 `Hair`（含兔耳等头饰）错显原版贴图或杂色条纹，而 `Body`/`Legs` 正常 | 角色指纹 `Hair` 缺失与 `Legs` 共用的 DX11 贴图哈希（`knownDx11TextureHashes = null`），导致 `AllClassicTexByHash` 未将共享图集分发给 `HairA`/`HairB` | 已根治 (`fc39dbe`) | `nsfw__ddeb6.rar`（耀嘉音 `Hair` 共用 `Legs` 图集） |
 | **KB-028** | DBMT 导出的多子部件 Mod（如 `BodyA`/`BodyB` 各自带独立贴图）整体退回原版贴图（如胸口多出原版白布片），且预警十余个未命中纯贴图段 | V4 `IniParser` 丢弃了 `TextureOverride` 段内 DBMT 元数据注释（`; <ibHash>-<count>-<first>-<Slot>.dds`），导致 `AttachClassicXxmiSiblingTextures` 子部件关联落空，且多子部件多哈希又被 `AllClassicTexByHash` 安全网跳过 | 已根治 (`24f56f3`) | `维琳娜时装-og清凉-贴图错误.7z`（`VeSkin.ini` `BodyA`/`BodyB`） |
-| **KB-029** | 早期 Mod 进游戏后角色整张脸变成纯黑空洞（身体/头发正常） | `CommandListSkinTexture` 顺序关联将紧随其后的 `this = null` 特效隐藏段或跨部位 `BodyGlow` 发光图错挂到 `Face`；且纯贴图覆写调用的 `this =` 辅助 `CommandList` 未降为 `Resource\PB\*` | 已根治 | `朱鸳-清凉尻-Hazeker.7z`、`简-Exce - JaneDoe.7z` |
+| **KB-029** | 早期 Mod 进游戏后角色整张脸变成纯黑空洞（身体/头发正常） | `CommandListSkinTexture` 顺序关联将紧随其后的 `this = null` 特效隐藏段或跨部位 `BodyGlow` 发光图错挂到 `Face`；且纯贴图覆写调用的 `this =` 辅助 `CommandList` 未降为 `Resource\PB\*` | 已根治 (`bb268fe`) | `朱鸳-清凉尻-Hazeker.7z`、`简-Exce - JaneDoe.7z` |
+| **KB-030** | 带 `namespace` 与倒计时防抖（`post $active = $active - 1`）的 Mod 进游戏后全部切换热键完全无反应 | `ExtractTopLevelFlagAssignments` 仅放行 `if DRAW_TYPE == 1` 却把 `elif DRAW_TYPE == 1` 视为阻塞丢弃 `$active = 2`；`FilterHoistableActiveFlags` 规则 3 未排除 `[Present]` 自身自减赋值（`LHS == $flag`），将 `$ns_*_active` 从广播标志中剔除 | 已根治 | `维琳娜-母蕴.7z`（`VelinaDiplomat.ini`） |
 
 ---
 
@@ -558,6 +559,24 @@
   3. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 与 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 自动识别并降低纯贴图 `this =` 辅助段为 `Resource\PB\*`，去重重复 `run =` 并补齐 `CommandList\PB\SetTextures`。
   4. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4Converter_BlocksNullAndBodyGlowLeakOntoFace_AndLowersPureTexThisHelper`。
 - **适用边界**：所有含 `CommandListSkinTexture` 顺序贴图关联、冲刺/特效 `this = null` 段、跨部位 `Glow` 段或通过子 `CommandList` 切换 `this =` 贴图的 DX11 Mod。
+
+---
+
+### KB-030：`elif DRAW_TYPE == 1` 内的 `$active = N` 被丢弃 + `[Present]` 自身自减防抖被误过滤致全部热键失效
+
+- **实机症状**：
+  - 维琳娜 `维琳娜-母蕴.7z`（`VelinaDiplomat.ini`）模型显示正常，但所有换装/换色/体型快捷键（`F`、`Alt+;`、`Alt+'`、`Alt+1` 等）完全无响应。
+- **取证与排查过程**：
+  1. 检查源 `VelinaDiplomat.ini`：顶部声明 `namespace = VelinaDiplomat`，`[TextureOverrideVMUpperBlend]` 在 `if DRAW_TYPE == 2 || DRAW_TYPE == 4 ... elif DRAW_TYPE == 1` 中写 `$active = 2`，`[Present]` 中写 `post $active = $active - 1`（2 帧倒计时防抖）。
+  2. 检查生成 `port_v2.ini`：全部 `[Key*]` 条件为 `condition = $ns_VelinaDiplomat_active > 0`，但 `CommandList_PreSkin_Body`/`Part4` 与绘制段均未写入 `$ns_VelinaDiplomat_active`，导致其恒为 `0`。
+- **根本原因**：
+  1. `Dx11ModFrontend.ExtractTopLevelFlagAssignments` 仅对 `if DRAW_TYPE == 1` 解除嵌套阻塞，遇到 `elif DRAW_TYPE == 1` / `else if DRAW_TYPE == 1` 时一律压入 `true` 阻塞标志，直接丢弃了该分支内的 `$active = 2`。
+  2. `Dx11ModFrontend.FilterHoistableActiveFlags` 规则 3 检查 `[Present]` 赋值右值是否出现 `$flag`，但未排除「左值即自身（`LHS == $flag`）」的倒计时自减语句 `post $ns_*_active = $ns_*_active - 1`，将带命名空间的 `$ns_VelinaDiplomat_active` 误判为跨变量边沿追踪标志并剔除。
+- **通用修复方案**：
+  1. 在 [`Dx11ModFrontend.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ModFrontend.cs) 的 `ExtractTopLevelFlagAssignments` 中对 `elif / else if DRAW_TYPE == 1` 同样放行提取，完整保留原始赋值（如 `= 2`）。
+  2. 在 `FilterHoistableActiveFlags` 规则 3 中记录 `(Lhs, Rhs)` 并在 `Lhs == flag` 时跳过过滤，仅在**其他变量**读取 `$flag`（如 `post $prev_ult_state = $ult_active`）时将其视为瞬态状态标志。
+  3. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4Converter_HoistsNamespacedActiveFlag_WithPresentSelfDecrementCountdown`。
+- **适用边界**：所有在 `elif DRAW_TYPE == 1` 中赋值 `$active = N` 或在 `[Present]` 中使用 `post $active = $active - 1` 倒计时防抖（含 `namespace` 前缀）的 DX11 Mod。
 
 ---
 

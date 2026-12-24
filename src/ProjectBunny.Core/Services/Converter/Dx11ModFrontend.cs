@@ -758,7 +758,7 @@ internal static class Dx11ModFrontend
 
         var keyConditionLines = new List<string>();
         var presentIfLines = new List<string>();
-        var presentAssignmentRhsLines = new List<string>();
+        var presentAssignments = new List<(string Lhs, string Rhs)>();
         foreach (var doc in docs)
         {
             foreach (var (secName, secBody) in doc.Sections)
@@ -787,7 +787,8 @@ internal static class Dx11ModFrontend
                             var eq = trimmed.IndexOf('=');
                             if (eq > 0)
                             {
-                                presentAssignmentRhsLines.Add(trimmed[(eq + 1)..]);
+                                var lhs = Regex.Replace(trimmed[..eq].Trim(), @"^(?:pre|post)[ \t]+", string.Empty, RegexOptions.IgnoreCase).Trim();
+                                presentAssignments.Add((lhs, trimmed[(eq + 1)..]));
                             }
                         }
                     }
@@ -824,8 +825,12 @@ internal static class Dx11ModFrontend
                 return true;
             }
 
-            // 3. Read on the RHS of an assignment inside `[Present]` (e.g. `post $prev_ult_state = $ult_active`).
-            if (presentAssignmentRhsLines.Any(rhs => Regex.IsMatch(rhs, tokenPattern, RegexOptions.IgnoreCase)))
+            // 3. Read on the RHS of an assignment to a DIFFERENT variable inside `[Present]`
+            //    (e.g. `post $prev_ult_state = $ult_active`), excluding self-decrement countdowns
+            //    like `post $ns_Mod_active = $ns_Mod_active - 1`.
+            if (presentAssignments.Any(pa =>
+                !pa.Lhs.Equals(flag, StringComparison.OrdinalIgnoreCase)
+                && Regex.IsMatch(pa.Rhs, tokenPattern, RegexOptions.IgnoreCase)))
             {
                 return true;
             }
@@ -1787,8 +1792,11 @@ internal static class Dx11ModFrontend
                 if (blockBlocksExtraction.Count > 0)
                 {
                     var prevBlocks = blockBlocksExtraction.Pop();
-                    if (!prevBlocks) blockedDepth++;
-                    blockBlocksExtraction.Push(true);
+                    var isElifDrawType1 = Regex.IsMatch(trimmed, @"^(?:else\s+if|elif)\s+DRAW_TYPE\s*==\s*1\s*$", RegexOptions.IgnoreCase);
+                    var newBlocks = !isElifDrawType1;
+                    if (prevBlocks && !newBlocks) blockedDepth--;
+                    else if (!prevBlocks && newBlocks) blockedDepth++;
+                    blockBlocksExtraction.Push(newBlocks);
                 }
                 continue;
             }

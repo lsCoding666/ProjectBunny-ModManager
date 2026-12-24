@@ -1393,4 +1393,143 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
             if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void V4Converter_HoistsNamespacedActiveFlag_WithPresentSelfDecrementCountdown()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"pb_v4_countdown_active_{Guid.NewGuid():N}");
+        var fakeShaders = Path.Combine(Path.GetTempPath(), $"pb_v4_shaders_{Guid.NewGuid():N}");
+        var outDir = Path.Combine(Path.GetTempPath(), $"pb_v4_out_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(fakeShaders);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_1bone_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+
+            const string modIni = """
+                namespace = CustomAuthor
+
+                [Constants]
+                global $active = 0
+                global persist $color = 0
+
+                [Present]
+                if $active > 0
+                    post $active = $active - 1
+                endif
+
+                [KeyToggleColor]
+                condition = $active > 0
+                key = f
+                type = cycle
+                $color = 0,1
+
+                [TextureOverrideBodyBlend]
+                hash = 11110001
+                handling = skip
+                if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                    vb1 = ResourceBodyTexcoord
+                    vb2 = ResourceBodyBlend
+                elif DRAW_TYPE == 1
+                    vb0 = ResourceBodyPosition
+                    vb2 = ResourceBodyBlend
+                    draw = 3, 0
+                    $active = 2
+                endif
+
+                [TextureOverrideBodyTexcoord]
+                hash = 11110002
+                vb1 = ResourceBodyTexcoord
+
+                [TextureOverrideBodyIB]
+                hash = 22220001
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = 22220001
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                Resource\ZZMI\Diffuse = ref ResourceBodyDiffuse
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [ResourceBodyPosition]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+
+                [ResourceBodyTexcoord]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+
+                [ResourceBodyDiffuse]
+                filename = body.dds
+                """;
+
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[3 * 20]);
+            var ibBytes = new byte[12];
+            BitConverter.GetBytes(0u).CopyTo(ibBytes, 0);
+            BitConverter.GetBytes(1u).CopyTo(ibBytes, 4);
+            BitConverter.GetBytes(2u).CopyTo(ibBytes, 8);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body.ib"), ibBytes);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body.dds"), [0x44, 0x44, 0x53, 0x20, 1]);
+
+            var bodyPart = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "eeee0001",
+                Ranges: [new PartDrawRange("BodyA", 0, 3)],
+                PreSkin: new PreSkinSignature("eeee1001", "eeee1002", "eeee1003"),
+                KnownDx11Hashes: ["22220001"],
+                KnownDx11VbHashes: ["11110001", "11110002"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [bodyPart]);
+            var profile = new CharacterProfile("countdown_active_test", "CountdownActiveTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            OffscreenBakeBuilder.Apply(meg);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "countdown_active_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+            Assert.True(IrVerificationPass.Verify(plan));
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "CountdownActiveTest");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            // Namespaced `$ns_CustomAuthor_active` inside `elif DRAW_TYPE == 1` with `post $ns_CustomAuthor_active = $ns_CustomAuthor_active - 1`
+            // must be preserved (`= 2`) on PreSkin and Draw so hotkeys gated by `condition = $ns_CustomAuthor_active > 0` work.
+            Assert.Contains("[CommandList_PreSkin_Body]\r\n$ns_CustomAuthor_active = 2", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("handling = skip\r\n$ns_CustomAuthor_active = 2", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("condition = $ns_CustomAuthor_active > 0", iniText, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            if (Directory.Exists(fakeShaders)) Directory.Delete(fakeShaders, recursive: true);
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }
