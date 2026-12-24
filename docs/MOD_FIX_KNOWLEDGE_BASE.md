@@ -22,6 +22,8 @@
 | **KB-011** | 角色界面单面斗篷/裙摆背面正常，但从正面看内侧变成原版角色贴图（大世界与战斗正常） | `pb_core.ini` 的 `if ps == 2`（`ShaderOverride_PS_CharOutline`）分支漏绑 `ps-t2`（Diffuse）与 `ps-t3`（LightMap） | 已根治 (`f7fdd02`) | `eldreda-sunbringer-night-vine-4.2`（角色界面斗篷内侧） |
 | **KB-012** | 形态切换键（如 `↓`/`i`）无响应，且战斗开大自动切形态后无法自动还原回常态 | 瞬态触发标志（如 `$ult_active`）因含 `active` 被全局广播到全部绘制段，锁死 `== 0` 热键条件并破坏 `[Present]` 边沿回退 | 已根治 (`0a4d5ac`) | `ye_shunguang_crimson_moon_white_plume_base_ver_34` |
 | **KB-013** | 纯贴图换脸键（如 `0`）失效，或角色多段头发切色撕裂（中间白发、两侧原版深棕） | `run = CommandListSkinTexture` 连续 IB 触发组被丢弃，后续共享 `this =` 贴图段未关联全部 IB 部位（且沿用他角色段名时语义兜底落空） | 已根治 (`0a4d5ac`) | `ye_shunguang_crimson_moon_white_plume_base_ver_34`（Face / Hair / Part4 / Part7） |
+| **KB-014** | 含 2D 交互菜单的 Mod 在 V4 转换校验阶段报「引用了未定义的资源」直接阻断 | 作者漏打包可选 UI 装饰图（如 `Header.png`/`Footer.png`），打包阶段删去了缺失文件 `[Resource*]` 但降低阶段仍按已知资源发射 `ps-t100 = Resource...` | 已根治 (`4268604`) | `林德维恩婚纱.zip`（`UIHeader` / `UIFooter`） |
+| **KB-015** | 跨部件 `so0` 借用角色下半身/手臂/躯干错显原版水手服贴图，或分发贴图高光/AO 反相 | `Legs` 等 `so0` 合并消费者未绑定自身 `Diffuse` 且未从 `Body` 生产者继承纠偏贴图；`allClassicTexByHash` 分发的 `ps-t5`/`ps-t6` 未触发通道互换纠偏 | 已根治 (`fc7685e`) | `yzmodori.zip`（浮波柚叶 `Legs` / `Accessory`） |
 
 ---
 
@@ -261,12 +263,46 @@
 
 ---
 
+### KB-014：作者漏放可选 UI 贴图文件导致未定义资源校验阻断（及 DXC 并发加载竞态）
+
+- **实机症状**：
+  - 林德薇恩 `林德维恩婚纱.zip` 在 V4 转换自检时直接报错阻断：`段 [CommandList_..._DrawUIHeader] 引用了未定义的资源 [Resource_..._UIHeader]` / `UIFooter`。
+- **取证与排查过程**：
+  1. 解包检查 `UIBlock.ini`，确认 `[ResourceUIHeader]`（`filename = res/Header.png`）与 `[ResourceUIFooter]`（`filename = res/Footer.png`）已声明，但源压缩包的 `res/` 目录根本没有这两个 PNG 文件。
+  2. 对照 `V4AssetPackager.cs` 与 `DrawLoweringPass.cs`：`V4AssetPackager` 按预期跳过了 `ResolvedVfsPath` 为空的缺失文件资源，但 `DrawLoweringPass.BuildKnownResourceNames` 仍把全部 `Graph.Resources.Keys` 当作有效资源，导致 `EmitDirectPsSlotBinding` 仍原样发射了 `ps-t100 = Resource_..._UIHeader`。
+- **根本原因**：
+  - 在 DX11 3DMigoto 中，缺失文件的 `[Resource*]` 退化为空资源（`null`），不影响整包加载；V4 降低层与打包层对「缺失文件资源」的有效性口径不一致，制造了悬空引用。
+  - 同期排查全量并发单测时还发现 `DxcCompilerInterop.EnsureLoaded()` 的双检锁竞态：`_loadAttempted = true` 在 `_createInstance` 赋值前即置位且未标 `volatile`，并行线程可能瞬时误判 `dxcompiler.dll` 缺失。
+- **通用修复方案**（Commit `4268604`）：
+  1. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中使 `BuildKnownResourceNames` 剔除 `filename` 存在但 `ResolvedVfsPath` 为空的缺失文件资源；在 `EmitDirectPsSlotBinding` 中，对 `slotNum >= 50`（2D UI 槽位）缺失资源安全降级输出 `ps-tN = null`，对 `< 50` 的 3D 槽位安全跳过不覆盖原版贴图。
+  2. 在 [`DxcCompilerInterop.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Reflection/DxcCompilerInterop.cs) 将 `_loadAttempted` 改为 `volatile` 并移至 `_createInstance` 赋值之后。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增回归单测 `V4Converter_BindsNullForMissingFileUiTextureResource_InsteadOfFailingUndefinedResourceValidation`。
+- **适用边界**：所有作者遗漏部分可选 UI 装饰图或孤立纹理文件的 DX11 Mod。
+
+---
+
+### KB-015：跨部件 `so0` 合并消费者缺少主贴图继承及 `ps-t5`/`ps-t6` 通道纠偏遗漏
+
+- **实机症状**：
+  - 浮波柚叶 `yzmodori.zip` 头发、面妆、雨伞、比基尼上衣贴图均正常，但腿部、手臂与借用自 `Body` 的躯干下半截全错显为原版水手服黑丝/袖子贴图；且 `Accessory`（狸猫阿釜）出现 11 骨旧骨架碰撞预警。
+- **取证与排查过程**：
+  1. 检查 `YZMod/YZ.ini`：`[TextureOverrideYZlegA]` 借用了 `Body` 的 `ResourceBodyVB0 = ref so0` 合并绘制，但没有写 `TextureOverrideYZlegADiffuse`，在 DX11 下依靠与 `Body` 共享 `be85f061` 等贴图哈希生效。
+  2. 检查 `profiles/yuzuha-ukinami.json`：`Legs.knownDx11TextureHashes` 为 `null`，且 `Accessory`（狸猫阿釜 `e72984d1`，88 骨 4662 顶点）混入了背包/背带的 `cf3172e4`（11 骨 676 顶点）与 `81bca595`（51 骨 4267 顶点）。
+  3. 进一步核查 `port_v2.ini` 发现：补齐 `Legs` 贴图哈希后，`Body` 自动触发了 `LightMap`/`MaterialMap` 互换纠偏，但 `Legs` 仍保持反相——根因是 `allClassicTexByHash` 写入的 `SlotKind` 为 `"ps-t5"`/`"ps-t6"`，而 `ResolveAndNormalizeSiblingTextures` 仅识别字面 `"LightMap"`/`"MaterialMap"`。
+- **通用修复方案**（Commit `fc7685e`）：
+  1. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 新增跨部件 `so0` 生产者贴图继承：当合并消费者缺少自身 `ps-t3`（Diffuse）或 `ps-t4`（NormalMap）时，自动按 `So0StaticPlan.AliasSteps` / `Vb0AliasProducerPreSkinKeys` 溯源至同 INI 的 `so0` 生产者并继承纠偏后的 `SiblingTextures` 与 `NormalMap`（无需依赖指纹库预填消费者 `KnownDx11TextureHashes`）。
+  2. 在 `ResolveAndNormalizeSiblingTextures` 中按 `Dx11IniSyntax.ResolveTextureSlot` 同步识别 `"ps-t5"`/`"ps-t6"`，使 `allClassicTexByHash` 分发的贴图对同样受 DDS 通道物理证据纠偏保护。
+  3. 在 [`yuzuha-ukinami.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/yuzuha-ukinami.json) 补齐 `Legs` 共享贴图哈希并清理 `Accessory` 误收录的背包哈希；在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增无贴图哈希指纹下的合成回归单测 `V4Converter_InheritsSo0ProducerSiblingTextures_WhenMergedConsumerLacksDiffuseEvenWithoutProfileTextureHashes`。
+- **适用边界**：所有采用经典 XXMI `this =` + 跨部件 `so0` 合并（如 `Legs` 借用 `Body`）且共用同一贴图图集的角色 Mod。
+
+---
+
 ## 常见误报 / 原生预期行为（非转换器 Bug）
 
 排查新 Mod 时先排除以下已知的 DX11 原生行为或预期降级，避免重复查错：
 
-1. **免费基础版（`base ver`）帮助图列出的按键无响应（如 `ye_shunguang_crimson_moon_white_plume_base_ver_34` 的 `k` 键）**：
-   - **原因**：作者在 `base ver` 免费包内直接复用了 `Full Ver` 的帮助图（`H.png` / `123.dds`），但源 DX11 INI 已删去对应 `[Key*]` 绑定（例如整份 `Ye Shunguang.ini` 不存在 `key = k`），属于源 Mod 免费版阉割开关，非 DX12 转换器缺失。
+1. **免费基础版（`base ver`）或精简包帮助图/README 列出的按键无响应（如 `ye_shunguang_crimson_moon_white_plume_base_ver_34` 的 `k` 键、`Belle_C2-yyzj- 3.0FixA` 的 `Shift + ↑` 表情键）**：
+   - **原因**：作者复用完整版帮助图或 `readme.txt`，但源 DX11 压缩包实际未打包对应模块或已删去 `[Key*]`（如 `Ye Shunguang.ini` 无 `key = k`、`Belle 3.0FixA` 仅含 `body/3LingC2.ini` 而无 `face/` 目录与 `shift up` 绑定），属于源 Mod 缺失，非 DX12 转换器遗漏。
 2. **Modding Studio 调色滑块色条与模型实际颜色对不上（如 Hue 84% 滑块显品红、毛衣变绿）**：
    - **原因**：`menu.hlsl` 固定用 `ciWheel(amount)` 绘制彩虹色条，但 `recolor.hlsl` 默认 **Mode 0（Shift / 相对色相偏移）** 按 `hue = frac(hue / 6 + (a.y * 2 - 1) * 0.5)` 计算——即 `Hue = 50%` 为原色不偏移、`84%` 是在原贴图底色上顺时针旋转 `+122°`（红底旋 +122° 正好变绿），DX11 下行为完全一致。
    - **验证方式**：在菜单卡片内点模式切换按钮切到 **Mode 1（Tint / 绝对染色）** 或 **Mode 2（Duotone）**，此时直接按 `wheel(Hue)` 绝对取色，成色与滑块条完全一致。
