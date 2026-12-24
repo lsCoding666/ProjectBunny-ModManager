@@ -161,8 +161,9 @@ internal static class V4AssetPackager
         };
 
         var copiedAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var copiedContentHashes = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
-        string CopyAsset(string vfsPath, string subFolder, string outDir, bool checkSameLength = false)
+        string CopyAsset(string vfsPath, string subFolder, string outDir)
         {
             if (copiedAssets.TryGetValue(vfsPath, out var existing))
             {
@@ -172,9 +173,14 @@ internal static class V4AssetPackager
             var safeName = Dx11IniSyntax.SanitizeFileName(Path.GetFileName(vfsPath.Replace('/', Path.DirectorySeparatorChar)));
             var candidate = Path.Combine(outDir, safeName);
             var bytes = vfs.ReadBytes(vfsPath);
+            var contentHash = SHA256.HashData(bytes);
             if (File.Exists(candidate))
             {
-                if (!checkSameLength || new FileInfo(candidate).Length != bytes.LongLength)
+                var existingHash = copiedContentHashes.TryGetValue(candidate, out var cachedHash)
+                    ? cachedHash
+                    : SHA256.HashData(File.ReadAllBytes(candidate));
+                copiedContentHashes[candidate] = existingHash;
+                if (!existingHash.AsSpan().SequenceEqual(contentHash))
                 {
                     var stem = Path.GetFileNameWithoutExtension(safeName);
                     var ext = Path.GetExtension(safeName);
@@ -182,11 +188,13 @@ internal static class V4AssetPackager
                     safeName = $"{stem}_{shortHash}{ext}";
                     candidate = Path.Combine(outDir, safeName);
                     File.WriteAllBytes(candidate, bytes);
+                    copiedContentHashes[candidate] = contentHash;
                 }
             }
             else
             {
                 File.WriteAllBytes(candidate, bytes);
+                copiedContentHashes[candidate] = contentHash;
             }
 
             var rel = $@"{subFolder}\{safeName}";
@@ -752,7 +760,7 @@ internal static class V4AssetPackager
                                || rNode.ResolvedVfsPath.EndsWith(".ib", StringComparison.OrdinalIgnoreCase);
                 var subFolder = isBuffer ? "PortMeshes" : "PortTextures";
                 var outDir = isBuffer ? meshesDir : texDir;
-                var relPath = CopyAsset(rNode.ResolvedVfsPath, subFolder, outDir, checkSameLength: true);
+                var relPath = CopyAsset(rNode.ResolvedVfsPath, subFolder, outDir);
                 manifest.LiveResources.Add(new MaterializedResourceEntry(
                     rNode.Name, relPath, isBuffer, rNode.Properties, null, false, null));
             }

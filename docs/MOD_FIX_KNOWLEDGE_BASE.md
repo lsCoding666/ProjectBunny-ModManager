@@ -32,8 +32,10 @@
 | **KB-021** | 含弹性裙摆/防穿模实时骨骼解算 CS 的 Mod 转换后裙摆顶点乱飞、物理骨骼不跟随 | `BonePaletteRewriteCompute` 原先仅识别 `Buffer<float4>`/`RWBuffer<float4>` 且未递归扫描 `if` 守卫（如 `if $rq_skirt_ran == 0`），导致 `StructuredBuffer<BoneMat>`（48B）骨骼重写 CS 被误剪枝 | 已根治 (`3516fe9`) | `remielleracequeen.zip`（蕾米埃尔赛车女郎 `CustomShaderRQSkirtBones`） |
 | **KB-022** | 按快捷键切换隐藏原版部位（如尾巴/配饰）无效、该部位始终处于隐藏状态 | `IsSkipOnly` 仅含 `if $var == 1 / handling = skip / endif` 的条件隐藏段被跳过降低并硬编码输出为无条件 `handling = skip` | 已根治 (`70a3010`) | `jufufu_casual_v112.zip`（橘福福 `Alt + ↑` 尾巴切换） |
 | **KB-023** | 含两阶段面部实时表情重映射（`copy vb0` + `Recover` + `Apply`）的换头/换脸 Mod 被拦报「包含自定义 HLSL 着色器（Recover）」 | `PreSkinChainBuilder` 先于 `V4SemanticAnalyzer` 运行并单独吃掉后半段 `Apply` 着色器，导致前半段 `Recover` 落单无法被 `LiveMorphRetargetPipeline` 配对 | 已根治 (`fdddfe8`) | `lindremi.rar`（蕾米埃尔换林德薇恩头 `CustomShaderLRRecover/Apply`） |
-| **KB-024** | 跨部件 `copy so0` 借用绘制部位（如上衣/裙摆）严重爆面撕裂，但手臂/头发等宿主部位正常 | V4 将 `BorrowedSo0Draws` 直接展平进主 Draw `Operations` 却漏发生产者 `vb0/vb1/vb2/vb3` 绑定且未套用借用段独立 `DrawRemap`，导致借用 IB 索引错读宿主顶点流 | 已根治 | `星见雅-歌手服.7z`（`MiyabiArms` 借用 `MiyabiBody`） |
-| **KB-025** | 原版热键条件为死变量 `$active == 0` 的 Mod 在转换后所有快捷键均在角色站场时完全失效 | `PresentAndControlFlowPass.ReplaceDeadActiveNodes` 跳过 `== 0` 落入 `IniBinaryExpr` 递归分支，将 `$active == 0` 误改写为倒置条件 `$pb_active > 0 == 0` | 已根治 | `星见雅-歌手服.7z`（`Alt+1/2/5/6`、`F`） |
+| **KB-024** | 跨部件 `copy so0` 借用绘制部位（如上衣/裙摆）严重爆面撕裂，但手臂/头发等宿主部位正常 | V4 将 `BorrowedSo0Draws` 直接展平进主 Draw `Operations` 却漏发生产者 `vb0/vb1/vb2/vb3` 绑定且未套用借用段独立 `DrawRemap`，导致借用 IB 索引错读宿主顶点流 | 已根治 (`5b7b880`) | `星见雅-歌手服.7z`（`MiyabiArms` 借用 `MiyabiBody`） |
+| **KB-025** | 原版热键条件为死变量 `$active == 0` 的 Mod 在转换后所有快捷键均在角色站场时完全失效 | `PresentAndControlFlowPass.ReplaceDeadActiveNodes` 跳过 `== 0` 落入 `IniBinaryExpr` 递归分支，将 `$active == 0` 误改写为倒置条件 `$pb_active > 0 == 0` | 已根治 (`5b7b880`) | `星见雅-歌手服.7z`（`Alt+1/2/5/6`、`F`） |
+| **KB-026** | 多配色皮肤按切换键（如 `Y`）无任何变化，且非 RabbitFX 部位的辅助换图段保留裸 `ps-t3` | `V4AssetPackager.CopyAsset` 按 `checkSameLength` 仅比对字节数，将不同子目录同分辨率同大小的 BC7 DDS 误判为同一文件覆写；3D-only 辅助 `CommandList` 写 `ps-t3..t6` 被误判为 `HelperUi` | 已根治 | `艾莲-og清凉-贴图错误.7z`（`GreatWhite` / `Megalodon`） |
+| **KB-027** | 早期 `this =` 多文件 Mod 的 `Hair`（含兔耳等头饰）错显原版贴图或杂色条纹，而 `Body`/`Legs` 正常 | 角色指纹 `Hair` 缺失与 `Legs` 共用的 DX11 贴图哈希（`knownDx11TextureHashes = null`），导致 `AllClassicTexByHash` 未将共享图集分发给 `HairA`/`HairB` | 已根治 | `nsfw__ddeb6.rar`（耀嘉音 `Hair` 共用 `Legs` 图集） |
 
 ---
 
@@ -487,6 +489,37 @@
   1. 在 [`PresentAndControlFlowPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PresentAndControlFlowPass.cs) 的 `ReplaceDeadActiveNodes` 中，对未曾被赋予非零值的死 `$*active*` 变量与任意数字字面量的比较（含 `== 0` / `<= 0` 及左右操作数镜像 `0 == $active`）整体替换为 `$pb_active > 0`，不再向内层递归；活跃 `$*active*` 变量仍不受影响。
   2. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 同一回归单测中同时校验 `$active == 0` 与 `0 == $active && $top == 1` 的重写结果。
 - **适用边界**：所有声明了 `$*active*` 却从未赋非零值、并在 `[Key*]` 条件中写 `condition = $active == 0`（或 `0 == $active`）的 DX11 Mod。
+
+---
+
+### KB-026：不同子目录同分辨率同大小 DDS 被 `checkSameLength` 静默覆盖 + 3D 辅助 `ps-t3` 未走 `Helper3D`
+
+- **实机症状**：
+  - 艾莲 `艾莲-og清凉-贴图错误.7z` 按 `Y`（切换 `Megalodon` / `GreatWhite` 配色）完全无视觉变化。
+- **取证与排查过程**：
+  1. 检查源 `Eren.ini`：`[ResourceErenBodyADiffuse.Megalodon]` 指向 `./DDS/Megalodon/ErenBodyADiffuse.dds`（`8,388,756` 字节，`md5=bc678543d5`），`[ResourceErenBodyADiffuse.GreatWhite]` 指向 `./DDS/GreatWhite/ErenBodyADiffuse.dds`（同为 `8,388,756` 字节，`md5=da6883f5de`）；`Hair` 同理。
+  2. 检查生成 `port_v2.ini`：两套配色均指向同一个 `PortTextures\ErenBodyADiffuse.dds`（及 `ErenHairADiffuse.dds`），且 `[CommandListLoadHairDiffuse]` 保留了裸 `ps-t3 = ...` 而未降为 `Resource\PB\Diffuse`。
+- **根本原因**：
+  1. `V4AssetPackager.CopyAsset(..., checkSameLength: true)` 在目标同名文件已存在时仅比较文件长度；相同分辨率与 BC7 压缩格式的换色 DDS 字节长度 100% 相同，触发误去重导致后复制的配色直接被丢弃。
+  2. `DrawLoweringPass` 判断辅助段是否为 `Helper3D` 时未纳入「仅由 3D Draw 调用的非 RabbitFX 辅助段」，且 `AnalyzeHelperCommandLists` 的 `StagesPbSlot` 未覆盖 3D-only 辅助段里的 `ps-t3..ps-t6`。
+- **通用修复方案**：
+  1. 在 [`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs) 移除 `checkSameLength`，改用缓存的 **SHA-256 实际字节内容哈希**判定去重；内容不同必追加 VFS 路径短哈希后缀分文件落盘。
+  2. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 区分 `drawOnly3dCmdLists`（仅由 3D Draw 调用、不从 `[Present]`/`[Key*]` 调用的辅助段），统一按 `Helper3D` 降低并把其 `ps-t3..ps-t6` 计入 `pbSlotSetters` 触发自动 `SetTextures` 刷新。
+  3. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4AssetPackager_DisambiguatesSameLengthDifferentSubdirTextures_AndLowers3dHelperPsT3`。
+- **适用边界**：所有按子目录存放同名同分辨率换色贴图（如 `ColorA/Diffuse.dds`、`ColorB/Diffuse.dds`）或通过辅助 `CommandList` 切换 `ps-t3..ps-t6` 的 DX11 Mod。
+
+---
+
+### KB-027：跨部位共享 DX11 主贴图图集（耀嘉音 `Hair` 共用 `Legs` 图集）因指纹缺 `knownDx11TextureHashes` 漏分发
+
+- **实机症状**：
+  - 耀嘉音 `nsfw__ddeb6.rar` 头发出现杂色条纹、兔耳朵显示异色斑块，而 `Body` 与 `Legs` 正常；转换日志预警 `部位 Hair 未单独绑定主贴图`。
+- **取证与排查过程**：
+  1. 检查源包：`hebing2\hair\` 仅包含 `yaojiayinhairANormalMap.dds`，无 `Diffuse`/`LightMap`/`MaterialMap`；对照多套耀嘉音 DX11 包确认游戏中耀嘉音默认皮肤 `Hair` 与 `Legs` 共享同一套主贴图图集（Diffuse `e634238a`/`2daa2443`、LightMap `34f0706c`/`b53b2e12`、MaterialMap `883a578f`/`b085765e` 及对应 1024 LOD 哈希）。
+  2. 检查 [`astra-yao.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/astra-yao.json)：`Legs` 已登记上述哈希，但 `Hair` 的 `knownDx11TextureHashes` 为 `null`，致使 `Dx11ProfileMatcher` 的 `AllClassicTexByHash` 分发逻辑跳过 `Hair`。
+- **通用修复方案**：
+  - 补齐 [`astra-yao.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/astra-yao.json) 中默认皮肤 `Hair` 的 `knownDx11TextureHashes`（并补齐 `Body`/`Legs` 1024 LOD 哈希），使所有早期 `this =` 写法耀嘉音 Mod 在转换时自动把 `Legs` 共享图集（含 `$swapvar` 多色分支）完整分发至 `HairA`/`HairB`，重转后 0 警告。
+- **适用边界**：所有早期 XXMI 全局 `this =` 写法且多个游戏部位共享同一张贴图图集的角色皮肤。
 
 ---
 

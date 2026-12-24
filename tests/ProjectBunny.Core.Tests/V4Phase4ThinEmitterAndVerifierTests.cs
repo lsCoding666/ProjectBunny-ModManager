@@ -907,4 +907,160 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
             if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void V4AssetPackager_DisambiguatesSameLengthDifferentSubdirTextures_AndLowers3dHelperPsT3()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"pb_v4_tex_dedup_{Guid.NewGuid():N}");
+        var fakeShaders = Path.Combine(Path.GetTempPath(), $"pb_v4_shaders_{Guid.NewGuid():N}");
+        var outDir = Path.Combine(Path.GetTempPath(), $"pb_v4_out_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tmpDir, "VarA"));
+        Directory.CreateDirectory(Path.Combine(tmpDir, "VarB"));
+        Directory.CreateDirectory(fakeShaders);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_1bone_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+
+            const string modIni = """
+                [Constants]
+                global persist $colour = 0
+                global $active = 0
+
+                [KeyColour]
+                condition = $active == 1
+                key = y
+                type = cycle
+                $colour = 0,1
+
+                [Present]
+                post $active = 0
+
+                [TextureOverrideHairBlend]
+                hash = 11110001
+                handling = skip
+                $active = 1
+                vb2 = ResourceHairBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHairPosition
+                    draw = 3, 0
+                endif
+
+                [TextureOverrideHairTexcoord]
+                hash = 11110002
+                vb1 = ResourceHairTexcoord
+
+                [TextureOverrideHairIB]
+                hash = 22220001
+                handling = skip
+                drawindexed = auto
+
+                [TextureOverrideHairA]
+                hash = 22220001
+                match_first_index = 0
+                ib = ResourceHairAIB
+                run = CommandListLoadHairDiffuse
+
+                [CommandListLoadHairDiffuse]
+                if $colour == 0
+                    ps-t3 = ResourceHairDiffuse.VarA
+                else
+                    ps-t3 = ResourceHairDiffuse.VarB
+                endif
+
+                [ResourceHairPosition]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+
+                [ResourceHairBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+
+                [ResourceHairTexcoord]
+                type = Buffer
+                stride = 24
+                filename = tex.buf
+
+                [ResourceHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = hair.ib
+
+                [ResourceHairDiffuse.VarA]
+                filename = ./VarA/HairDiffuse.dds
+
+                [ResourceHairDiffuse.VarB]
+                filename = ./VarB/HairDiffuse.dds
+                """;
+
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[3 * 24]);
+            var ib = new byte[12];
+            BitConverter.GetBytes(0u).CopyTo(ib, 0);
+            BitConverter.GetBytes(1u).CopyTo(ib, 4);
+            BitConverter.GetBytes(2u).CopyTo(ib, 8);
+            File.WriteAllBytes(Path.Combine(tmpDir, "hair.ib"), ib);
+
+            // Two DDS files with identical byte length (128 bytes) and identical basename, but different contents.
+            var ddsA = new byte[128];
+            var ddsB = new byte[128];
+            ddsA[0] = 0x44; ddsA[1] = 0x44; ddsA[2] = 0x53; ddsA[3] = 0x20; ddsA[120] = 0xAA;
+            ddsB[0] = 0x44; ddsB[1] = 0x44; ddsB[2] = 0x53; ddsB[3] = 0x20; ddsB[120] = 0xBB;
+            File.WriteAllBytes(Path.Combine(tmpDir, "VarA", "HairDiffuse.dds"), ddsA);
+            File.WriteAllBytes(Path.Combine(tmpDir, "VarB", "HairDiffuse.dds"), ddsB);
+
+            var part = new CharacterPartProfile(
+                PartId: "Hair",
+                DisplayName: "Hair",
+                Dx12IbHash: "cccc0001",
+                Ranges: [new PartDrawRange("HairA", 0, 3)],
+                PreSkin: new PreSkinSignature("cccc1001", "cccc1002", "cccc1003"),
+                KnownDx11Hashes: ["22220001"],
+                KnownDx11VbHashes: ["11110001", "11110002"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("tex_dedup_test", "TexDedupTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            OffscreenBakeBuilder.Apply(meg);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "tex_dedup_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+            Assert.True(IrVerificationPass.Verify(plan));
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "TexDedupTest");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            // 1. Both DDS variants must resolve to distinct files on disk with their respective bytes intact.
+            var resA = Assert.Single(assets.LiveResources, r => r.ResourceName.Equals("ResourceHairDiffuse.VarA", StringComparison.OrdinalIgnoreCase));
+            var resB = Assert.Single(assets.LiveResources, r => r.ResourceName.Equals("ResourceHairDiffuse.VarB", StringComparison.OrdinalIgnoreCase));
+            Assert.NotEqual(resA.RelFilePath, resB.RelFilePath, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(0xAA, File.ReadAllBytes(Path.Combine(outDir, resA.RelFilePath!))[120]);
+            Assert.Equal(0xBB, File.ReadAllBytes(Path.Combine(outDir, resB.RelFilePath!))[120]);
+
+            // 2. 3D-draw-only helper CommandListLoadHairDiffuse must lower `ps-t3` into `Resource\PB\Diffuse`
+            //    and trigger `CommandList\PB\SetTextures` before `drawindexed = auto`.
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceHairDiffuse.VarA", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceHairDiffuse.VarB", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("run = CommandList\\PB\\SetTextures", iniText, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            if (Directory.Exists(fakeShaders)) Directory.Delete(fakeShaders, recursive: true);
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }

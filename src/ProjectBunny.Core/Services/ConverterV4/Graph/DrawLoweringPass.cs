@@ -178,14 +178,17 @@ internal static class DrawLoweringPass
             StringComparer.OrdinalIgnoreCase);
 
         var callableStmts = BuildCallableStatementsMap(meg);
+        var (faceCalledCmdLists, nonFaceCalledCmdLists, rfxCalledCmdLists, uiCalledCmdLists) =
+            ClassifyHelperCallers(plan, callableStmts);
+        var drawOnly3dCmdLists = new HashSet<string>(faceCalledCmdLists, StringComparer.OrdinalIgnoreCase);
+        drawOnly3dCmdLists.UnionWith(nonFaceCalledCmdLists);
+        drawOnly3dCmdLists.ExceptWith(uiCalledCmdLists);
+        faceCalledCmdLists.ExceptWith(nonFaceCalledCmdLists);
+
         var (pbSlotSettingCmdLists, drawingCmdLists, ttlDrawingHelpers, ttlNeedsCallerMaskHelpers) =
-            AnalyzeHelperCommandLists(callableStmts);
+            AnalyzeHelperCommandLists(callableStmts, drawOnly3dCmdLists);
 
         var hasFaceOutlineFilter = plan.SelectedSkin.ShaderFilters?.Any(f => f.FilterIndex == 4) == true;
-
-        var (faceCalledCmdLists, nonFaceCalledCmdLists, rfxCalledCmdLists) =
-            ClassifyHelperCallers(plan, callableStmts);
-        faceCalledCmdLists.ExceptWith(nonFaceCalledCmdLists);
 
         var pureTexByPartKey = plan.PureTexPlans
             .Where(p => !p.Override.IsSkipOnly && !p.Override.IsFlagOnly)
@@ -746,6 +749,7 @@ internal static class DrawLoweringPass
                 || BodyUsesRabbitFxTransitively(hStmts, callableStmts);
             var is3dHelper = isFaceHelper
                 || isRfxHelper
+                || drawOnly3dCmdLists.Contains(helperName)
                 || helperName.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase)
                 || ContainsAnyDrawOrTtlOrPbSlot(hStmts, callableStmts);
 
@@ -2258,7 +2262,9 @@ internal static class DrawLoweringPass
         HashSet<string> DrawingCmdLists,
         HashSet<string> TtlDrawingHelpers,
         HashSet<string> TtlNeedsCallerMaskHelpers)
-        AnalyzeHelperCommandLists(IReadOnlyDictionary<string, IReadOnlyList<IniStmtNode>> callables)
+        AnalyzeHelperCommandLists(
+            IReadOnlyDictionary<string, IReadOnlyList<IniStmtNode>> callables,
+            IReadOnlySet<string> drawOnly3dCmdLists)
     {
         var pbSlotSetters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var drawers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2283,10 +2289,15 @@ internal static class DrawLoweringPass
             return false;
         }
 
-        bool StagesPbSlot(IReadOnlyList<IniStmtNode> stmts) =>
+        bool StagesPbSlot(string name, IReadOnlyList<IniStmtNode> stmts) =>
             EnumerateAllStmts(stmts).OfType<IniAssignmentStmt>().Any(a =>
-                ZzmiSlotTargetRegex.IsMatch(a.LeftTarget.Trim())
-                || PsFilterTargetRegex.IsMatch(a.LeftTarget.Trim()));
+            {
+                var lhs = a.LeftTarget.Trim();
+                return ZzmiSlotTargetRegex.IsMatch(lhs)
+                       || PsFilterTargetRegex.IsMatch(lhs)
+                       || (drawOnly3dCmdLists.Contains(name)
+                           && Regex.IsMatch(lhs, @"^ps-t[3-6]$", RegexOptions.IgnoreCase));
+            });
 
         bool FlushesSetTextures(IReadOnlyList<IniStmtNode> stmts) =>
             EnumerateAllStmts(stmts).OfType<IniRunStmt>().Any(r =>
@@ -2300,7 +2311,7 @@ internal static class DrawLoweringPass
         foreach (var (name, stmts) in callables)
         {
             if (name.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
-                && StagesPbSlot(stmts)
+                && StagesPbSlot(name, stmts)
                 && !FlushesSetTextures(stmts))
             {
                 pbSlotSetters.Add(name);
@@ -2347,7 +2358,7 @@ internal static class DrawLoweringPass
         return (pbSlotSetters, drawers, ttlDrawers, ttlNeedsMask);
     }
 
-    private static (HashSet<string> Face, HashSet<string> NonFace, HashSet<string> Rfx)
+    private static (HashSet<string> Face, HashSet<string> NonFace, HashSet<string> Rfx, HashSet<string> Ui)
         ClassifyHelperCallers(
             V4CompiledPlan plan,
             IReadOnlyDictionary<string, IReadOnlyList<IniStmtNode>> callables)
@@ -2355,6 +2366,7 @@ internal static class DrawLoweringPass
         var face = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var nonFace = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rfx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ui = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void Walk(IReadOnlyList<IniStmtNode> stmts, HashSet<string> dst, HashSet<string> visited)
         {
@@ -2379,8 +2391,16 @@ internal static class DrawLoweringPass
                 Walk(effStmts, rfx, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
             }
         }
+        foreach (var sec in plan.PresentSections)
+        {
+            Walk(sec.Statements, ui, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        }
+        foreach (var sec in plan.KeySections)
+        {
+            Walk(sec.Statements, ui, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        }
 
-        return (face, nonFace, rfx);
+        return (face, nonFace, rfx, ui);
     }
 
     private static Dictionary<string, string> BuildIbRenameMap(

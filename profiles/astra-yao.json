@@ -69,15 +69,18 @@
               "ebac056e"
             ],
             "ps-t3": [
-              "d7f1c157"
+              "d7f1c157",
+              "e523eb0f"
             ],
             "ps-t6": [
               "dba7d767",
-              "21d5f5e3"
+              "21d5f5e3",
+              "c4248e2d"
             ],
             "ps-t5": [
               "21d5f5e3",
-              "dba7d767"
+              "dba7d767",
+              "3f9f0d8a"
             ],
             "ps-t4": [
               "ebac056e"
@@ -143,15 +146,21 @@
           "knownDx11TextureHashes": {
             "ps-t3": [
               "e634238a",
-              "2daa2443"
+              "2daa2443",
+              "56c71ea2",
+              "4b1c1b47"
             ],
             "ps-t5": [
               "34f0706c",
-              "b53b2e12"
+              "b53b2e12",
+              "fd3ca2a6",
+              "c47a524a"
             ],
             "ps-t6": [
               "883a578f",
-              "b085765e"
+              "b085765e",
+              "759c15e0",
+              "0be99d44"
             ]
           },
           "knownDx12IbHashes": [
@@ -221,7 +230,26 @@
             "645d075e"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "e634238a",
+              "2daa2443",
+              "56c71ea2",
+              "4b1c1b47"
+            ],
+            "ps-t5": [
+              "34f0706c",
+              "b53b2e12",
+              "fd3ca2a6",
+              "c47a524a"
+            ],
+            "ps-t6": [
+              "883a578f",
+              "b085765e",
+              "759c15e0",
+              "0be99d44"
+            ]
+          },
           "knownDx12IbHashes": [
             "db75a5fb"
           ],
