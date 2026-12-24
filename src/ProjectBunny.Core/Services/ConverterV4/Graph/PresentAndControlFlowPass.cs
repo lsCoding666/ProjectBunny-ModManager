@@ -402,6 +402,15 @@ internal static class PresentAndControlFlowPass
                     ast = RewriteDx11Predicates(ast);
                 }
                 var raw = ast is not null ? IniExprPrinter.Print(ast) : br.ConditionRaw;
+                if (br.ConditionRaw is not null
+                    && ast is IniBinaryExpr { Operator: "||" }
+                    && br.ConditionRaw.TrimStart().StartsWith('(')
+                    && br.ConditionRaw.TrimEnd().EndsWith(')')
+                    && raw is not null
+                    && !raw.StartsWith('('))
+                {
+                    raw = $"({raw})";
+                }
                 var inner = ExpandCompoundIfOps(br.Body, maxDnfClauses);
                 normalizedBranches.Add(new LoweredIfBranch(raw, ast, inner));
             }

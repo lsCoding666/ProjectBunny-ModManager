@@ -252,6 +252,16 @@ internal static class LoweredDrawOpPrinter
             var condText = br.ConditionAst is not null
                 ? IniExprPrinter.Print(br.ConditionAst)
                 : br.ConditionRaw;
+            if (i > 0
+                && br.ConditionAst is IniBinaryExpr { Operator: "||" }
+                && br.ConditionRaw is not null
+                && br.ConditionRaw.TrimStart().StartsWith('(')
+                && br.ConditionRaw.TrimEnd().EndsWith(')')
+                && condText is not null
+                && !condText.StartsWith('('))
+            {
+                condText = $"({condText})";
+            }
 
             if (i == 0)
             {

@@ -1,0 +1,1194 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using ProjectBunny.Core.Models;
+using ProjectBunny.Core.Services.Converter;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Contracts;
+using ProjectBunny.Core.Services.ConverterV4.Graph;
+
+namespace ProjectBunny.Core.Services.ConverterV4.Emit;
+
+/// <summary>
+/// Phase 4 pure deterministic thin backend emitter producing <c>port_v2.ini</c> directly from
+/// <see cref="V4CompiledPlan"/>, <see cref="V4PreSkinEmitter"/>, <see cref="LoweredDrawOpPrinter"/>,
+/// and <see cref="V4AssetManifest"/>. Zero calls to <c>V3ScheduleEmitter.EmitPackage</c> and zero
+/// post-emission regex chain/bake/resource surgery.
+/// </summary>
+internal static class V4DrawEmitter
+{
+    private static readonly Regex ZzmiRhsSlotRegex = new(
+        @"(?<![A-Za-z0-9_\\])Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex VarTokenRegex = new(
+        @"(?<![\\A-Za-z0-9_.])\$[A-Za-z_][A-Za-z0-9_]*",
+        RegexOptions.Compiled);
+
+    public static string Emit(
+        V4CompiledPlan plan,
+        V4AssetManifest assets,
+        AutoConvertOptions options)
+    {
+        var meg = plan.Graph;
+        var profile = plan.SelectedProfile;
+        var skin = plan.SelectedSkin;
+        var hasFaceOutlineFilter = skin.ShaderFilters?.Any(f => f.FilterIndex == 4) == true;
+
+        var sharedIbHashesInSkin = skin.Parts
+            .Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash))
+            .GroupBy(p => p.Dx12IbHash.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Select(p => p.PartId).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        bool UsesVb1Match(CharacterPartProfile part) =>
+            !string.IsNullOrWhiteSpace(part.Dx12Vb1Hash)
+            && sharedIbHashesInSkin.Contains(part.Dx12IbHash.ToLowerInvariant());
+
+        string GetDrawMatchHash(CharacterPartProfile part) =>
+            UsesVb1Match(part) ? part.Dx12Vb1Hash! : part.Dx12IbHash;
+
+        void EmitDrawMatchHeaders(StringBuilder dst, CharacterPartProfile part, PartDrawRange? drawRange = null)
+        {
+            dst.AppendLine($"hash = {part.Dx12IbHash}");
+            if (drawRange is { IndexCount: > 0 })
+            {
+                dst.AppendLine("match_indexed_draw = 1");
+                dst.AppendLine($"match_first_index = {drawRange.FirstIndex}");
+                dst.AppendLine($"match_index_count = {drawRange.IndexCount}");
+                dst.AppendLine($"match_instance_count = {Math.Max(1, drawRange.Instances)}");
+            }
+            else if (drawRange is not null)
+            {
+                dst.AppendLine($"match_first_index = {drawRange.FirstIndex}");
+                dst.AppendLine($"match_instance_count = {Math.Max(1, drawRange.Instances)}");
+            }
+            if (UsesVb1Match(part))
+            {
+                dst.AppendLine($"match_vb1_hash = {part.Dx12Vb1Hash}");
+            }
+        }
+
+        // Collect FlagOnly assignments by draw hash for inline propagation.
+        var flagAssignmentsByDrawHash = plan.PureTexPlans
+            .Where(p => p.Override.IsFlagOnly)
+            .GroupBy(p => GetDrawMatchHash(p.TargetPart), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g => g.SelectMany(p => Dx11ModFrontend.ExtractTopLevelFlagAssignments(p.Override.Body))
+                      .Distinct(StringComparer.OrdinalIgnoreCase)
+                      .ToList(),
+                StringComparer.OrdinalIgnoreCase);
+        var inlinedFlagDrawHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var preSkinByKey = plan.PreSkinPlans
+            .Where(p => p.Assembly is not null)
+            .GroupBy(p => p.Assembly!.PreSkinKey, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Assembly!, StringComparer.OrdinalIgnoreCase);
+
+        var bodySb = new StringBuilder();
+
+        // 1. `[Present]` sections (preserving multiple instances!).
+        foreach (var presentSec in plan.PresentSections)
+        {
+            var pText = FormatSectionTrimmed(presentSec);
+            if (!string.IsNullOrWhiteSpace(pText))
+            {
+                bodySb.AppendLine(pText);
+                bodySb.AppendLine();
+            }
+        }
+
+        // 2. `[Key*]` sections.
+        var knownRunCallables = BuildValidRunTargets(plan);
+        foreach (var keySec in plan.KeySections)
+        {
+            var hasUndefinedRun = DrawLoweringPass.EnumerateAllStmts(keySec.Statements)
+                .OfType<IniRunStmt>()
+                .Any(r => !IsKnownRunTarget(r.TargetSection, knownRunCallables));
+            if (hasUndefinedRun) continue;
+
+            bodySb.AppendLine(FormatSectionTrimmed(keySec));
+            bodySb.AppendLine();
+        }
+
+        // 3. Standalone `[ShaderRegex_ArmDrawChain]` (only without shared pb_core.ini).
+        if (!options.UseSharedCoreFallbackResources)
+        {
+            bodySb.AppendLine("[ShaderRegex_ArmDrawChain]");
+            bodySb.AppendLine("shader_model = ps_6_0");
+            bodySb.AppendLine("CheckTextureOverride = ib");
+            bodySb.AppendLine();
+        }
+
+        // 4. V4 contract main color PS filters (`filter_index = 1`) before CharOutline.
+        var emittedFilterHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (meg.RequiresCharColorFilterIndex1)
+        {
+            foreach (var contract in ZzzShaderContractCatalog.CharacterMainColorShaders)
+            {
+                if (!emittedFilterHashes.Add(contract.ShaderHash)) continue;
+                bodySb.AppendLine($"[{contract.SectionName}]");
+                bodySb.AppendLine($"hash = {contract.ShaderHash}");
+                bodySb.AppendLine("allow_duplicate_hash = true");
+                bodySb.AppendLine($"filter_index = {contract.FilterIndex}");
+                bodySb.AppendLine();
+            }
+        }
+
+        // 5. Character Outline PS filter (`6ca74992200d35ca` -> filter_index = 2).
+        if (emittedFilterHashes.Add("6ca74992200d35ca"))
+        {
+            bodySb.AppendLine("[ShaderOverride_PS_CharOutline]");
+            bodySb.AppendLine("hash = 6ca74992200d35ca");
+            bodySb.AppendLine("allow_duplicate_hash = true");
+            bodySb.AppendLine("filter_index = 2");
+            bodySb.AppendLine();
+        }
+
+        // 6. Face ShaderFilters (+ overworld Face color PS hashes).
+        var hasFaceMatchedDraw = plan.DrawPlans.Any(dp =>
+            !dp.SourceDraw.IsNullIb && dp.TargetPart.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase));
+        if ((plan.PureTexPlans.Count > 0 || hasFaceMatchedDraw) && skin.ShaderFilters is { Count: > 0 })
+        {
+            foreach (var sf in skin.ShaderFilters)
+            {
+                if (!emittedFilterHashes.Add(sf.ShaderHash)) continue;
+                bodySb.AppendLine($"[{sf.Name}]");
+                bodySb.AppendLine($"hash = {sf.ShaderHash}");
+                bodySb.AppendLine("allow_duplicate_hash = true");
+                bodySb.AppendLine($"filter_index = {sf.FilterIndex}");
+                bodySb.AppendLine();
+            }
+
+            if (skin.ShaderFilters.Any(sf => sf.FilterIndex == 3))
+            {
+                foreach (var (owName, owHash) in new[]
+                         {
+                             ("ShaderOverride_PS_Face_b3485a", "b3485ad316a37da4"),
+                             ("ShaderOverride_PS_Face_372522", "3725225f05757e50")
+                         })
+                {
+                    if (!emittedFilterHashes.Add(owHash)) continue;
+                    bodySb.AppendLine($"[{owName}]");
+                    bodySb.AppendLine($"hash = {owHash}");
+                    bodySb.AppendLine("allow_duplicate_hash = true");
+                    bodySb.AppendLine("filter_index = 3");
+                    bodySb.AppendLine();
+                }
+            }
+        }
+
+        // 7. PreSkin plans, V4 advanced chains, multi-part skeleton assembly, hoisted bakes & standalone CS.
+        V4PreSkinEmitter.Emit(plan, assets, bodySb);
+
+        // 8. Build realDrawRangeKeys to avoid shadowing real draws with skip stubs.
+        var realDrawRangeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dp in plan.DrawPlans)
+        {
+            var gmKind = dp.GeometryMerge?.DrawKind ?? CompiledDrawKind.StandardGeometry;
+            if (gmKind is CompiledDrawKind.NullIbSkip
+                or CompiledDrawKind.SkipOnlyPreSkinProducer
+                or CompiledDrawKind.SkipOnlyRangeDraw
+                or CompiledDrawKind.ReplacedPreSkinEmptySubpartSkip)
+            {
+                continue;
+            }
+            realDrawRangeKeys.Add($"{GetDrawMatchHash(dp.TargetPart)}:{dp.TargetRange.FirstIndex}:{dp.TargetRange.IndexCount}");
+        }
+
+        // Map hash-placeholder SkinnedOut names emitted by DrawLoweringPass to real PartId names.
+        var dynamicVb0RenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, realSkinnedOut) in plan.PreSkinKeyToSkinnedOutRes)
+        {
+            var safe = Regex.Replace(key, @"[^A-Za-z0-9_]", "_");
+            dynamicVb0RenameMap[$"Resource_{safe}_SkinnedOut"] = realSkinnedOut;
+        }
+
+        var matCapSet = meg.MatCapArrayResourceNames;
+        var emittedDrawRangeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 9. Emit `[TextureOverride_{Part}_{Sub}_{idx}Draw]` sections.
+        for (var i = 0; i < plan.DrawPlans.Count; i++)
+        {
+            var dp = plan.DrawPlans[i];
+            var drawAssets = assets.DrawAssets[i];
+            var drawIdx = drawAssets.DrawIndex;
+            var part = dp.TargetPart;
+            var range = dp.TargetRange;
+            var drawHash = GetDrawMatchHash(part);
+            var gm = dp.GeometryMerge;
+            var drawKind = gm?.DrawKind ?? CompiledDrawKind.StandardGeometry;
+            emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{range.FirstIndex}:{range.IndexCount}");
+
+            if (drawKind is CompiledDrawKind.NullIbSkip or CompiledDrawKind.SkipOnlyPreSkinProducer)
+            {
+                var skipKey = $"{drawHash}:{range.FirstIndex}:{range.IndexCount}";
+                if (realDrawRangeKeys.Contains(skipKey)) continue;
+
+                bodySb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
+                EmitDrawMatchHeaders(bodySb, part, range);
+                bodySb.AppendLine("handling = skip");
+
+                var skipFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var extraSkipFlags))
+                {
+                    inlinedFlagDrawHashes.Add(drawHash);
+                    foreach (var fl in extraSkipFlags)
+                    {
+                        var vn = fl.Split('=')[0].Trim();
+                        if (skipFlags.Add(vn)) bodySb.AppendLine(fl);
+                    }
+                }
+                if (drawKind == CompiledDrawKind.SkipOnlyPreSkinProducer)
+                {
+                    if (dp.VbGroup is not null)
+                    {
+                        foreach (var a in dp.VbGroup.ActiveFlags)
+                        {
+                            var vn = a.Split('=')[0].Trim();
+                            if (skipFlags.Add(vn)) bodySb.AppendLine(a);
+                        }
+                    }
+                    foreach (var flag in plan.LegacyMatch.ActiveFlagsToInject)
+                    {
+                        if (skipFlags.Add(flag)) bodySb.AppendLine($"{flag} = 1");
+                    }
+                }
+                bodySb.AppendLine();
+                continue;
+            }
+
+            // Emit materialized resource/merge CS sections required before this draw.
+            EmitMaterializedDrawResources(drawAssets, bodySb);
+
+            if (drawKind is CompiledDrawKind.ReplacedPreSkinEmptySubpartSkip or CompiledDrawKind.SkipOnlyRangeDraw)
+            {
+                var skipKey = $"{drawHash}:{range.FirstIndex}:{range.IndexCount}";
+                if (realDrawRangeKeys.Contains(skipKey)) continue;
+
+                bodySb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
+                EmitDrawMatchHeaders(bodySb, part, range);
+                bodySb.AppendLine("handling = skip");
+
+                var skipFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (dp.VbGroup is not null)
+                {
+                    foreach (var a in dp.VbGroup.ActiveFlags)
+                    {
+                        var vn = a.Split('=')[0].Trim();
+                        if (skipFlags.Add(vn)) bodySb.AppendLine(a);
+                    }
+                }
+                foreach (var flag in plan.LegacyMatch.ActiveFlagsToInject)
+                {
+                    if (skipFlags.Add(flag)) bodySb.AppendLine($"{flag} = 1");
+                }
+                if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var extraFlags))
+                {
+                    inlinedFlagDrawHashes.Add(drawHash);
+                    foreach (var fl in extraFlags)
+                    {
+                        var vn = fl.Split('=')[0].Trim();
+                        if (skipFlags.Add(vn)) bodySb.AppendLine(fl);
+                    }
+                }
+                bodySb.AppendLine();
+                continue;
+            }
+
+            var isPureTexRangeDraw = drawKind == CompiledDrawKind.PureTextureRangeDraw;
+            var isConditionalGeomDraw = drawKind == CompiledDrawKind.ConditionalGeometryDraw;
+
+            bodySb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
+            EmitDrawMatchHeaders(bodySb, part, range);
+            if ((!isPureTexRangeDraw || range.IndexCount > 0) && !isConditionalGeomDraw)
+            {
+                bodySb.AppendLine("handling = skip");
+            }
+
+            if (plan.PureTexSkinActiveGuarded)
+            {
+                bodySb.AppendLine("$pb_skin_active = 1");
+            }
+            if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
+            {
+                bodySb.AppendLine("$pb_active = 1");
+            }
+
+            var emittedFlagVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (dp.VbGroup is not null)
+            {
+                foreach (var a in dp.VbGroup.ActiveFlags)
+                {
+                    var vn = a.Split('=')[0].Trim();
+                    if (emittedFlagVars.Add(vn)) bodySb.AppendLine(a);
+                }
+            }
+            foreach (var flag in plan.LegacyMatch.ActiveFlagsToInject)
+            {
+                if (emittedFlagVars.Add(flag)) bodySb.AppendLine($"{flag} = 1");
+            }
+            if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var inlinedDrawFlags))
+            {
+                inlinedFlagDrawHashes.Add(drawHash);
+                foreach (var fl in inlinedDrawFlags)
+                {
+                    var vn = fl.Split('=')[0].Trim();
+                    if (emittedFlagVars.Add(vn)) bodySb.AppendLine(fl);
+                }
+            }
+
+            IReadOnlyList<LoweredDrawOp>? conditionalPrependedOps = null;
+            if (drawAssets.So0Merge is { } so0)
+            {
+                foreach (var step in so0.Steps)
+                {
+                    bodySb.AppendLine($"run = {step.ShaderName}");
+                }
+                bodySb.AppendLine($"vb0 = {so0.FinalOutResName}");
+                bodySb.AppendLine($"vb1 = {so0.MergedTexcoordResName}");
+                bodySb.AppendLine($"vb2 = {so0.MergedBlendResName}");
+                bodySb.AppendLine($"vb3 = {so0.FinalOutResName}");
+                bodySb.AppendLine($"ib = {so0.MergedIndexResName}");
+            }
+            else if (!isPureTexRangeDraw
+                     && part.PreSkin is not null
+                     && preSkinByKey.TryGetValue(part.PreSkin.T0PositionHash.ToLowerInvariant(), out var psAsm))
+            {
+                if (isConditionalGeomDraw)
+                {
+                    var prep = new List<LoweredDrawOp> { new AssignOp(LoweredDrawPhase.Normal, "handling", "skip") };
+                    if (!string.IsNullOrEmpty(psAsm.TexcoordBlock)) prep.Add(new RawPassthroughOp(psAsm.TexcoordBlock));
+                    if (!string.IsNullOrEmpty(psAsm.BlendBlock)) prep.Add(new RawPassthroughOp(psAsm.BlendBlock));
+                    conditionalPrependedOps = prep;
+                }
+                else
+                {
+                    // NEVER emit explicit `vb0 = ref *_SkinnedOut` for normal PreSkin draws!
+                    if (!string.IsNullOrEmpty(psAsm.TexcoordBlock)) bodySb.AppendLine(psAsm.TexcoordBlock);
+                    if (!string.IsNullOrEmpty(psAsm.BlendBlock)) bodySb.AppendLine(psAsm.BlendBlock);
+                }
+            }
+
+            if (drawAssets.MergedMultiIb is { } mergedIb)
+            {
+                bodySb.AppendLine($"ib = {mergedIb.OutputResName}");
+            }
+            else if (drawAssets.So0Merge is null
+                     && !isConditionalGeomDraw
+                     && drawAssets.IndividualIbs.Count == 1
+                     && !HasIbAssignInOps(dp.Operations))
+            {
+                bodySb.AppendLine($"ib = {drawAssets.IndividualIbs[0].OutputResName}");
+            }
+
+            // Build combined resource binding substitution map (typed, ZERO regex!).
+            var ibRenameMap = new Dictionary<string, string>(drawAssets.IbRenameMap, StringComparer.OrdinalIgnoreCase);
+            foreach (var b in drawAssets.BorrowedDraws)
+            {
+                foreach (var kv in b.IbRenameMap) ibRenameMap.TryAdd(kv.Key, kv.Value);
+            }
+            var vbRenameMap = new Dictionary<string, string>(dynamicVb0RenameMap, StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in drawAssets.Vb1RenameMap) vbRenameMap[kv.Key] = kv.Value;
+            foreach (var kv in assets.AllKnownVb2RenameMap) vbRenameMap.TryAdd(kv.Key, kv.Value);
+
+            var boundOps = BindOps(
+                dp.Operations,
+                ibRenameMap,
+                vbRenameMap,
+                drawAssets.SingleIbDrawRemap,
+                conditionalPrependedOps,
+                matCapSet,
+                isConditionalGeomDraw);
+
+            if (drawAssets.SingleIbDrawRemap is not null)
+            {
+                boundOps = PresentAndControlFlowPass.OptimizeDrawOps(boundOps);
+            }
+
+            var opsText = LoweredDrawOpPrinter.PrintOps(boundOps);
+            if (!string.IsNullOrWhiteSpace(opsText))
+            {
+                bodySb.AppendLine(opsText);
+            }
+            bodySb.AppendLine();
+        }
+
+        // 10. Standalone `Skip` PureTex overrides.
+        var ptIdx = 0;
+        foreach (var pt in plan.PureTexPlans.Where(p => p.Override.IsSkipOnly))
+        {
+            ptIdx++;
+            var drawHash = GetDrawMatchHash(pt.TargetPart);
+            var skipRanges = pt.TargetPart.Ranges
+                .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
+                .ToList();
+            if (skipRanges.Count > 0)
+            {
+                for (var rIdx = 0; rIdx < skipRanges.Count; rIdx++)
+                {
+                    var rng = skipRanges[rIdx];
+                    emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
+                    var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
+                    bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}{rangeSuffix}]");
+                    EmitDrawMatchHeaders(bodySb, pt.TargetPart, rng);
+                    bodySb.AppendLine("handling = skip");
+                    bodySb.AppendLine();
+                }
+            }
+            else if (!pt.TargetPart.Ranges.Any(r => r.IndexCount > 0))
+            {
+                bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}]");
+                EmitDrawMatchHeaders(bodySb, pt.TargetPart);
+                bodySb.AppendLine("handling = skip");
+                bodySb.AppendLine();
+            }
+        }
+
+        // 11. `UncoveredSubpart` sections (`_UncoveredSkip` / `_VanillaSubpart`).
+        foreach (var unc in plan.UncoveredSubpartPlans)
+        {
+            var drawHash = GetDrawMatchHash(unc.Part);
+            var rangeKey = $"{drawHash.ToLowerInvariant()}:{unc.Range.FirstIndex}:{unc.Range.IndexCount}";
+            if (!emittedDrawRangeKeys.Add(rangeKey)) continue;
+            var safeSub = Regex.Replace(unc.Range.SubpartName ?? $"R{unc.Range.FirstIndex}", @"[^A-Za-z0-9_]", "_");
+            if (unc.PreserveVanillaSubpart && preSkinByKey.TryGetValue(unc.PreSkinKey, out var psAsm))
+            {
+                bodySb.AppendLine($"[TextureOverride_{unc.Part.PartId}_{safeSub}_VanillaSubpart]");
+                EmitDrawMatchHeaders(bodySb, unc.Part, unc.Range);
+                foreach (var flag in plan.LegacyMatch.ActiveFlagsToInject)
+                {
+                    bodySb.AppendLine($"{flag} = 1");
+                }
+                if (!string.IsNullOrEmpty(psAsm.TexcoordBlock)) bodySb.AppendLine(psAsm.TexcoordBlock);
+                if (!string.IsNullOrEmpty(psAsm.BlendBlock)) bodySb.AppendLine(psAsm.BlendBlock);
+                bodySb.AppendLine();
+            }
+            else
+            {
+                bodySb.AppendLine($"[TextureOverride_{unc.Part.PartId}_{safeSub}_UncoveredSkip]");
+                EmitDrawMatchHeaders(bodySb, unc.Part, unc.Range);
+                bodySb.AppendLine("handling = skip");
+                bodySb.AppendLine();
+            }
+        }
+
+        // 12. Grouped non-skip `PureTex` overrides.
+        foreach (var partGroup in plan.PureTexPlans
+                     .Where(p => !p.Override.IsSkipOnly && !p.Override.IsFlagOnly)
+                     .GroupBy(p => GetDrawMatchHash(p.TargetPart), StringComparer.OrdinalIgnoreCase))
+        {
+            ptIdx++;
+            var first = partGroup.First();
+            var part = first.TargetPart;
+            var drawHash = GetDrawMatchHash(part);
+            var seenSlotKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenTopLines = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var combinedOps = new List<LoweredDrawOp>();
+            var allowDup = false;
+            var needsSkinActiveGuard = false;
+
+            foreach (var pt in partGroup)
+            {
+                if (pt.AllowDuplicateHash) allowDup = true;
+                if (pt.NeedsSkinActiveGuard) needsSkinActiveGuard = true;
+                if (pt.Operations is not { Count: > 0 }) continue;
+                var slotKey = pt.TargetSlot ?? $"raw:{pt.Override.SectionName}";
+                if (!string.IsNullOrWhiteSpace(pt.TargetSlot) && !seenSlotKeys.Add(slotKey)) continue;
+
+                // Unwrap outer `$pb_skin_active == 1` guard from individual PureTex ops so V4DrawEmitter
+                // wraps the ENTIRE emitted PureTex body (including `ps != 2` / `ps == 3` AND `drawindexed`)
+                // in a single top-level `if $pb_skin_active == 1 ... endif` (matching baseline parity).
+                var opsToAdd = pt.Operations;
+                if (pt.NeedsSkinActiveGuard
+                    && opsToAdd.Count == 1
+                    && opsToAdd[0] is IfChainOp skinIf
+                    && skinIf.Branches.Count == 1
+                    && skinIf.Branches[0].ConditionRaw?.Contains("$pb_skin_active", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    opsToAdd = skinIf.Branches[0].Body;
+                }
+
+                foreach (var op in opsToAdd)
+                {
+                    var key = op switch
+                    {
+                        PbTextureSlotOp pb => $"{pb.PbSlotResource}={pb.TargetResourceRef ?? "null"}",
+                        LegacyTextureSlotOp leg => $"ps-t{leg.PsSlotNumber}={leg.TargetResourceRef}",
+                        _ => null
+                    };
+                    if (key is not null && !seenTopLines.Add(key)) continue;
+                    combinedOps.Add(op);
+                }
+            }
+
+            if (combinedOps.Count == 0) continue;
+
+            var boundPtOps = BindOps(combinedOps, null, null, null, null, matCapSet, false);
+            var ptText = LoweredDrawOpPrinter.PrintOps(boundPtOps);
+            if (string.IsNullOrWhiteSpace(ptText)) continue;
+
+            var hasConditionalSkip = ContainsHandlingSkip(boundPtOps);
+            var hasSetTextures = ptText.Contains(Dx12ModService.SharedSetTexturesCommandListName, StringComparison.OrdinalIgnoreCase);
+            var hasPbSlot = hasSetTextures || ptText.Contains(@"Resource\PB\", StringComparison.OrdinalIgnoreCase);
+            var isFacePart = part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
+
+            void EmitPureTexBody(StringBuilder dst)
+            {
+                if (options.UseSharedCoreFallbackResources && hasPbSlot)
+                {
+                    dst.AppendLine(ptText);
+                    if (!hasSetTextures)
+                    {
+                        dst.AppendLine($"run = {Dx12ModService.SharedSetTexturesCommandListName}");
+                    }
+                }
+                else if (isFacePart && skin.ShaderFilters is { Count: > 0 })
+                {
+                    dst.AppendLine("if ps == 3");
+                    foreach (var line in ptText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        dst.AppendLine("    " + line);
+                    }
+                    if (hasFaceOutlineFilter)
+                    {
+                        dst.AppendLine("elif ps == 4");
+                        foreach (var line in ptText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            dst.AppendLine("    " + line.Replace("ps-t3", "ps-t2", StringComparison.OrdinalIgnoreCase));
+                        }
+                    }
+                    dst.AppendLine("endif");
+                }
+                else if (skin.ShaderFilters is { Count: > 0 })
+                {
+                    dst.AppendLine("if ps != 2");
+                    foreach (var line in ptText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        dst.AppendLine("    " + line);
+                    }
+                    dst.AppendLine("endif");
+                }
+                else
+                {
+                    dst.AppendLine(ptText);
+                }
+            }
+
+            var availableRanges = part.Ranges
+                .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
+                .ToList();
+
+            if (availableRanges.Count > 0)
+            {
+                foreach (var rng in availableRanges)
+                {
+                    emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
+                    bodySb.AppendLine($"[TextureOverride_{part.PartId}_{rng.SubpartName}_{ptIdx}PureTex]");
+                    EmitDrawMatchHeaders(bodySb, part, rng);
+                    if (allowDup) bodySb.AppendLine("allow_duplicate_hash = true");
+
+                    var execSb = new StringBuilder();
+                    if (!hasConditionalSkip) execSb.AppendLine("handling = skip");
+                    foreach (var flag in plan.LegacyMatch.ActiveFlagsToInject) execSb.AppendLine($"{flag} = 1");
+                    if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var extraPtFlags))
+                    {
+                        inlinedFlagDrawHashes.Add(drawHash);
+                        foreach (var fl in extraPtFlags) execSb.AppendLine(fl);
+                    }
+                    EmitPureTexBody(execSb);
+                    if (!hasConditionalSkip) execSb.AppendLine($"drawindexed = {rng.IndexCount}, {rng.FirstIndex}, 0");
+
+                    if (needsSkinActiveGuard)
+                    {
+                        bodySb.AppendLine("if $pb_skin_active == 1");
+                        foreach (var el in execSb.ToString().Split(["\r\n", "\n"], StringSplitOptions.None))
+                        {
+                            if (!string.IsNullOrWhiteSpace(el)) bodySb.AppendLine("    " + el);
+                        }
+                        bodySb.AppendLine("endif");
+                    }
+                    else
+                    {
+                        bodySb.Append(execSb);
+                    }
+                    bodySb.AppendLine();
+                }
+            }
+            else if (!part.Ranges.Any(r => r.IndexCount > 0))
+            {
+                bodySb.AppendLine($"[TextureOverride_{part.PartId}_{ptIdx}]");
+                EmitDrawMatchHeaders(bodySb, part);
+                if (allowDup) bodySb.AppendLine("allow_duplicate_hash = true");
+
+                var execSb = new StringBuilder();
+                if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var extraPtFlags))
+                {
+                    inlinedFlagDrawHashes.Add(drawHash);
+                    foreach (var fl in extraPtFlags) execSb.AppendLine(fl);
+                }
+                EmitPureTexBody(execSb);
+
+                if (needsSkinActiveGuard)
+                {
+                    bodySb.AppendLine("if $pb_skin_active == 1");
+                    foreach (var el in execSb.ToString().Split(["\r\n", "\n"], StringSplitOptions.None))
+                    {
+                        if (!string.IsNullOrWhiteSpace(el)) bodySb.AppendLine("    " + el);
+                    }
+                    bodySb.AppendLine("endif");
+                }
+                else
+                {
+                    bodySb.Append(execSb);
+                }
+                bodySb.AppendLine();
+            }
+        }
+
+        // 13. Standalone `FlagOnly` triggers.
+        foreach (var flagGroup in plan.PureTexPlans
+                     .Where(p => p.Override.IsFlagOnly)
+                     .GroupBy(p => GetDrawMatchHash(p.TargetPart), StringComparer.OrdinalIgnoreCase))
+        {
+            var firstItem = flagGroup.First();
+            var drawHash = GetDrawMatchHash(firstItem.TargetPart);
+            if (inlinedFlagDrawHashes.Contains(drawHash)) continue;
+            if (!flagAssignmentsByDrawHash.TryGetValue(drawHash, out var uniqueFlags) || uniqueFlags.Count == 0) continue;
+
+            var flagRanges = firstItem.TargetPart.Ranges.Where(r => r.IndexCount > 0).ToList();
+            if (flagRanges.Count > 0)
+            {
+                for (var rIdx = 0; rIdx < flagRanges.Count; rIdx++)
+                {
+                    ptIdx++;
+                    var rng = flagRanges[rIdx];
+                    var rangeSuffix = flagRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
+                    bodySb.AppendLine($"[TextureOverride_{firstItem.TargetPart.PartId}_Flag_{ptIdx}{rangeSuffix}]");
+                    EmitDrawMatchHeaders(bodySb, firstItem.TargetPart, rng);
+                    foreach (var fl in uniqueFlags) bodySb.AppendLine(fl);
+                    bodySb.AppendLine();
+                }
+            }
+            else
+            {
+                ptIdx++;
+                bodySb.AppendLine($"[TextureOverride_{firstItem.TargetPart.PartId}_Flag_{ptIdx}]");
+                EmitDrawMatchHeaders(bodySb, firstItem.TargetPart);
+                foreach (var fl in uniqueFlags) bodySb.AppendLine(fl);
+                bodySb.AppendLine();
+            }
+        }
+
+        // 14. Reachable helper CommandLists (with materialized cmd-local vb1/ib buffers).
+        foreach (var helperSec in plan.ReachableHelperSections)
+        {
+            if (assets.HelperAuxVb1ByCmd.TryGetValue(helperSec.Name, out var hVb1s))
+            {
+                foreach (var (outName, stride, rel) in hVb1s)
+                {
+                    bodySb.AppendLine($"[{outName}]");
+                    bodySb.AppendLine("type = Buffer");
+                    bodySb.AppendLine($"stride = {stride}");
+                    bodySb.AppendLine($"filename = {rel}");
+                    bodySb.AppendLine();
+                }
+            }
+            if (assets.HelperAuxIbByCmd.TryGetValue(helperSec.Name, out var hIbs))
+            {
+                foreach (var (outName, fmt, rel) in hIbs)
+                {
+                    bodySb.AppendLine($"[{outName}]");
+                    bodySb.AppendLine("type = Buffer");
+                    bodySb.AppendLine($"format = {fmt}");
+                    bodySb.AppendLine($"filename = {rel}");
+                    bodySb.AppendLine();
+                }
+            }
+
+            bodySb.AppendLine($"[{helperSec.Name}]");
+            if (plan.LoweredHelperCommandLists.TryGetValue(helperSec.Name, out var loweredOps))
+            {
+                assets.HelperIbRenameByCmd.TryGetValue(helperSec.Name, out var hIbMap);
+                assets.HelperVb1RenameByCmd.TryGetValue(helperSec.Name, out var hVb1Map);
+                var boundHelper = BindOps(loweredOps, hIbMap, hVb1Map, null, null, matCapSet, false);
+                var printed = LoweredDrawOpPrinter.PrintOps(boundHelper);
+                if (!string.IsNullOrWhiteSpace(printed))
+                {
+                    bodySb.AppendLine(printed);
+                }
+            }
+            else
+            {
+                bodySb.AppendLine(FormatSectionBodyTrimmed(helperSec));
+            }
+            bodySb.AppendLine();
+        }
+
+        // 15. 2D UI Overlay CustomShaders.
+        foreach (var uiSec in plan.UiOverlayShaderSections)
+        {
+            var shaderRel = assets.UiShaderRelPaths.GetValueOrDefault(uiSec.Name, "shaders\\generic_draw_2d_dx12.hlsl");
+            bodySb.AppendLine($"[{uiSec.Name}]");
+            bodySb.AppendLine($"vs = {shaderRel}");
+            bodySb.AppendLine($"ps = {shaderRel}");
+            foreach (var rawLine in IniParser.FormatSectionBody(uiSec).Split(['\r', '\n']))
+            {
+                var t = rawLine.Trim();
+                if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
+                if (Regex.IsMatch(t, @"^(?:vs|ps|cs|hs|ds|gs)\s*=", RegexOptions.IgnoreCase)) continue;
+                if (Regex.IsMatch(t, @"^run\s*=\s*BuiltInCommandList", RegexOptions.IgnoreCase)) continue;
+                t = Regex.Replace(t, @"^(o0\s*=\s*set_viewport)\s+no_view_cache\s+(bb\b)", "$1 $2", RegexOptions.IgnoreCase);
+                bodySb.AppendLine(t);
+            }
+            bodySb.AppendLine();
+        }
+
+        // 16. 2D RWTexture2D Compute CustomShaders.
+        foreach (var texCs in plan.TextureComputeShaders)
+        {
+            if (!assets.TexComputeShaderFiles.TryGetValue(texCs.Name, out var outCsFile)) continue;
+            bodySb.AppendLine($"[{texCs.Name}]");
+            bodySb.AppendLine($@"cs = shaders\{outCsFile}");
+            foreach (var rawLine in texCs.Body.Split(['\r', '\n']))
+            {
+                var t = rawLine.Trim();
+                if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
+                if (Regex.IsMatch(t, @"^cs\s*=", RegexOptions.IgnoreCase)) continue;
+                bodySb.AppendLine(t);
+            }
+            bodySb.AppendLine();
+        }
+
+        // 17. Referenced non-HLSL Blend CustomShaders (sanitizing bare caller-PSO SRC_ALPHA).
+        foreach (var csName in plan.ReferencedBlendCustomShaders.OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!plan.BlendCustomShaderSections.TryGetValue(csName, out var csSec)) continue;
+            bodySb.AppendLine($"[{csSec.Name}]");
+            string csBody;
+            if (plan.LoweredHelperCommandLists.TryGetValue(csSec.Name, out var loweredCs))
+            {
+                var boundCs = BindOps(loweredCs, null, null, null, null, matCapSet, false);
+                csBody = LoweredDrawOpPrinter.PrintOps(boundCs);
+            }
+            else
+            {
+                csBody = FormatSectionBodyTrimmed(csSec);
+            }
+            bodySb.AppendLine(V3ScheduleEmitter.SanitizeCallerBlendCustomShader(csBody));
+            bodySb.AppendLine();
+        }
+
+        // 18. `[Resource_OriginalT7]` & all live `[Resource*]` sections (with 256B CBV UAV alignment!).
+        if (plan.NeedsOriginalT7)
+        {
+            bodySb.AppendLine("[Resource_OriginalT7]");
+            bodySb.AppendLine();
+        }
+
+        foreach (var r in assets.LiveResources)
+        {
+            bodySb.AppendLine($"[{r.ResourceName}]");
+            if (r.RawPayloadBody is not null)
+            {
+                bodySb.AppendLine(r.RawPayloadBody.TrimEnd());
+                bodySb.AppendLine();
+                continue;
+            }
+
+            var needsCbvAlign = plan.CbPatchAlignedUavResources.Contains(r.ResourceName);
+            var elemBytes = needsCbvAlign ? TryResolveBufferElementByteSize(r.Properties) : 0;
+            var hasComputeScope = false;
+            var hasComputeFullWrite = false;
+
+            if (r.IsRwTexture2D && r.RwTexType is not null)
+            {
+                bodySb.AppendLine($"type = {r.RwTexType}");
+            }
+
+            foreach (var (k, v) in r.Properties)
+            {
+                if (k.Equals("filename", StringComparison.OrdinalIgnoreCase)) continue;
+                if (r.IsRwTexture2D && k.Equals("type", StringComparison.OrdinalIgnoreCase)) continue;
+                if (k.Equals("compute_scope", StringComparison.OrdinalIgnoreCase)) hasComputeScope = true;
+                if (k.Equals("compute_full_write", StringComparison.OrdinalIgnoreCase)) hasComputeFullWrite = true;
+
+                if (needsCbvAlign
+                    && k.Equals("array", StringComparison.OrdinalIgnoreCase)
+                    && elemBytes > 0
+                    && (256 % elemBytes) == 0
+                    && int.TryParse(v, out var count)
+                    && count > 0)
+                {
+                    var alignElems = 256 / elemBytes;
+                    var aligned = ((count + alignElems - 1) / alignElems) * alignElems;
+                    bodySb.AppendLine($"array = {aligned}");
+                    continue;
+                }
+
+                bodySb.AppendLine($"{k} = {v}");
+            }
+
+            if (r.RelFilePath is not null)
+            {
+                bodySb.AppendLine($"filename = {r.RelFilePath}");
+            }
+
+            if (needsCbvAlign)
+            {
+                if (!hasComputeScope) bodySb.AppendLine("compute_scope = command_list");
+                if (!hasComputeFullWrite) bodySb.AppendLine("compute_full_write = 1");
+            }
+            bodySb.AppendLine();
+        }
+
+        if (assets.EmitFlatNormalMap)
+        {
+            bodySb.AppendLine("[Resource_PB_FlatNormalMap]");
+            bodySb.AppendLine(@"filename = PortTextures\FlatNormalMap.dds");
+            bodySb.AppendLine();
+        }
+        if (assets.EmitEmptyGlowMap)
+        {
+            bodySb.AppendLine("[Resource_PB_EmptyGlowMap]");
+            bodySb.AppendLine(@"filename = PortTextures\EmptyGlowMap.dds");
+            bodySb.AppendLine();
+        }
+
+        // 19. Assemble header + `[Constants]` + canonical identifier casing.
+        var bodyText = bodySb.ToString();
+        var declaredGlobals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var constLines = new List<string>();
+        foreach (var stmt in plan.MergedConstantsStmts)
+        {
+            var tmpSec = new IniSectionNode("Constants", IniSectionKind.Constants, 0, 0, [stmt]);
+            var formatted = IniParser.FormatSectionBody(tmpSec).TrimEnd();
+            if (stmt is IniVarDeclStmt vd && vd.IsGlobal)
+            {
+                if (declaredGlobals.Add(vd.VariableName) && !string.IsNullOrWhiteSpace(formatted))
+                {
+                    constLines.Add(formatted);
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(formatted))
+            {
+                constLines.Add(formatted);
+            }
+        }
+
+        // Safety net: ensure any `$var` referenced in emitted sections is declared in `[Constants]` for strict validation.
+        foreach (var (sName, sBody) in Dx11IniSyntax.ParseSections(bodyText))
+        {
+            if (sName.Equals("Constants", StringComparison.OrdinalIgnoreCase)
+                || sName.StartsWith("ShaderRegex", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var strippedSb = new StringBuilder(sBody.Length);
+            foreach (var rawLine in sBody.Split(['\r', '\n']))
+            {
+                var semi = rawLine.IndexOf(';');
+                strippedSb.AppendLine(semi >= 0 ? rawLine[..semi] : rawLine);
+            }
+            var stripped = strippedSb.ToString();
+            foreach (Match lm in Regex.Matches(stripped, @"^[ \t]*local\s+(\$[A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                locals.Add(lm.Groups[1].Value);
+            }
+            foreach (Match vm in VarTokenRegex.Matches(stripped))
+            {
+                var v = vm.Value;
+                if (!locals.Contains(v) && declaredGlobals.Add(v))
+                {
+                    constLines.Add($"global {v} = 0");
+                }
+            }
+        }
+
+        var fullSb = new StringBuilder();
+        fullSb.AppendLine("; Auto-converted to Project Bunny DX12 Native 2.0 (Converter V4 Graph Compiler)");
+        fullSb.AppendLine($"; Mod: {assets.ModDisplayName} | Character: {profile.DisplayName} | Skin: {skin.DisplayName} (v{skin.GameVersion})");
+        fullSb.AppendLine();
+
+        if (constLines.Count > 0)
+        {
+            fullSb.AppendLine("[Constants]");
+            foreach (var cl in constLines)
+            {
+                fullSb.AppendLine(cl);
+            }
+            fullSb.AppendLine();
+        }
+
+        fullSb.Append(bodyText);
+
+        var finalIni = V3ScheduleEmitter.NormalizeIdentifierCasing(fullSb.ToString().TrimEnd() + Environment.NewLine);
+        return finalIni;
+    }
+
+    private static void EmitMaterializedDrawResources(MaterializedDrawAssets drawAssets, StringBuilder sb)
+    {
+        if (drawAssets.So0Merge is { } so0)
+        {
+            sb.AppendLine($"[{so0.MergedTexcoordResName}]");
+            sb.AppendLine("type = Buffer");
+            sb.AppendLine($"stride = {so0.TexcoordStride}");
+            sb.AppendLine($"filename = PortMeshes\\{so0.MergedTexcoordFileName}");
+            sb.AppendLine();
+
+            sb.AppendLine($"[{so0.MergedBlendResName}]");
+            sb.AppendLine("type = Buffer");
+            sb.AppendLine($"stride = {so0.BlendStride}");
+            sb.AppendLine($"filename = PortMeshes\\{so0.MergedBlendFileName}");
+            sb.AppendLine();
+
+            sb.AppendLine($"[{so0.MergedIndexResName}]");
+            sb.AppendLine("type = Buffer");
+            sb.AppendLine($"format = {so0.MergedIndexFormat}");
+            sb.AppendLine($"filename = PortMeshes\\{so0.MergedIndexFileName}");
+            sb.AppendLine();
+
+            foreach (var step in so0.Steps)
+            {
+                if (step.GatherResName is not null && step.GatherFileName is not null)
+                {
+                    sb.AppendLine($"[{step.GatherResName}]");
+                    sb.AppendLine("type = StructuredBuffer");
+                    sb.AppendLine("stride = 4");
+                    sb.AppendLine($"filename = PortMeshes\\{step.GatherFileName}");
+                    sb.AppendLine();
+                }
+
+                sb.AppendLine($"[{step.OutResName}]");
+                sb.AppendLine("type = RWStructuredBuffer");
+                sb.AppendLine("stride = 40");
+                sb.AppendLine($"array = {step.OutVertexCount}");
+                sb.AppendLine("compute_scope = command_list");
+                sb.AppendLine("compute_full_write = 1");
+                sb.AppendLine();
+
+                sb.AppendLine($"[{step.ShaderName}]");
+                sb.AppendLine($"cs = shaders\\{step.ShaderFile}");
+                sb.AppendLine($"cs-t0 = {step.SrcResName}");
+                sb.AppendLine($"cs-t1 = {step.ProdResName}");
+                if (step.GatherResName is not null)
+                {
+                    sb.AppendLine($"cs-t2 = {step.GatherResName}");
+                }
+                sb.AppendLine($"cs-u0 = {step.OutResName}");
+                sb.AppendLine($"dispatch = {step.GroupsX}, 1, 1");
+                sb.AppendLine();
+            }
+        }
+
+        if (drawAssets.MergedMultiIb is { } multiIb)
+        {
+            sb.AppendLine($"[{multiIb.OutputResName}]");
+            sb.AppendLine("type = Buffer");
+            sb.AppendLine($"format = {multiIb.DxgiFormat}");
+            sb.AppendLine($"filename = {multiIb.RelPath}");
+            sb.AppendLine();
+        }
+        else
+        {
+            foreach (var ib in drawAssets.IndividualIbs)
+            {
+                sb.AppendLine($"[{ib.OutputResName}]");
+                sb.AppendLine("type = Buffer");
+                sb.AppendLine($"format = {ib.DxgiFormat}");
+                sb.AppendLine($"filename = {ib.RelPath}");
+                sb.AppendLine();
+            }
+        }
+
+        foreach (var b in drawAssets.BorrowedDraws)
+        {
+            foreach (var ib in b.IbEntries)
+            {
+                sb.AppendLine($"[{ib.OutputResName}]");
+                sb.AppendLine("type = Buffer");
+                sb.AppendLine($"format = {ib.DxgiFormat}");
+                sb.AppendLine($"filename = {ib.RelPath}");
+                sb.AppendLine();
+            }
+        }
+
+        foreach (var (auxName, stride, rel) in drawAssets.AuxVb1Entries)
+        {
+            sb.AppendLine($"[{auxName}]");
+            sb.AppendLine("type = Buffer");
+            sb.AppendLine($"stride = {stride}");
+            sb.AppendLine($"filename = {rel}");
+            sb.AppendLine();
+        }
+    }
+
+    private static IReadOnlyList<LoweredDrawOp> BindOps(
+        IReadOnlyList<LoweredDrawOp> ops,
+        IReadOnlyDictionary<string, string>? ibRenameMap,
+        IReadOnlyDictionary<string, string>? vbRenameMap,
+        IReadOnlyDictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? singleIbDrawRemap,
+        IReadOnlyList<LoweredDrawOp>? conditionalPrependedOps,
+        IReadOnlySet<string> matCapResources,
+        bool isConditionalGeom)
+    {
+        var result = new List<LoweredDrawOp>(ops.Count);
+        foreach (var op in ops)
+        {
+            switch (op)
+            {
+                case PbTextureSlotOp pb when pb.PbSlotResource.Equals(Dx12ModService.SharedGlowMapResourceName, StringComparison.OrdinalIgnoreCase)
+                                             && pb.TargetResourceRef is not null
+                                             && matCapResources.Contains(pb.TargetResourceRef):
+                    // Preserve direct `ps-t7 = ref <MatCapArray>` binding (Intent B Texture2DArray MatCap override).
+                    result.Add(new AssignOp(LoweredDrawPhase.Normal, "ps-t7", $"ref {pb.TargetResourceRef}"));
+                    break;
+
+                case PbTextureSlotOp pb when pb.TargetResourceRef is not null:
+                    result.Add(pb with { TargetResourceRef = NormalizeZzmiRhs(pb.TargetResourceRef) });
+                    break;
+
+                case LegacyTextureSlotOp leg:
+                    var normLegRef = NormalizeZzmiRhs(leg.TargetResourceRef);
+                    if (matCapResources.Contains(normLegRef)
+                        && !normLegRef.StartsWith("ref ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        normLegRef = "ref " + normLegRef;
+                    }
+                    result.Add(leg with { TargetResourceRef = normLegRef });
+                    break;
+
+                case ResourceBindOp bind:
+                    var mapped = bind.ResourceRef;
+                    if (bind.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase)
+                        && ibRenameMap is not null
+                        && ibRenameMap.TryGetValue(mapped, out var newIb))
+                    {
+                        mapped = newIb;
+                    }
+                    else if (vbRenameMap is not null && vbRenameMap.TryGetValue(mapped, out var newVb))
+                    {
+                        mapped = newVb;
+                    }
+                    var prep = bind.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase) && isConditionalGeom && conditionalPrependedOps is not null
+                        ? conditionalPrependedOps
+                        : (bind.PrependedOps is not null
+                            ? BindOps(bind.PrependedOps, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom)
+                            : null);
+                    result.Add(bind with { ResourceRef = mapped, PrependedOps = prep });
+                    break;
+
+                case DrawIndexedOp { Count: { } c } di when singleIbDrawRemap is not null
+                                                            && singleIbDrawRemap.TryGetValue((c, di.Start, di.BaseVertex), out var remapped):
+                    result.Add(new DrawIndexedOp(remapped.Count, remapped.Start, remapped.Base));
+                    break;
+
+                case TtlDrawOp { Count: { } tc } td when singleIbDrawRemap is not null
+                                                         && singleIbDrawRemap.TryGetValue((tc, td.Start ?? 0, td.BaseVertex ?? 0), out var remappedTtl):
+                    result.Add(td with { Count = remappedTtl.Count, Start = remappedTtl.Start, BaseVertex = remappedTtl.Base });
+                    break;
+
+                case RfxDrawOp { Count: { } rc } rd when singleIbDrawRemap is not null
+                                                         && singleIbDrawRemap.TryGetValue((rc, rd.Start, rd.BaseVertex), out var remappedRfx):
+                    result.Add(new RfxDrawOp(remappedRfx.Count, remappedRfx.Start, remappedRfx.Base));
+                    break;
+
+                case VarDeclOp vd when vd.InitialValueExpr is not null:
+                    result.Add(vd with { InitialValueExpr = NormalizeZzmiRhs(vd.InitialValueExpr) });
+                    break;
+
+                case RawPassthroughOp raw:
+                    result.Add(raw with { Text = NormalizeZzmiRhs(raw.Text) });
+                    break;
+
+                case AssignOp a:
+                    result.Add(a with { ValueExpr = NormalizeZzmiRhs(a.ValueExpr) });
+                    break;
+
+                case IfChainOp ic:
+                    var branches = ic.Branches
+                        .Select(b => b with
+                        {
+                            ConditionRaw = b.ConditionRaw is not null ? NormalizeZzmiRhs(b.ConditionRaw) : null,
+                            Body = BindOps(b.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom)
+                        })
+                        .ToList();
+                    result.Add(new IfChainOp(branches));
+                    break;
+
+                default:
+                    result.Add(op);
+                    break;
+            }
+        }
+        return result;
+    }
+
+    private static string NormalizeZzmiRhs(string text) =>
+        text.Contains(@"Resource\ZZMI\", StringComparison.OrdinalIgnoreCase)
+            ? ZzmiRhsSlotRegex.Replace(text, @"Resource\PB\$1")
+            : text;
+
+    private static bool HasIbAssignInOps(IReadOnlyList<LoweredDrawOp> ops) =>
+        DrawLoweringPass.EnumerateAllOps(ops).Any(o =>
+            (o is ResourceBindOp b && b.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase))
+            || (o is AssignOp a && a.Target.Equals("ib", StringComparison.OrdinalIgnoreCase)));
+
+    private static bool ContainsHandlingSkip(IReadOnlyList<LoweredDrawOp> ops) =>
+        DrawLoweringPass.EnumerateAllOps(ops).Any(o =>
+            o is AssignOp a
+            && a.Target.Equals("handling", StringComparison.OrdinalIgnoreCase)
+            && a.ValueExpr.Equals("skip", StringComparison.OrdinalIgnoreCase));
+
+    private static HashSet<string> BuildValidRunTargets(V4CompiledPlan plan)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CommandListSkinTexture" };
+        foreach (var h in plan.ReachableHelperSections) set.Add(h.Name);
+        foreach (var ui in plan.UiOverlayShaderSections) set.Add(ui.Name);
+        foreach (var cs in plan.BlendCustomShaderSections.Keys) set.Add(cs);
+        foreach (var cs in plan.StandaloneCbvPatchSections) set.Add(cs.Name);
+        foreach (var cs in plan.StandaloneMorphSections) set.Add(cs.Name);
+        foreach (var sk in plan.MultiPartSkeletonPlans) set.Add(sk.BarrierCommandListName);
+        foreach (var ob in plan.OffscreenBakePlans) set.Add(ob.Source.TriggerCommandListName);
+        foreach (var cb in plan.ComputeBakePlans) set.Add(cb.Source.HoistedCommandListName);
+        return set;
+    }
+
+    private static bool IsKnownRunTarget(string target, HashSet<string> validTargets)
+    {
+        var t = target.Trim();
+        return validTargets.Contains(t)
+               || t.StartsWith(@"CommandList\PB\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int TryResolveBufferElementByteSize(IReadOnlyDictionary<string, string> props)
+    {
+        if (props.TryGetValue("stride", out var strideStr) && int.TryParse(strideStr, out var stride) && stride > 0)
+        {
+            return stride;
+        }
+        if (!props.TryGetValue("format", out var rawFmt)) return 0;
+        var fmt = rawFmt.ToUpperInvariant();
+        if (fmt.StartsWith("DXGI_FORMAT_", StringComparison.Ordinal)) fmt = fmt["DXGI_FORMAT_".Length..];
+
+        if (fmt.StartsWith("R32G32B32A32_", StringComparison.Ordinal)) return 16;
+        if (fmt.StartsWith("R32G32B32_", StringComparison.Ordinal)) return 12;
+        if (fmt.StartsWith("R32G32_", StringComparison.Ordinal) || fmt.StartsWith("R16G16B16A16_", StringComparison.Ordinal)) return 8;
+        if (fmt.StartsWith("R32_", StringComparison.Ordinal) || fmt.StartsWith("R16G16_", StringComparison.Ordinal) || fmt.StartsWith("R8G8B8A8_", StringComparison.Ordinal) || fmt.StartsWith("B8G8R8A8_", StringComparison.Ordinal)) return 4;
+        if (fmt.StartsWith("R16_", StringComparison.Ordinal) || fmt.StartsWith("R8G8_", StringComparison.Ordinal)) return 2;
+        if (fmt.StartsWith("R8_", StringComparison.Ordinal)) return 1;
+        return 0;
+    }
+
+    private static string FormatSectionTrimmed(IniSectionNode section) =>
+        IniParser.FormatSection(section).TrimEnd();
+
+    private static string FormatSectionBodyTrimmed(IniSectionNode section)
+    {
+        var formatted = IniParser.FormatSection(section).Replace("\r\n", "\n");
+        var nl = formatted.IndexOf('\n');
+        return nl >= 0 ? formatted[(nl + 1)..].TrimEnd() : string.Empty;
+    }
+}

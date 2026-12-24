@@ -108,24 +108,47 @@ public sealed class V4ConverterService
 
         try
         {
-            if (plan is not null)
+            if (plan is null)
             {
-                CrossPartBorrowPass.Apply(plan);
-                GeometryMergePass.Apply(plan);
-                DrawLoweringPass.Apply(plan, options.UseSharedCoreFallbackResources);
-                PresentAndControlFlowPass.Apply(plan);
-                analysis = plan.LegacyMatch;
+                return new AutoConvertResult(
+                    false,
+                    "无法构建 Converter V4 编译计划（未命中角色或皮肤）。",
+                    null,
+                    report.MatchedSkin,
+                    report,
+                    null,
+                    report.Warnings);
             }
 
-            using var overlayVfs = V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, options.UseSharedCoreFallbackResources);
+            PresentAndControlFlowPass.Apply(plan);
+            analysis = plan.LegacyMatch;
+
             var (generatedIni, v4Report) = V4IniCodeGenerator.EmitPackage(
-                meg,
-                overlayVfs,
-                analysis,
+                plan,
                 pkgRoot,
                 shadersDir,
-                options,
-                plan);
+                options);
+
+            if (generatedIni is null || v4Report is null)
+            {
+                var irErrors = plan.VerificationDiagnostics
+                    .Where(d => d.Severity == V4DiagnosticSeverity.Error)
+                    .ToList();
+                var errMsg = irErrors.Count > 0
+                    ? string.Join("；", irErrors.Select(e => $"[{e.Code}] {e.Message}").Distinct())
+                    : "未知 IR 校验错误";
+                return new AutoConvertResult(
+                    false,
+                    $"V4 IR 校验未通过：{errMsg}",
+                    null,
+                    report.MatchedSkin,
+                    report,
+                    null,
+                    report.Warnings);
+            }
 
             // Offline self-validation via ModDiagnosticService + strict PortIniValidator.
             var diag = RunOfflineDiagnostics(tempWork, pkgRoot, generatedIni.ModId, profile.DisplayName);

@@ -53,6 +53,35 @@ internal sealed class V4CompiledPlan
     public Dictionary<string, AuxVb1Plan> SharedAuxVb1Plans { get; }
         = new(StringComparer.OrdinalIgnoreCase);
 
+    // 5b. Phase 4 assembled PreSkin, skeleton, bake, and helper closure state.
+    public List<AssembledMultiPartSkeletonPlan> MultiPartSkeletonPlans { get; } = [];
+    public List<AssembledOffscreenBakePlan> OffscreenBakePlans { get; } = [];
+    public List<AssembledComputeBakePlan> ComputeBakePlans { get; } = [];
+    public List<IniSectionNode> StandaloneCbvPatchSections { get; } = [];
+    public List<IniSectionNode> StandaloneMorphSections { get; } = [];
+    public List<IniSectionNode> UiOverlayShaderSections { get; } = [];
+    public List<TextureComputeShaderInfo> TextureComputeShaders { get; } = [];
+    public Dictionary<string, IniSectionNode> BlendCustomShaderSections { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> ReferencedBlendCustomShaders { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> MergedBoneCeilingsByDx12IbHash { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> CbPatchAlignedUavResources { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> RequiredGenericShaders { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> UiSavedSlotResources { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PreSkinKeyToSkinnedOutRes { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PreSkinKeyToPartId { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public bool NeedsOriginalT7 { get; internal set; }
+    public bool NeedsFlatNormalMap { get; internal set; }
+    public bool NeedsEmptyGlowMap { get; internal set; }
+    public bool DeferredComputeAttached { get; internal set; }
+
     // 6. Explicit surviving resource dependencies.
     public HashSet<string> LiveResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -63,7 +92,188 @@ internal sealed class V4CompiledPlan
 internal sealed record CompiledPreSkinPlan(
     CharacterPartProfile TargetPart,
     VbGroupInfo? VbGroup,
-    IniSectionNode? SourceVbSection);
+    IniSectionNode? SourceVbSection,
+    AssembledPreSkinPlan? Assembly = null);
+
+internal enum PreSkinBlendUpgradeKind
+{
+    DirectCopy = 0,
+    CompactTo32 = 1,
+    Sanitize32Bounds = 2
+}
+
+internal sealed record AssembledLiveMorphSpec(
+    LiveMorphRetargetPipeline Pipeline,
+    IReadOnlyList<(int Slot, string OrigResName, string OutResName, string VfsPath, int Stride, int ElemCount)> RecoverExtraSrvs,
+    IReadOnlyList<(int Slot, string OrigResName, string OutResName, string VfsPath, int Stride)> ApplyExtraSrvs,
+    Dictionary<(string Kind, int Slot), (int Elements, int Stride)> SlotDims,
+    string WeightsOutResName,
+    int WeightsStride,
+    int WeightsCount,
+    string MorphedOutResName,
+    string RecoverCsSection,
+    string RecoverHlslFile,
+    string ApplyCsSection,
+    string ApplyHlslFile);
+
+internal sealed record AssembledShapeKeyStepSpec(
+    ShapeKeyStep Step,
+    int StepIndex,
+    string ShapeOutResName,
+    string ShapeVfsPath,
+    string ShaderSectionName,
+    string ShaderFile,
+    string? PrevVarName);
+
+internal sealed record AssembledShapeKeySpec(
+    string MorphPosResName,
+    string InitShaderName,
+    string InitVarName,
+    IReadOnlyList<AssembledShapeKeyStepSpec> Steps,
+    IReadOnlyList<string> DirtyClauses,
+    IReadOnlyList<string> UpdatePrevLines);
+
+internal sealed record AssembledPreSkinVariant(
+    VbVariantPair Pair,
+    int VariantIndex,
+    string Suffix,
+    string BasePosResName,
+    string SkinInputPosResName,
+    string BlendResName,
+    string PosVfsPath,
+    string BlendVfsPath,
+    int PosStride,
+    int RawBlendStride,
+    int EffectiveBlendStride,
+    int? EffectiveBoneLimit,
+    PreSkinBlendUpgradeKind BlendUpgradeKind,
+    int VertexCount,
+    int GroupsX,
+    string RestShaderFile,
+    string SkinShaderSectionName,
+    AssembledLiveMorphSpec? LiveMorph = null,
+    AssembledShapeKeySpec? ShapeKey = null);
+
+internal sealed record AssembledTexcoordVariant(
+    string SourceResName,
+    string OutputResName,
+    string VfsPath,
+    int RawStride,
+    int EffectiveStride,
+    bool UpgradeFace36To48);
+
+internal sealed record AssembledPreSkinMorphSpec(
+    V4PreSkinMorphChain Chain,
+    string RestSectionName,
+    string MorphedSectionName,
+    string MorphedShaderFile,
+    IReadOnlyList<IniStmtNode> ResolvedDriverStatements);
+
+internal sealed record AssembledPostSkinMorphSpec(
+    V4PostSkinMorphChain Chain,
+    string SkinnedRawResName,
+    string? SkinnedU32ResName,
+    string? Vb40ToU32SectionName,
+    string? PostMorphU32ResName,
+    string? U32ToVb40SectionName,
+    string PostMorphInResName,
+    string PostMorphOutResName,
+    string? ConditionalSkinRawSectionName,
+    int Dispatch64,
+    string ResolvedMorphShaderSectionText,
+    IReadOnlyList<string> PostStepRunLines);
+
+internal sealed record AssembledBoneRewritePassSpec(
+    V4BonePaletteRewritePass Pass,
+    int PassIndex,
+    int RangeDispatch,
+    string RangeShaderSectionName,
+    string ActivePaletteResName,
+    string? ResolvedRewriteShaderText);
+
+internal sealed record AssembledBoneRewriteSpec(
+    V4BonePaletteRewriteChain Chain,
+    int MaxBoneSlots,
+    int Float4Count,
+    int BoneDispatch,
+    string Dx11OrigResName,
+    string Dx11OutResName,
+    string ModPaletteResName,
+    string ToDx11SectionName,
+    string ToDx12SectionName,
+    IReadOnlyList<AssembledBoneRewritePassSpec> Passes);
+
+internal sealed record AssembledVbStreamSpec(
+    V4VbStreamPreSkinChain Chain,
+    string StreamSkinSectionName,
+    string StreamShaderFile,
+    string PosOutFileName,
+    string BlendOutFileName,
+    string StreamBlendInputResName,
+    string? BlendStructResName,
+    string? U32ToBlendCsName,
+    int Dispatch64,
+    IReadOnlyList<string> ExpandedDriverLines);
+
+internal sealed record AssembledPreSkinPlan(
+    string PreSkinKey,
+    string PartId,
+    string SkinnedOutResName,
+    string LivePaletteResName,
+    string CommandListSectionName,
+    string TextureOverrideSectionName,
+    int MaxVertexCount,
+    int SharedPosStride,
+    bool UseCommandListScope,
+    bool IsPrimaryPart,
+    IReadOnlyList<AssembledPreSkinVariant> Variants,
+    IReadOnlyList<AssembledTexcoordVariant> TexcoordVariants,
+    string? TexcoordBlock,
+    string? BlendBlock,
+    IReadOnlyDictionary<string, string> TexcoordRenameMap,
+    IReadOnlyDictionary<string, string> BlendRenameMap,
+    IReadOnlyList<string> ActiveFlagAssignments,
+    AssembledPreSkinMorphSpec? PreSkinMorph = null,
+    AssembledPostSkinMorphSpec? PostSkinMorph = null,
+    AssembledBoneRewriteSpec? BoneRewrite = null,
+    AssembledVbStreamSpec? VbStream = null,
+    string? PaletteResourceOverride = null,
+    List<string>? SkeletonCaptureInjections = null,
+    bool SuppressDirectSkinRun = false,
+    List<string>? ExtraPreSkinRunLines = null);
+
+internal sealed record AssembledSkeletonSourceSpec(
+    V4SkeletonCaptureSource Source,
+    int Index,
+    string PartId,
+    string PaletteResName,
+    int LiveBoneCount,
+    int Float4Count,
+    int Dx12ToDx11Dispatch,
+    string Dx11BonesResName,
+    string ScratchResName,
+    string Dx12ToDx11SectionName);
+
+internal sealed record AssembledMultiPartSkeletonPlan(
+    V4MultiPartSkeletonAssemblyChain Chain,
+    string MergedDx11ResName,
+    string MergedDx12ResName,
+    string AssembleSectionName,
+    string ToDx12SectionName,
+    string BarrierCommandListName,
+    int TotalMergedBones,
+    int MergedFloat4Count,
+    int AssembleDispatchX,
+    int ToDx12DispatchX,
+    IReadOnlyList<AssembledSkeletonSourceSpec> Sources,
+    IReadOnlyList<string> TargetSkinRunNames);
+
+internal sealed record AssembledOffscreenBakePlan(
+    V4OffscreenGraphicsBakePlan Source,
+    string? PresentGuardExpr);
+
+internal sealed record AssembledComputeBakePlan(
+    V4HoistedComputeTextureBakePlan Source);
 
 internal sealed class CompiledDrawPlan
 {

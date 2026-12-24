@@ -43,7 +43,8 @@ internal sealed record DrawLoweringContext(
     HashSet<string> ReferencedResources,
     HashSet<string> ReferencedCustomShaders,
     List<TextureScopeBinding>? ScopeRecorder = null,
-    string? ScopePrefix = null);
+    string? ScopePrefix = null,
+    IReadOnlySet<string>? CapturedAuxPsSlotResources = null);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -136,6 +137,9 @@ internal static class DrawLoweringPass
         @"^CommandList\\TTL\\(?:Draw|D|Transparency|T|Component|C)\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Dictionary<string, IReadOnlyList<IniStmtNode>> EmptyCallableStmts =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static readonly Regex RfxRunTargetRegex = new(
         @"^CommandList\\RabbitFX\\Run\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -147,6 +151,7 @@ internal static class DrawLoweringPass
         var knownResources = BuildKnownResourceNames(plan);
         var copyBlockedResources = BuildCopyBlockedResources(meg);
         var uiSavedSlotResources = BuildUiSavedSlotResources(meg, copyBlockedResources);
+        var capturedAuxPsSlotResources = BuildCapturedAuxPsSlotResources(meg, copyBlockedResources);
         var preservedCbPatch = meg.PreservedCbPatchAliases;
         var strippedSections = new HashSet<string>(
             frontend.StrippedSectionNames.Concat(meg.PrunedSectionNames),
@@ -414,7 +419,8 @@ internal static class DrawLoweringPass
                 ReferencedResources: referencedResources,
                 ReferencedCustomShaders: referencedCustomShaders,
                 ScopeRecorder: scopes,
-                ScopePrefix: $"{part.PartId}:{draw.SectionName}");
+                ScopePrefix: $"{part.PartId}:{draw.SectionName}",
+                CapturedAuxPsSlotResources: capturedAuxPsSlotResources);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -590,7 +596,8 @@ internal static class DrawLoweringPass
                 InitialHasPendingPbSlots: false,
                 TargetSlotOverride: null,
                 ReferencedResources: referencedResources,
-                ReferencedCustomShaders: referencedCustomShaders);
+                ReferencedCustomShaders: referencedCustomShaders,
+                CapturedAuxPsSlotResources: capturedAuxPsSlotResources);
 
             var loweredHelper = LowerSection(hStmts, hCtx);
             plan.LoweredHelperCommandLists[helperName] = loweredHelper;
@@ -611,7 +618,9 @@ internal static class DrawLoweringPass
         var state = new LoweringState(ctx);
         var ops = LowerBlock(stmts, ctx, state, depth: 0);
         state.FlushPendingConditionalAutoDraw(ops);
-        if (Is3dMode(ctx.Mode))
+        if (Is3dMode(ctx.Mode)
+            && (ctx.Mode != DrawLoweringMode.Helper3D
+                || HasTransitiveDrawCallInOps(ops, EmptyCallableStmts)))
         {
             state.FlushPendingPbSlots(ops, LoweredDrawPhase.Normal);
         }
@@ -769,6 +778,7 @@ internal static class DrawLoweringPass
 
         var entrySnapshot = state.CaptureBranchSnapshot();
         var anyBranchConsumedMask = false;
+        var anyBranchStagedPbSlots = false;
         var loweredBranches = new List<LoweredIfBranch>(ic.Branches.Count);
 
         foreach (var br in ic.Branches)
@@ -796,8 +806,18 @@ internal static class DrawLoweringPass
 
             if (condAst is not null)
             {
+                var origWasWrappedOr = condRaw is not null
+                    && condAst is IniBinaryExpr { Operator: "||" }
+                    && condRaw.TrimStart().StartsWith('(')
+                    && condRaw.TrimEnd().EndsWith(')');
                 condAst = RewriteDx11Predicates(condAst);
                 condRaw = IniExprPrinter.Print(condAst);
+                if (origWasWrappedOr
+                    && condAst is IniBinaryExpr { Operator: "||" }
+                    && !condRaw.StartsWith('('))
+                {
+                    condRaw = $"({condRaw})";
+                }
             }
 
             var brOps = LowerBlock(br.Body, ctx, state, depth + 1);
@@ -810,11 +830,19 @@ internal static class DrawLoweringPass
             {
                 anyBranchConsumedMask = true;
             }
+            if (state.HasPendingPbSlots)
+            {
+                anyBranchStagedPbSlots = true;
+            }
 
             loweredBranches.Add(new LoweredIfBranch(condRaw, condAst, brOps));
         }
 
         state.RestoreBranchSnapshot(entrySnapshot);
+        if (anyBranchStagedPbSlots)
+        {
+            state.HasPendingPbSlots = true;
+        }
         if (anyBranchConsumedMask)
         {
             state.TtlMaskEmittedForCurrentDraw = false;
@@ -1181,6 +1209,17 @@ internal static class DrawLoweringPass
                     state.PendingConditionalAutoDrawDepth = depth;
                 }
             }
+            else if (ctx.IbRenameMap is null
+                     && ctx.Mode == DrawLoweringMode.Helper3D
+                     && (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase)
+                         || (ctx.KnownResourceNames is not null && ctx.KnownResourceNames.Contains(cleanRhs))))
+            {
+                ops.Add(new ResourceBindOp("ib", cleanRhs));
+                if (!cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.ReferencedResources.Add(cleanRhs);
+                }
+            }
             return;
         }
 
@@ -1220,10 +1259,14 @@ internal static class DrawLoweringPass
         }
 
         // 5. RabbitFX FXMap (ps-t18) / GlowMap (ps-t17) / params.
+        // Skip routing literal ps-t17/ps-t18 when the RHS is a captured save/restore backup buffer
+        // (e.g. ModSmith `Resource* = ref ps-t17/18` restore helpers).
         if (ctx.EnableRabbitFxRouting && ctx.UseSharedCoreFallbackResources)
         {
+            var isCapturedAuxBackup = ctx.CapturedAuxPsSlotResources is not null
+                                      && ctx.CapturedAuxPsSlotResources.Contains(cleanRhs);
             if (lhs.Equals(@"Resource\RabbitFX\FXMap", StringComparison.OrdinalIgnoreCase)
-                || lhs.Equals("ps-t18", StringComparison.OrdinalIgnoreCase))
+                || (lhs.Equals("ps-t18", StringComparison.OrdinalIgnoreCase) && !isCapturedAuxBackup))
             {
                 if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1240,7 +1283,7 @@ internal static class DrawLoweringPass
             }
 
             if (lhs.Equals(@"Resource\RabbitFX\GlowMap", StringComparison.OrdinalIgnoreCase)
-                || lhs.Equals("ps-t17", StringComparison.OrdinalIgnoreCase))
+                || (lhs.Equals("ps-t17", StringComparison.OrdinalIgnoreCase) && !isCapturedAuxBackup))
             {
                 if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1863,6 +1906,33 @@ internal static class DrawLoweringPass
         return set;
     }
 
+    private static HashSet<string> BuildCapturedAuxPsSlotResources(
+        ModExecutionGraph meg,
+        HashSet<string> copyBlockedResources)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                foreach (var st in EnumerateAllStmts(sec.Statements))
+                {
+                    if (st is not IniAssignmentStmt a) continue;
+                    var rhs = a.RightRawValue.Trim();
+                    if (Regex.IsMatch(rhs, @"^ref[ \t]+ps-t1[78]\b", RegexOptions.IgnoreCase))
+                    {
+                        var lhs = a.LeftTarget.Trim();
+                        if (copyBlockedResources.Contains(lhs))
+                        {
+                            result.Add(lhs);
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     private static HashSet<string> BuildUiSavedSlotResources(
         ModExecutionGraph meg,
         HashSet<string> copyBlockedResources)
@@ -2187,26 +2257,14 @@ internal static class DrawLoweringPass
         visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var s in EnumerateAllStmts(stmts))
         {
-            switch (s)
+            if (s is IniRunStmt r)
             {
-                case IniRunStmt r:
-                    var tgt = r.TargetSection.Trim();
-                    if (RfxRunTargetRegex.IsMatch(tgt)) return true;
-                    if (visited.Add(tgt) && callables.TryGetValue(tgt, out var cb) && BodyUsesRabbitFxTransitively(cb, callables, visited))
-                    {
-                        return true;
-                    }
-                    break;
-                case IniAssignmentStmt a:
-                    var lhs = a.LeftTarget.Trim();
-                    if (lhs.StartsWith(@"Resource\RabbitFX\", StringComparison.OrdinalIgnoreCase)
-                        || lhs.StartsWith(@"$\RabbitFX\", StringComparison.OrdinalIgnoreCase)
-                        || lhs.Equals("ps-t17", StringComparison.OrdinalIgnoreCase)
-                        || lhs.Equals("ps-t18", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                    break;
+                var tgt = r.TargetSection.Trim();
+                if (RfxRunTargetRegex.IsMatch(tgt)) return true;
+                if (visited.Add(tgt) && callables.TryGetValue(tgt, out var cb) && BodyUsesRabbitFxTransitively(cb, callables, visited))
+                {
+                    return true;
+                }
             }
         }
         return false;
