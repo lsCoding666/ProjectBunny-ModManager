@@ -1,4 +1,7 @@
-# Converter V4 纯 IR 架构重构与实机修复复盘
+# Converter V4 纯 IR 架构重构与实机修复复盘（中期快照）
+
+> [!NOTE]
+> 本文档记录 Phase 0–5 刚落地时的中期快照（`94ae793`，380 项单测、首批 5 套 Mod）；涵盖全部 100 套真实 DX11 Mod 实机验证与 `KB-001` ~ `KB-031` 最终交付结果的完整总结请见：[`CONVERTER_V4_2_5_OVERHAUL_SUMMARY.md`](./CONVERTER_V4_2_5_OVERHAUL_SUMMARY.md)。
 
 > **复盘周期**：2026-12-24（基线 `178215a` → `94ae793`，共 8 个核心提交）  
 > **对应蓝图**：[`CONVERTER_V4_PURE_IR_ARCHITECTURE_PLAN.md`](./CONVERTER_V4_PURE_IR_ARCHITECTURE_PLAN.md)  
