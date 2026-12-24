@@ -24,6 +24,9 @@
 | **KB-013** | 纯贴图换脸键（如 `0`）失效，或角色多段头发切色撕裂（中间白发、两侧原版深棕） | `run = CommandListSkinTexture` 连续 IB 触发组被丢弃，后续共享 `this =` 贴图段未关联全部 IB 部位（且沿用他角色段名时语义兜底落空） | 已根治 (`0a4d5ac`) | `ye_shunguang_crimson_moon_white_plume_base_ver_34`（Face / Hair / Part4 / Part7） |
 | **KB-014** | 含 2D 交互菜单的 Mod 在 V4 转换校验阶段报「引用了未定义的资源」直接阻断 | 作者漏打包可选 UI 装饰图（如 `Header.png`/`Footer.png`），打包阶段删去了缺失文件 `[Resource*]` 但降低阶段仍按已知资源发射 `ps-t100 = Resource...` | 已根治 (`4268604`) | `林德维恩婚纱.zip`（`UIHeader` / `UIFooter`） |
 | **KB-015** | 跨部件 `so0` 借用角色下半身/手臂/躯干错显原版水手服贴图，或分发贴图高光/AO 反相 | `Legs` 等 `so0` 合并消费者未绑定自身 `Diffuse` 且未从 `Body` 生产者继承纠偏贴图；`allClassicTexByHash` 分发的 `ps-t5`/`ps-t6` 未触发通道互换纠偏 | 已根治 (`fc7685e`) | `yzmodori.zip`（浮波柚叶 `Legs` / `Accessory`） |
+| **KB-016** | 含 `$\RabbitFX\RabbitFXFilter` 条件的 Mod 转换校验直接报未定义外部命名空间变量阻断 | `DrawLoweringPass.LowerIfChain` 中和外部库变量后仍复用旧的 `branch.ConditionAst`，把已中和的 `ps != 2` 覆写回原始 `$\RabbitFX\RabbitFXFilter` | 已根治 (`aa61301`) | `remielle_og_variant_seraphic_sin_v02_nsfw.rar` |
+| **KB-017** | 含 `VbStream` 形态/滑块计算着色器的角色 Mod 全部 UI 开关与滑块无反应、模型退回纯原版 | `V4AssetPackager` 重复输出 `filename =` 静态缓冲覆盖 `RWBuffer`；且 DX12 `= copy` 对 `RWBuffer` 创建无 `ALLOW_UNORDERED_ACCESS` 的只读快照致 `cs-u5` 报 `binding_unavailable`、`PreSkin` 未发布 `SkinnedOut` | 已根治 | `lindverneskintoggle_og_foresta_cf170.zip`（林德薇恩 `晴夜闲游`） |
+| **KB-018** | 启用临时切小 IB/VB1 保存恢复（`ref ib`/`ref vb1`）的皮肤后，衣服可见但身体/腿/鞋子整块消失 | DX12 运行时 `ResourceSave = ref ib/vb1` 传入 `boundAllocation=nullptr` 对 Mod 自建上传缓冲查表失败置空，后续 `ib = ResourceSave` 无法恢复主 IB 导致身体与鞋子越界消失；且 `DrawLoweringPass` 误删 `vb1 = ref ResourceSave` | 已根治 | `lindverneskintoggle_og_foresta_cf170.zip`（`BodyA` / `BodyB` / `CommandListq1ac9808228ec`） |
 
 ---
 
@@ -294,6 +297,62 @@
   2. 在 `ResolveAndNormalizeSiblingTextures` 中按 `Dx11IniSyntax.ResolveTextureSlot` 同步识别 `"ps-t5"`/`"ps-t6"`，使 `allClassicTexByHash` 分发的贴图对同样受 DDS 通道物理证据纠偏保护。
   3. 在 [`yuzuha-ukinami.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/yuzuha-ukinami.json) 补齐 `Legs` 共享贴图哈希并清理 `Accessory` 误收录的背包哈希；在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增无贴图哈希指纹下的合成回归单测 `V4Converter_InheritsSo0ProducerSiblingTextures_WhenMergedConsumerLacksDiffuseEvenWithoutProfileTextureHashes`。
 - **适用边界**：所有采用经典 XXMI `this =` + 跨部件 `so0` 合并（如 `Legs` 借用 `Body`）且共用同一贴图图集的角色 Mod。
+
+---
+
+### KB-016：`LowerIfChain` 中和外部库条件变量后沿用过期 `ConditionAst`
+
+- **实机症状**：
+  - 蕾米埃尔 `remielle_og_variant_seraphic_sin_v02_nsfw.rar` 在 V4 转换校验阶段直接失败：`引用了未定义的外部命名空间变量 $\RabbitFX\RabbitFXFilter`。
+- **取证与排查过程**：
+  1. 检查源 INI：存在 `if ps != $\RabbitFX\RabbitFXFilter`（用于判断当前绘制是否为 RabbitFX 描边/特效着色器）。
+  2. 追踪 `DrawLoweringPass.LowerIfChain`：`NeutralizeStrippedExternalVarsInExpression` 已经正确把条件文本改写为 `ps != 2`，但紧接着构建 `LoweredIfBranch` 时仍把原始未修改的 `branch.ConditionAst` 传给表达式重写器，导致打印阶段把原始 `$\RabbitFX\RabbitFXFilter` 又写回了 `port_v2.ini`。
+- **根本原因**：
+  - `IniIfBranch` 同时携带 `ConditionRaw` 文本与预解析 `ConditionAst`；当 `NeutralizeStrippedExternalVarsInExpression` 改写了 `ConditionRaw` 却未同步重解析 `ConditionAst` 时，AST 优先于文本生效，令外部变量中和形同虚设。
+- **通用修复方案**（Commit `aa61301`）：
+  1. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 的 `LowerIfChain` 中，凡 `NeutralizeStrippedExternalVarsInExpression` 改写了条件文本，即用 `IniExprParser.TryParse` 同步重解析 `ConditionAst`。
+  2. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 补充回归单测验证中和后的条件零残留外部变量。
+- **适用边界**：所有在 `if`/`elif` 条件中引用已剥离外部库变量（如 `$\RabbitFX\RabbitFXFilter`、`$\ORFix\*` 等）的 DX11 Mod。
+
+---
+
+### KB-017：`VbStream` 重复静态工作缓冲声明 + `= copy` 破坏 `RWBuffer` UAV 可写标记
+
+- **实机症状**：
+  - 林德薇恩 `lindverneskintoggle_og_foresta_cf170.zip`（晴夜闲游）可按 `/` 正常呼出 2D 交互菜单、点击开关与拖动滑块均能写入 `d3dx_user.ini`，但角色模型完全没有任何变化（所有开关和滑块均无反应）。
+- **取证与排查过程**：
+  1. 实机检查 `d3d12_log.txt`：每帧连续刷屏 `func=DX12CustomCompute,status=binding_unavailable,section=CustomShader\...\qf0921a7714ba,kind=1,slot=5`（`q20958dfef864` / `qa4da66cbfeab` / `q236e853d6bb2` / `qb25246b5e421` / `qa7952322e482` 共 6 个形态/滑块 CS 全部 `kind=1` UAV 绑定失败）。
+  2. 实机运行 `pb_pipe_diag.py active-resources` 与 `SKIN_PROBE`：确认 `TextureOverride_PreSkin_Body` 每帧都在触发，但因内部 CS 失败导致 `Resource_Body_SkinnedOut` 未发布，角色 `vb0` 保持原版 30,921 顶点（`vb0PreSkinProducerTag == 0`），`BodyA`/`BodyB` 全部因 PreSkin 身份校验不匹配而未接管（`evictable_tex_cnt = 0`），整个人退回纯原版模型。
+  3. 排查 `port_v2.ini` 与运行时 `DX12CustomCompute.cpp` 发现双重根因：
+     - **根因 1（重复段覆盖）**：`V4AssetPackager` 未将 `PreSkin` / `VbStream` 的 `EmittedWorkBufferSections` 加入 `alreadyEmittedRes`，导致 8 个 `RWBuffer` 工作缓冲在文件末尾又被 `LiveResources` 以原始 DX11 `filename = PortMeshes\*.buf` 静态缓冲重复输出了一遍，把可写 `RWBuffer` 盖成只读静态上传缓冲。
+     - **根因 2（`= copy` 丢 UAV 标志）**：去重后 `binding_unavailable` 仍存在。追踪 `DX12CustomCompute.cpp` `RecordBufferSnapshot(..., copyDesc = false)`（line 3130）与 `ResolveBuffer`（line 1219）发现：`ResourceWork = copy ResourceV4_*_Vb0Cur` 走 `copyDesc = false`，分配的会话快照**不带 `D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS`**（`writableRegionRef = false`）；随后 `CustomShader` 绑定 `cs-u5 = ResourceWork` 时，`ResolveBuffer` 优先命中 `session.snapshots` 中的只读快照并直接拒绝 UAV 写入。
+- **根本原因**：
+  - V4 打包阶段遗漏排除 `PreSkin` 阶段已发射的合成/工作缓冲；且在 DX12 运行时下，对 `RWBuffer<uint>` 工作缓冲直接写 `ResourceWork = copy <src>` 会创建不可写的会话拷贝快照，破坏后续就地变形 CS 的 UAV 绑定。
+- **通用修复方案**：
+  1. 在 [`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs) 中将所有 `PreSkinPlans`（含 `SkinnedOut`/`LivePalette`/`PreSkinMorph`/`PostSkinMorph`/`BoneRewrite`/`VbStream.EmittedWorkBufferSections`）、`MultiPartSkeletonPlans`、`ComputeBakePlans` 已发射资源全部预填进 `alreadyEmittedRes`，彻底杜绝重复 `[Resource*]` 段。
+  2. 新增通用零售签名 SM6 计算着色器 [`generic_copy_u32_dx12.hlsl`](file:///d:/ProjectBunny-Test/ModManager/bundled-skills/port-dx12-mods/shaders/generic_copy_u32_dx12.hlsl)（`Buffer<uint> t0 -> RWBuffer<uint> u0`, `numthreads(256, 1, 1)`）及 `.cso`；在 [`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs) 与 [`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs) 中将 `VbStream` 工作缓冲的 `ResourceWork = copy <src>` 自动降级为 `CustomShader_V4_CopyU32_*` 原生计算拷贝（并将使用 `copy vb0/vb2` 的单着色器变形链统一移交 `HoistVbStreamPreSkinChains` 处理）。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增纯合成回归测试 `V4Converter_DoesNotDuplicateFileBackedWorkBuffers_WhenVbStreamPreSkinEmitsRwBuffer`。
+- **适用边界**：所有通过 `ResourceWork = copy vb0/vb2` + 就地 `RWBuffer<uint>` 计算着色器实现体型滑块、LVD 服装变形或权重补丁的 DX11 Mod。
+
+---
+
+### KB-018：IA 槽位临时保存/恢复（`ResourceSave = ref ib/vb1`）在 DX12 Mod 缓冲上失效致身体与鞋子消失
+
+- **实机症状**：
+  - 修好 KB-017 后，林德薇恩 `lindverneskintoggle_og_foresta_cf170.zip` 的衣服、裙子、头饰、手部正常渲染且 UI 可调，但整个躯干皮肤、双腿与鞋子完全消失（只剩悬空衣服）。
+- **取证与排查过程**：
+  1. 对照源 DX11 INI 与 `port_v2.ini`：
+     - `BodyA` 内部有临时切小纹理缓冲的括号：`Resourceqcd16a69c17ca = ref vb1` → `vb1 = Resourceq039b9193825e`（仅 30,921 顶点）→ `vb1 = ref Resourceqcd16a69c17ca`；`DrawLoweringPass.cs` 仅放行 `Vb1RenameMap` 内的资源，直接删掉了恢复语句 `vb1 = ref Resourceqcd16a69c17ca`，导致后续 `CommandListq1ac9808228ec` 永远卡在 30,921 顶点的小 `vb1` 上。
+     - `CommandListq1ac9808228ec`（及 `BodyB`）内部有临时切小 IB 的括号：`Resourceqc132f0b5166a = ref ib` → `ib = Resourceq918334bd09fe`（仅 1,572 索引）→ `ib = ref Resourceqc132f0b5166a` → 紧接着绘制身体（`drawindexed = 90198, 48561, 563`）和鞋子（`drawindexed = 13632, 21048, 202`）。
+  2. 核查运行时 `DX12CommandListExecutor.h`（line 6805）与 `DX12CustomCompute.cpp` `CopyIaBuffer`（line 5431）：`ResourceSave = ref ib` 调用 `DX12CopyCustomComputeIndexBuffer(..., boundAllocation = nullptr)`，因当前绑定的是 Mod 自建上传缓冲（不在游戏 `DX12ResolveBufferResourceByGpuVa` 追踪表中），拷贝直接返回 `false` 并把 `ResourceSave` 清空为 `null`；随后 `ib = ResourceSave` 无法恢复主 IB，使 `ib` 卡死在 1,572 索引的小 IB 上，后续索引偏移 `48561`（身体）与 `21048`（鞋子）全部越界退化消失。
+- **根本原因**：
+  - 在 DX12 运行时下，对已绑定为 Mod 资源的 `ib`/`vb1` 执行硬件侧 `ResourceSave = ref ib/vb1` 无法通过游戏 GPU VA 表反查到 Mod 资源对象；而 `DrawLoweringPass` 在 `Draw3D` 中也未保留 `vb1` 还原语句。
+- **通用修复方案**：
+  1. 在 [`V4CompiledPlan.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4CompiledPlan.cs)、[`IrVerificationPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/IrVerificationPass.cs) 与 [`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs) 引入按需发射的 Mod 侧 IA 别名追踪器 `[Resource_V4_CurIb]` 与 `[Resource_V4_CurVb1]`。
+  2. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中用深度栈追踪 `ResourceSave = ref ib/vb1` … `ib/vb1 = ref ResourceSave` … `ResourceSave = null` 括号：剥离失效的硬件侧 `ref ib/vb1` 快照，将恢复指令统一降级为 `ib = ref Resource_V4_CurIb` / `vb1 = ref Resource_V4_CurVb1`，并仅对括号外（depth 0）的 `ib`/`vb1` 绑定标记 `TrackAsCurrent = true`（确保 `gResourceAliases` 惰性解析不被括号内临时绑定污染）。
+  3. 在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 中，仅当 Mod 实际使用该追踪器时自动在 `TexcoordBlock` / 前置 `ib` / depth-0 `ResourceBindOp` 后同步发射 `Resource_V4_CurIb = ref ...` 与 `Resource_V4_CurVb1 = ref ...`。
+  4. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增纯合成回归单测 `V4Converter_LowersIaSlotSaveRestoreBrackets_ToModSideAliasTrackers`。
+- **适用边界**：所有在 `TextureOverride` 或 3D 辅助 `CommandList` 内使用 `ResourceSave = ref ib` / `ResourceSave = ref vb1` 临时切换子网格索引缓冲或 UV 缓冲并恢复的 DX11 Mod。
 
 ---
 

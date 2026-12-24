@@ -658,6 +658,14 @@ internal static class PreSkinPlanAssemblyPass
                     streamBlendInputRes = blendStructRes;
                 }
 
+                if (vsChain.EmittedShaderSections.Any(s =>
+                        s.Statements.OfType<IniAssignmentStmt>().Any(a =>
+                            a.LeftTarget.Trim().Equals("cs", StringComparison.OrdinalIgnoreCase)
+                            && a.RightRawValue.Contains("generic_copy_u32_dx12.cso", StringComparison.OrdinalIgnoreCase))))
+                {
+                    plan.RequiredGenericShaders.Add("generic_copy_u32_dx12.cso");
+                }
+
                 foreach (var csSec in vsChain.EmittedShaderSections)
                 {
                     CollectReferencedSymbolsFromStmts(csSec.Statements, extraCallables, extraResources);
@@ -1299,6 +1307,13 @@ internal static class PreSkinPlanAssemblyPass
             {
                 if (op is RunOp r) Enqueue(r.TargetSection, allowStrippedFallback: true);
                 if (op is LegacyTextureSlotOp leg && leg.PsSlotNumber == 7) plan.NeedsOriginalT7 = true;
+                if (op is ResourceBindOp rb)
+                {
+                    if (rb.ResourceRef.Contains("Resource_V4_CurIb", StringComparison.OrdinalIgnoreCase))
+                        plan.NeedsCurrentIbTracker = true;
+                    if (rb.ResourceRef.Contains("Resource_V4_CurVb1", StringComparison.OrdinalIgnoreCase))
+                        plan.NeedsCurrentVb1Tracker = true;
+                }
             }
             if (Regex.IsMatch(dp.SourceDraw.Body, @"^[ \t]*ps-t7[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             {
@@ -1345,6 +1360,13 @@ internal static class PreSkinPlanAssemblyPass
                 foreach (var op in DrawLoweringPass.EnumerateAllOps(loweredOps))
                 {
                     if (op is RunOp r) Enqueue(r.TargetSection);
+                    if (op is ResourceBindOp rb)
+                    {
+                        if (rb.ResourceRef.Contains("Resource_V4_CurIb", StringComparison.OrdinalIgnoreCase))
+                            plan.NeedsCurrentIbTracker = true;
+                        if (rb.ResourceRef.Contains("Resource_V4_CurVb1", StringComparison.OrdinalIgnoreCase))
+                            plan.NeedsCurrentVb1Tracker = true;
+                    }
                     CollectResourcesFromOp(op, extraResources, meg.Resources);
                 }
             }

@@ -34,6 +34,8 @@ internal static class IrVerificationPass
     private static readonly HashSet<string> BuiltinResources = new(StringComparer.OrdinalIgnoreCase)
     {
         "Resource_OriginalT7",
+        "Resource_V4_CurIb",
+        "Resource_V4_CurVb1",
         "Resource_PB_FlatNormalMap",
         "Resource_PB_EmptyGlowMap",
         Dx12ModService.SharedFlatNormalResourceName,

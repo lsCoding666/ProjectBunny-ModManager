@@ -5471,6 +5471,286 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_DoesNotDuplicateFileBackedWorkBuffers_WhenVbStreamPreSkinEmitsRwBuffer()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_vbstream_nodup_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extract");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), CreateValidBlendBuffer(3));
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "delta.buf"), new byte[3 * 16]);
+            var ib = new byte[3 * 4];
+            BitConverter.GetBytes(0u).CopyTo(ib, 0);
+            BitConverter.GetBytes(1u).CopyTo(ib, 4);
+            BitConverter.GetBytes(2u).CopyTo(ib, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), ib);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "morph.hlsl"), """
+                Texture1D<float4> IniParams : register(t120);
+                Buffer<uint> DeltaBuf : register(t51);
+                RWBuffer<uint> WorkVb : register(u5);
+                [numthreads(64, 1, 1)]
+                void main(uint3 tid : SV_DispatchThreadID)
+                {
+                    uint idx = tid.x;
+                    if (idx < 3)
+                    {
+                        float w = IniParams[118].x;
+                        uint d = DeltaBuf[idx];
+                        WorkVb[idx * 10] = asuint(asfloat(WorkVb[idx * 10]) + w * asfloat(d));
+                    }
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global persist $slider = 0.5
+                global $morph_ok = 0
+
+                [CustomShaderMorph]
+                cs = morph.hlsl
+                x118 = $slider
+                cs-t51 = ResourceDelta
+                cs-u5 = ResourceWorkVb
+                dispatch = 1, 1, 1
+
+                [CommandListRunMorph]
+                $morph_ok = 0
+                if $slider > 0
+                    ResourceWorkVb = copy vb0
+                    run = CustomShaderMorph
+                    vb0 = ref ResourceWorkVb
+                    $morph_ok = 1
+                endif
+
+                [TextureOverride_VB_Pos]
+                hash = f01b4f96
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                if DRAW_TYPE == 1
+                    run = CommandListRunMorph
+                    draw = 3, 0
+                endif
+
+                [TextureOverride_VB_Tc]
+                hash = 0cd61bf8
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_Body]
+                hash = 0a2f8d89
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceDelta]
+                type = Buffer
+                format = R32_UINT
+                stride = 4
+                bind_flags = shader_resource
+                filename = delta.buf
+                [ResourceWorkVb]
+                type = RWBuffer
+                format = R32_UINT
+                stride = 40
+                bind_flags = unordered_access vertex_buffer
+                filename = pos.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            var workMatches = System.Text.RegularExpressions.Regex.Matches(
+                portIni,
+                @"^\[ResourceWorkVb\]\r?\n",
+                System.Text.RegularExpressions.RegexOptions.Multiline);
+            Assert.Single(workMatches);
+
+            var workSec = System.Text.RegularExpressions.Regex.Match(
+                portIni,
+                @"^\[ResourceWorkVb\]\r?\n(?<body>.*?)(?=^\[|\z)",
+                System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(workSec.Success);
+            Assert.Contains("type = RWBuffer", workSec.Groups["body"].Value, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("array = 30", workSec.Groups["body"].Value, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("filename =", workSec.Groups["body"].Value, StringComparison.OrdinalIgnoreCase);
+
+            // `ResourceWorkVb = copy vb0` must be lowered to a compute copy shader (`generic_copy_u32_dx12.cso`)
+            // so DX12 never replaces the RWBuffer with a non-UAV session copy snapshot.
+            Assert.DoesNotContain("ResourceWorkVb = copy", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(@"shaders\generic_copy_u32_dx12.cso", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("run = CustomShader_V4_CopyU32_", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(Path.Combine(extractDir, "shaders", "generic_copy_u32_dx12.cso")));
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_LowersIaSlotSaveRestoreBrackets_ToModSideAliasTrackers()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_ia_saverestore_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc_tmp.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[6 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tmp.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [TextureOverride_VB_Pos]
+                hash = f01b4f96
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                if DRAW_TYPE == 1
+                    draw = 3, 0
+                endif
+
+                [TextureOverride_VB_Tc]
+                hash = 0cd61bf8
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_Body]
+                hash = 0a2f8d89
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+                ResourceSaveVb1 = ref vb1
+                vb1 = ResourceTmpTc
+                drawindexed = 3, 0, 0
+                vb1 = ref ResourceSaveVb1
+                ResourceSaveVb1 = null
+                run = CommandListDrawHelper
+
+                [CommandListDrawHelper]
+                ResourceSaveIb = ref ib
+                ib = ResourceTmpIb
+                drawindexed = 3, 0, 0
+                ib = ref ResourceSaveIb
+                ResourceSaveIb = null
+                drawindexed = 3, 3, 0
+
+                [ResourceSaveVb1]
+                [ResourceSaveIb]
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceTmpTc]
+                type = Buffer
+                stride = 24
+                filename = tc_tmp.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceTmpIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = tmp.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.Contains("[Resource_V4_CurVb1]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[Resource_V4_CurIb]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource_V4_CurVb1 = ref Resource_Body_Texcoord", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource_V4_CurIb = ref Resource_Body_BodyA_1_Index", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb1 = ref Resource_V4_CurVb1", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ib = ref Resource_V4_CurIb", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceSaveVb1 = ref vb1", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceSaveIb = ref ib", portIni, StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

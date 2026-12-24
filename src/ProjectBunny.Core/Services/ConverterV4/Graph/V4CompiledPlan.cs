@@ -78,6 +78,8 @@ internal sealed class V4CompiledPlan
     public Dictionary<string, string> PreSkinKeyToPartId { get; }
         = new(StringComparer.OrdinalIgnoreCase);
     public bool NeedsOriginalT7 { get; internal set; }
+    public bool NeedsCurrentIbTracker { get; internal set; }
+    public bool NeedsCurrentVb1Tracker { get; internal set; }
     public bool NeedsFlatNormalMap { get; internal set; }
     public bool NeedsEmptyGlowMap { get; internal set; }
     public bool DeferredComputeAttached { get; internal set; }
@@ -352,7 +354,8 @@ internal sealed record SetTexturesFlushOp(
 internal sealed record ResourceBindOp(
     string TargetSlot,
     string ResourceRef,
-    IReadOnlyList<LoweredDrawOp>? PrependedOps = null) : LoweredDrawOp;
+    IReadOnlyList<LoweredDrawOp>? PrependedOps = null,
+    bool TrackAsCurrent = false) : LoweredDrawOp;
 
 internal sealed record DrawIndexedOp(
     int? Count,

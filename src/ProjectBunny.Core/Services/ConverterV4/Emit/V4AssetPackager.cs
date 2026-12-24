@@ -668,9 +668,55 @@ internal static class V4AssetPackager
         }
 
         // 6. Materialize all live texture / auxiliary / RWTexture2D / buffer resources.
+        // Exclude every synthesized/work buffer already emitted by V4PreSkinEmitter / OffscreenBakeBuilder
+        // (e.g. VbStream EmittedWorkBufferSections RWBuffers) so raw DX11 file-backed declarations never
+        // emit duplicate [Resource*] sections that clobber UAV-capable RWBuffer definitions.
         var alreadyEmittedRes = new HashSet<string>(
             manifest.EmittedAuxVb1Resources.Values.Concat(manifest.EmittedAuxIbResources.Values),
             StringComparer.OrdinalIgnoreCase);
+        foreach (var preSkinPlan in plan.PreSkinPlans)
+        {
+            if (preSkinPlan.Assembly is not { } asm) continue;
+            alreadyEmittedRes.Add(asm.SkinnedOutResName);
+            alreadyEmittedRes.Add(asm.LivePaletteResName);
+            if (asm.PreSkinMorph?.Chain.EmittedMorphedBufferSection is { } mb) alreadyEmittedRes.Add(mb.Name);
+            if (asm.PostSkinMorph is not null)
+            {
+                alreadyEmittedRes.Add(asm.PostSkinMorph.SkinnedRawResName);
+                if (asm.PostSkinMorph.SkinnedU32ResName is not null) alreadyEmittedRes.Add(asm.PostSkinMorph.SkinnedU32ResName);
+                if (asm.PostSkinMorph.PostMorphU32ResName is not null) alreadyEmittedRes.Add(asm.PostSkinMorph.PostMorphU32ResName);
+            }
+            if (asm.BoneRewrite is not null)
+            {
+                alreadyEmittedRes.Add(asm.BoneRewrite.Dx11OrigResName);
+                alreadyEmittedRes.Add(asm.BoneRewrite.Dx11OutResName);
+                alreadyEmittedRes.Add(asm.BoneRewrite.ModPaletteResName);
+            }
+            if (asm.VbStream is not null)
+            {
+                alreadyEmittedRes.Add(asm.VbStream.Chain.Vb0U32BaseResourceName);
+                alreadyEmittedRes.Add(asm.VbStream.Chain.Vb2U32BaseResourceName);
+                alreadyEmittedRes.Add(asm.VbStream.Chain.Vb0CurAliasName);
+                alreadyEmittedRes.Add(asm.VbStream.Chain.Vb2CurAliasName);
+                if (asm.VbStream.BlendStructResName is not null) alreadyEmittedRes.Add(asm.VbStream.BlendStructResName);
+                foreach (var wb in asm.VbStream.Chain.EmittedWorkBufferSections) alreadyEmittedRes.Add(wb.Name);
+            }
+        }
+        foreach (var sk in plan.MultiPartSkeletonPlans)
+        {
+            alreadyEmittedRes.Add(sk.MergedDx11ResName);
+            alreadyEmittedRes.Add(sk.MergedDx12ResName);
+            foreach (var s in sk.Sources)
+            {
+                alreadyEmittedRes.Add(s.Dx11BonesResName);
+                alreadyEmittedRes.Add(s.ScratchResName);
+            }
+        }
+        foreach (var cb in plan.ComputeBakePlans)
+        {
+            if (!string.IsNullOrWhiteSpace(cb.Source.ShadowResourceName)) alreadyEmittedRes.Add(cb.Source.ShadowResourceName);
+            if (!string.IsNullOrWhiteSpace(cb.Source.CapturedSourceAliasResource)) alreadyEmittedRes.Add(cb.Source.CapturedSourceAliasResource);
+        }
 
         foreach (var resName in plan.LiveResourceNames.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
         {

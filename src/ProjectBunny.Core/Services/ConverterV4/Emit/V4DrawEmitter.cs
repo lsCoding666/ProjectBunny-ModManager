@@ -348,25 +348,30 @@ internal static class V4DrawEmitter
                 }
                 bodySb.AppendLine($"vb0 = {so0.FinalOutResName}");
                 bodySb.AppendLine($"vb1 = {so0.MergedTexcoordResName}");
+                if (plan.NeedsCurrentVb1Tracker) bodySb.AppendLine($"Resource_V4_CurVb1 = ref {so0.MergedTexcoordResName}");
                 bodySb.AppendLine($"vb2 = {so0.MergedBlendResName}");
                 bodySb.AppendLine($"vb3 = {so0.FinalOutResName}");
                 bodySb.AppendLine($"ib = {so0.MergedIndexResName}");
+                if (plan.NeedsCurrentIbTracker) bodySb.AppendLine($"Resource_V4_CurIb = ref {so0.MergedIndexResName}");
             }
             else if (!isPureTexRangeDraw
                      && part.PreSkin is not null
                      && preSkinByKey.TryGetValue(part.PreSkin.T0PositionHash.ToLowerInvariant(), out var psAsm))
             {
+                var trackedTexcoordBlock = !string.IsNullOrEmpty(psAsm.TexcoordBlock) && plan.NeedsCurrentVb1Tracker
+                    ? InjectVb1TrackerIntoTexcoordBlock(psAsm.TexcoordBlock)
+                    : psAsm.TexcoordBlock;
                 if (isConditionalGeomDraw)
                 {
                     var prep = new List<LoweredDrawOp> { new AssignOp(LoweredDrawPhase.Normal, "handling", "skip") };
-                    if (!string.IsNullOrEmpty(psAsm.TexcoordBlock)) prep.Add(new RawPassthroughOp(psAsm.TexcoordBlock));
+                    if (!string.IsNullOrEmpty(trackedTexcoordBlock)) prep.Add(new RawPassthroughOp(trackedTexcoordBlock));
                     if (!string.IsNullOrEmpty(psAsm.BlendBlock)) prep.Add(new RawPassthroughOp(psAsm.BlendBlock));
                     conditionalPrependedOps = prep;
                 }
                 else
                 {
                     // NEVER emit explicit `vb0 = ref *_SkinnedOut` for normal PreSkin draws!
-                    if (!string.IsNullOrEmpty(psAsm.TexcoordBlock)) bodySb.AppendLine(psAsm.TexcoordBlock);
+                    if (!string.IsNullOrEmpty(trackedTexcoordBlock)) bodySb.AppendLine(trackedTexcoordBlock);
                     if (!string.IsNullOrEmpty(psAsm.BlendBlock)) bodySb.AppendLine(psAsm.BlendBlock);
                 }
             }
@@ -374,6 +379,7 @@ internal static class V4DrawEmitter
             if (drawAssets.MergedMultiIb is { } mergedIb)
             {
                 bodySb.AppendLine($"ib = {mergedIb.OutputResName}");
+                if (plan.NeedsCurrentIbTracker) bodySb.AppendLine($"Resource_V4_CurIb = ref {mergedIb.OutputResName}");
             }
             else if (drawAssets.So0Merge is null
                      && !isConditionalGeomDraw
@@ -381,6 +387,7 @@ internal static class V4DrawEmitter
                      && !HasIbAssignInOps(dp.Operations))
             {
                 bodySb.AppendLine($"ib = {drawAssets.IndividualIbs[0].OutputResName}");
+                if (plan.NeedsCurrentIbTracker) bodySb.AppendLine($"Resource_V4_CurIb = ref {drawAssets.IndividualIbs[0].OutputResName}");
             }
 
             // Build combined resource binding substitution map (typed, ZERO regex!).
@@ -400,7 +407,9 @@ internal static class V4DrawEmitter
                 drawAssets.SingleIbDrawRemap,
                 conditionalPrependedOps,
                 matCapSet,
-                isConditionalGeomDraw);
+                isConditionalGeomDraw,
+                plan.NeedsCurrentIbTracker,
+                plan.NeedsCurrentVb1Tracker);
 
             if (drawAssets.SingleIbDrawRemap is not null)
             {
@@ -712,7 +721,16 @@ internal static class V4DrawEmitter
             {
                 assets.HelperIbRenameByCmd.TryGetValue(helperSec.Name, out var hIbMap);
                 assets.HelperVb1RenameByCmd.TryGetValue(helperSec.Name, out var hVb1Map);
-                var boundHelper = BindOps(loweredOps, hIbMap, hVb1Map, null, null, matCapSet, false);
+                var boundHelper = BindOps(
+                    loweredOps,
+                    hIbMap,
+                    hVb1Map,
+                    null,
+                    null,
+                    matCapSet,
+                    false,
+                    plan.NeedsCurrentIbTracker,
+                    plan.NeedsCurrentVb1Tracker);
                 var printed = LoweredDrawOpPrinter.PrintOps(boundHelper);
                 if (!string.IsNullOrWhiteSpace(printed))
                 {
@@ -782,10 +800,20 @@ internal static class V4DrawEmitter
             bodySb.AppendLine();
         }
 
-        // 18. `[Resource_OriginalT7]` & all live `[Resource*]` sections (with 256B CBV UAV alignment!).
+        // 18. `[Resource_OriginalT7]` / IA tracker aliases & all live `[Resource*]` sections (with 256B CBV UAV alignment!).
         if (plan.NeedsOriginalT7)
         {
             bodySb.AppendLine("[Resource_OriginalT7]");
+            bodySb.AppendLine();
+        }
+        if (plan.NeedsCurrentIbTracker)
+        {
+            bodySb.AppendLine("[Resource_V4_CurIb]");
+            bodySb.AppendLine();
+        }
+        if (plan.NeedsCurrentVb1Tracker)
+        {
+            bodySb.AppendLine("[Resource_V4_CurVb1]");
             bodySb.AppendLine();
         }
 
@@ -1027,6 +1055,25 @@ internal static class V4DrawEmitter
         }
     }
 
+    private static string InjectVb1TrackerIntoTexcoordBlock(string texcoordBlock)
+    {
+        var lines = texcoordBlock.Replace("\r\n", "\n").Split('\n');
+        var sb = new StringBuilder(texcoordBlock.Length + 96);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            if (i > 0) sb.AppendLine();
+            sb.Append(line);
+            var m = Regex.Match(line, @"^([ \t]*)vb1[ \t]*=[ \t]*(?:ref[ \t]+)?(Resource[^\s;]+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                sb.AppendLine();
+                sb.Append($"{m.Groups[1].Value}Resource_V4_CurVb1 = ref {m.Groups[2].Value}");
+            }
+        }
+        return sb.ToString();
+    }
+
     private static IReadOnlyList<LoweredDrawOp> BindOps(
         IReadOnlyList<LoweredDrawOp> ops,
         IReadOnlyDictionary<string, string>? ibRenameMap,
@@ -1034,7 +1081,9 @@ internal static class V4DrawEmitter
         IReadOnlyDictionary<(int Count, int Start, int Base), (int Count, int Start, int Base)>? singleIbDrawRemap,
         IReadOnlyList<LoweredDrawOp>? conditionalPrependedOps,
         IReadOnlySet<string> matCapResources,
-        bool isConditionalGeom)
+        bool isConditionalGeom,
+        bool trackCurrentIb = false,
+        bool trackCurrentVb1 = false)
     {
         var result = new List<LoweredDrawOp>(ops.Count);
         foreach (var op in ops)
@@ -1077,9 +1126,26 @@ internal static class V4DrawEmitter
                     var prep = bind.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase) && isConditionalGeom && conditionalPrependedOps is not null
                         ? conditionalPrependedOps
                         : (bind.PrependedOps is not null
-                            ? BindOps(bind.PrependedOps, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom)
+                            ? BindOps(bind.PrependedOps, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1)
                             : null);
                     result.Add(bind with { ResourceRef = mapped, PrependedOps = prep });
+                    if (bind.TrackAsCurrent
+                        && !mapped.Equals("null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var refExpr = mapped.StartsWith("ref ", StringComparison.OrdinalIgnoreCase) ? mapped : $"ref {mapped}";
+                        if (trackCurrentIb
+                            && bind.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase)
+                            && !mapped.Contains("Resource_V4_CurIb", StringComparison.OrdinalIgnoreCase))
+                        {
+                            result.Add(new AssignOp(LoweredDrawPhase.Normal, "Resource_V4_CurIb", refExpr));
+                        }
+                        else if (trackCurrentVb1
+                                 && bind.TargetSlot.Equals("vb1", StringComparison.OrdinalIgnoreCase)
+                                 && !mapped.Contains("Resource_V4_CurVb1", StringComparison.OrdinalIgnoreCase))
+                        {
+                            result.Add(new AssignOp(LoweredDrawPhase.Normal, "Resource_V4_CurVb1", refExpr));
+                        }
+                    }
                     break;
 
                 case DrawIndexedOp { Count: { } c } di when singleIbDrawRemap is not null
@@ -1114,7 +1180,7 @@ internal static class V4DrawEmitter
                         .Select(b => b with
                         {
                             ConditionRaw = b.ConditionRaw is not null ? NormalizeZzmiRhs(b.ConditionRaw) : null,
-                            Body = BindOps(b.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom)
+                            Body = BindOps(b.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1)
                         })
                         .ToList();
                     result.Add(new IfChainOp(branches));

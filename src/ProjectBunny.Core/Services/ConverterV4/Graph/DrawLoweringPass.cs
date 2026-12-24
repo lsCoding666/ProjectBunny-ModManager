@@ -1366,12 +1366,46 @@ internal static class DrawLoweringPass
             return;
         }
 
+        // 2b. IA slot (`ib` / `vb1`) save/restore brackets (`ResourceSave = ref ib|vb1` ... `ib|vb1 = ref ResourceSave` ... `ResourceSave = null`).
+        // In DX12 runtime, `ResourceSave = ref ib|vb1` executes `DX12CopyCustomCompute(Index|Vertex)Buffer(..., boundAllocation=nullptr)`,
+        // which fails `DX12ResolveBufferResourceByGpuVa` on mod-owned upload buffers and leaves the backup null.
+        // Replace with mod-side alias tracking (`Resource_V4_CurIb` / `Resource_V4_CurVb1`) updated at depth 0.
+        if (Is3dMode(ctx.Mode)
+            && lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+            && !lhs.StartsWith(@"Resource\", StringComparison.OrdinalIgnoreCase))
+        {
+            if (assign.Modifier == IniBindModifier.Ref && cleanRhs.Equals("ib", StringComparison.OrdinalIgnoreCase))
+            {
+                state.SavedIbAliasStack.Push(lhs);
+                state.EliminatedIaBackupResources.Add(lhs);
+                return;
+            }
+            if (assign.Modifier == IniBindModifier.Ref && cleanRhs.Equals("vb1", StringComparison.OrdinalIgnoreCase))
+            {
+                state.SavedVb1AliasStack.Push(lhs);
+                state.EliminatedIaBackupResources.Add(lhs);
+                return;
+            }
+            if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase)
+                && state.EliminatedIaBackupResources.Contains(lhs))
+            {
+                return;
+            }
+        }
+
         // 3. `ib` / `vb0` / `vb1` / `vb2` renaming (`vb0` mirrors `vb3` for TAA/MotionVector).
         if (lhs.Equals("ib", StringComparison.OrdinalIgnoreCase))
         {
+            if (state.SavedIbAliasStack.Count > 0
+                && cleanRhs.Equals(state.SavedIbAliasStack.Peek(), StringComparison.OrdinalIgnoreCase))
+            {
+                state.SavedIbAliasStack.Pop();
+                ops.Add(new ResourceBindOp("ib", "ref Resource_V4_CurIb"));
+                return;
+            }
             if (ctx.IbRenameMap is not null && ctx.IbRenameMap.TryGetValue(cleanRhs, out var dstIb))
             {
-                ops.Add(new ResourceBindOp("ib", dstIb, ctx.ConditionalIbPrependedOps));
+                ops.Add(new ResourceBindOp("ib", dstIb, ctx.ConditionalIbPrependedOps, TrackAsCurrent: state.SavedIbAliasStack.Count == 0));
                 if (ctx.AppendDrawAutoAfterConditionalIb)
                 {
                     state.FlushPendingConditionalAutoDraw(ops);
@@ -1384,7 +1418,7 @@ internal static class DrawLoweringPass
                      && (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase)
                          || (ctx.KnownResourceNames is not null && ctx.KnownResourceNames.Contains(cleanRhs))))
             {
-                ops.Add(new ResourceBindOp("ib", cleanRhs));
+                ops.Add(new ResourceBindOp("ib", cleanRhs, TrackAsCurrent: state.SavedIbAliasStack.Count == 0));
                 if (!cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
                 {
                     ctx.ReferencedResources.Add(cleanRhs);
@@ -1405,9 +1439,16 @@ internal static class DrawLoweringPass
 
         if (lhs.Equals("vb1", StringComparison.OrdinalIgnoreCase))
         {
+            if (state.SavedVb1AliasStack.Count > 0
+                && cleanRhs.Equals(state.SavedVb1AliasStack.Peek(), StringComparison.OrdinalIgnoreCase))
+            {
+                state.SavedVb1AliasStack.Pop();
+                ops.Add(new ResourceBindOp("vb1", "ref Resource_V4_CurVb1"));
+                return;
+            }
             if (ctx.Vb1RenameMap is not null && ctx.Vb1RenameMap.TryGetValue(cleanRhs, out var dstVb1))
             {
-                ops.Add(new ResourceBindOp("vb1", dstVb1));
+                ops.Add(new ResourceBindOp("vb1", dstVb1, TrackAsCurrent: state.SavedVb1AliasStack.Count == 0));
             }
             return;
         }
@@ -1961,20 +2002,27 @@ internal static class DrawLoweringPass
         public string? PrevTtlInvertExpr { get; set; }
         public string? CurTtlChannelExpr { get; set; }
         public string? CurTtlInvertExpr { get; set; }
+        public Stack<string> SavedIbAliasStack { get; } = new();
+        public Stack<string> SavedVb1AliasStack { get; } = new();
+        public HashSet<string> EliminatedIaBackupResources { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public readonly record struct BranchSnapshot(
             string? PersistentTtlMaskExpr,
             bool TtlMaskEmittedForCurrentDraw,
-            bool HasPendingPbSlots);
+            bool HasPendingPbSlots,
+            int SavedIbDepth,
+            int SavedVb1Depth);
 
         public BranchSnapshot CaptureBranchSnapshot() =>
-            new(PersistentTtlMaskExpr, TtlMaskEmittedForCurrentDraw, HasPendingPbSlots);
+            new(PersistentTtlMaskExpr, TtlMaskEmittedForCurrentDraw, HasPendingPbSlots, SavedIbAliasStack.Count, SavedVb1AliasStack.Count);
 
         public void RestoreBranchSnapshot(BranchSnapshot snap)
         {
             PersistentTtlMaskExpr = snap.PersistentTtlMaskExpr;
             TtlMaskEmittedForCurrentDraw = snap.TtlMaskEmittedForCurrentDraw;
             HasPendingPbSlots = snap.HasPendingPbSlots;
+            while (SavedIbAliasStack.Count > snap.SavedIbDepth) SavedIbAliasStack.Pop();
+            while (SavedVb1AliasStack.Count > snap.SavedVb1Depth) SavedVb1AliasStack.Pop();
         }
 
         public void StagePbSlot(string pbSlotResource, string? targetRes, List<LoweredDrawOp> ops)

@@ -481,6 +481,25 @@ internal static class PreSkinChainBuilder
             .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
         if (csAssign is null) return null;
 
+        // If the morph driver initializes `morphedOutRes` via `morphedOutRes = copy vb0/vb2` (in-place delta patching),
+        // defer to `HoistVbStreamPreSkinChains`, which emits typed `Vb0U32Base`/`Vb2U32Base` sources and lowers
+        // `= copy` into an explicit `generic_copy_u32_dx12.cso` dispatch so DX12 preserves UAV writability.
+        var driverCmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var driverShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectCallsRecursive(meg, driverRawStmts, driverCmds, driverShaders);
+        var allDriverAssignments = EnumerateAllAssignments(driverRawStmts).Concat(
+            driverCmds.Select(c => meg.FindSection(c))
+                .Where(f => f is not null)
+                .SelectMany(f => EnumerateAllAssignments(f!.Value.Section.Statements)));
+        if (allDriverAssignments.Any(a =>
+                a.Modifier == IniBindModifier.Copy
+                && a.LeftTarget.Trim().Equals(morphedOutRes, StringComparison.OrdinalIgnoreCase)
+                && (a.CleanTargetExpr ?? a.RightRawValue).Trim() is var rhs
+                && (rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) || rhs.Equals("vb2", StringComparison.OrdinalIgnoreCase))))
+        {
+            return null;
+        }
+
         var rawCsPath = (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim();
         var safeStem = Regex.Replace(morphSec.Name, @"[^A-Za-z0-9_]", "_");
         var compiledRel = meg.TryPrecompileShaderToSm6Cso(
@@ -2290,6 +2309,34 @@ internal static class PreSkinChainBuilder
                 var posBytes = posNode.VfsByteLength;
                 var blendBytes = blendNode.VfsByteLength;
 
+                // Lower `ResourceWork = copy <src>` into an explicit `generic_copy_u32_dx12.cso` dispatch.
+                // DX12 runtime `copy` (`RecordBufferSnapshot(..., copyDesc=false)`) allocates a non-UAV snapshot
+                // (`writableRegionRef = false`) in `session.snapshots`, which causes any subsequent `cs-uN = ResourceWork`
+                // morph shader to fail with `status=binding_unavailable,kind=1`. Copying via compute directly into the
+                // persistent/command_list `RWBuffer<uint>` guarantees UAV writability across all runtime versions.
+                var copyShaderCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string GetOrCreateU32CopyShader(string srcRes, string dstRes)
+                {
+                    var key = $"{srcRes}->{dstRes}";
+                    if (copyShaderCache.TryGetValue(key, out var existing)) return existing;
+                    var copyIdx = copyShaderCache.Count + 1;
+                    var csName = $"CustomShader_V4_CopyU32_{safeStem}_{streamIdx}_{copyIdx}";
+                    var elemCount = vb0WorkRes.Contains(dstRes) ? vertexCount * 10 : vertexCount * 8;
+                    var groups256 = Math.Max(1, (elemCount + 255) / 256);
+                    var csStmts = new List<IniStmtNode>
+                    {
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs", @"shaders\generic_copy_u32_dx12.cso", CleanTargetExpr: @"shaders\generic_copy_u32_dx12.cso"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-t0", srcRes, CleanTargetExpr: srcRes),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-u0", dstRes, CleanTargetExpr: dstRes),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "dispatch", $"{groups256}, 1, 1", CleanTargetExpr: $"{groups256}, 1, 1"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-u0", "null", CleanTargetExpr: "null"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-t0", "null", CleanTargetExpr: "null")
+                    };
+                    emittedShaders.Add(new IniSectionNode(csName, IniSectionKind.CustomShader, 0, 0, csStmts));
+                    copyShaderCache[key] = csName;
+                    return csName;
+                }
+
                 // Clone and rewrite participating helper CommandLists to operate on Vb0Cur/Vb2Cur aliases.
                 var emittedHelpers = new List<IniSectionNode>();
                 var helperCmdMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2314,7 +2361,8 @@ internal static class PreSkinChainBuilder
                         posBytes,
                         blendBytes,
                         replaceDrawWithMarker: false,
-                        requiredExtras);
+                        requiredExtras,
+                        GetOrCreateU32CopyShader);
                     emittedHelpers.Add(new IniSectionNode(helperCmdMap[cmdName], IniSectionKind.CommandList, 0, 0, rewritten));
                 }
 
@@ -2337,7 +2385,8 @@ internal static class PreSkinChainBuilder
                     posBytes,
                     blendBytes,
                     replaceDrawWithMarker: false,
-                    requiredExtras));
+                    requiredExtras,
+                    GetOrCreateU32CopyShader));
                 preSkinDriver.AddRange(RewriteVbStreamStatements(
                     dt1Branch.Body,
                     basePosRes,
@@ -2351,7 +2400,8 @@ internal static class PreSkinChainBuilder
                     posBytes,
                     blendBytes,
                     replaceDrawWithMarker: true,
-                    requiredExtras));
+                    requiredExtras,
+                    GetOrCreateU32CopyShader));
 
                 // Normalize the original VB TextureOverride section to clean static (vb0, vb2, draw) for downstream profile matching!
                 var cleanDt1Body = new List<IniStmtNode>
@@ -2538,7 +2588,8 @@ internal static class PreSkinChainBuilder
         long posBytes,
         long blendBytes,
         bool replaceDrawWithMarker,
-        HashSet<string> requiredExtras)
+        HashSet<string> requiredExtras,
+        Func<string, string, string> getOrCreateCopyShader)
     {
         var output = new List<IniStmtNode>(stmts.Count);
         foreach (var st in stmts)
@@ -2603,6 +2654,22 @@ internal static class PreSkinChainBuilder
                         }
                     }
 
+                    // Lower `ResourceWork = copy <src>` into an explicit U32 compute copy so DX12 keeps the
+                    // destination as a UAV-writable RWBuffer instead of a non-UAV session copy snapshot.
+                    if (workResources.Contains(newLhs) && newMod == IniBindModifier.Copy)
+                    {
+                        var srcToken = CleanResourceToken(newClean ?? newRawRhs);
+                        if (!string.IsNullOrEmpty(srcToken))
+                        {
+                            if (!srcToken.Equals(newLhs, StringComparison.OrdinalIgnoreCase))
+                            {
+                                var copyCsName = getOrCreateCopyShader(srcToken, newLhs);
+                                output.Add(new IniRunStmt(a.LineNumber, IniStmtPhase.Normal, copyCsName));
+                            }
+                            break;
+                        }
+                    }
+
                     output.Add(a with { LeftTarget = newLhs, RightRawValue = newRawRhs, Modifier = newMod, CleanTargetExpr = newClean });
                     break;
                 }
@@ -2628,7 +2695,8 @@ internal static class PreSkinChainBuilder
                             posBytes,
                             blendBytes,
                             replaceDrawWithMarker,
-                            requiredExtras);
+                            requiredExtras,
+                            getOrCreateCopyShader);
                         if (br.ConditionRaw is not null)
                         {
                             foreach (Match rm in Regex.Matches(newCond ?? string.Empty, @"\b(Resource[A-Za-z0-9_\\]+)\b"))
