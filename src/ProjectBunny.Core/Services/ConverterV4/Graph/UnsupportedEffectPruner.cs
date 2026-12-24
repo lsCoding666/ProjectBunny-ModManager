@@ -31,6 +31,10 @@ internal static class UnsupportedEffectPruner
         @"^o(?:[0-7]|D)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex PsUavSlotRegex = new(
+        @"^ps-u\d+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static void Apply(ModExecutionGraph meg)
     {
         if (!meg.HasActiveInis || meg.AnyDx12)
@@ -918,6 +922,8 @@ internal static class UnsupportedEffectPruner
                     if (!isUiOrBakeContext
                         && (RtSlotRegex.IsMatch(lhs)
                             || RtSlotRegex.IsMatch(rhsClean)
+                            || PsUavSlotRegex.IsMatch(lhs)
+                            || PsUavSlotRegex.IsMatch(rhsClean)
                             || capturedRtAliases.Contains(lhs)
                             || capturedRtAliases.Contains(rhsClean)))
                     {

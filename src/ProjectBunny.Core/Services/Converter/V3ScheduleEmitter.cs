@@ -2766,7 +2766,9 @@ internal static class V3ScheduleEmitter
                 if (uiHlslText.Contains("VERTEX_SHADER", StringComparison.Ordinal)
                     && uiHlslText.Contains("PIXEL_SHADER", StringComparison.Ordinal)
                     && (!uiFileName.Equals("draw_2d.hlsl", StringComparison.OrdinalIgnoreCase)
-                        || Regex.IsMatch(uiHlslText, @"IniParams\s*\[\s*(?:88|89|90|91)\s*\]")))
+                        || Regex.IsMatch(uiHlslText, @"IniParams\s*\[\s*(?:88|89|90|91)\s*\]")
+                        || !Regex.IsMatch(uiHlslText, @"register\s*\(\s*t100\s*\)", RegexOptions.IgnoreCase)
+                        || Regex.IsMatch(uiHlslText, @"register\s*\(\s*t(?!100\b|120\b)\d+\s*\)", RegexOptions.IgnoreCase)))
                 {
                     var emittedUiFile = EmitNormalizedHlsl(resolvedUiVfs, "pb_ui", isComputeShader: false);
                     uiShaderRel = $@"shaders\{emittedUiFile}";

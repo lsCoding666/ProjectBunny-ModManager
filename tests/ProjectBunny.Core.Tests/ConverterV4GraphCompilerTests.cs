@@ -3466,6 +3466,190 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4_3dDrawPsUavStripped_And_Draw2dNonT100RegisterPreserved()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pbmm-v4-psu-draw2d-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            const string dx11Ib = "31c1e79c";
+            const string dx11Blend = "2cab3bb8";
+            const string dx11Tex = "03f36789";
+            const string dx11Draw = "72328ad0";
+            const int vertCount = 64;
+
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyPosition.buf"), new byte[vertCount * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyBlend.buf"), new byte[vertCount * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyTexcoord.buf"), new byte[vertCount * 20]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyA.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(srcDir, "Diffuse.dds"), [0x44, 0x44, 0x53, 0x20, 0x7C, 0x00, 0x00, 0x00]);
+            File.WriteAllBytes(Path.Combine(srcDir, "Normal.dds"), [0x44, 0x44, 0x53, 0x20, 0x7C, 0x00, 0x00, 0x00]);
+            File.WriteAllBytes(Path.Combine(srcDir, "Help.dds"), [0x44, 0x44, 0x53, 0x20, 0x7C, 0x00, 0x00, 0x00]);
+
+            const string draw2dHlsl = """
+                Texture1D<float4> IniParams : register(t120);
+                struct vs2ps { float4 pos : SV_Position0; float2 uv : TEXCOORD1; };
+                #ifdef VERTEX_SHADER
+                void main(out vs2ps output, uint vertex : SV_VertexID) {
+                    output.pos = float4(0, 0, 0, 1);
+                    output.uv = float2(0, 0);
+                }
+                #endif
+                #ifdef PIXEL_SHADER
+                Texture2D<float4> tex : register(t127);
+                void main(vs2ps input, out float4 result : SV_Target0) {
+                    uint w, h;
+                    tex.GetDimensions(w, h);
+                    if (!w || !h) discard;
+                    result = tex.Load(int3(0, 0, 0));
+                }
+                #endif
+                """;
+            File.WriteAllText(Path.Combine(srcDir, "Draw_2D.hlsl"), draw2dHlsl, Encoding.UTF8);
+
+            var modIni = $$"""
+                [Constants]
+                global $active = 0
+                global $help = 0
+
+                [KeyHelp]
+                condition = $active == 1
+                key = h
+                type = cycle
+                $help = 0,1
+
+                [Present]
+                post $active = 0
+                if $help == 1 && $active == 1
+                    ps-t127 = ResourceHelpImage
+                    run = CustomShaderDraw
+                endif
+
+                [CustomShaderDraw]
+                vs = Draw_2D.hlsl
+                ps = Draw_2D.hlsl
+                x87 = 0.5
+                y87 = 0.5
+                z87 = 0.25
+                w87 = 0.25
+                blend = ADD SRC_ALPHA INV_SRC_ALPHA
+                cull = none
+                topology = triangle_strip
+                o0 = set_viewport bb
+                draw = 4, 0
+                clear = ps-t127
+
+                [TextureOverrideBodyBlend]
+                hash = {{dx11Blend}}
+                handling = skip
+                vb2 = ResourceBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceBodyPosition
+                    draw = {{vertCount}}, 0
+                endif
+
+                [TextureOverrideBodyTexcoord]
+                hash = {{dx11Tex}}
+                vb1 = ResourceBodyTexcoord
+
+                [TextureOverrideBodyDraw]
+                hash = {{dx11Draw}}
+                override_vertex_count = {{vertCount}}
+                override_byte_stride = 40
+
+                [TextureOverrideBodyIB]
+                hash = {{dx11Ib}}
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = {{dx11Ib}}
+                match_first_index = 0
+                $active = 1
+                ib = ResourceBodyIB
+                ps-u4 = ResourceEngineRGB
+                Resource\ZZMI\Diffuse = ref ResourceDiffuse
+                Resource\ZZMI\NormalMap = ref ResourceNormal
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [ResourceBodyPosition]
+                type = Buffer
+                stride = 40
+                filename = BodyPosition.buf
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = BodyBlend.buf
+
+                [ResourceBodyTexcoord]
+                type = Buffer
+                stride = 20
+                filename = BodyTexcoord.buf
+
+                [ResourceBodyIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+
+                [ResourceDiffuse]
+                filename = Diffuse.dds
+
+                [ResourceNormal]
+                filename = Normal.dds
+
+                [ResourceHelpImage]
+                filename = Help.dds
+                """;
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), modIni, Encoding.UTF8);
+
+            var outZip = Path.Combine(tempRoot, "out-v4.zip");
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            Assert.NotNull(res.Diagnostics);
+            Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            var iniText = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.DoesNotContain("ps-u4", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceEngineRGB", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("generic_draw_2d_dx12.hlsl", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(@"shaders\pb_ui_1_draw_2d.hlsl", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps-t127 = ResourceHelpImage", iniText, StringComparison.OrdinalIgnoreCase);
+
+            var emittedUiShader = Path.Combine(outDir, "shaders", "pb_ui_1_draw_2d.hlsl");
+            Assert.True(File.Exists(emittedUiShader));
+            Assert.Contains("register(t127)", File.ReadAllText(emittedUiShader, Encoding.UTF8), StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
