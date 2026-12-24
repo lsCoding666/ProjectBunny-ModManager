@@ -203,11 +203,12 @@ internal static class PresentAndControlFlowPass
                     continue;
                 }
 
-                // 3. Drop redundant consecutive SetTexturesFlushOp with identical phase.
+                // 3. Drop redundant consecutive SetTexturesFlushOp with identical phase & censor hint.
                 if (op is SetTexturesFlushOp f1
                     && i + 1 < cur.Count
                     && cur[i + 1] is SetTexturesFlushOp f2
-                    && f1.Phase == f2.Phase)
+                    && f1.Phase == f2.Phase
+                    && f1.CensorHint == f2.CensorHint)
                 {
                     next.Add(f1);
                     i += 2;

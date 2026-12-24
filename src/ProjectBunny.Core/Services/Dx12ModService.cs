@@ -20,6 +20,7 @@ public sealed class Dx12ModService
     public const string SharedMaterialMapResourceName = @"Resource\PB\MaterialMap";
     public const string SharedGlowMapResourceName = @"Resource\PB\GlowMap";
     public const string SharedSetTexturesCommandListName = @"CommandList\PB\SetTextures";
+    public const string SharedCensorHintVarName = @"$\PB\censor_hint";
     public const string SharedTtlDrawCommandListName = @"CommandList\PB\TTLDraw";
     public const string SharedTtlBlendCustomShaderName = @"CustomShader\PB\TTLBlend";
     public const string SharedTtlMaskTexResourceName = @"Resource\PB\TTLMaskTex";
@@ -566,6 +567,7 @@ public sealed class Dx12ModService
             "global $ttl_enabled = 1\r\n" +
             "global $pb_is_color_pass = 0\r\n" +
             "global $pb_is_outline_pass = 0\r\n" +
+            "global $censor_hint = -1\r\n" +
             "global $ttl_alpha = 0.5\r\n" +
             "global $ttl_count = 0\r\n" +
             "global $ttl_start = 0\r\n" +
@@ -738,7 +740,11 @@ public sealed class Dx12ModService
             "            if ps-t6->width > 0\r\n" +
             "                $pb_is_color_pass = 1\r\n" +
             "                local $pb_censor = 0\r\n" +
-            "                if ps-t5->format == 29\r\n" +
+            "                if $censor_hint == 0\r\n" +
+            "                    $pb_censor = 0\r\n" +
+            "                elif $censor_hint == 1\r\n" +
+            "                    $pb_censor = 1\r\n" +
+            "                elif ps-t5->format == 29\r\n" +
             "                    if ps-t5->height == 4\r\n" +
             "                        $pb_censor = 1\r\n" +
             "                    endif\r\n" +
@@ -849,6 +855,7 @@ public sealed class Dx12ModService
             "Resource\\PB\\LightMap = null\r\n" +
             "Resource\\PB\\MaterialMap = null\r\n" +
             "Resource\\PB\\GlowMap = null\r\n" +
+            "$censor_hint = -1\r\n" +
             "\r\n" +
             "[CustomShaderTTLBlend]\r\n" +
             "scope = caller\r\n" +

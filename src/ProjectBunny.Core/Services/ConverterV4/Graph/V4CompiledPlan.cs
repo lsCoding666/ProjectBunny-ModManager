@@ -346,7 +346,8 @@ internal sealed record LegacyTextureSlotOp(
     bool GuardWidthPositive = false) : LoweredDrawOp;
 
 internal sealed record SetTexturesFlushOp(
-    LoweredDrawPhase Phase = LoweredDrawPhase.Normal) : LoweredDrawOp;
+    LoweredDrawPhase Phase = LoweredDrawPhase.Normal,
+    int? CensorHint = null) : LoweredDrawOp;
 
 internal sealed record ResourceBindOp(
     string TargetSlot,

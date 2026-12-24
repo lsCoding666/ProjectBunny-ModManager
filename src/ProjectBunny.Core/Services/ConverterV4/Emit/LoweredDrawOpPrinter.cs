@@ -53,6 +53,15 @@ internal static class LoweredDrawOpPrinter
                 break;
 
             case SetTexturesFlushOp flush:
+                if (flush.CensorHint is { } censorHint)
+                {
+                    sb.Append(pad)
+                        .Append(FormatPhase(flush.Phase))
+                        .Append(Dx12ModService.SharedCensorHintVarName)
+                        .Append(" = ")
+                        .Append(censorHint)
+                        .Append('\n');
+                }
                 sb.Append(pad)
                     .Append(FormatPhase(flush.Phase))
                     .Append("run = ")

@@ -1164,11 +1164,12 @@ public static class V4GoldenGateService
         }
 
         if (left.StartsWith(@"Resource\PB\", StringComparison.OrdinalIgnoreCase)
+            || left.Equals(Dx12ModService.SharedCensorHintVarName, StringComparison.OrdinalIgnoreCase)
             || left.Equals("$pb_censor_hint", StringComparison.OrdinalIgnoreCase))
         {
             var canonicalKey = left.StartsWith(@"Resource\PB\", StringComparison.OrdinalIgnoreCase)
                 ? @"Resource\PB\" + left[@"Resource\PB\".Length..]
-                : "$pb_censor_hint";
+                : Dx12ModService.SharedCensorHintVarName;
             state.PbBindings[canonicalKey] = right;
         }
     }
@@ -1232,7 +1233,7 @@ public static class V4GoldenGateService
         }
         possibleSources.AddRange(branchExitStates);
 
-        // Merge Resource\PB\* / $pb_censor_hint bindings so un-restored branch mutations surface as MAYBE(a|b)
+        // Merge Resource\PB\* / $\PB\censor_hint bindings so un-restored branch mutations surface as MAYBE(a|b)
         // on subsequent fallthrough draws instead of being silently hidden.
         var allKeys = possibleSources
             .SelectMany(s => s.PbBindings.Keys)

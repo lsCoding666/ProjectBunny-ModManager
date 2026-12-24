@@ -15,7 +15,9 @@ public sealed record ExtractedCapturePart(
     bool IsAutoClassifiedFace,
     IReadOnlyList<string>? KnownDx11Hashes = null,
     IReadOnlyList<string>? KnownDx11VbHashes = null,
-    Dictionary<string, List<string>>? KnownDx11TextureHashes = null)
+    Dictionary<string, List<string>>? KnownDx11TextureHashes = null,
+    bool? HasCensorSlotOffset = null,
+    Dictionary<string, TextureSlotLayout>? Dx12SlotLayouts = null)
 {
     public CharacterPartProfile ToPartProfile(string? partIdOverride = null)
     {
@@ -32,7 +34,9 @@ public sealed record ExtractedCapturePart(
             KnownDx11Hashes is { Count: > 0 } ? KnownDx11Hashes : null,
             KnownDx11VbHashes is { Count: > 0 } ? KnownDx11VbHashes : null,
             TextureSlotMap: null,
-            KnownDx11TextureHashes is { Count: > 0 } ? KnownDx11TextureHashes : null);
+            KnownDx11TextureHashes is { Count: > 0 } ? KnownDx11TextureHashes : null,
+            HasCensorSlotOffset: HasCensorSlotOffset,
+            Dx12SlotLayouts: Dx12SlotLayouts is { Count: > 0 } ? Dx12SlotLayouts : null);
     }
 }
 
@@ -683,6 +687,11 @@ public sealed class FrameProfileExtractorService
                             }
                         }
                     }
+
+                    if (!isFacePs && drawEl.TryGetProperty("ps_srvs", out var psSrvsEl) && psSrvsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        TryObservePsSrvsLayout(acc, psSrvsEl);
+                    }
                 }
             }
         }
@@ -852,7 +861,9 @@ public sealed class FrameProfileExtractorService
                 acc.IsFace,
                 acc.Dx11IbHashes.Count > 0 ? acc.Dx11IbHashes : null,
                 acc.Dx11VbHashes.Count > 0 ? acc.Dx11VbHashes : null,
-                acc.Dx11TextureHashes.Count > 0 ? acc.Dx11TextureHashes : null));
+                acc.Dx11TextureHashes.Count > 0 ? acc.Dx11TextureHashes : null,
+                acc.ResolvedHasCensorOffset,
+                acc.ResolvedSlotLayouts));
         }
 
         return extractedParts;
@@ -903,7 +914,9 @@ public sealed class FrameProfileExtractorService
                     PreSkin = incoming.PreSkin ?? old.PreSkin,
                     KnownDx11Hashes = UnionHashLists(old.KnownDx11Hashes, incoming.KnownDx11Hashes),
                     KnownDx11VbHashes = UnionHashLists(old.KnownDx11VbHashes, incoming.KnownDx11VbHashes),
-                    KnownDx11TextureHashes = UnionTextureHashMaps(old.KnownDx11TextureHashes, incoming.KnownDx11TextureHashes)
+                    KnownDx11TextureHashes = UnionTextureHashMaps(old.KnownDx11TextureHashes, incoming.KnownDx11TextureHashes),
+                    HasCensorSlotOffset = incoming.HasCensorSlotOffset ?? old.HasCensorSlotOffset,
+                    Dx12SlotLayouts = incoming.Dx12SlotLayouts is { Count: > 0 } ? incoming.Dx12SlotLayouts : old.Dx12SlotLayouts
                 };
             }
             else
@@ -926,7 +939,9 @@ public sealed class FrameProfileExtractorService
                         KnownDx11Hashes = UnionHashLists(prev.KnownDx11Hashes, incoming.KnownDx11Hashes),
                         KnownDx11VbHashes = UnionHashLists(prev.KnownDx11VbHashes, incoming.KnownDx11VbHashes),
                         TextureSlotMap = incoming.TextureSlotMap ?? prev.TextureSlotMap,
-                        KnownDx11TextureHashes = UnionTextureHashMaps(prev.KnownDx11TextureHashes, incoming.KnownDx11TextureHashes)
+                        KnownDx11TextureHashes = UnionTextureHashMaps(prev.KnownDx11TextureHashes, incoming.KnownDx11TextureHashes),
+                        HasCensorSlotOffset = incoming.HasCensorSlotOffset ?? prev.HasCensorSlotOffset,
+                        Dx12SlotLayouts = incoming.Dx12SlotLayouts is { Count: > 0 } ? incoming.Dx12SlotLayouts : prev.Dx12SlotLayouts
                     };
                 }
 
@@ -1159,6 +1174,95 @@ public sealed class FrameProfileExtractorService
         }).ToList();
     }
 
+    private static void TryObservePsSrvsLayout(IbAccumulator acc, JsonElement psSrvsEl)
+    {
+        var bySlot = new Dictionary<int, (int Format, int Width, int Height, int ArraySize)>();
+        foreach (var item in psSrvsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var slot = GetInt(item, "slot");
+            if (slot < 0) continue;
+            var width = GetInt(item, "width");
+            if (width <= 0) continue;
+            var format = GetInt(item, "format");
+            var height = GetInt(item, "height");
+            var arraySize = item.TryGetProperty("array", out var arrProp) && arrProp.TryGetInt32(out var av) && av > 0 ? av : 1;
+            bySlot[slot] = (format, width, height, arraySize);
+        }
+
+        if (!bySlot.TryGetValue(3, out var s3)
+            || !bySlot.TryGetValue(4, out var s4)
+            || !bySlot.TryGetValue(5, out var s5)
+            || !bySlot.TryGetValue(6, out var s6))
+        {
+            return;
+        }
+
+        // Skip face LUT and outline passes — only classify verified 4-slot body/char color passes.
+        if ((s4.Format == 10 && (s4.Height == 256 || s4.Height == 128))
+            || s4.Format is 53 or 54 or 56
+            || (s5.Format is 53 or 54 or 56 && s4.Format is not 28 and not 10))
+        {
+            return;
+        }
+
+        var hasCensor = false;
+        if (s5.Format == 29 && s5.Height == 4)
+        {
+            hasCensor = true;
+        }
+        else if (s5.Format == 99
+                 && bySlot.TryGetValue(7, out var s7)
+                 && s7.Width >= 64
+                 && s7.Width == s7.Height
+                 && s7.ArraySize == 1
+                 && s7.Format is 98 or 71 or 77 or 28)
+        {
+            hasCensor = true;
+        }
+
+        var layouts = new Dictionary<string, TextureSlotLayout>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ps-t3"] = new("Diffuse", s3.Format, s3.Width, s3.Height, s3.ArraySize),
+            ["ps-t4"] = new("NormalMap", s4.Format, s4.Width, s4.Height, s4.ArraySize)
+        };
+
+        if (hasCensor)
+        {
+            layouts["ps-t5"] = new("Censor", s5.Format, s5.Width, s5.Height, s5.ArraySize);
+            layouts["ps-t6"] = new("LightMap", s6.Format, s6.Width, s6.Height, s6.ArraySize);
+            if (bySlot.TryGetValue(7, out var mat))
+            {
+                layouts["ps-t7"] = new("MaterialMap", mat.Format, mat.Width, mat.Height, mat.ArraySize);
+            }
+            for (var g = 8; g <= 15; g++)
+            {
+                if (bySlot.TryGetValue(g, out var gs)
+                    && gs.Width >= 64 && gs.Width == gs.Height && gs.ArraySize == 1
+                    && gs.Format is 99 or 72 or 71)
+                {
+                    layouts[$"ps-t{g}"] = new("GlowMap", gs.Format, gs.Width, gs.Height, gs.ArraySize);
+                }
+            }
+        }
+        else
+        {
+            layouts["ps-t5"] = new("LightMap", s5.Format, s5.Width, s5.Height, s5.ArraySize);
+            layouts["ps-t6"] = new("MaterialMap", s6.Format, s6.Width, s6.Height, s6.ArraySize);
+            for (var g = 7; g <= 14; g++)
+            {
+                if (bySlot.TryGetValue(g, out var gs)
+                    && gs.Width >= 64 && gs.Width == gs.Height && gs.ArraySize == 1
+                    && gs.Format is 99 or 72 or 71)
+                {
+                    layouts[$"ps-t{g}"] = new("GlowMap", gs.Format, gs.Width, gs.Height, gs.ArraySize);
+                }
+            }
+        }
+
+        acc.ObserveCensorOffset(hasCensor, layouts);
+    }
+
     private sealed class IbAccumulator(string ibHash)
     {
         public string IbHash { get; } = ibHash;
@@ -1172,6 +1276,27 @@ public sealed class FrameProfileExtractorService
         public List<string> Dx11IbHashes { get; } = [];
         public List<string> Dx11VbHashes { get; } = [];
         public Dictionary<string, List<string>> Dx11TextureHashes { get; } = new(StringComparer.OrdinalIgnoreCase);
+        private bool? _observedHasCensorOffset;
+        private bool _hasConflictingCensorOffset;
+        private Dictionary<string, TextureSlotLayout>? _slotLayouts;
+        public bool? ResolvedHasCensorOffset => _hasConflictingCensorOffset ? null : _observedHasCensorOffset;
+        public Dictionary<string, TextureSlotLayout>? ResolvedSlotLayouts => _hasConflictingCensorOffset ? null : _slotLayouts;
+
+        public void ObserveCensorOffset(bool hasCensor, Dictionary<string, TextureSlotLayout> layouts)
+        {
+            if (_hasConflictingCensorOffset) return;
+            if (_observedHasCensorOffset is null)
+            {
+                _observedHasCensorOffset = hasCensor;
+                _slotLayouts = layouts;
+            }
+            else if (_observedHasCensorOffset.Value != hasCensor)
+            {
+                _hasConflictingCensorOffset = true;
+                _observedHasCensorOffset = null;
+                _slotLayouts = null;
+            }
+        }
 
         public void AddDx11VbHash(string? hash)
         {

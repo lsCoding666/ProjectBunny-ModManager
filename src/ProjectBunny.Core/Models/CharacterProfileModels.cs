@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Text.Json.Serialization;
 
 namespace ProjectBunny.Core.Models;
 
@@ -21,6 +22,13 @@ public sealed record PreSkinSignature(
     int? BoneCount = null,
     int? OriginalVertexCount = null);
 
+public sealed record TextureSlotLayout(
+    string Role,
+    int? DxgiFormat = null,
+    int? Width = null,
+    int? Height = null,
+    int? ArraySize = null);
+
 public sealed record CharacterPartProfile(
     string PartId,
     string DisplayName,
@@ -34,7 +42,9 @@ public sealed record CharacterPartProfile(
     IReadOnlyList<string>? KnownDx12IbHashes = null,
     IReadOnlyList<string>? KnownDx12T0Hashes = null,
     IReadOnlyList<string>? KnownDx12T1Hashes = null,
-    string? Dx12Vb1Hash = null);
+    string? Dx12Vb1Hash = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasCensorSlotOffset = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, TextureSlotLayout>? Dx12SlotLayouts = null);
 
 public static class Dx11HashCalculator
 {

@@ -44,7 +44,8 @@ internal sealed record DrawLoweringContext(
     HashSet<string> ReferencedCustomShaders,
     List<TextureScopeBinding>? ScopeRecorder = null,
     string? ScopePrefix = null,
-    IReadOnlySet<string>? CapturedAuxPsSlotResources = null);
+    IReadOnlySet<string>? CapturedAuxPsSlotResources = null,
+    bool? HasCensorSlotOffset = null);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -420,7 +421,8 @@ internal static class DrawLoweringPass
                 ReferencedCustomShaders: referencedCustomShaders,
                 ScopeRecorder: scopes,
                 ScopePrefix: $"{part.PartId}:{draw.SectionName}",
-                CapturedAuxPsSlotResources: capturedAuxPsSlotResources);
+                CapturedAuxPsSlotResources: capturedAuxPsSlotResources,
+                HasCensorSlotOffset: part.HasCensorSlotOffset);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -429,7 +431,7 @@ internal static class DrawLoweringPass
 
             if (preambleOps.Count > 0 && loweredBody.Count == 0 && hasInitialPendingPb)
             {
-                combinedOps.Add(new SetTexturesFlushOp());
+                combinedOps.Add(new SetTexturesFlushOp(CensorHint: ToCensorHint(part.HasCensorSlotOffset)));
             }
 
             // Explicit draw fallback when DX11 relied on an outer wrapper `drawindexed = auto`.
@@ -471,7 +473,8 @@ internal static class DrawLoweringPass
                     EnableRabbitFxRouting = bUsesRfx,
                     IsTopLevelDrawOverride = false,
                     InitialHasPendingPbSlots = false,
-                    ScopePrefix = $"{part.PartId}:borrow:{bPlan.ProducerPart.PartId}"
+                    ScopePrefix = $"{part.PartId}:borrow:{bPlan.ProducerPart.PartId}",
+                    HasCensorSlotOffset = bPlan.ProducerPart.HasCensorSlotOffset
                 };
 
                 var bOps = LowerSection(bStmts, bCtx);
@@ -513,11 +516,12 @@ internal static class DrawLoweringPass
                 useSharedCoreFallbackResources,
                 ptPlan.TargetSlot,
                 referencedResources,
-                referencedCustomShaders);
+                referencedCustomShaders,
+                ptPlan.TargetPart.HasCensorSlotOffset);
             var loweredPt = LowerSection(ptStmts, ptCtx).ToList();
             if (useSharedCoreFallbackResources && ContainsPbTextureSlotOp(loweredPt))
             {
-                loweredPt.Add(new SetTexturesFlushOp());
+                loweredPt.Add(new SetTexturesFlushOp(CensorHint: ToCensorHint(ptPlan.TargetPart.HasCensorSlotOffset)));
             }
             plan.PureTexPlans[i] = ptPlan with { Operations = loweredPt };
         }
@@ -880,7 +884,7 @@ internal static class DrawLoweringPass
                 if (shouldEmit)
                 {
                     state.RecordTextureScope(ctx.ScopePrefix, "SetTextures");
-                    ops.Add(new SetTexturesFlushOp(phase));
+                    ops.Add(new SetTexturesFlushOp(phase, ToCensorHint(ctx.HasCensorSlotOffset)));
                     state.HasPendingPbSlots = false;
                     if (!isPhased && depth == 0)
                     {
@@ -1805,7 +1809,7 @@ internal static class DrawLoweringPass
             if (_ctx.UseSharedCoreFallbackResources && HasPendingPbSlots)
             {
                 RecordTextureScope(_ctx.ScopePrefix, "SetTextures");
-                ops.Add(new SetTexturesFlushOp(phase));
+                ops.Add(new SetTexturesFlushOp(phase, ToCensorHint(_ctx.HasCensorSlotOffset)));
                 HasPendingPbSlots = false;
                 if (PendingConditionalAutoDrawDepth < 0)
                 {
@@ -2164,7 +2168,8 @@ internal static class DrawLoweringPass
         bool useSharedCoreFallbackResources,
         string? targetSlotOverride,
         HashSet<string> referencedResources,
-        HashSet<string> referencedCustomShaders) => new(
+        HashSet<string> referencedCustomShaders,
+        bool? hasCensorSlotOffset = null) => new(
             Mode: mode,
             SlotMap: slotMap,
             DrawRemap: null,
@@ -2191,7 +2196,11 @@ internal static class DrawLoweringPass
             InitialHasPendingPbSlots: false,
             TargetSlotOverride: targetSlotOverride,
             ReferencedResources: referencedResources,
-            ReferencedCustomShaders: referencedCustomShaders);
+            ReferencedCustomShaders: referencedCustomShaders,
+            HasCensorSlotOffset: hasCensorSlotOffset);
+
+    private static int? ToCensorHint(bool? hasCensorSlotOffset) =>
+        hasCensorSlotOffset is { } b ? (b ? 1 : 0) : null;
 
     private static IReadOnlyList<IniStmtNode> ParseSyntheticBody(string sectionName, string body, string sourceIni)
     {
