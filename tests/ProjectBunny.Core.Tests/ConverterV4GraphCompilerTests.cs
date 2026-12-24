@@ -5376,6 +5376,101 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_ReparsesConditionAstAfterNeutralizingExternalRabbitFxFilterInHelperCommandList()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_rfx_filter_cond_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extract");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), CreateValidBlendBuffer(3));
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 20]);
+            var ib = new byte[3 * 4];
+            BitConverter.GetBytes(0u).CopyTo(ib, 0);
+            BitConverter.GetBytes(1u).CopyTo(ib, 4);
+            BitConverter.GetBytes(2u).CopyTo(ib, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), ib);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [TextureOverride_VB_c209c22b_Position]
+                hash = 79c7949c
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                draw = 3, 0
+
+                [TextureOverride_VB_c209c22b_Texcoord]
+                hash = cf0b69fc
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_c209c22b]
+                hash = c209c22b
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                run = CommandListWingDraw
+
+                [CommandListWingDraw]
+                if ps == $\RabbitFX\RabbitFXFilter
+                    drawindexed = 3, 0, 0
+                else
+                    drawindexed = 3, 0, 0
+                endif
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 20
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.DoesNotContain(@"$\RabbitFX\RabbitFXFilter", portIni, StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

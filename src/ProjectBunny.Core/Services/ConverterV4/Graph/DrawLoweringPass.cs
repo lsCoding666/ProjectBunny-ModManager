@@ -953,8 +953,9 @@ internal static class DrawLoweringPass
             state.FlushPendingConditionalAutoDraw(ops);
             state.RestoreBranchSnapshot(entrySnapshot);
 
+            var origCondRaw = br.ConditionRaw;
             var condAst = br.ConditionAst;
-            var condRaw = br.ConditionRaw;
+            var condRaw = origCondRaw;
 
             if (condRaw is not null)
             {
@@ -966,7 +967,9 @@ internal static class DrawLoweringPass
             {
                 condAst = IniExprParser.TryParse(condRaw, out _);
             }
-            else if (condAst is not null && condRaw is not null && (condRaw.Contains(@"$\", StringComparison.Ordinal) || condRaw.Contains("@Resource\\", StringComparison.OrdinalIgnoreCase)))
+            else if (condAst is not null
+                     && condRaw is not null
+                     && !string.Equals(condRaw, origCondRaw, StringComparison.Ordinal))
             {
                 condAst = IniExprParser.TryParse(condRaw, out _) ?? condAst;
             }
