@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using ProjectBunny.Core.Services.ConverterV4.Ast;
 using ProjectBunny.Core.Services.ConverterV4.Reflection;
@@ -964,6 +966,16 @@ internal static class OffscreenBakeBuilder
         }
 
         var compiledBakerNames = compiledBakers.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var bakerAliasSlots = ExtractComputeBakerAliasSlots(compiledBakers);
+        var promotedCallersByBaker = new Dictionary<string, (int Total, int Promoted)>(StringComparer.OrdinalIgnoreCase);
+        var pendingBakeEntries = new List<(
+            string CmdName,
+            string HoistedCmdName,
+            string? AliasResName,
+            string? ShadowedPbSlot,
+            string? ShadowResName,
+            List<string> CalledCompiled,
+            List<IniStmtNode> HoistedStmts)>();
 
         foreach (var cmdName in drawWrapperCmdNames)
         {
@@ -998,6 +1010,64 @@ internal static class OffscreenBakeBuilder
                 }
             }
 
+            // DX12 Compute UAV binding (`DX12CustomCompute::ResolveTexture`) only allows UAV writes to
+            // persistent `RWTexture2D` resources with static dimensions (not dynamic `copy_desc` captures or alias indirections).
+            // Statically resolve source image dimensions from VFS to promote the bake target into a persistent `RWTexture2D`
+            // and bind `cs-u*` / `cs-t*` directly in the hoisted PreSkin CommandList.
+            var promotedDirectOutTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var directAliasToSlot = new Dictionary<string, (string Slot, bool IsUav)>(StringComparer.OrdinalIgnoreCase);
+            var outTexRes = DetectComputeBakeOutputResource(cmdSec.Statements, calledCompiled, bakerAliasSlots);
+            if (outTexRes is not null
+                && srcRes is not null
+                && meg.Resources.TryGetValue(outTexRes, out var outResNode)
+                && TryResolveBakeSourceDimensions(meg, cmdName, srcRes, out var bakeW, out var bakeH))
+            {
+                var uavAliases = new List<(string Alias, string Slot)>();
+                var srvAliases = new List<(string Alias, string Slot)>();
+                foreach (var bName in calledCompiled)
+                {
+                    if (!bakerAliasSlots.TryGetValue(bName, out var slotInfo)) continue;
+                    foreach (var (alias, slot) in slotInfo.UavByAlias) uavAliases.Add((alias, slot));
+                    foreach (var (alias, slot) in slotInfo.SrvByAlias) srvAliases.Add((alias, slot));
+                }
+
+                if (uavAliases.Count > 0)
+                {
+                    var updatedProps = new Dictionary<string, string>(outResNode.Properties, StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["type"] = "RWTexture2D",
+                        ["width"] = bakeW.ToString(CultureInfo.InvariantCulture),
+                        ["height"] = bakeH.ToString(CultureInfo.InvariantCulture),
+                        ["mips"] = "1"
+                    };
+                    if (!updatedProps.ContainsKey("format"))
+                    {
+                        updatedProps["format"] = "R8G8B8A8_UNORM";
+                    }
+                    updatedProps.Remove("bind_flags");
+                    var updatedResStmts = updatedProps
+                        .Select(kv => (IniStmtNode)new IniAssignmentStmt(
+                            outResNode.Section.StartLine,
+                            IniStmtPhase.Normal,
+                            kv.Key,
+                            kv.Value,
+                            CleanTargetExpr: kv.Value))
+                        .ToList();
+                    meg.ReplaceSectionStatements(outTexRes, updatedResStmts);
+
+                    promotedDirectOutTargets.Add(outTexRes);
+                    foreach (var (alias, slot) in uavAliases) directAliasToSlot[alias] = (slot, true);
+                    foreach (var (alias, slot) in srvAliases) directAliasToSlot[alias] = (slot, false);
+                }
+            }
+
+            var isPromoted = promotedDirectOutTargets.Count > 0;
+            foreach (var bName in calledCompiled)
+            {
+                promotedCallersByBaker.TryGetValue(bName, out var counts);
+                promotedCallersByBaker[bName] = (counts.Total + 1, counts.Promoted + (isPromoted ? 1 : 0));
+            }
+
             var drawStmts = RewriteComputeBakerCallerForDraw(
                 cmdSec.Statements,
                 compiledBakerNames,
@@ -1008,17 +1078,45 @@ internal static class OffscreenBakeBuilder
             var hoistedStmts = RewriteComputeBakerForPreSkin(
                 cmdSec.Statements,
                 srcRes,
-                aliasResName);
+                aliasResName,
+                promotedDirectOutTargets,
+                directAliasToSlot);
 
             meg.ReplaceSectionStatements(cmdName, drawStmts);
+            pendingBakeEntries.Add((cmdName, hoistedCmdName, aliasResName, shadowedPbSlot, shadowResName, calledCompiled, hoistedStmts));
+        }
+
+        // For any compiled compute texture baker whose callers ALL pass direct `cs-u*` / `cs-t*` bindings,
+        // strip the now-redundant alias-slot assignments from the `[CustomShader*]` body so caller bindings pass through.
+        foreach (var (bName, counts) in promotedCallersByBaker)
+        {
+            if (counts.Total > 0 && counts.Total == counts.Promoted
+                && compiledBakers.TryGetValue(bName, out var bSec)
+                && bakerAliasSlots.TryGetValue(bName, out var slotInfo))
+            {
+                var slotsToStrip = new HashSet<string>(
+                    slotInfo.UavByAlias.Values.Concat(slotInfo.SrvByAlias.Values),
+                    StringComparer.OrdinalIgnoreCase);
+                if (slotsToStrip.Count > 0)
+                {
+                    var stripped = bSec.Statements
+                        .Where(st => st is not IniAssignmentStmt a || !slotsToStrip.Contains(a.LeftTarget.Trim()))
+                        .ToList();
+                    compiledBakers[bName] = bSec with { Statements = stripped };
+                }
+            }
+        }
+
+        foreach (var entry in pendingBakeEntries)
+        {
             meg.HoistedComputeTextureBakes.Add(new V4HoistedComputeTextureBakePlan(
-                SourceCommandListName: cmdName,
-                HoistedCommandListName: hoistedCmdName,
-                CapturedSourceAliasResource: aliasResName,
-                HoistedCommandListStatements: hoistedStmts,
-                EmittedBakeShaderSections: calledCompiled.Select(c => compiledBakers[c]).ToList(),
-                ShadowedPbSlotResource: shadowedPbSlot,
-                ShadowResourceName: shadowResName));
+                SourceCommandListName: entry.CmdName,
+                HoistedCommandListName: entry.HoistedCmdName,
+                CapturedSourceAliasResource: entry.AliasResName,
+                HoistedCommandListStatements: entry.HoistedStmts,
+                EmittedBakeShaderSections: entry.CalledCompiled.Select(c => compiledBakers[c]).ToList(),
+                ShadowedPbSlotResource: entry.ShadowedPbSlot,
+                ShadowResourceName: entry.ShadowResName));
         }
 
         // Remove raw DX11 `.hlsl` Compute baker sections from intermediate AST so V3ScheduleEmitter does not emit them;
@@ -1250,7 +1348,9 @@ internal static class OffscreenBakeBuilder
     private static List<IniStmtNode> RewriteComputeBakerForPreSkin(
         IReadOnlyList<IniStmtNode> stmts,
         string? srcRes,
-        string? aliasResName)
+        string? aliasResName,
+        HashSet<string> promotedDirectOutTargets,
+        Dictionary<string, (string Slot, bool IsUav)> directAliasToSlot)
     {
         var tokenRx = srcRes is not null && aliasResName is not null
             ? new Regex($@"(?<![A-Za-z0-9_\\]){Regex.Escape(srcRes)}(?![A-Za-z0-9_\\])", RegexOptions.IgnoreCase)
@@ -1260,6 +1360,13 @@ internal static class OffscreenBakeBuilder
         {
             if (text is null || tokenRx is null || aliasResName is null) return text;
             return tokenRx.Replace(text, aliasResName);
+        }
+
+        bool IsPromotedOutGuardCondition(string? cond)
+        {
+            if (string.IsNullOrWhiteSpace(cond) || promotedDirectOutTargets.Count == 0) return false;
+            var m = Regex.Match(cond.Trim(), @"^@(Resource[A-Za-z0-9_.-]+)[ \t]*!=[ \t]*0$", RegexOptions.IgnoreCase);
+            return m.Success && promotedDirectOutTargets.Contains(m.Groups[1].Value);
         }
 
         List<IniStmtNode> Walk(IReadOnlyList<IniStmtNode> list)
@@ -1312,6 +1419,29 @@ internal static class OffscreenBakeBuilder
                         {
                             continue;
                         }
+                        // Drop `copy_desc` on promoted persistent `RWTexture2D` outputs so DX12 keeps its UAV-capable backing.
+                        if (a.Modifier == IniBindModifier.CopyDesc && promotedDirectOutTargets.Contains(lhs))
+                        {
+                            continue;
+                        }
+                        // Rewrite alias bindings (`ResourceMSColorTarget = ref ResourceMSColor_*` / `= null`) directly to `cs-u*` / `cs-t*`.
+                        if (directAliasToSlot.TryGetValue(lhs, out var directSlot))
+                        {
+                            var rewrittenClean = ReplaceToken(rhsClean) ?? rhsClean;
+                            if (rewrittenClean.Equals("null", StringComparison.OrdinalIgnoreCase))
+                            {
+                                outList.Add(new IniAssignmentStmt(a.LineNumber, a.Phase, directSlot.Slot, "null", CleanTargetExpr: "null"));
+                            }
+                            else if (directSlot.IsUav)
+                            {
+                                outList.Add(new IniAssignmentStmt(a.LineNumber, a.Phase, directSlot.Slot, rewrittenClean, CleanTargetExpr: rewrittenClean));
+                            }
+                            else
+                            {
+                                outList.Add(new IniAssignmentStmt(a.LineNumber, a.Phase, directSlot.Slot, $"ref {rewrittenClean}", Modifier: IniBindModifier.Ref, CleanTargetExpr: rewrittenClean));
+                            }
+                            continue;
+                        }
                         var newRaw = ReplaceToken(a.RightRawValue) ?? a.RightRawValue;
                         var newClean = ReplaceToken(a.CleanTargetExpr);
                         outList.Add(a with { RightRawValue = newRaw, CleanTargetExpr = newClean });
@@ -1324,6 +1454,13 @@ internal static class OffscreenBakeBuilder
                     }
                     case IniIfChainStmt ic:
                     {
+                        // Unwrap `if @ResourceMSColor_* != 0` once promoted to persistent RWTexture2D,
+                        // since persistent RWTexture2D is lazily created on first UAV dispatch.
+                        if (ic.Branches.Count == 1 && IsPromotedOutGuardCondition(ic.Branches[0].ConditionRaw))
+                        {
+                            outList.AddRange(Walk(ic.Branches[0].Body));
+                            break;
+                        }
                         var rebuilt = ic.Branches
                             .Select(br => br with
                             {
@@ -1347,6 +1484,189 @@ internal static class OffscreenBakeBuilder
         }
 
         return Walk(stmts);
+    }
+
+    private sealed record ComputeBakerAliasSlots(
+        Dictionary<string, string> UavByAlias,
+        Dictionary<string, string> SrvByAlias);
+
+    private static Dictionary<string, ComputeBakerAliasSlots> ExtractComputeBakerAliasSlots(
+        Dictionary<string, IniSectionNode> compiledBakers)
+    {
+        var result = new Dictionary<string, ComputeBakerAliasSlots>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, sec) in compiledBakers)
+        {
+            var uavByAlias = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var srvByAlias = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in EnumerateAllAssignments(sec.Statements))
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                if (rhs is null) continue;
+                if (lhs.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase))
+                {
+                    uavByAlias.TryAdd(rhs, lhs);
+                }
+                else if (lhs.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase))
+                {
+                    srvByAlias.TryAdd(rhs, lhs);
+                }
+            }
+            result[name] = new ComputeBakerAliasSlots(uavByAlias, srvByAlias);
+        }
+        return result;
+    }
+
+    private static string? DetectComputeBakeOutputResource(
+        IReadOnlyList<IniStmtNode> stmts,
+        List<string> calledCompiled,
+        Dictionary<string, ComputeBakerAliasSlots> bakerAliasSlots)
+    {
+        foreach (var a in EnumerateAllAssignments(stmts))
+        {
+            if (a.Modifier == IniBindModifier.CopyDesc)
+            {
+                var lhs = a.LeftTarget.Trim();
+                if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                {
+                    return lhs;
+                }
+            }
+        }
+
+        var uavAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var bName in calledCompiled)
+        {
+            if (bakerAliasSlots.TryGetValue(bName, out var info))
+            {
+                foreach (var alias in info.UavByAlias.Keys) uavAliases.Add(alias);
+            }
+        }
+
+        foreach (var a in EnumerateAllAssignments(stmts))
+        {
+            if (uavAliases.Contains(a.LeftTarget.Trim()))
+            {
+                var rhs = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                if (rhs is not null) return rhs;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryResolveBakeSourceDimensions(
+        ModExecutionGraph meg,
+        string cmdName,
+        string srcRes,
+        out int width,
+        out int height)
+    {
+        width = 0;
+        height = 0;
+        var candidateResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void ScanBlock(IReadOnlyList<IniStmtNode> block, List<string> currentBindings)
+        {
+            foreach (var st in block)
+            {
+                switch (st)
+                {
+                    case IniAssignmentStmt a:
+                    {
+                        if (a.LeftTarget.Trim().Equals(srcRes, StringComparison.OrdinalIgnoreCase))
+                        {
+                            var rhs = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                            if (rhs is not null)
+                            {
+                                currentBindings.Clear();
+                                currentBindings.Add(rhs);
+                            }
+                        }
+                        break;
+                    }
+                    case IniRunStmt r:
+                    {
+                        if (r.TargetSection.Trim().Equals(cmdName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            foreach (var c in currentBindings) candidateResources.Add(c);
+                        }
+                        break;
+                    }
+                    case IniIfChainStmt ic:
+                    {
+                        var before = new List<string>(currentBindings);
+                        var unionAfter = new HashSet<string>(before, StringComparer.OrdinalIgnoreCase);
+                        foreach (var br in ic.Branches)
+                        {
+                            var branchState = new List<string>(before);
+                            ScanBlock(br.Body, branchState);
+                            foreach (var c in branchState) unionAfter.Add(c);
+                        }
+                        currentBindings.Clear();
+                        currentBindings.AddRange(unionAfter);
+                        break;
+                    }
+                }
+            }
+        }
+
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (meg.PrunedSectionNames.Contains(sec.Name)) continue;
+                if (!sec.Statements.Any(s => StatementCallsAny(s, [cmdName])))
+                {
+                    continue;
+                }
+                ScanBlock(sec.Statements, []);
+            }
+        }
+
+        foreach (var cand in candidateResources)
+        {
+            if (!meg.Resources.TryGetValue(cand, out var node)
+                || string.IsNullOrWhiteSpace(node.ResolvedVfsPath)
+                || !meg.Vfs.HasBytes(node.ResolvedVfsPath))
+            {
+                continue;
+            }
+            if (TryReadTextureDimensions(meg.Vfs.ReadBytes(node.ResolvedVfsPath), out var w, out var h)
+                && w > 0 && h > 0 && w <= 8192 && h <= 8192)
+            {
+                if (w * h > width * height)
+                {
+                    width = w;
+                    height = h;
+                }
+            }
+        }
+
+        return width > 0 && height > 0;
+    }
+
+    private static bool TryReadTextureDimensions(ReadOnlySpan<byte> bytes, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        // DDS header: magic "DDS " (0x20534444), dwHeight at offset 12, dwWidth at offset 16 (LE)
+        if (bytes.Length >= 20 && BinaryPrimitives.ReadUInt32LittleEndian(bytes[..4]) == 0x20534444u)
+        {
+            height = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
+            width = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(16, 4));
+            return width > 0 && height > 0;
+        }
+        // PNG header: 8-byte signature + IHDR length/type (16 bytes) + width (4B BE) + height (4B BE)
+        if (bytes.Length >= 24
+            && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+            && bytes[12] == (byte)'I' && bytes[13] == (byte)'H' && bytes[14] == (byte)'D' && bytes[15] == (byte)'R')
+        {
+            width = (int)BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(16, 4));
+            height = (int)BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(20, 4));
+            return width > 0 && height > 0;
+        }
+        return false;
     }
 
     private static bool StatementCallsAny(IniStmtNode stmt, HashSet<string> targets)

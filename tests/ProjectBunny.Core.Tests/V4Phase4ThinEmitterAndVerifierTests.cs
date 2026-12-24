@@ -613,7 +613,12 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
             File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[96]);
             File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[60]);
             File.WriteAllBytes(Path.Combine(tmpDir, "ib.ib"), new byte[12]);
-            File.WriteAllBytes(Path.Combine(tmpDir, "diff.dds"), new byte[128]);
+            var diffDds = new byte[128];
+            BitConverter.GetBytes(0x20534444u).CopyTo(diffDds, 0); // "DDS "
+            BitConverter.GetBytes(124u).CopyTo(diffDds, 4);
+            BitConverter.GetBytes(64u).CopyTo(diffDds, 12); // height = 64
+            BitConverter.GetBytes(128u).CopyTo(diffDds, 16); // width = 128
+            File.WriteAllBytes(Path.Combine(tmpDir, "diff.dds"), diffDds);
             File.WriteAllBytes(Path.Combine(tmpDir, "ui.dds"), new byte[128]);
 
             var part = new CharacterPartProfile(
@@ -651,12 +656,19 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
             Assert.True(File.Exists(Path.Combine(outDir, "shaders", "pb_ui_1_menu.hlsl")));
             Assert.True(File.Exists(Path.Combine(outDir, "shaders", "pb_ui_2_shape_menu.hlsl")));
 
-            // 2. Hoisted compute texture bake must shadow draw-local Resource\PB\Diffuse through a global resource.
+            // 2. Hoisted compute texture bake must shadow draw-local Resource\PB\Diffuse through a global resource,
+            //    and promote copy_desc UAV target into a persistent RWTexture2D with static source dimensions + direct cs-u5/cs-t50 binding.
             Assert.Contains("[ResourceV4PbBakeShadow_Diffuse]", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("ResourceV4PbBakeShadow_Diffuse = ref ResourceBodyDiffuse", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("local $source = @ResourceV4PbBakeShadow_Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("ResourceV4TexBakeSrc_CommandListRecolor = ref ResourceV4PbBakeShadow_Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("ResourceV4TexBakeSrc_CommandListRecolor = ref Resource\\PB\\Diffuse", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("type = RWTexture2D", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("width = 128", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("height = 64", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("cs-u5 = ResourceRecolorOut", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("cs-t50 = ref ResourceV4TexBakeSrc_CommandListRecolor", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceRecolorOut = copy_desc", iniText, StringComparison.OrdinalIgnoreCase);
             // Output bind-back inside CommandListRecolor still writes Resource\PB\Diffuse without polluting shadow.
             Assert.Contains("Resource\\PB\\Diffuse = ref ResourceRecolorOut", iniText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("ResourceV4PbBakeShadow_Diffuse = ref ResourceRecolorOut", iniText, StringComparison.OrdinalIgnoreCase);

@@ -148,9 +148,11 @@
   - `OffscreenBakeBuilder` 将 3D 绘制期 Compute 贴图烘焙提升到 PreSkin 时，直接把 `Resource\ZZMI\Diffuse` 下沉为 `Resource\PB\Diffuse` 作为全局捕获源，撞上了 DX12 `alias_scope = draw` 的局部作用域隔离。
   - （注：同包内 `CustomShaderMSSkinGloss` 属于耦合 DX11 引擎 3D 光照寄存器的附加 PixelShader，已被 `UnsupportedEffectPruner` 按预期安全剥离为 `PrunedGameCbCoupled`，与本条调色 Compute 烘焙无关。）
 - **通用修复方案**：
-  - 在 [`OffscreenBakeBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/OffscreenBakeBuilder.cs) 检测到被提升的 Compute 贴图烘焙源为 `Resource\ZZMI\*` / `Resource\PB\*` 时，自动分配非 draw-local 的全局影子资源 `ResourceV4PbBakeShadow_<Slot>`，将烘焙绘制桩内的读/捕获改为读取影子资源（同时保留对 `Resource\PB\<Slot>` 的烘焙结果回写）。
-  - 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中，对非烘焙绘制桩里的 `PbTextureSlotOp` 自动补发同步赋值 `ResourceV4PbBakeShadow_<Slot> = ref <Target>`；在 [`V4PreSkinEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4PreSkinEmitter.cs) 与 [`IrVerificationPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/IrVerificationPass.cs) 中声明并放行该影子资源。
-- **适用边界**：所有依赖 `Resource\ZZMI\*` / `Resource\PB\*` 作为源贴图并被 V4 提升至 PreSkin 执行的 Compute 贴图烘焙 / 实时调色 / 肤色 Shader（零改动 `d3d12.dll`）。
+  1. **打破 `alias_scope = draw` 隔离**：在 [`OffscreenBakeBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/OffscreenBakeBuilder.cs) 检测到被提升的 Compute 贴图烘焙源为 `Resource\ZZMI\*` / `Resource\PB\*` 时，自动分配非 draw-local 的全局影子资源 `ResourceV4PbBakeShadow_<Slot>`，在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中同步镜像赋值（烘焙桩除外），让 3D 绘制期捕获到真实的源贴图视图。
+  2. **升级 `copy_desc` UAV 目标为持久化 `RWTexture2D`（解决「拉动滑块整人变黑」）**：
+     - 实机复测发现打破 `alias_scope = draw` 后，`copy_desc` 已能分配输出贴图并绑定到漫反射槽位，但角色拉动滑块瞬间变成纯黑 `(0,0,0,0)`；核对 `d3d12.dll` `DX12CustomCompute::ResolveTexture`（`DX12CustomCompute.cpp:1380/1431`）证实：DX12 计算管线的 UAV 写入**仅支持带静态 `width`/`height` 的持久化 `RWTexture2D`（`IsPersistentRwTextureConfig`）**，不支持向 `copy_desc` 捕获纹理或 2 跳别名（`ResourceMSColorTarget`）写入 UAV，导致调色 CS 被 `binding_unavailable` 拒跑、残留全黑零初始化缓冲。
+     - 现由 `OffscreenBakeBuilder.TryResolveBakeSourceDimensions` 从 VFS 中静态解析各调色调用点真实源贴图（`.dds`/`.png`）的精确 `(width, height)`（如主体 `4096×2048`、面部 `2048×2048`），通过 `meg.ReplaceSectionStatements` 将输出贴图升级为持久化 `type = RWTexture2D`，去掉 `copy_desc` 与 `if @Out != 0`，并在 `*_V4Bake` 中直接绑定 `cs-u* = <OutTex>` 与 `cs-t* = ref ResourceV4TexBakeSrc_*`（同时剥离 `[CustomShader*]` 内冗余的别名槽赋值）。
+- **适用边界**：所有依赖 `Resource\ZZMI\*` / `Resource\PB\*` 或 Mod 自带 `.dds`/`.png` 源贴图、并被 V4 提升至 PreSkin 执行的 Compute 贴图烘焙 / 实时调色 / 肤色 Shader（零改动 `d3d12.dll`）。
 
 ---
 
