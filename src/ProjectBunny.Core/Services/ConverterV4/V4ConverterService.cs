@@ -112,6 +112,8 @@ public sealed class V4ConverterService
             {
                 CrossPartBorrowPass.Apply(plan);
                 GeometryMergePass.Apply(plan);
+                DrawLoweringPass.Apply(plan, options.UseSharedCoreFallbackResources);
+                PresentAndControlFlowPass.Apply(plan);
                 analysis = plan.LegacyMatch;
             }
 

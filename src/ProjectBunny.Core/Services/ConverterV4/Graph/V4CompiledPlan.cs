@@ -35,6 +35,13 @@ internal sealed class V4CompiledPlan
     public List<IniStmtNode> MergedConstantsStmts { get; } = [];
     public List<IniSectionNode> ReachableHelperSections { get; } = [];
 
+    // 4b. Phase 3 lowered helper CommandLists / caller-blend CustomShaders & gating flags.
+    public Dictionary<string, IReadOnlyList<LoweredDrawOp>> LoweredHelperCommandLists { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public bool PureTexSkinActiveGuarded { get; internal set; }
+    public bool PbActiveSynthesized { get; internal set; }
+    public string? PrimaryActiveVarName { get; internal set; }
+
     // 5. Phase 2 cross-part borrow & geometry merge state.
     public Dictionary<string, (string PreSkinKey, string PartId)> So0ProducerKeyByAlias { get; }
         = new(StringComparer.OrdinalIgnoreCase);
@@ -85,7 +92,10 @@ internal sealed record CompiledPureTexPlan(
     IniSectionNode? SourceSection,
     PureTexOverrideInfo Override,
     CharacterPartProfile TargetPart,
-    string? TargetSlot);
+    string? TargetSlot,
+    IReadOnlyList<LoweredDrawOp>? Operations = null,
+    bool NeedsSkinActiveGuard = false,
+    bool AllowDuplicateHash = false);
 
 internal sealed record BorrowedDrawPlan(
     IbDrawInfo Draw,
@@ -99,8 +109,86 @@ internal sealed record RelocatedVsCb1Block(
     TextureScopeBinding? ConsumerTextureScope,
     bool ProducerLacksIb);
 
-// Placeholder base types for Phases 2–4 IR passes.
+// Phase 3 lowered draw IR discriminated union.
+internal enum LoweredDrawPhase
+{
+    Normal = 0,
+    Pre = 1,
+    Post = 2
+}
+
 internal abstract record LoweredDrawOp;
+
+internal sealed record AssignOp(
+    LoweredDrawPhase Phase,
+    string Target,
+    string ValueExpr) : LoweredDrawOp;
+
+internal sealed record PbTextureSlotOp(
+    string PbSlotResource,
+    string? TargetResourceRef) : LoweredDrawOp;
+
+internal sealed record LegacyTextureSlotOp(
+    LoweredDrawPhase Phase,
+    int PsSlotNumber,
+    string TargetResourceRef,
+    bool GuardNonOutline = false,
+    bool GuardWidthPositive = false) : LoweredDrawOp;
+
+internal sealed record SetTexturesFlushOp(
+    LoweredDrawPhase Phase = LoweredDrawPhase.Normal) : LoweredDrawOp;
+
+internal sealed record ResourceBindOp(
+    string TargetSlot,
+    string ResourceRef,
+    IReadOnlyList<LoweredDrawOp>? PrependedOps = null) : LoweredDrawOp;
+
+internal sealed record DrawIndexedOp(
+    int? Count,
+    int Start = 0,
+    int BaseVertex = 0) : LoweredDrawOp;
+
+internal sealed record TtlParamOp(
+    string PbVarOrResource,
+    string ValueExpr) : LoweredDrawOp;
+
+internal sealed record TtlDrawOp(
+    int? Count,
+    int? Start,
+    int? BaseVertex,
+    bool IsAuto) : LoweredDrawOp;
+
+internal sealed record RfxParamOp(
+    string PbVarOrResource,
+    string ValueExpr) : LoweredDrawOp;
+
+internal sealed record RfxRunOp : LoweredDrawOp;
+
+internal sealed record RfxDrawOp(
+    int? Count,
+    int Start = 0,
+    int BaseVertex = 0) : LoweredDrawOp;
+
+internal sealed record RfxResetOp : LoweredDrawOp;
+
+internal sealed record RunOp(
+    LoweredDrawPhase Phase,
+    string TargetSection) : LoweredDrawOp;
+
+internal sealed record LoweredIfBranch(
+    string? ConditionRaw,
+    IniExprNode? ConditionAst,
+    IReadOnlyList<LoweredDrawOp> Body);
+
+internal sealed record IfChainOp(
+    IReadOnlyList<LoweredIfBranch> Branches) : LoweredDrawOp;
+
+internal sealed record VarDeclOp(
+    bool IsLocal,
+    string VariableName,
+    string? InitialValueExpr) : LoweredDrawOp;
+
+internal sealed record RawPassthroughOp(string Text) : LoweredDrawOp;
 
 internal sealed record TextureScopeBinding(
     string ScopeId,

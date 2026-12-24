@@ -1,0 +1,514 @@
+using ProjectBunny.Core.Models;
+using ProjectBunny.Core.Services.Converter;
+using ProjectBunny.Core.Services.ConverterV4;
+using ProjectBunny.Core.Services.ConverterV4.Ast;
+using ProjectBunny.Core.Services.ConverterV4.Emit;
+using ProjectBunny.Core.Services.ConverterV4.Graph;
+using Xunit;
+
+namespace ProjectBunny.Core.Tests;
+
+public sealed class V4Phase3DrawLoweringAndControlFlowTests
+{
+    private static IReadOnlyList<IniStmtNode> ParseBody(string body, string sectionName = "TextureOverrideBody")
+    {
+        var doc = IniParser.Parse($"[{sectionName}]\n{body}\n", "test.ini");
+        return Assert.Single(doc.Sections).Statements;
+    }
+
+    private static DrawLoweringContext MakeCtx(
+        DrawLoweringMode mode = DrawLoweringMode.Draw3D,
+        bool useSharedCore = true,
+        bool enableRfx = false,
+        bool isTopLevel = true,
+        bool useFaceOutline = false,
+        Dictionary<string, string>? slotMap = null,
+        Dictionary<string, string>? ibRename = null,
+        Dictionary<string, string>? vb0Rename = null,
+        Dictionary<string, string>? vb1Rename = null,
+        HashSet<string>? knownResources = null,
+        HashSet<string>? copyBlocked = null,
+        HashSet<string>? uiSavedSlots = null,
+        HashSet<string>? preservedCbPatch = null,
+        HashSet<string>? pbSlotSetters = null,
+        HashSet<string>? drawingCmdLists = null,
+        HashSet<string>? ttlDrawingHelpers = null,
+        HashSet<string>? ttlNeedsCallerMaskHelpers = null,
+        string? targetSlotOverride = null,
+        List<TextureScopeBinding>? scopeRecorder = null)
+        => new(
+            Mode: mode,
+            SlotMap: slotMap,
+            DrawRemap: null,
+            LineDrawRemap: null,
+            IbRenameMap: ibRename,
+            Vb0RenameMap: vb0Rename,
+            Vb1RenameMap: vb1Rename,
+            Vb2RenameMap: null,
+            KnownResourceNames: knownResources,
+            StrippedSections: null,
+            CopyBlockedResources: copyBlocked,
+            UiSavedSlotResources: uiSavedSlots,
+            PreservedCbPatchResources: preservedCbPatch,
+            PbSlotSettingCmdLists: pbSlotSetters,
+            DrawingCmdLists: drawingCmdLists,
+            TtlDrawingHelpers: ttlDrawingHelpers,
+            TtlNeedsCallerMaskHelpers: ttlNeedsCallerMaskHelpers,
+            ConditionalIbPrependedOps: null,
+            AppendDrawAutoAfterConditionalIb: false,
+            UseFaceOutlineRouting: useFaceOutline,
+            UseSharedCoreFallbackResources: useSharedCore,
+            EnableRabbitFxRouting: enableRfx,
+            IsTopLevelDrawOverride: isTopLevel,
+            InitialHasPendingPbSlots: false,
+            TargetSlotOverride: targetSlotOverride,
+            ReferencedResources: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            ReferencedCustomShaders: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            ScopeRecorder: scopeRecorder,
+            ScopePrefix: "Test");
+
+    [Fact]
+    public void DrawLowering_UnifiesTextureSlots_DropsHighSlots_GuardsAuxSlots_AndNormalizesUiRestore()
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "ResourceDiff", "ResourceNorm", "ResourceAux", "ResourceFilterDiff"
+        };
+        var uiSaved = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "ResourceSavedUi127"
+        };
+        var scopes = new List<TextureScopeBinding>();
+
+        const string body = """
+            Resource\ZZMI\Diffuse = ref ResourceDiff
+            ps-t[FilterBodyADiffuse] = ref ResourceFilterDiff
+            ps-t4 = ResourceNorm
+            ps-t9 = ResourceAux
+            ps-t19 = ResourceDroppedExternal
+            ps-t127 = ref ResourceSavedUi127
+            this = ResourceShouldBeIgnoredInDraw3D
+            drawindexed = 6, 0, 0
+            """;
+
+        var ctx = MakeCtx(knownResources: known, uiSavedSlots: uiSaved, scopeRecorder: scopes);
+        var ops = DrawLoweringPass.LowerSection(ParseBody(body), ctx);
+        var printed = LoweredDrawOpPrinter.PrintOps(ops);
+
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceDiff", printed);
+        Assert.Contains(@"Resource\PB\Diffuse = ref ResourceFilterDiff", printed);
+        Assert.Contains(@"Resource\PB\NormalMap = ref ResourceNorm", printed);
+        Assert.Contains("if ps != 2 && ps-t9->width > 0", printed);
+        Assert.Contains("ps-t9 = ResourceAux", printed);
+        Assert.DoesNotContain("ps-t19", printed);
+        Assert.Contains("ps-t127 = null", printed);
+        Assert.DoesNotContain("ResourceShouldBeIgnoredInDraw3D", printed);
+        Assert.Contains(@"run = CommandList\PB\SetTextures", printed);
+        Assert.Contains("drawindexed = 6, 0, 0", printed);
+        // SetTextures MUST flush before drawindexed.
+        Assert.True(
+            printed.IndexOf(@"CommandList\PB\SetTextures", StringComparison.Ordinal)
+            < printed.IndexOf("drawindexed = 6, 0, 0", StringComparison.Ordinal));
+        Assert.NotEmpty(scopes);
+    }
+
+    [Fact]
+    public void DrawLowering_PureTexVsSiblingTexture_NullParityMatchesLegacy()
+    {
+        var pureOps = DrawLoweringPass.LowerSection(
+            ParseBody("this = null", "TextureOverridePure"),
+            MakeCtx(mode: DrawLoweringMode.PureTexture, useSharedCore: true, targetSlotOverride: "ps-t7"));
+        Assert.Equal("ps-t7 = null", LoweredDrawOpPrinter.PrintOps(pureOps));
+
+        var sibOps = DrawLoweringPass.LowerSection(
+            ParseBody("this = null", "TextureOverrideSib"),
+            MakeCtx(mode: DrawLoweringMode.SiblingTexture, useSharedCore: true, targetSlotOverride: "GlowMap"));
+        Assert.Equal(@"Resource\PB\GlowMap = null", LoweredDrawOpPrinter.PrintOps(sibOps));
+
+        var sibDiffuseOps = DrawLoweringPass.LowerSection(
+            ParseBody("this = ResourceBodyDiffuse", "TextureOverrideSibDiff"),
+            MakeCtx(mode: DrawLoweringMode.SiblingTexture, useSharedCore: true, targetSlotOverride: "Diffuse"));
+        Assert.Equal(@"Resource\PB\Diffuse = ref ResourceBodyDiffuse", LoweredDrawOpPrinter.PrintOps(sibDiffuseOps));
+    }
+
+    [Fact]
+    public void DrawLowering_TtlStateMachine_HandlesBranches_SuppressesMinusOne_AndPropagatesCallerMask()
+    {
+        var ttlHelpers = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CommandListTtlSubDraw" };
+        var needsCallerMask = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CommandListTtlSubDraw" };
+        var drawingHelpers = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CommandListTtlSubDraw" };
+
+        const string body = """
+            Resource\TTL\TransparencyTex = ref ResourceSheerMask
+            $\TTL\mask_channel = -1
+            $\TTL\mask_invert = -1
+            $\TTL\alpha = 0.5
+            if $opt == 1
+                $\TTL\_1 = 12
+                $\TTL\_2 = 0
+                $\TTL\_3 = 0
+                run = CommandList\TTL\Draw
+            else
+                $\TTL\mask_channel = 1
+                run = CommandList\TTL\Draw
+            endif
+            $\TTL\_1 = 24
+            $\TTL\_2 = 12
+            $\TTL\_3 = 0
+            run = CommandListTtlSubDraw
+            """;
+
+        var ctx = MakeCtx(
+            ttlDrawingHelpers: ttlHelpers,
+            ttlNeedsCallerMaskHelpers: needsCallerMask,
+            drawingCmdLists: drawingHelpers);
+        var ops = DrawLoweringPass.LowerSection(ParseBody(body), ctx);
+        var printed = LoweredDrawOpPrinter.PrintOps(ops);
+
+        Assert.Contains(@"Resource\PB\TTLMaskTex = ref ResourceSheerMask", printed);
+        Assert.DoesNotContain(@"$\PB\ttl_mask_channel = -1", printed);
+        Assert.DoesNotContain(@"$\PB\ttl_mask_invert = -1", printed);
+        Assert.Contains(@"$\PB\ttl_alpha = 0.5", printed);
+        Assert.Contains(@"$\PB\ttl_count = 12", printed);
+        Assert.Contains(@"run = CommandList\PB\TTLDraw", printed);
+        // After `if/else` where branch consumed mask, caller helper receives re-emitted mask & args.
+        var helperIdx = printed.IndexOf("run = CommandListTtlSubDraw", StringComparison.Ordinal);
+        Assert.True(helperIdx > 0);
+        var beforeHelper = printed[..helperIdx];
+        Assert.Contains(@"$\PB\ttl_count = 24", beforeHelper);
+        Assert.Contains(@"$\PB\ttl_start = 12", beforeHelper);
+        Assert.Contains(@"Resource\PB\TTLMaskTex = ref ResourceSheerMask", beforeHelper);
+    }
+
+    [Fact]
+    public void DrawLowering_RabbitFx_OmitsZeroBase_AndPreservesVb0Vb3MirrorAndCbPatch()
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceFx", "ResourceGlow", "ResourceCbPatch" };
+        var vb0Rename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ResourceBorrowedVB0"] = "Resource_Host_SkinnedOut"
+        };
+        var preservedCb = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceCbPatch" };
+
+        const string body = """
+            Resource\RabbitFX\FXMap = ref ResourceFx
+            ps-t17 = ref ResourceGlow
+            $\RabbitFX\brightness = 2.0
+            run = CommandList\RabbitFX\Run
+            vb0 = ResourceBorrowedVB0
+            ResourceCbPatch = copy vs-cb1
+            vs-cb1 = ResourceCbPatch
+            vs-cb2 = ResourceDroppedCb
+            drawindexed = 12, 0, 0
+            drawindexed = 6, 12, 5
+            """;
+
+        var ctx = MakeCtx(
+            enableRfx: true,
+            knownResources: known,
+            vb0Rename: vb0Rename,
+            copyBlocked: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ResourceCbPatch" },
+            preservedCbPatch: preservedCb);
+        var ops = DrawLoweringPass.LowerSection(ParseBody(body), ctx);
+        var printed = LoweredDrawOpPrinter.PrintOps(ops);
+
+        Assert.Contains(@"Resource\PB\RFXPendingMask = ref ResourceFx", printed);
+        Assert.Contains(@"Resource\PB\RFXPendingGlow = ref ResourceGlow", printed);
+        Assert.Contains(@"$\PB\rfx_pending_brightness = 2.0", printed);
+        Assert.Contains(@"run = CommandList\PB\RFXRun", printed);
+        Assert.Contains("vb0 = Resource_Host_SkinnedOut", printed);
+        Assert.Contains("vb3 = Resource_Host_SkinnedOut", printed);
+        Assert.Contains("ResourceCbPatch = copy vs-cb1", printed);
+        Assert.Contains("vs-cb1 = ResourceCbPatch", printed);
+        Assert.DoesNotContain("ResourceDroppedCb", printed);
+        Assert.DoesNotContain(@"$\PB\rfx_base = 0", printed);
+        Assert.Contains(@"$\PB\rfx_base = 5", printed);
+        Assert.Contains(@"run = CommandList\PB\RFXDraw", printed);
+    }
+
+    [Fact]
+    public void PresentAndControlFlow_ExpandsDnf_RewritesPredicates_AndPeepholeGuardsResourceProps()
+    {
+        var condAst = IniExprParser.TryParse("(@ps-t9 && DRAW_TYPE == 2) && ($a == 1 || $b == 1)", out var err);
+        Assert.Null(err);
+        Assert.NotNull(condAst);
+
+        var propCond = new IniBinaryExpr(">", new IniResourcePropExpr("ps-t9", "width"), new IniNumberLiteralExpr(0, "0"));
+        var varCond = new IniBinaryExpr("==", new IniIdentifierExpr("$k"), new IniNumberLiteralExpr(1, "1"));
+
+        var inputOps = new List<LoweredDrawOp>
+        {
+            new IfChainOp([new LoweredIfBranch(null, condAst, [new DrawIndexedOp(6, 0, 0)])]),
+            // Adjacent identical pure-var ifs coalesce into one.
+            new IfChainOp([new LoweredIfBranch(null, varCond, [new DrawIndexedOp(3, 6, 0)])]),
+            new IfChainOp([new LoweredIfBranch(null, varCond, [new DrawIndexedOp(3, 9, 0)])]),
+            // Adjacent resource-property (`->`) ifs MUST NOT coalesce!
+            new IfChainOp([new LoweredIfBranch(null, propCond, [new DrawIndexedOp(3, 12, 0)])]),
+            new IfChainOp([new LoweredIfBranch(null, propCond, [new DrawIndexedOp(3, 15, 0)])]),
+            // Redundant back-to-back flushes collapse.
+            new SetTexturesFlushOp(),
+            new SetTexturesFlushOp(),
+            // Empty if block disappears.
+            new IfChainOp([new LoweredIfBranch(null, varCond, [])])
+        };
+
+        var optimized = PresentAndControlFlowPass.OptimizeDrawOps(inputOps);
+        var printed = LoweredDrawOpPrinter.PrintOps(optimized);
+
+        Assert.Contains("ps-t9->width > 0 && $a == 1", printed);
+        Assert.Contains("elif ps-t9->width > 0 && $b == 1", printed);
+        Assert.DoesNotContain("DRAW_TYPE", printed);
+        // Coalesced pure-var ifs merged contiguous draws (3+3 = 6 at start 6).
+        Assert.Contains("drawindexed = 6, 6, 0", printed);
+        // Resource-property ifs remained separate (exact standalone lines, excluding DNF `if/elif ... && ...`).
+        Assert.Equal(2, printed.Split('\n').Count(l => l.Trim() == "if ps-t9->width > 0"));
+        // Single SetTextures flush kept.
+        Assert.Single(optimized.OfType<SetTexturesFlushOp>());
+    }
+
+    [Fact]
+    public void PresentAndControlFlow_DebouncesCrossPresentLatches_AndSynthesizesActiveAndGlobals()
+    {
+        var doc = IniParser.Parse(
+            """
+            [Present]
+            $hb = $attack
+
+            [Present]
+            post $attack = 0
+
+            [KeySwap]
+            key = k
+            type = cycle
+            $swap = 0,1
+            condition = $dead_active == 1 || $toggle == 2
+            """,
+            "cross_present.ini");
+
+        var presentSections = doc.Sections.Where(s => s.Kind == IniSectionKind.Present).ToList();
+        var (rewritten, addedGlobals, latchCount) = PresentAndControlFlowPass.DebouncePresentLatches(
+            presentSections.SelectMany(s => s.Statements).ToList(),
+            keyWrittenVars: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            persistVars: new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            graceFrames: 8);
+
+        Assert.Equal(1, latchCount);
+        Assert.Contains(addedGlobals, g => g.VariableName == "$__pb_latch_hb");
+        var ifChain = Assert.IsType<IniIfChainStmt>(rewritten[0]);
+        Assert.Equal(3, ifChain.Branches.Count);
+        Assert.Equal("$attack != 0", ifChain.Branches[0].ConditionRaw);
+        Assert.Equal("$__pb_latch_hb > 0", ifChain.Branches[1].ConditionRaw);
+
+        // Full Apply test with V4CompiledPlan verifying SkinActive guard, $pb_active gating, and globals synthesis.
+        var tempDir = Path.Combine(Path.GetTempPath(), "pbmm-p3-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var iniText = """
+                [Constants]
+                global $swap = 0
+
+                [Present]
+                $hb = $attack
+
+                [Present]
+                post $attack = 0
+
+                [KeySwap]
+                key = k
+                type = cycle
+                $swap = 0,1
+                condition = $dead_active == 1 || $undecl_var == 2
+
+                [TextureOverrideBodyPure]
+                hash = 11111111
+                this = ResourceNewDiff
+
+                [ResourceNewDiff]
+                filename = diff.dds
+                """;
+            File.WriteAllText(Path.Combine(tempDir, "mod.ini"), iniText);
+            File.WriteAllBytes(Path.Combine(tempDir, "diff.dds"), [0x44, 0x44, 0x53, 0x20]);
+
+            using var vfs = ModSourceVfs.Open(tempDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tempDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "aaaaaaaa",
+                Ranges: [new PartDrawRange("A", 0, 6)],
+                Dx12Vb1Hash: "bbbbbbbb");
+            var skin = new CharacterSkinProfile(
+                SkinId: "default",
+                DisplayName: "Default",
+                Aliases: [],
+                GameVersion: "2.0",
+                Parts: [part]);
+            var profile = new CharacterProfile(
+                Id: "test_char",
+                DisplayName: "TestChar",
+                Aliases: [],
+                Skins: [skin]);
+            var report = new AutoConvertPreflightReport(
+                AutoConvertReadiness.Ready, tempDir, null, 0, 0, 1, false, [], [], []);
+            var legacyMatch = new Dx11MatchedModIr(
+                report,
+                sem.Frontend.Inis,
+                profile,
+                skin,
+                [],
+                [],
+                sem.Frontend.ActiveFlagsToInject,
+                sem.Frontend.ShapeKeyPipelines,
+                sem.Frontend.StrippedSectionNames);
+            var plan = new V4CompiledPlan
+            {
+                Graph = meg,
+                Semantics = sem,
+                LegacyMatch = legacyMatch,
+                SelectedProfile = profile,
+                SelectedSkin = skin,
+                Report = report
+            };
+            plan.PresentSections.AddRange(sem.PresentSections);
+            plan.KeySections.AddRange(sem.KeySections);
+            plan.MergedConstantsStmts.AddRange(sem.ConstantsSections.SelectMany(s => s.Statements));
+            plan.PreSkinPlans.Add(new CompiledPreSkinPlan(part, null, null));
+            plan.PureTexPlans.Add(new CompiledPureTexPlan(
+                meg.Documents[0].Sections.First(s => s.Name == "TextureOverrideBodyPure"),
+                new PureTexOverrideInfo("mod.ini", "TextureOverrideBodyPure", "this = ResourceNewDiff", "11111111"),
+                part,
+                "Diffuse"));
+
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan, latchGraceFrames: 8);
+
+            Assert.Equal(1, plan.Graph.DebouncedLatchCount);
+            Assert.True(plan.PbActiveSynthesized);
+            Assert.True(plan.PureTexSkinActiveGuarded);
+            Assert.True(plan.PureTexPlans[0].NeedsSkinActiveGuard);
+            Assert.True(plan.PureTexPlans[0].AllowDuplicateHash);
+            Assert.Contains("$pb_skin_active == 1", LoweredDrawOpPrinter.PrintOps(plan.PureTexPlans[0].Operations!));
+
+            var keyCond = plan.KeySections[0].Statements
+                .OfType<IniAssignmentStmt>()
+                .First(a => a.LeftTarget.Equals("condition", StringComparison.OrdinalIgnoreCase))
+                .RightRawValue;
+            Assert.Contains("$pb_active > 0", keyCond);
+            Assert.DoesNotContain("$dead_active", keyCond);
+
+            var globals = plan.MergedConstantsStmts.OfType<IniVarDeclStmt>().Select(g => g.VariableName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("$pb_active", globals);
+            Assert.Contains("$pb_skin_active", globals);
+            Assert.Contains("$__pb_latch_hb", globals);
+            Assert.Contains("$undecl_var", globals);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void V4ConverterService_ConvertToDx12Zip_PopulatesLoweredPlanLive()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-p3-e2e-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string modIni = """
+                [Constants]
+                global $swap = 0
+
+                [Present]
+                $hb = $pulse
+                post $pulse = 0
+
+                [TextureOverride_VB_Body_Blend]
+                hash = 3e629c05
+                handling = skip
+                vb2 = ResourceBodyBlend
+
+                [TextureOverride_VB_Body_Texcoord]
+                hash = 7af146a0
+                vb1 = ResourceBodyTex
+
+                [TextureOverride_IB_Body_Draw]
+                hash = 99999999
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIB
+                ps-t3 = ResourceBodyDiff
+                drawindexed = 3, 0, 0
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+
+                [ResourceBodyTex]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+
+                [ResourceBodyIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+
+                [ResourceBodyDiff]
+                filename = diff.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[96]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[60]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "diff.dds"), [0x44, 0x44, 0x53, 0x20]);
+
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "aaaaaaaa",
+                Ranges: [new PartDrawRange("A", 0, 3)],
+                PreSkin: new PreSkinSignature("ffffffff", "cccccccc", "dddddddd"),
+                KnownDx11Hashes: ["99999999"],
+                KnownDx11VbHashes: ["3e629c05"],
+                Dx12Vb1Hash: "bbbbbbbb");
+            var skin = new CharacterSkinProfile(
+                SkinId: "default",
+                DisplayName: "Default",
+                Aliases: [],
+                GameVersion: "2.0",
+                Parts: [part]);
+            var profile = new CharacterProfile(
+                Id: "test_p3",
+                DisplayName: "TestP3",
+                Aliases: [],
+                Skins: [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(
+                meg, sem, tmpDir, [profile], "test_p3", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+
+            Assert.NotEmpty(plan.DrawPlans);
+            Assert.NotEmpty(plan.DrawPlans[0].Operations);
+            Assert.Contains(@"CommandList\PB\SetTextures", LoweredDrawOpPrinter.PrintOps(plan.DrawPlans[0].Operations));
+            Assert.NotEmpty(plan.PresentSections);
+            Assert.NotEmpty(plan.MergedConstantsStmts);
+            Assert.Equal(1, plan.Graph.DebouncedLatchCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+}
