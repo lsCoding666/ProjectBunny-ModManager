@@ -52,7 +52,17 @@
             "93b3c078"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "be85f061"
+            ],
+            "ps-t6": [
+              "ef192425"
+            ],
+            "ps-t5": [
+              "76e5c6b7"
+            ]
+          },
           "knownDx12IbHashes": [
             "8ad20694"
           ],
@@ -209,19 +219,13 @@
             "originalVertexCount": 4662
           },
           "knownDx11Hashes": [
-            "81bca595",
-            "cf3172e4",
             "e72984d1"
           ],
           "knownDx11VbHashes": [
-            "ba80c02b",
-            "f95d8b57",
-            "7ca97675",
-            "4b13802b",
-            "966e777b",
             "773bdaa3",
             "a5097f50",
-            "1a6468e1"
+            "1a6468e1",
+            "085ab253"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,

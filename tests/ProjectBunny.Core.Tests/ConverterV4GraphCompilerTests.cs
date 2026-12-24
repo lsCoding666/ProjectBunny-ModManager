@@ -5154,6 +5154,228 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_InheritsSo0ProducerSiblingTextures_WhenMergedConsumerLacksDiffuseEvenWithoutProfileTextureHashes()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_so0_tex_inherit_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var profDir = Path.Combine(tempRoot, "profiles");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extract");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(profDir);
+
+        try
+        {
+            // Minimal profile where Legs has KnownDx11TextureHashes == null (forces generic so0-producer inheritance).
+            File.WriteAllText(Path.Combine(profDir, "testchar.json"), """
+                {
+                  "id": "testchar",
+                  "displayName": "TestChar",
+                  "aliases": ["TestChar", "YZ"],
+                  "skins": [
+                    {
+                      "skinId": "default",
+                      "displayName": "默认皮肤",
+                      "aliases": ["default"],
+                      "gameVersion": "3.4.0",
+                      "parts": [
+                        {
+                          "partId": "Body",
+                          "displayName": "Body",
+                          "dx12IbHash": "cb5f8553",
+                          "ranges": [{ "subpartName": "BodyA", "firstIndex": 0, "indexCount": 100, "instances": 1 }],
+                          "preSkin": {
+                            "csHash": "0e413398e86f7c2d",
+                            "t0PositionHash": "42b137da",
+                            "t1BlendHash": "8cddc4ef",
+                            "paletteSrvSlot": 2,
+                            "blendStride": 32,
+                            "threadsX": 64,
+                            "boneCount": 106,
+                            "originalVertexCount": 100
+                          },
+                          "knownDx11Hashes": ["5144c409"],
+                          "knownDx11VbHashes": ["0db66603", "688588f1"],
+                          "knownDx11TextureHashes": { "ps-t3": ["be85f061"] }
+                        },
+                        {
+                          "partId": "Legs",
+                          "displayName": "Legs",
+                          "dx12IbHash": "8ad20694",
+                          "ranges": [{ "subpartName": "LegsA", "firstIndex": 0, "indexCount": 100, "instances": 1 }],
+                          "preSkin": {
+                            "csHash": "0e413398e86f7c2d",
+                            "t0PositionHash": "ef795d3c",
+                            "t1BlendHash": "d78207b5",
+                            "paletteSrvSlot": 2,
+                            "blendStride": 32,
+                            "threadsX": 64,
+                            "boneCount": 102,
+                            "originalVertexCount": 100
+                          },
+                          "knownDx11Hashes": ["73757570"],
+                          "knownDx11VbHashes": ["6fe5c40e", "882cf302"],
+                          "knownDx11TextureHashes": null
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyPos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyBlend.buf"), CreateValidBlendBuffer(3));
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyTc.buf"), new byte[3 * 20]);
+            File.WriteAllBytes(Path.Combine(srcDir, "LegPos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "LegBlend.buf"), CreateValidBlendBuffer(3));
+            File.WriteAllBytes(Path.Combine(srcDir, "LegTc.buf"), new byte[3 * 20]);
+            var ib = new byte[6 * 4];
+            BitConverter.GetBytes(0u).CopyTo(ib, 0);
+            BitConverter.GetBytes(1u).CopyTo(ib, 4);
+            BitConverter.GetBytes(2u).CopyTo(ib, 8);
+            BitConverter.GetBytes(0u).CopyTo(ib, 12);
+            BitConverter.GetBytes(1u).CopyTo(ib, 16);
+            BitConverter.GetBytes(2u).CopyTo(ib, 20);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyA.ib"), ib);
+            File.WriteAllBytes(Path.Combine(srcDir, "LegA.ib"), ib[..12]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyD.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyN.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "YZ.ini"), """
+                [ResourceBodyVB0]
+                type = Buffer
+                stride = 40
+
+                [TextureOverrideYZbodyBlend]
+                hash = 0db66603
+                handling = skip
+                vb2 = ResourceBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceBodyPos
+                    draw = 3, 0
+                    ResourceBodyVB0 = ref so0
+                endif
+                ps-t4 = ResourceBodyN
+
+                [TextureOverrideYZbodyTexcoord]
+                hash = 688588f1
+                vb1 = ResourceBodyTc
+
+                [TextureOverrideYZlegBlend]
+                hash = 6fe5c40e
+                handling = skip
+                vb2 = ResourceLegBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceLegPos
+                    draw = 3, 0
+                endif
+
+                [TextureOverrideYZlegTexcoord]
+                hash = 882cf302
+                vb1 = ResourceLegTc
+
+                [TextureOverrideYZlegIB]
+                hash = 73757570
+                handling = skip
+
+                [TextureOverrideYZlegA]
+                hash = 73757570
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceLegAIB
+                drawindexed = 3, 0, 0
+                ib = ResourceBodyAIB
+                vb0 = ResourceBodyVB0
+                vb1 = ResourceBodyTc
+                drawindexed = 3, 3, 0
+
+                [TextureOverrideYZbodyIB]
+                hash = 5144c409
+                handling = skip
+
+                [TextureOverrideYZbodyA]
+                hash = 5144c409
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceBodyAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideYZbodyADiffuse]
+                hash = be85f061
+                this = ResourceBodyD
+
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = BodyPos.buf
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = BodyBlend.buf
+                [ResourceBodyTc]
+                type = Buffer
+                stride = 20
+                filename = BodyTc.buf
+                [ResourceLegPos]
+                type = Buffer
+                stride = 40
+                filename = LegPos.buf
+                [ResourceLegBlend]
+                type = Buffer
+                stride = 32
+                filename = LegBlend.buf
+                [ResourceLegTc]
+                type = Buffer
+                stride = 20
+                filename = LegTc.buf
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+                [ResourceLegAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = LegA.ib
+                [ResourceBodyD]
+                filename = BodyD.dds
+                [ResourceBodyN]
+                filename = BodyN.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profDir]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            var legsIdx = portIni.IndexOf("[TextureOverride_Legs_LegsA_", StringComparison.Ordinal);
+            Assert.True(legsIdx >= 0, "Expected Legs merged draw section.");
+            var legsEnd = portIni.IndexOf("\n[", legsIdx + 1, StringComparison.Ordinal);
+            var legsBlock = legsEnd > legsIdx ? portIni[legsIdx..legsEnd] : portIni[legsIdx..];
+
+            Assert.Contains(@"Resource\PB\Diffuse = ref ResourceBodyD", legsBlock, StringComparison.Ordinal);
+            Assert.Contains(@"Resource\PB\NormalMap = ref ResourceBodyN", legsBlock, StringComparison.Ordinal);
+            Assert.Contains(@"run = CommandList\PB\SetTextures", legsBlock, StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

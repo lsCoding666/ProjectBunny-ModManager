@@ -359,6 +359,134 @@ internal static class DrawLoweringPass
                 }
             }
 
+            // 1c-bis. Cross-part `so0` producer texture inheritance:
+            // When a consumer draw merges borrowed `so0` geometry from a producer part (e.g. Legs borrowing Body's
+            // `ResourceBodyVB0 = ref so0`) and binds NO Diffuse (`ps-t3`) of its own, DX11 relied on both parts
+            // sharing the producer's classic `this =` texture atlas. Inherit missing slots from the producer's
+            // normalized SiblingTextures and VbGroup ExtraTextureBindings even when the profile lacks consumer
+            // KnownDx11TextureHashes (and also inherit missing NormalMap `ps-t4` from the producer when both share
+            // the same Diffuse atlas).
+            if (!draw.IsNullIb && !isPureTexRangeDraw)
+            {
+                var producerPreSkinKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (dp.GeometryMerge?.So0StaticPlan?.AliasSteps is { Count: > 0 } aliasSteps)
+                {
+                    foreach (var step in aliasSteps)
+                    {
+                        if (!string.IsNullOrWhiteSpace(step.ProducerPreSkinKey))
+                        {
+                            producerPreSkinKeys.Add(step.ProducerPreSkinKey);
+                        }
+                    }
+                }
+                if (dp.GeometryMerge?.Vb0AliasProducerPreSkinKeys is { Count: > 0 } producerKeysMap)
+                {
+                    foreach (var pk in producerKeysMap.Values)
+                    {
+                        if (!string.IsNullOrWhiteSpace(pk))
+                        {
+                            producerPreSkinKeys.Add(pk);
+                        }
+                    }
+                }
+
+                var missingOwnDiffuse = !boundPsSlots.Contains("ps-t3")
+                    && !anyBoundPsSlots.Contains("ps-t3")
+                    && !HasTransitivePsSlotBinding(effStmts, "ps-t3", callableStmts, part.TextureSlotMap);
+                var missingOwnNormal = !boundPsSlots.Contains("ps-t4")
+                    && !anyBoundPsSlots.Contains("ps-t4")
+                    && !HasTransitivePsSlotBinding(effStmts, "ps-t4", callableStmts, part.TextureSlotMap);
+
+                var producerDp = producerPreSkinKeys.Count > 0 && (missingOwnDiffuse || missingOwnNormal)
+                    ? plan.DrawPlans.FirstOrDefault(cand =>
+                        !ReferenceEquals(cand, dp)
+                        && !cand.SourceDraw.IsNullIb
+                        && cand.SourceDraw.SourceIni.Equals(draw.SourceIni, StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(cand.TargetPart.PreSkin?.T0PositionHash)
+                        && producerPreSkinKeys.Contains(cand.TargetPart.PreSkin!.T0PositionHash)
+                        && ((cand.SourceDraw.SiblingTextures is { Count: > 0 }
+                             && cand.SourceDraw.SiblingTextures.Any(t =>
+                                 Dx11IniSyntax.ResolveTextureSlot(t.SlotKind, cand.TargetPart.TextureSlotMap)
+                                     .Equals("ps-t3", StringComparison.OrdinalIgnoreCase)))
+                            || cand.VbGroup?.ExtraTextureBindings?.Any(b => b.Slot == 4) == true))
+                    : null;
+
+                if (producerDp is not null)
+                {
+                    if (missingOwnDiffuse && producerDp.SourceDraw.SiblingTextures is { Count: > 0 })
+                    {
+                        var prodSiblings = ResolveAndNormalizeSiblingTextures(
+                            plan,
+                            producerDp.SourceDraw,
+                            producerDp.TargetPart,
+                            producerDp.SourceDraw.SiblingTextures);
+
+                        foreach (var (slotKind, rawTexBody, _) in prodSiblings)
+                        {
+                            var slotName = Dx11IniSyntax.ResolveTextureSlot(slotKind, part.TextureSlotMap);
+                            if (boundPsSlots.Contains(slotName)) continue;
+
+                            var sibStmts = ParseSyntheticBody(draw.SectionName + "_So0ProdSib", rawTexBody, producerDp.SourceDraw.SourceIni);
+                            var sibCtx = CreateSubContext(
+                                DrawLoweringMode.SiblingTexture,
+                                part.TextureSlotMap,
+                                knownResources,
+                                strippedSections,
+                                copyBlockedResources,
+                                uiSavedSlotResources,
+                                preservedCbPatch,
+                                useSharedCoreFallbackResources,
+                                slotKind,
+                                referencedResources,
+                                referencedCustomShaders);
+                            var sibOps = LowerSection(sibStmts, sibCtx);
+                            if (sibOps.Count == 0) continue;
+
+                            boundPsSlots.Add(slotName);
+                            preambleOps.AddRange(sibOps);
+                            if (useSharedCoreFallbackResources && ContainsPbTextureSlotOp(sibOps))
+                            {
+                                hasInitialPendingPb = true;
+                            }
+                        }
+                    }
+
+                    if (producerDp.VbGroup?.ExtraTextureBindings is { Count: > 0 })
+                    {
+                        foreach (var (slotNum, resName) in producerDp.VbGroup.ExtraTextureBindings)
+                        {
+                            if (!missingOwnDiffuse && slotNum != 4) continue;
+                            var slotName = $"ps-t{slotNum}";
+                            if (boundPsSlots.Contains(slotName)) continue;
+                            if (resName.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                                && !knownResources.Contains(resName))
+                            {
+                                continue;
+                            }
+                            referencedResources.Add(resName);
+                            boundPsSlots.Add(slotName);
+                            if (useSharedCoreFallbackResources && TryMapPsSlotNumToPbResource(slotNum, out var pbSlot))
+                            {
+                                preambleOps.Add(new PbTextureSlotOp(pbSlot, resName));
+                                if (activePbBakeShadows is not null && activePbBakeShadows.TryGetValue(pbSlot, out var shadowRes))
+                                {
+                                    preambleOps.Add(new AssignOp(LoweredDrawPhase.Normal, shadowRes, $"ref {resName}"));
+                                }
+                                hasInitialPendingPb = true;
+                            }
+                            else
+                            {
+                                preambleOps.Add(new LegacyTextureSlotOp(
+                                    LoweredDrawPhase.Normal,
+                                    slotNum,
+                                    resName,
+                                    GuardNonOutline: true));
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1d. ZZMI SlotFix FlatNormalMap / EmptyGlowMap parity.
             var flatNormalRes = useSharedCoreFallbackResources
                 ? Dx12ModService.SharedFlatNormalResourceName
@@ -2302,8 +2430,17 @@ internal static class DrawLoweringPass
         var mmIndices = new List<int>();
         for (var i = 0; i < list.Count; i++)
         {
-            if (list[i].SlotKind.Equals("LightMap", StringComparison.OrdinalIgnoreCase)) lmIndices.Add(i);
-            else if (list[i].SlotKind.Equals("MaterialMap", StringComparison.OrdinalIgnoreCase)) mmIndices.Add(i);
+            var resolvedSlot = Dx11IniSyntax.ResolveTextureSlot(list[i].SlotKind, part.TextureSlotMap);
+            if (list[i].SlotKind.Equals("LightMap", StringComparison.OrdinalIgnoreCase)
+                || resolvedSlot.Equals("ps-t5", StringComparison.OrdinalIgnoreCase))
+            {
+                lmIndices.Add(i);
+            }
+            else if (list[i].SlotKind.Equals("MaterialMap", StringComparison.OrdinalIgnoreCase)
+                || resolvedSlot.Equals("ps-t6", StringComparison.OrdinalIgnoreCase))
+            {
+                mmIndices.Add(i);
+            }
         }
 
         if (lmIndices.Count == 1 && mmIndices.Count == 1)
