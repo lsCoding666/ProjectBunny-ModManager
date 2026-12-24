@@ -20,6 +20,8 @@
 | **KB-009** | 丝袜正常但鞋子/鞋头或后续子绘制变灰、变棕（场景不同发色不同） | 高槽位 MatCap 备份/还原被剥离导致丝袜 MatCap `2darray` 泄漏到后续子绘制，且直接槽位误经 `GlowMap` 触发多余 `SetTextures` | 已根治 (`f7fdd02`) | `eldreda-sunbringer-night-vine-4.2`（鞋子） |
 | **KB-010** | 角色界面与战斗丝袜透肉正常，但大世界丝袜变厚黑/暗灰不透肉 | DX11 `ShaderRegex` 强切 `MatRow 1` 至 MatCap slice `7.0` 并绕过 `< 50.0` 门控，配套 `CbvPatchCompute` 未改写 `cb4[11].x` | 已根治 (`f7fdd02`) | `eldreda-sunbringer-night-vine-4.2`（大世界丝袜） |
 | **KB-011** | 角色界面单面斗篷/裙摆背面正常，但从正面看内侧变成原版角色贴图（大世界与战斗正常） | `pb_core.ini` 的 `if ps == 2`（`ShaderOverride_PS_CharOutline`）分支漏绑 `ps-t2`（Diffuse）与 `ps-t3`（LightMap） | 已根治 (`f7fdd02`) | `eldreda-sunbringer-night-vine-4.2`（角色界面斗篷内侧） |
+| **KB-012** | 形态切换键（如 `↓`/`i`）无响应，且战斗开大自动切形态后无法自动还原回常态 | 瞬态触发标志（如 `$ult_active`）因含 `active` 被全局广播到全部绘制段，锁死 `== 0` 热键条件并破坏 `[Present]` 边沿回退 | 已根治 (`0a4d5ac`) | `ye_shunguang_crimson_moon_white_plume_base_ver_34` |
+| **KB-013** | 纯贴图换脸键（如 `0`）失效，或角色多段头发切色撕裂（中间白发、两侧原版深棕） | `run = CommandListSkinTexture` 连续 IB 触发组被丢弃，后续共享 `this =` 贴图段未关联全部 IB 部位（且沿用他角色段名时语义兜底落空） | 已根治 (`0a4d5ac`) | `ye_shunguang_crimson_moon_white_plume_base_ver_34`（Face / Hair / Part4 / Part7） |
 
 ---
 
@@ -220,14 +222,55 @@
 
 ---
 
+### KB-012：瞬态状态标志（如 `$ult_active`）被全局广播，导致热键锁死与战斗变身无法回退
+
+- **实机症状**：
+  - 叶瞬光 `ye_shunguang_crimson_moon_white_plume_base_ver_34` 按 `↓` 切换黑白衣形态无响应、白形态专属键 `i`（发尾色）无法触发；战斗开大后自动切为白发白衣形态，但大招结束后不会自动切回黑衣常态。
+- **取证与排查过程**：
+  1. 核对源 DX11 `Ye Shunguang.ini`：大招检测段 `[TextureOverride_Ultimate_Start]`（`dd46b065`，对应 DX12 `WhiteBackRing` `b134e131`）在大招期间写入 `$ult_active = 1` 与 `$swapkey1 = 1`；`[Present]` 通过 `post $prev_ult_state = $ult_active`、`post $ult_active = 0` 和 `if $prev_ult_state == 1 && $ult_active == 0` 在大招结束瞬间还原 `$swapkey1 = $pre_ult_swapkey1`；`[KeySwap_1_0]`（`↓`）条件为 `$active1 == 1 && $ult_active == 0 && $lock_active == 0`。
+  2. 检查转换产物 `port_v2.ini`，发现 `$ns_ini2_Ye_Shunguang_ult_active = 1` 被错误注入到了 `Body`、`Part3`、`Part5`、`Part8`、`Part9`、`Part13`、`Hair` 等全部绘制段中。
+- **根本原因**：
+  - `ActiveSetRegex` 会收集所有命名含 `active` 且在 `TextureOverride` 中赋正值的变量（`allActiveFlags`），旧版仅剔除在 `ibDraws` 条件分支里被测试的变量，遗漏了三类瞬态/状态机标志：
+    1. 在 `[Key*]` 或 `[Present]` 中做 `== 0` / `<= 0` / `!= 1` 判否的阻塞型标志；
+    2. 在 `[Present]` 赋值右值（RHS）被读取做边沿检测的标志（如 `post $prev_ult_state = $ult_active`）；
+    3. 仅由附带非 active 状态赋值（如 `$swapkey1 = 1`）的 `FlagOnly` 触发段写入的标志。
+  - 一旦被全局广播，该标志每帧恒为 `1`，直接锁死 `== 0` 条件的热键并使 `[Present]` 下降沿回退永不触发。同时 `PresentAndControlFlowPass.ReplaceDeadActiveNodes` 也需避免把 `== 0` / `<= 0` 判否误替换为在场门控 `$active > 0`。
+- **通用修复方案**（Commit `0a4d5ac`）：
+  1. 在 [`Dx11ModFrontend.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ModFrontend.cs) 抽取通用过滤函数 `FilterHoistableActiveFlags`（同时由 [`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs) 与 `Dx11ModFrontend` 调用），按上述 4 条纯语义规则剔除瞬态标志，仅保留真正的角色在场标志全局广播。
+  2. 在 [`PresentAndControlFlowPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PresentAndControlFlowPass.cs) 保护 `ReplaceDeadActiveNodes` 不重写 `== 0` / `<= 0` 判否表达式。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归单测 `V4Converter_DoesNotHoistTransientUltActiveFlag_FromFlagOnlyTriggerIntoBodyDraws`。
+- **适用边界**：所有通过大招/技能/特定特效部件 `FlagOnly` 触发器驱动自动形态切换、热键互斥或 `[Present]` 边沿状态机的 DX11 Mod。
+
+---
+
+### KB-013：`CommandListSkinTexture` 连续 IB 触发组未关联共享 `this =` 纯贴图段，导致换脸失效与多段头发错色
+
+- **实机症状**：
+  - 叶瞬光 `ye_shunguang_crimson_moon_white_plume_base_ver_34` 按 `0`（Face 换脸）无任何变化；切换到白发/白衣形态时，中间刘海与后发变白，但两侧狐耳鬓角刘海仍保持原版深棕色，出现明显发色分层。
+- **取证与排查过程**：
+  1. 检查源 DX11 `face.ini`：`[TextureOverrideFaceIB]`（`hash = c28e6303`，即叶瞬光 `Face` `471ce033`）仅含 `run = CommandListSkinTexture`，紧随其后的 `[TextureOverrideEllen.HeadA.Diffuse.1024]`（`hash = 6ed0c951`）用 `this = Resource_Face1 / Resource_Face2` 切换面妆；因作者复制粘贴了艾莲段名且 `6ed0c951` 未收录在 `Face.knownDx11TextureHashes`，转换器整段丢弃了 `Face`。
+  2. 检查源 DX11 `Ye Shunguang.ini`：连续三个无几何 IB 触发段 `[TextureOverridehairIB]`（`01ef4403` = `Part4`）、`[TextureOverridehairIB2]`（`999bff94` = `Hair`）、`[TextureOverridehairIB3]`（`38b3bd13` = `Part7`）均只写 `run = CommandListSkinTexture`，随后共享同一个 `[TextureOverridehair]`（`hash = 79f6acd7`，`this = Resource_hair1 / Resource_hair2`）；旧版转换器丢弃了三个 IB 触发段，仅靠段名 `hair` 语义兜底命中了 1 个部位 `Hair`（`3791bbf0`），漏掉了 `Part4`（`41759657`）与 `Part7`（`372b9800`）。
+- **根本原因**：
+  - 经典 XXMI 纯贴图替换常用「一个或多个仅含 `run = CommandListSkinTexture` 的 IB 触发段 + 紧邻的 `this = Resource_*` 贴图哈希段」组合声明目标部件；旧版前端在分类 `TextureOverride` 时直接丢弃了无 `ib`/`vb`/`skip`/`flag` 的 `CommandListSkinTexture` 触发段，导致贴图段丢失精确的 IB 归属列表。
+- **通用修复方案**（Commit `0a4d5ac`）：
+  1. 在 [`Dx11ConverterIr.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ConverterIr.cs) 为 `PureTexOverrideInfo` 增加 `AssociatedSkinTextureIbHashes`。
+  2. 在 [`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs) 与 [`Dx11ModFrontend.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ModFrontend.cs) 中，按单 INI 文档顺序追踪连续 `CommandListSkinTexture` IB 触发组并绑定到紧随其后的 `this =` 纯贴图段（剔除已有 3D `IbDraw` 的哈希）。
+  3. 在 [`Dx11ProfileMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs) 中优先通过 `AssociatedSkinTextureIbHashes` 匹配**全部**未做 3D 网格替换的目标部位并分发该纯贴图段（同时保留不交集精确贴图哈希的优先级，防止误串其他部位）。
+  4. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归单测 `V4Converter_AssociatesContiguousCommandListSkinTextureIbGroup_WithSharedThisPureTexAcrossAllPartsAndUnrelatedNames`。
+- **适用边界**：所有采用 XXMI `CommandListSkinTexture` 触发组 + 共享/异名 `this =` 纯贴图覆写的面妆、多段头发、配饰换色 Mod。
+
+---
+
 ## 常见误报 / 原生预期行为（非转换器 Bug）
 
 排查新 Mod 时先排除以下已知的 DX11 原生行为或预期降级，避免重复查错：
 
-1. **Modding Studio 调色滑块色条与模型实际颜色对不上（如 Hue 84% 滑块显品红、毛衣变绿）**：
+1. **免费基础版（`base ver`）帮助图列出的按键无响应（如 `ye_shunguang_crimson_moon_white_plume_base_ver_34` 的 `k` 键）**：
+   - **原因**：作者在 `base ver` 免费包内直接复用了 `Full Ver` 的帮助图（`H.png` / `123.dds`），但源 DX11 INI 已删去对应 `[Key*]` 绑定（例如整份 `Ye Shunguang.ini` 不存在 `key = k`），属于源 Mod 免费版阉割开关，非 DX12 转换器缺失。
+2. **Modding Studio 调色滑块色条与模型实际颜色对不上（如 Hue 84% 滑块显品红、毛衣变绿）**：
    - **原因**：`menu.hlsl` 固定用 `ciWheel(amount)` 绘制彩虹色条，但 `recolor.hlsl` 默认 **Mode 0（Shift / 相对色相偏移）** 按 `hue = frac(hue / 6 + (a.y * 2 - 1) * 0.5)` 计算——即 `Hue = 50%` 为原色不偏移、`84%` 是在原贴图底色上顺时针旋转 `+122°`（红底旋 +122° 正好变绿），DX11 下行为完全一致。
    - **验证方式**：在菜单卡片内点模式切换按钮切到 **Mode 1（Tint / 绝对染色）** 或 **Mode 2（Duotone）**，此时直接按 `wheel(Hue)` 绝对取色，成色与滑块条完全一致。
-2. **Modding Studio `Skin Gloss`（`skin_gloss.hlsl` 油光/水光）滑块无效果**：
+3. **Modding Studio `Skin Gloss`（`skin_gloss.hlsl` 油光/水光）滑块无效果**：
    - **原因**：该效果是绑定到游戏 3D 网格绘制上的附加 PixelShader（`blend = ADD ONE ONE`, `depth_func = equal`），依赖 DX11 引擎 VS 插值与常量缓冲寄存器布局；Converter V4 按预期由 `UnsupportedEffectPruner` 安全剥离为 `PrunedGameCbCoupled`（避免在 DX12 PSO 签名不匹配时黑屏或崩溃）。同页的 **Skin Tone（肤色深浅/饱和/暖度/底色/亮度）** 走 Compute 烘焙，在 DX12 下完全可用。
 
 ---
