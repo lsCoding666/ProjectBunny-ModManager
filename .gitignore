@@ -17,3 +17,8 @@ runtime/*.zip
 
 # Cloudflare Wrangler local cache
 .wrangler/
+
+
+# Local Golden Corpus Gate snapshots (large generated JSONs; manifest is tracked)
+tests/golden/v4-corpus-baseline.json
+tests/golden/*.diff.json

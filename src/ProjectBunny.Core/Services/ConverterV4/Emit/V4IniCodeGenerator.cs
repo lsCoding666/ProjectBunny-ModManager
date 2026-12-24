@@ -41,13 +41,15 @@ internal static class V4IniCodeGenerator
         AutoConvertOptions options)
     {
         // 1. Emit base DX12 v3 Single-PreSkin package via battle-tested profile/mesh/asset pipeline.
+        var mergedBoneCeilingByDx12IbHash = ComputeMergedBoneCeilingsByDx12IbHash(meg, analysis);
         var built = V3ScheduleEmitter.EmitPackage(
             overlayVfs,
             analysis,
             pkgRoot,
             shadersDir,
             options,
-            preservedCbPatchResources: meg.PreservedCbPatchAliases);
+            preservedCbPatchResources: meg.PreservedCbPatchAliases,
+            mergedBoneCeilingByDx12IbHash: mergedBoneCeilingByDx12IbHash.Count > 0 ? mergedBoneCeilingByDx12IbHash : null);
 
         var outShadersDir = Path.Combine(pkgRoot, "shaders");
         var outMeshesDir = Path.Combine(pkgRoot, "PortMeshes");
@@ -140,6 +142,19 @@ internal static class V4IniCodeGenerator
                 newlyReferencedResources);
         }
 
+        // 4c-2. Inject V4 Multi-Part Skeleton Assembly Compute chains
+        // (`Part_i LivePalette` -> `Dx12ToDx11Bones` -> `SkelBarrier` -> `AssembleCS` -> `Dx11ToDx12Palette` -> native DX12 LBS).
+        if (meg.MultiPartSkeletonAssemblyChains.Count > 0)
+        {
+            iniText = ApplyMultiPartSkeletonAssemblyChains(
+                iniText,
+                meg,
+                analysis,
+                shadersDir,
+                outShadersDir,
+                extraInjectedBlocks);
+        }
+
         // 4d. Inject V4 multi-stage VB-stream (`vb0`/`vb2`) PreSkin Compute chains (sliders, blend-weight lerps, LVD1/LVD2 tables).
         if (meg.VbStreamPreSkinChainsByVbHash.Count > 0)
         {
@@ -187,6 +202,20 @@ internal static class V4IniCodeGenerator
                 {
                     extraInjectedBlocks.AppendLine(FormatSingleSection(cbvSec));
                     CollectReferencedSymbolsFromStatements(cbvSec.Statements, newlyReferencedCallables, newlyReferencedResources);
+                }
+            }
+        }
+
+        // 5d. Inject V4 precompiled SM6 caller-bound copy-back VertexMorphCompute Shaders (e.g. Resize/Scale deformers).
+        if (meg.EmittedStandaloneMorphShaderSections.Count > 0)
+        {
+            var emittedMorphNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var morphSec in meg.EmittedStandaloneMorphShaderSections)
+            {
+                if (emittedMorphNames.Add(morphSec.Name))
+                {
+                    extraInjectedBlocks.AppendLine(FormatSingleSection(morphSec));
+                    CollectReferencedSymbolsFromStatements(morphSec.Statements, newlyReferencedCallables, newlyReferencedResources);
                 }
             }
         }
@@ -406,7 +435,7 @@ internal static class V4IniCodeGenerator
                                           || a.LeftTarget.Equals("match_index_count", StringComparison.OrdinalIgnoreCase)
                                           || a.LeftTarget.Equals("match_priority", StringComparison.OrdinalIgnoreCase))))
                         .ToList();
-                    meg.ReplaceSectionStatements(sec.Name, cleaned);
+                    meg.ReplaceSectionStatements(sec, cleaned);
                 }
             }
         }
@@ -1935,5 +1964,353 @@ internal static class V4IniCodeGenerator
                 }
             }
         }
+    }
+
+    private static Dictionary<string, int> ComputeMergedBoneCeilingsByDx12IbHash(
+        ModExecutionGraph meg,
+        Dx11MatchedModIr analysis)
+    {
+        var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (meg.MultiPartSkeletonAssemblyChains.Count == 0)
+        {
+            return result;
+        }
+
+        foreach (var chain in meg.MultiPartSkeletonAssemblyChains)
+        {
+            var matchedParts = new List<CharacterPartProfile>();
+            var allMatched = true;
+            foreach (var src in chain.CaptureSources)
+            {
+                var mp = analysis.MatchedDraws
+                    .FirstOrDefault(m => m.VbGroup is not null
+                                         && m.Part?.PreSkin?.BoneCount > 0
+                                         && m.VbGroup.Dx11Hash.Equals(src.VbDx11Hash, StringComparison.OrdinalIgnoreCase))
+                    .Part;
+                if (mp is null)
+                {
+                    allMatched = false;
+                    break;
+                }
+                matchedParts.Add(mp);
+            }
+
+            if (!allMatched || matchedParts.Count < 2)
+            {
+                continue;
+            }
+
+            var totalBones = matchedParts
+                .GroupBy(p => p.Dx12IbHash, StringComparer.OrdinalIgnoreCase)
+                .Sum(g => g.First().PreSkin!.BoneCount!.Value);
+
+            foreach (var mp in matchedParts)
+            {
+                if (!result.TryGetValue(mp.Dx12IbHash, out var prev) || totalBones > prev)
+                {
+                    result[mp.Dx12IbHash] = totalBones;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static string ApplyMultiPartSkeletonAssemblyChains(
+        string iniText,
+        ModExecutionGraph meg,
+        Dx11MatchedModIr analysis,
+        string shadersDir,
+        string outShadersDir,
+        StringBuilder extraBlocks)
+    {
+        foreach (var helperCso in new[]
+                 {
+                     "generic_dx12_palette_to_dx11_bones.cso",
+                     "generic_dx11_bones_to_dx12_palette.cso"
+                 })
+        {
+            var src = Path.Combine(shadersDir, helperCso);
+            if (File.Exists(src))
+            {
+                File.Copy(src, Path.Combine(outShadersDir, helperCso), overwrite: true);
+            }
+        }
+
+        foreach (var chain in meg.MultiPartSkeletonAssemblyChains)
+        {
+            var cid = chain.ChainId;
+            var resolvedSources = new List<(V4SkeletonCaptureSource Source, CharacterPartProfile Part, string PaletteRes)>();
+            var allSourcesOk = true;
+
+            foreach (var src in chain.CaptureSources)
+            {
+                var part = analysis.MatchedDraws
+                    .FirstOrDefault(m => m.VbGroup is not null
+                                         && m.Part?.PreSkin?.BoneCount > 0
+                                         && m.VbGroup.Dx11Hash.Equals(src.VbDx11Hash, StringComparison.OrdinalIgnoreCase))
+                    .Part;
+                if (part is null)
+                {
+                    allSourcesOk = false;
+                    break;
+                }
+
+                var skinSecName = $"CustomShader_{part.PartId}_Skin";
+                var skinSecRx = new Regex(
+                    $@"^\[{Regex.Escape(skinSecName)}(?:_v\d+)?\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                    RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                var skinMatch = skinSecRx.Match(iniText);
+                if (!skinMatch.Success)
+                {
+                    allSourcesOk = false;
+                    break;
+                }
+
+                var skinKv = Dx11IniSyntax.ParseAssignments(skinMatch.Groups["body"].Value);
+                if (!skinKv.TryGetValue("cs-t2", out var paletteRes) || string.IsNullOrWhiteSpace(paletteRes))
+                {
+                    allSourcesOk = false;
+                    break;
+                }
+
+                resolvedSources.Add((src, part, paletteRes.Trim()));
+            }
+
+            if (!allSourcesOk || resolvedSources.Count < 2)
+            {
+                continue;
+            }
+
+            // Resolve all target parts that consume the merged skeleton palette.
+            var targetPartIds = new List<string>();
+            var seenTargetParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var tgt in chain.LbsTargets)
+            {
+                var part = analysis.MatchedDraws
+                    .FirstOrDefault(m => m.VbGroup is not null
+                                         && m.Part?.PreSkin is not null
+                                         && m.VbGroup.Dx11Hash.Equals(tgt.VbDx11Hash, StringComparison.OrdinalIgnoreCase))
+                    .Part;
+                if (part is not null && seenTargetParts.Add(part.PartId))
+                {
+                    targetPartIds.Add(part.PartId);
+                }
+            }
+
+            if (targetPartIds.Count == 0)
+            {
+                continue;
+            }
+
+            var totalMergedBones = resolvedSources.Sum(s => s.Part.PreSkin!.BoneCount!.Value);
+            var mergedFloat4Count = totalMergedBones * 3;
+            var assembleDispatchX = chain.MergedBoneDispatchX > 0
+                ? chain.MergedBoneDispatchX
+                : (mergedFloat4Count + 63) / 64;
+            var toDx12DispatchX = (totalMergedBones + 63) / 64;
+
+            var mergedDx11Res = $"Resource_V4_{cid}_MergedDx11Bones";
+            var mergedDx12Res = $"Resource_V4_{cid}_MergedDx12Palette";
+            var assembleSec = $"CustomShader_V4_{cid}_Assemble";
+            var toDx12Sec = $"CustomShader_V4_{cid}_Dx11ToDx12";
+            var barrierCmd = $"CommandList_V4_SkelBarrier_{cid}";
+
+            // 1. Emit per-source persistent DX11 bone buffers + Dx12ToDx11 conversion shaders.
+            for (var i = 0; i < resolvedSources.Count; i++)
+            {
+                var (_, part, paletteRes) = resolvedSources[i];
+                var liveBones = part.PreSkin!.BoneCount!.Value;
+                var f4Count = liveBones * 3;
+                var dx12ToDx11Dispatch = (liveBones + 63) / 64;
+                var bonesRes = $"Resource_V4_{cid}_Dx11Bones_{i}";
+                var scratchRes = $"Resource_V4_{cid}_Dx11BonesScratch_{i}";
+                var convSec = $"CustomShader_V4_{cid}_Dx12ToDx11_{i}";
+
+                extraBlocks.AppendLine($"[{bonesRes}]");
+                extraBlocks.AppendLine("type = RWBuffer");
+                extraBlocks.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
+                extraBlocks.AppendLine($"array = {f4Count}");
+                extraBlocks.AppendLine("compute_full_write = 1");
+                extraBlocks.AppendLine();
+
+                extraBlocks.AppendLine($"[{scratchRes}]");
+                extraBlocks.AppendLine("type = RWBuffer");
+                extraBlocks.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
+                extraBlocks.AppendLine($"array = {f4Count}");
+                extraBlocks.AppendLine("compute_scope = command_list");
+                extraBlocks.AppendLine("compute_full_write = 1");
+                extraBlocks.AppendLine();
+
+                extraBlocks.AppendLine($"[{convSec}]");
+                extraBlocks.AppendLine("cs = shaders\\generic_dx12_palette_to_dx11_bones.cso");
+                extraBlocks.AppendLine($"cs-t0 = {paletteRes}");
+                extraBlocks.AppendLine($"cs-u0 = {bonesRes}");
+                extraBlocks.AppendLine($"cs-u1 = {scratchRes}");
+                extraBlocks.AppendLine($"dispatch = {dx12ToDx11Dispatch}, 1, 1");
+                extraBlocks.AppendLine();
+            }
+
+            // 2. Emit merged DX11 bone buffer, Mod's SM6 BonePaletteAssembleCompute CS, and Dx11ToDx12Palette CS.
+            extraBlocks.AppendLine($"[{mergedDx11Res}]");
+            extraBlocks.AppendLine("type = RWBuffer");
+            extraBlocks.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
+            extraBlocks.AppendLine($"array = {mergedFloat4Count}");
+            extraBlocks.AppendLine("compute_full_write = 1");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{assembleSec}]");
+            extraBlocks.AppendLine($"cs = {chain.CompiledAssembleCsRelPath}");
+            for (var i = 0; i < resolvedSources.Count; i++)
+            {
+                extraBlocks.AppendLine($"cs-t{resolvedSources[i].Source.AssembleInputSlot} = Resource_V4_{cid}_Dx11Bones_{i}");
+            }
+            extraBlocks.AppendLine($"cs-u0 = {mergedDx11Res}");
+            extraBlocks.AppendLine($"dispatch = {assembleDispatchX}, 1, 1");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{mergedDx12Res}]");
+            extraBlocks.AppendLine("type = RWStructuredBuffer");
+            extraBlocks.AppendLine("stride = 64");
+            extraBlocks.AppendLine($"array = {totalMergedBones}");
+            extraBlocks.AppendLine("compute_full_write = 1");
+            extraBlocks.AppendLine();
+
+            extraBlocks.AppendLine($"[{toDx12Sec}]");
+            extraBlocks.AppendLine("cs = shaders\\generic_dx11_bones_to_dx12_palette.cso");
+            extraBlocks.AppendLine($"cs-t0 = {mergedDx11Res}");
+            extraBlocks.AppendLine($"cs-u0 = {mergedDx12Res}");
+            extraBlocks.AppendLine($"dispatch = {toDx12DispatchX}, 1, 1");
+            extraBlocks.AppendLine();
+
+            // 3. Rewire every target part's `[CustomShader_<Part>_Skin*]` to read `mergedDx12Res` on `cs-t2`,
+            //    and collect all target skin shader names to dispatch inside the shared barrier.
+            var targetSkinRuns = new List<string>();
+            foreach (var targetPartId in targetPartIds)
+            {
+                var partSkinRx = new Regex(
+                    $@"^(\[CustomShader_{Regex.Escape(targetPartId)}(?:_v\d+)?_Skin\])[ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                    RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                iniText = partSkinRx.Replace(iniText, m =>
+                {
+                    var header = m.Groups[1].Value;
+                    var secName = header.Trim('[', ']');
+                    if (!targetSkinRuns.Contains(secName, StringComparer.OrdinalIgnoreCase))
+                    {
+                        targetSkinRuns.Add(secName);
+                    }
+                    var body = Regex.Replace(
+                        m.Groups["body"].Value,
+                        @"^([ \t]*cs-t2[ \t]*=[ \t]*).*$",
+                        $"$1{mergedDx12Res}",
+                        RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    return $"{header}\r\n{body}";
+                });
+            }
+
+            if (targetSkinRuns.Count == 0)
+            {
+                continue;
+            }
+
+            // 4. Emit shared barrier CommandList with first-frame full-barrier + subsequent-frame frustum-cull resilience.
+            var allCapCond = string.Join(" && ", Enumerable.Range(0, resolvedSources.Count).Select(i => $"$v4_{cid}_cap_{i} == 1"));
+            extraBlocks.AppendLine($"[{barrierCmd}]");
+            extraBlocks.AppendLine($"if $v4_{cid}_done == 0 && {allCapCond}");
+            extraBlocks.AppendLine($"    $v4_{cid}_ever_ready = 1");
+            extraBlocks.AppendLine($"    run = {assembleSec}");
+            extraBlocks.AppendLine($"    run = {toDx12Sec}");
+            foreach (var skinSec in targetSkinRuns)
+            {
+                extraBlocks.AppendLine($"    run = {skinSec}");
+            }
+            extraBlocks.AppendLine($"    $v4_{cid}_done = 1");
+            extraBlocks.AppendLine($"elif $v4_{cid}_ever_ready == 1 && $v4_{cid}_done == 0");
+            extraBlocks.AppendLine($"    run = {assembleSec}");
+            extraBlocks.AppendLine($"    run = {toDx12Sec}");
+            foreach (var skinSec in targetSkinRuns)
+            {
+                extraBlocks.AppendLine($"    run = {skinSec}");
+            }
+            extraBlocks.AppendLine("endif");
+            extraBlocks.AppendLine();
+
+            // 5. Rewire each source part's `[CommandList_PreSkin_<Part>]` to capture into Dx11Bones_i and invoke the barrier.
+            for (var i = 0; i < resolvedSources.Count; i++)
+            {
+                var partId = resolvedSources[i].Part.PartId;
+                var preSkinCmd = $"CommandList_PreSkin_{partId}";
+                var preSkinRx = new Regex(
+                    $@"^(\[{Regex.Escape(preSkinCmd)}\])[ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+                    RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                var idx = i;
+                iniText = preSkinRx.Replace(iniText, m =>
+                {
+                    var body = m.Groups["body"].Value;
+                    // Remove direct local skin dispatch for parts now driven by the shared merged-skeleton barrier.
+                    body = Regex.Replace(
+                        body,
+                        $@"^[ \t]*run[ \t]*=[ \t]*CustomShader_{Regex.Escape(partId)}(?:_v\d+)?_Skin[ \t]*\r?\n?",
+                        string.Empty,
+                        RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                    var trimmedBody = body.TrimEnd('\r', '\n');
+                    var inject = new StringBuilder();
+                    if (!string.IsNullOrEmpty(trimmedBody))
+                    {
+                        inject.AppendLine(trimmedBody);
+                    }
+                    inject.AppendLine($"run = CustomShader_V4_{cid}_Dx12ToDx11_{idx}");
+                    inject.AppendLine($"$v4_{cid}_cap_{idx} = 1");
+                    inject.AppendLine($"run = {barrierCmd}");
+                    inject.AppendLine();
+                    return $"{m.Groups[1].Value}\r\n{inject}";
+                });
+            }
+
+            // 6. Inject barrier globals into [Constants] and frame-end `post` resets into [Present].
+            var constLines = Enumerable.Range(0, resolvedSources.Count)
+                .Select(i => $"global $v4_{cid}_cap_{i} = 0")
+                .Concat([$"global $v4_{cid}_done = 0", $"global $v4_{cid}_ever_ready = 0"])
+                .ToList();
+            iniText = InjectLinesIntoIniSection(iniText, "Constants", constLines, prepend: false);
+
+            var presentLines = Enumerable.Range(0, resolvedSources.Count)
+                .Select(i => $"post $v4_{cid}_cap_{i} = 0")
+                .Concat([$"post $v4_{cid}_done = 0"])
+                .ToList();
+            iniText = InjectLinesIntoIniSection(iniText, "Present", presentLines, prepend: false);
+        }
+
+        return iniText;
+    }
+
+    private static string InjectLinesIntoIniSection(
+        string iniText,
+        string sectionName,
+        IReadOnlyList<string> linesToInject,
+        bool prepend)
+    {
+        if (linesToInject.Count == 0)
+        {
+            return iniText;
+        }
+
+        var secRx = new Regex(
+            $@"^(\[{Regex.Escape(sectionName)}\])[ \t]*\r?\n(?<body>.*?)(?=^\[|\z)",
+            RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        var match = secRx.Match(iniText);
+        var block = string.Join(Environment.NewLine, linesToInject);
+        if (match.Success)
+        {
+            var body = match.Groups["body"].Value.TrimEnd('\r', '\n');
+            var newBody = prepend
+                ? $"{block}{Environment.NewLine}{body}{Environment.NewLine}{Environment.NewLine}"
+                : (string.IsNullOrEmpty(body)
+                    ? $"{block}{Environment.NewLine}{Environment.NewLine}"
+                    : $"{body}{Environment.NewLine}{block}{Environment.NewLine}{Environment.NewLine}");
+            return iniText[..match.Index] + $"{match.Groups[1].Value}{Environment.NewLine}{newBody}" + iniText[(match.Index + match.Length)..];
+        }
+
+        return iniText.TrimEnd() + $"{Environment.NewLine}{Environment.NewLine}[{sectionName}]{Environment.NewLine}{block}{Environment.NewLine}";
     }
 }

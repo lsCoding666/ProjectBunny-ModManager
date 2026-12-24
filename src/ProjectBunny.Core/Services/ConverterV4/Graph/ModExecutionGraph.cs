@@ -63,6 +63,30 @@ internal sealed record V4BonePaletteRewriteChain(
     int MaxBoneSlots,
     IReadOnlyList<V4BonePaletteRewritePass> Passes);
 
+internal sealed record V4SkeletonCaptureSource(
+    string VbSectionName,
+    string VbDx11Hash,
+    string TargetBoneResource,
+    int AssembleInputSlot);
+
+internal sealed record V4MergedLbsTarget(
+    string VbSectionName,
+    string VbDx11Hash,
+    string LbsCallerCommandListName,
+    string InputPosResource,
+    string InputBlendResource,
+    string OutputSkinnedVbResource);
+
+internal sealed record V4MultiPartSkeletonAssemblyChain(
+    string ChainId,
+    string AssembleShaderSectionName,
+    string CompiledAssembleCsRelPath,
+    string MergedBoneBufferResource,
+    int MergedBoneDispatchX,
+    IReadOnlyList<V4SkeletonCaptureSource> CaptureSources,
+    IReadOnlyList<V4MergedLbsTarget> LbsTargets,
+    IReadOnlyList<string> HoistedSectionNames);
+
 internal sealed record V4OffscreenGraphicsBakePlan(
     string TriggerCommandListName,
     string? GuardConditionExpr,
@@ -132,10 +156,12 @@ internal sealed class ModExecutionGraph
     public Dictionary<string, V4PreSkinMorphChain> PreSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, V4PostSkinMorphChain> PostSkinMorphChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, V4BonePaletteRewriteChain> BonePaletteRewriteChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<V4MultiPartSkeletonAssemblyChain> MultiPartSkeletonAssemblyChains { get; } = [];
     public Dictionary<string, V4VbStreamPreSkinChain> VbStreamPreSkinChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4OffscreenGraphicsBakePlan> HoistedOffscreenGraphicsBakes { get; } = [];
     public List<V4HoistedComputeTextureBakePlan> HoistedComputeTextureBakes { get; } = [];
     public List<IniSectionNode> EmittedCbvPatchShaderSections { get; } = [];
+    public List<IniSectionNode> EmittedStandaloneMorphShaderSections { get; } = [];
 
     public bool RequiresCharColorFilterIndex1 { get; set; }
     public bool SuppressEmptyGlowMapOnPsT7 { get; set; }
@@ -320,6 +346,30 @@ internal sealed class ModExecutionGraph
             }
         }
         return null;
+    }
+
+    public void ReplaceSectionStatements(IniSectionNode targetSection, IReadOnlyList<IniStmtNode> newStatements)
+    {
+        var updatedDocs = new List<IniDocumentNode>(Documents.Count);
+        foreach (var doc in Documents)
+        {
+            var changed = false;
+            var newSecs = new List<IniSectionNode>(doc.Sections.Count);
+            foreach (var sec in doc.Sections)
+            {
+                if (ReferenceEquals(sec, targetSection))
+                {
+                    newSecs.Add(sec with { Statements = newStatements });
+                    changed = true;
+                }
+                else
+                {
+                    newSecs.Add(sec);
+                }
+            }
+            updatedDocs.Add(changed ? doc with { Sections = newSecs } : doc);
+        }
+        UpdateDocuments(updatedDocs);
     }
 
     public void ReplaceSectionStatements(string sectionName, IReadOnlyList<IniStmtNode> newStatements)

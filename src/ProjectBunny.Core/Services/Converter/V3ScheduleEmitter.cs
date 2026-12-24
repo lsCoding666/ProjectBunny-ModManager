@@ -61,7 +61,8 @@ internal static class V3ScheduleEmitter
         string pkgRoot,
         string shadersDir,
         AutoConvertOptions options,
-        HashSet<string>? preservedCbPatchResources = null)
+        HashSet<string>? preservedCbPatchResources = null,
+        IReadOnlyDictionary<string, int>? mergedBoneCeilingByDx12IbHash = null)
     {
         var profile = analysis.SelectedProfile!;
         var skin = analysis.SelectedSkin!;
@@ -562,10 +563,19 @@ internal static class V3ScheduleEmitter
                 neededShaders.Add(sFile);
 
                 var posRel = CopyAsset(posVfs, "PortMeshes", meshesDir);
+                int? effectiveBoneLimit = part.PreSkin.BoneCount;
+                if (effectiveBoneLimit is int baseBones
+                    && baseBones > 0
+                    && mergedBoneCeilingByDx12IbHash is not null
+                    && mergedBoneCeilingByDx12IbHash.TryGetValue(part.Dx12IbHash, out var mergedLimit)
+                    && mergedLimit > baseBones)
+                {
+                    effectiveBoneLimit = mergedLimit;
+                }
                 string blendRel;
                 if (blendStride is 8 or 16)
                 {
-                    var upgradedBlend = Dx11AssetUpgrader.UpgradeCompactBlendTo32(vfs.ReadBytes(blendVfs), blendStride, part.PreSkin.BoneCount);
+                    var upgradedBlend = Dx11AssetUpgrader.UpgradeCompactBlendTo32(vfs.ReadBytes(blendVfs), blendStride, effectiveBoneLimit);
                     var blendStem = Path.GetFileNameWithoutExtension(Dx11IniSyntax.SanitizeFileName(Path.GetFileName(blendVfs.Replace('/', Path.DirectorySeparatorChar))));
                     var upgradedFileName = $"{blendStem}_32b.buf";
                     var upgradedOutPath = Path.Combine(meshesDir, upgradedFileName);
@@ -579,7 +589,7 @@ internal static class V3ScheduleEmitter
                     blendRel = $@"PortMeshes\{upgradedFileName}";
                     blendStride = 32;
                 }
-                else if (blendStride == 32 && part.PreSkin.BoneCount is int liveBoneCount && liveBoneCount > 0)
+                else if (blendStride == 32 && effectiveBoneLimit is int liveBoneCount && liveBoneCount > 0)
                 {
                     var (sanitizedBlend, sanitizedVerts) = Dx11AssetUpgrader.SanitizeBlend32OutOfBounds(vfs.ReadBytes(blendVfs), liveBoneCount);
                     if (sanitizedVerts > 0)
@@ -976,8 +986,14 @@ internal static class V3ScheduleEmitter
             sb.AppendLine($"stride = {sharedPosStride}");
             sb.AppendLine($"array = {maxVertexCount}");
             // Keep transient command_list pooling for meshes <= 4 MB (RecordedStreamBuffers::MaximumBytes) unless
-            // cross-part `ref so0` borrows require persistent UAV visibility across command lists.
-            if (!persistentSkinnedOutKeys.Contains(preSkinKey) && (long)maxVertexCount * sharedPosStride <= 4L * 1024 * 1024)
+            // cross-part `ref so0` borrows or multi-part skeleton assembly barriers require persistent UAV visibility
+            // across command lists.
+            var isMergedSkeletonPart = mergedBoneCeilingByDx12IbHash is not null
+                && !string.IsNullOrEmpty(part.Dx12IbHash)
+                && mergedBoneCeilingByDx12IbHash.ContainsKey(part.Dx12IbHash);
+            if (!persistentSkinnedOutKeys.Contains(preSkinKey)
+                && !isMergedSkeletonPart
+                && (long)maxVertexCount * sharedPosStride <= 4L * 1024 * 1024)
             {
                 sb.AppendLine("compute_scope = command_list");
                 sb.AppendLine("compute_full_write = 1");
@@ -5274,6 +5290,8 @@ internal static class V3ScheduleEmitter
                 var stripRx = producerLacksIb ? stripRelocatedKeepIbRx : stripRelocatedLineRx;
 
                 var relocatedLines = new List<string>();
+                var relocatedRawSlice = string.Join("\n", lines[blockStart..(blockEnd + 1)]);
+                var relocatedHasOwnTex = Dx11IniSyntax.ContainsTextureBinding(relocatedRawSlice);
                 var producerHasRealTex = Regex.IsMatch(
                     pDrawOrig.Body,
                     @"^[ \t]*(?:Resource\\(?:ZZMI|PB|RabbitFX)\\[A-Za-z0-9_]+|ps-t\d+)[ \t]*=[ \t]*(?:ref[ \t]+)?(?!null\b)[^\s;]+",
@@ -5292,6 +5310,61 @@ internal static class V3ScheduleEmitter
                         if (Regex.IsMatch(pt, @"^(?:hash|match_first_index|match_index_count|match_priority|handling)\s*=", RegexOptions.IgnoreCase)) continue;
                         if (preambleLineRx.IsMatch(lines[pi])) continue;
                         if (!string.IsNullOrEmpty(pt) && !pt.StartsWith(';'))
+                        {
+                            relocatedLines.Add(lines[pi]);
+                        }
+                    }
+                }
+                else if (!relocatedHasOwnTex)
+                {
+                    // Relocated draws originally executed inside the consumer section with the consumer's textures bound.
+                    // Rebind the consumer's textures (both classic sibling `this =` overrides and inline texture preamble)
+                    // before the relocated draws so they do not inherit the producer's unrelated textures (e.g. Hair maps on LowerBody).
+                    var emittedConsumerSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (cDraw.SiblingTextures is { Count: > 0 })
+                    {
+                        foreach (var (slotKind, rawTexBody, _) in cDraw.SiblingTextures)
+                        {
+                            var slotName = Dx11IniSyntax.ResolveTextureSlot(slotKind, cPart.TextureSlotMap);
+                            if (string.IsNullOrEmpty(slotName) || !emittedConsumerSlots.Add(slotName)) continue;
+                            foreach (var rawTexLine in rawTexBody.Split(['\r', '\n']))
+                            {
+                                var trTex = rawTexLine.Trim();
+                                if (string.IsNullOrEmpty(trTex) || trTex.StartsWith(';')) continue;
+                                if (Regex.IsMatch(trTex, @"^(?:hash|match_priority|filter_index|handling)\s*=", RegexOptions.IgnoreCase)) continue;
+                                var thisMatch = Regex.Match(rawTexLine, @"^([ \t]*)this[ \t]*=[ \t]*(?:ref[ \t]+)?([^\s;]+)", RegexOptions.IgnoreCase);
+                                if (thisMatch.Success)
+                                {
+                                    relocatedLines.Add($"{thisMatch.Groups[1].Value}{slotName} = {thisMatch.Groups[2].Value.Trim()}");
+                                }
+                                else
+                                {
+                                    relocatedLines.Add(rawTexLine.TrimEnd());
+                                }
+                            }
+                        }
+                    }
+
+                    // Also carry forward inline texture bindings (e.g. `ps-t4 = ...`, `Resource\ZZMI\* = ...`) declared in the
+                    // consumer before its first depth-0 draw call, skipping any ps-tN slot already covered by SiblingTextures.
+                    for (var pi = 0; pi < blockStart; pi++)
+                    {
+                        var pt = lines[pi].Trim();
+                        if (depthAt[pi] == 0 && Regex.IsMatch(pt, @"^draw(?:indexed)?\b", RegexOptions.IgnoreCase))
+                        {
+                            break;
+                        }
+                        if (depthAt[pi] != 0) continue;
+                        var psSlotMatch = Regex.Match(pt, @"^(ps-t\d+)\s*=\s*(?:ref\s+)?(?!null\b)[^\s;]+", RegexOptions.IgnoreCase);
+                        if (psSlotMatch.Success)
+                        {
+                            if (emittedConsumerSlots.Add(psSlotMatch.Groups[1].Value))
+                            {
+                                relocatedLines.Add(lines[pi]);
+                            }
+                            continue;
+                        }
+                        if (Regex.IsMatch(pt, @"^Resource\\(?:ZZMI|PB|RabbitFX)\\[A-Za-z0-9_]+\s*=\s*(?:ref\s+)?(?!null\b)[^\s;]+", RegexOptions.IgnoreCase))
                         {
                             relocatedLines.Add(lines[pi]);
                         }

@@ -761,6 +761,32 @@ public sealed class Dx12ModServiceTests : IDisposable
         Assert.True(listed.Single(m => m.Id == "ellen-opaque-b").Enabled);
     }
 
+    [Fact]
+    public void EnsureSharedCoreFiles_PbCensorFormat99RequiresSquareLinearMaterialMapOnPsT7()
+    {
+        var gameDir = Path.Combine(_tempRoot, "censor-core-game");
+        Directory.CreateDirectory(gameDir);
+
+        Dx12ModService.EnsureSharedCoreFiles(gameDir);
+
+        var coreIniPath = Path.Combine(gameDir, Dx12ModService.CoreIniRelativePath);
+        Assert.True(File.Exists(coreIniPath));
+        var coreIni = File.ReadAllText(coreIniPath);
+
+        var format99BranchIdx = coreIni.IndexOf("elif ps-t5->format == 99", StringComparison.OrdinalIgnoreCase);
+        Assert.True(format99BranchIdx >= 0, "pb_core.ini must contain the ps-t5->format == 99 censor branch.");
+
+        var nextEndifIdx = coreIni.IndexOf("endif", format99BranchIdx, StringComparison.OrdinalIgnoreCase);
+        Assert.True(nextEndifIdx > format99BranchIdx);
+        var branchSlice = coreIni[format99BranchIdx..nextEndifIdx];
+
+        Assert.Contains("ps-t7->width >= 64", branchSlice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ps-t7->width == ps-t7->height", branchSlice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ps-t7->array == 1", branchSlice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ps-t7->format == 98", branchSlice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("$pb_censor = 1", branchSlice, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

@@ -12,7 +12,8 @@ internal static class Dx11ProfileMatcher
         string sourcePath,
         IReadOnlyList<CharacterProfile> candidateProfiles,
         string? characterOverride,
-        string? skinOverride)
+        string? skinOverride,
+        IReadOnlyList<IReadOnlyList<string>>? multiPartSkeletonGroupsByVbHash = null)
     {
         var blockers = frontend.Blockers.ToList();
         var warnings = frontend.Warnings.ToList();
@@ -404,6 +405,47 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        // Compute merged bone ceilings for valid multi-part skeleton assembly groups (only when ALL source parts
+        // in a group matched to live game parts with BoneCount > 0).
+        var mergedBoneCeilingByDx12IbHash = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (multiPartSkeletonGroupsByVbHash is { Count: > 0 })
+        {
+            foreach (var groupHashes in multiPartSkeletonGroupsByVbHash)
+            {
+                if (groupHashes.Count < 2) continue;
+                var matchedGroupParts = new List<CharacterPartProfile>();
+                var allMatched = true;
+                foreach (var vh in groupHashes)
+                {
+                    var mp = bestMatches
+                        .FirstOrDefault(m => m.VbGroup is not null
+                                             && m.Part.PreSkin?.BoneCount > 0
+                                             && m.VbGroup.Dx11Hash.Equals(vh, StringComparison.OrdinalIgnoreCase))
+                        .Part;
+                    if (mp is null)
+                    {
+                        allMatched = false;
+                        break;
+                    }
+                    matchedGroupParts.Add(mp);
+                }
+
+                if (allMatched && matchedGroupParts.Count >= 2)
+                {
+                    var totalCeiling = matchedGroupParts
+                        .GroupBy(p => p.Dx12IbHash, StringComparer.OrdinalIgnoreCase)
+                        .Sum(g => g.First().PreSkin!.BoneCount!.Value);
+                    foreach (var mp in matchedGroupParts)
+                    {
+                        if (!mergedBoneCeilingByDx12IbHash.TryGetValue(mp.Dx12IbHash, out var prev) || totalCeiling > prev)
+                        {
+                            mergedBoneCeilingByDx12IbHash[mp.Dx12IbHash] = totalCeiling;
+                        }
+                    }
+                }
+            }
+        }
+
         // Pre-scan for parts with severe unrecoverable bone OOB (old-skeleton meshes where >=5% vertices are
         // purely OOB or >=10% are majority-OOB). When other healthy parts exist in the same mod, skip the broken
         // part so the character falls back to vanilla for that part instead of collapsing/stretching in DX12.
@@ -432,15 +474,19 @@ internal static class Dx11ProfileMatcher
             var bVfs = vfs.ResolvePath(Dx11IniSyntax.GetPosixParent(vg.SourceIni), bRawFile);
             if (bVfs is null || !vfs.HasBytes(bVfs)) continue;
 
+            var effectiveBoneLimit = mergedBoneCeilingByDx12IbHash.TryGetValue(part.Dx12IbHash, out var mergedLimit)
+                ? Math.Max(liveBoneCount, mergedLimit)
+                : liveBoneCount;
+
             var bBytes = vfs.ReadBytes(bVfs);
             var (maxB, _) = Dx11AssetUpgrader.InspectBlendBoneRange(bBytes, bStride);
-            if (maxB < liveBoneCount) continue;
+            if (maxB < effectiveBoneLimit) continue;
 
-            var (totalV, _, domOob, pureOob) = Dx11AssetUpgrader.InspectBlendOutOfBoundsStats(bBytes, bStride, liveBoneCount);
+            var (totalV, _, domOob, pureOob) = Dx11AssetUpgrader.InspectBlendOutOfBoundsStats(bBytes, bStride, effectiveBoneLimit);
             if (totalV > 0 && (pureOob >= Math.Max(16, (int)(totalV * 0.05)) || domOob >= Math.Max(32, (int)(totalV * 0.10))))
             {
                 severeOobIbHashes.Add(part.Dx12IbHash);
-                severeOobDetails[part.Dx12IbHash] = (part.PartId, draw.SectionName, maxB, liveBoneCount, domOob, totalV);
+                severeOobDetails[part.Dx12IbHash] = (part.PartId, draw.SectionName, maxB, effectiveBoneLimit, domOob, totalV);
             }
         }
 
@@ -485,21 +531,27 @@ internal static class Dx11ProfileMatcher
                 var blendVfs = vfs.ResolvePath(Dx11IniSyntax.GetPosixParent(vg.SourceIni), blendRawFile);
                 if (blendVfs is not null && vfs.HasBytes(blendVfs))
                 {
+                    var effectiveBoneLimit = mergedBoneCeilingByDx12IbHash.TryGetValue(part.Dx12IbHash, out var mergedLimit)
+                        ? Math.Max(liveBoneCount, mergedLimit)
+                        : liveBoneCount;
+                    var isMergedCeiling = effectiveBoneLimit > liveBoneCount;
+
                     var blendBytes = vfs.ReadBytes(blendVfs);
                     var (maxBone, distinctBones) = Dx11AssetUpgrader.InspectBlendBoneRange(blendBytes, blendStride);
-                    if (maxBone >= liveBoneCount)
+                    if (maxBone >= effectiveBoneLimit)
                     {
-                        var (totalV, anyOob, domOob, pureOob) = Dx11AssetUpgrader.InspectBlendOutOfBoundsStats(blendBytes, blendStride, liveBoneCount);
+                        var (totalV, anyOob, domOob, pureOob) = Dx11AssetUpgrader.InspectBlendOutOfBoundsStats(blendBytes, blendStride, effectiveBoneLimit);
                         if (blendStride == 32 && totalV > 0 && pureOob == 0 && domOob < Math.Max(32, (int)(totalV * 0.10)))
                         {
-                            warnings.Add($"【越界脏权重已自动清理】部位 {part.PartId} ({draw.SectionName}) 检测到 {anyOob}/{totalV} 个顶点附带越界骨骼权重（最大 {maxBone} >= 当前游戏 {liveBoneCount} 根），但有效骨骼权重完整，转换时已自动清零越界槽位。");
+                            warnings.Add($"【越界脏权重已自动清理】部位 {part.PartId} ({draw.SectionName}) 检测到 {anyOob}/{totalV} 个顶点附带越界骨骼权重（最大 {maxBone} >= 当前游戏 {effectiveBoneLimit} 根），但有效骨骼权重完整，转换时已自动清零越界槽位。");
                         }
                         else
                         {
-                            warnings.Add($"【早期/旧版 Mod 骨骼预警】部位 {part.PartId} ({draw.SectionName}) 含有越界骨骼索引（最大 {maxBone} >= 当前游戏 {liveBoneCount} 根），进游戏极易爆模；建议寻找适配当前版本的修复版 Mod。");
+                            warnings.Add($"【早期/旧版 Mod 骨骼预警】部位 {part.PartId} ({draw.SectionName}) 含有越界骨骼索引（最大 {maxBone} >= 当前游戏 {effectiveBoneLimit} 根），进游戏极易爆模；建议寻找适配当前版本的修复版 Mod。");
                         }
                     }
-                    else if (liveBoneCount >= 16
+                    else if (!isMergedCeiling
+                        && liveBoneCount >= 16
                         && maxBone >= 8
                         && distinctBones >= (int)Math.Ceiling((maxBone + 1) * 0.90)
                         && (maxBone + 1) <= (int)(liveBoneCount * 0.75))

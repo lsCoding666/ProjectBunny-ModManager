@@ -94,6 +94,7 @@ internal static class Program
                 "diagnose" => HandleDiagnose(rest, settings, jsonMode),
                 "mix" => await HandleMixAsync(rest, settings, jsonMode),
                 "corpus-audit" => HandleCorpusAudit(rest, settings, jsonMode),
+                "v4-golden-gate" => HandleV4GoldenGate(rest, settings, jsonMode),
                 _ => Fail($"未知命令：{cmd}。运行 pbmm --help 查看用法。", jsonMode)
             };
         }
@@ -2080,6 +2081,7 @@ AI Skill 管理 (~/.agents/skills):
   pbmm explain <modId> [--var $Skirt=0 ...] [--json]
   pbmm mix create --character <id> --skin <skinId> --part Hair=<modA> --part Body=<modB> [--name "<name>"] [--enable] [--json]
   pbmm corpus-audit [dirOrArchive ...] [--out <report.json>] [--include-dx12] [--json]
+  pbmm v4-golden-gate <snapshot|diff> --manifest <manifest.json> [--out <file.json>] [--baseline <baseline.json>] [--corpus-root <dir>] [--only <id1,id2>] [--strict-warnings] [--json]
 """);
     }
 
@@ -2247,5 +2249,132 @@ AI Skill 管理 (~/.agents/skills):
         }
 
         return (report.PackagesFailedToOpen == 0 && report.PackagesRoundTripFailed == 0) ? 0 : 1;
+    }
+
+    private static int HandleV4GoldenGate(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var sub = GetPositional(args, 0)?.ToLowerInvariant();
+        if (sub is not ("snapshot" or "diff"))
+        {
+            return Fail("用法：pbmm v4-golden-gate <snapshot|diff> --manifest <manifest.json> [--out <file.json>] [--baseline <baseline.json>] [--corpus-root <dir>] [--only <id1,id2>] [--strict-warnings] [--json]", jsonMode);
+        }
+
+        var manifestPath = GetOption(args, "--manifest")
+            ?? Path.Combine(AppContext.BaseDirectory, "tests", "golden", "v4-corpus-manifest.json");
+        var corpusRoot = GetOption(args, "--corpus-root")
+            ?? Path.GetDirectoryName(Path.GetFullPath(settings.ResolvedPendingModsDirectory))
+            ?? Environment.CurrentDirectory;
+        var outPath = GetOption(args, "--out");
+        var onlyRaw = GetOption(args, "--only");
+        var onlyIds = string.IsNullOrWhiteSpace(onlyRaw)
+            ? null
+            : onlyRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var manifest = ProjectBunny.Core.Services.ConverterV4.V4GoldenGateService.LoadManifest(manifestPath);
+
+        if (sub == "snapshot")
+        {
+            if (string.IsNullOrWhiteSpace(outPath))
+            {
+                return Fail("snapshot 子命令必须指定 --out <baseline.json>。", jsonMode);
+            }
+
+            var snapshot = ProjectBunny.Core.Services.ConverterV4.V4GoldenGateService.CaptureSnapshot(
+                manifest,
+                corpusRoot,
+                onlyIds: onlyIds,
+                progressCallback: jsonMode
+                    ? null
+                    : (idx, total, id) => Console.Error.Write($"\r[V4GoldenGate] {idx}/{total} {id}...            "));
+            if (!jsonMode && snapshot.Packages.Count > 0)
+            {
+                Console.Error.WriteLine();
+            }
+
+            ProjectBunny.Core.Services.ConverterV4.V4GoldenGateService.SaveSnapshot(snapshot, outPath);
+
+            var okCount = snapshot.Packages.Count(p => p.Success || string.Equals(p.ExpectedOutcome, "ExpectedBlocked", StringComparison.OrdinalIgnoreCase));
+            var failCount = snapshot.Packages.Count - okCount;
+
+            if (jsonMode)
+            {
+                WriteJson(new
+                {
+                    success = failCount == 0,
+                    outPath = Path.GetFullPath(outPath),
+                    total = snapshot.Packages.Count,
+                    passed = okCount,
+                    failed = failCount
+                });
+            }
+            else
+            {
+                Console.WriteLine($"=== V4 Golden Corpus Gate 快照已生成 ===");
+                Console.WriteLine($"输出文件: {Path.GetFullPath(outPath)}");
+                Console.WriteLine($"语料数量: {snapshot.Packages.Count} (通过/预期阻断: {okCount}, 失败: {failCount})");
+                foreach (var p in snapshot.Packages.Where(x => !x.Success && !string.Equals(x.ExpectedOutcome, "ExpectedBlocked", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.WriteLine($"  [!] {p.Id}: {p.Message}");
+                }
+            }
+
+            return failCount == 0 ? 0 : 1;
+        }
+
+        var baselinePath = GetOption(args, "--baseline");
+        if (string.IsNullOrWhiteSpace(baselinePath))
+        {
+            return Fail("diff 子命令必须指定 --baseline <baseline.json>。", jsonMode);
+        }
+
+        var strictWarnings = HasFlag(args, "--strict-warnings");
+        var baseline = ProjectBunny.Core.Services.ConverterV4.V4GoldenGateService.LoadSnapshot(baselinePath);
+        var current = ProjectBunny.Core.Services.ConverterV4.V4GoldenGateService.CaptureSnapshot(
+            manifest,
+            corpusRoot,
+            onlyIds: onlyIds,
+            progressCallback: jsonMode
+                ? null
+                : (idx, total, id) => Console.Error.Write($"\r[V4GoldenGate] {idx}/{total} {id}...            "));
+        if (!jsonMode && current.Packages.Count > 0)
+        {
+            Console.Error.WriteLine();
+        }
+
+        var diff = ProjectBunny.Core.Services.ConverterV4.V4GoldenGateService.CompareSnapshots(
+            baseline,
+            current,
+            strictWarnings: strictWarnings,
+            onlyIds: onlyIds);
+
+        if (!string.IsNullOrWhiteSpace(outPath))
+        {
+            ProjectBunny.Core.Services.ConverterV4.V4GoldenGateService.SaveDiffReport(diff, outPath);
+        }
+
+        if (jsonMode)
+        {
+            WriteJson(new { success = diff.Passed, diff });
+        }
+        else
+        {
+            Console.WriteLine($"=== V4 Golden Corpus Gate 对比报告 ===");
+            Console.WriteLine($"对比总数: {diff.TotalCompared} | 完全一致: {diff.ExactMatchCount} | 回归: {diff.RegressionCount} | 警告: {diff.WarningCount}");
+            foreach (var r in diff.Regressions)
+            {
+                Console.WriteLine($"  [REGRESSION] {r.Id} [{r.Code}] {r.Message}");
+                if (r.FirstDivergingEventIndex is not null)
+                {
+                    Console.WriteLine($"      base[{r.FirstDivergingEventIndex}]: {r.BaselineEventSummary}");
+                    Console.WriteLine($"      curr[{r.FirstDivergingEventIndex}]: {r.CurrentEventSummary}");
+                }
+            }
+            foreach (var w in diff.Warnings)
+            {
+                Console.WriteLine($"  [WARN] {w.Id} [{w.Code}] {w.Message}");
+            }
+        }
+
+        return diff.Passed ? 0 : 1;
     }
 }

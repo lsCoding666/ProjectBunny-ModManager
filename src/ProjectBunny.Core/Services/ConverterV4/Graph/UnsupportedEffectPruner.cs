@@ -191,10 +191,20 @@ internal static class UnsupportedEffectPruner
                 case HlslSemanticCategory.DynamicIbOrTopologyCompute:
                     // Dynamic dissolve / topology IB generators coupled to DX11 transitions cannot run inside DX12 3D RenderPasses;
                     // prune them and fold conditional dynamic-IB branches to their static base IB.
+                    // Only UAVs actually bound to `ib =` belong in PrunedDynamicIbResources; non-IB UAVs (e.g. vb0/vb3/debug
+                    // buffers written by pruned compute shaders) belong in PrunedRuntimeVbResources so individual bindings
+                    // are stripped cleanly without dropping enclosing outer `if` guards that also bind static IBs and draws.
                     prunedShaders.Add(secName);
                     foreach (var uavRes in CollectWrittenUavResources(meg, secName))
                     {
-                        meg.PrunedDynamicIbResources.Add(uavRes);
+                        if (meg.FlowContext.IbConsumedResources.Contains(uavRes))
+                        {
+                            meg.PrunedDynamicIbResources.Add(uavRes);
+                        }
+                        else
+                        {
+                            meg.PrunedRuntimeVbResources.Add(uavRes);
+                        }
                     }
                     meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedDynamicIbTransition", info.Sm6SignedDxil, info.Reason);
                     meg.Diagnostics.AddInfo(
@@ -258,6 +268,114 @@ internal static class UnsupportedEffectPruner
                 meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedPostSkinPhysicsCompute", info.Sm6SignedDxil,
                     "Co-invoked with pruned GameCbCoupledEffect");
             }
+        }
+
+        // Fixed-point dead consumer cascade pruning:
+        // Any surviving Compute/Auxiliary shader that reads a non-seed UAV/RT resource originally written by
+        // a pruned producer (e.g. GeometryStageEffect or GameCbCoupledEffect) and now lacking any surviving writer
+        // is transitively pruned until convergence. Self-feedback UAVs untouched by pruned producers are preserved.
+        var externalSeedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (resName, resNode) in meg.Resources)
+        {
+            if (resNode.ResolvedVfsPath is not null
+                || resNode.Properties.ContainsKey("filename")
+                || resNode.Properties.ContainsKey("data"))
+            {
+                externalSeedResources.Add(resName);
+            }
+        }
+        if (meg.FlowContext.VsT0CapturedResources is not null)
+        {
+            externalSeedResources.UnionWith(meg.FlowContext.VsT0CapturedResources);
+        }
+        if (meg.FlowContext.CbCapturedResources is not null)
+        {
+            externalSeedResources.UnionWith(meg.FlowContext.CbCapturedResources);
+        }
+
+        var prunedWrittenResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prunedName in prunedShaders)
+        {
+            foreach (var uav in CollectAllWrittenOutputResources(meg, prunedName))
+            {
+                prunedWrittenResources.Add(uav);
+            }
+        }
+
+        var liveWritersByResource = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (secName, _) in meg.ClassifiedShaders)
+        {
+            if (prunedShaders.Contains(secName)) continue;
+            foreach (var uav in CollectAllWrittenOutputResources(meg, secName))
+            {
+                if (!liveWritersByResource.TryGetValue(uav, out var writers))
+                {
+                    writers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    liveWritersByResource[uav] = writers;
+                }
+                writers.Add(secName);
+            }
+        }
+
+        var cascadeChanged = true;
+        var cascadePrunedCount = 0;
+        while (cascadeChanged)
+        {
+            cascadeChanged = false;
+            foreach (var (secName, info) in meg.ClassifiedShaders)
+            {
+                if (prunedShaders.Contains(secName)) continue;
+                if (info.Category is HlslSemanticCategory.UiOverlay2D
+                    or HlslSemanticCategory.BonePaletteRewriteCompute
+                    or HlslSemanticCategory.BonePaletteAssembleCompute
+                    or HlslSemanticCategory.MergedSkeletonLbsCompute
+                    or HlslSemanticCategory.CbvPatchCompute)
+                {
+                    continue;
+                }
+
+                string? deadProducerResource = null;
+                foreach (var res in CollectAllReadInputResources(meg, secName))
+                {
+                    if (externalSeedResources.Contains(res)) continue;
+                    if (!prunedWrittenResources.Contains(res)) continue;
+                    if (!liveWritersByResource.TryGetValue(res, out var writers) || writers.Count == 0)
+                    {
+                        deadProducerResource = res;
+                        break;
+                    }
+                }
+
+                if (deadProducerResource is not null)
+                {
+                    prunedShaders.Add(secName);
+                    cascadePrunedCount++;
+                    foreach (var uav in CollectAllWrittenOutputResources(meg, secName))
+                    {
+                        prunedWrittenResources.Add(uav);
+                        if (liveWritersByResource.TryGetValue(uav, out var writers))
+                        {
+                            writers.Remove(secName);
+                        }
+                    }
+                    meg.Diagnostics.RecordShaderDecision(
+                        secName,
+                        info.Category,
+                        "PrunedDeadConsumerOfPrunedProducer",
+                        info.Sm6SignedDxil,
+                        $"Reads dead UAV/RT resource '{deadProducerResource}' whose producer was pruned");
+                    cascadeChanged = true;
+                }
+            }
+        }
+
+        if (cascadePrunedCount > 0)
+        {
+            meg.Diagnostics.AddInfo(
+                "V4_SHADER_DEAD_CONSUMER_CASCADE_PRUNED",
+                nameof(UnsupportedEffectPruner),
+                "DeadConsumerCascade",
+                $"已级联剥离 {cascadePrunedCount} 个仅依赖已裁剪 GS/不兼容着色器输出的下游死消费者计算着色器。");
         }
 
         foreach (var p in prunedShaders)
@@ -749,7 +867,7 @@ internal static class UnsupportedEffectPruner
                 var updatedStmts = RewriteCutoutStmts(sec.Statements, inheritedState: default);
                 if (loweredAny)
                 {
-                    meg.ReplaceSectionStatements(sec.Name, updatedStmts);
+                    meg.ReplaceSectionStatements(sec, updatedStmts);
                 }
             }
         }
@@ -846,7 +964,8 @@ internal static class UnsupportedEffectPruner
                     }
 
                     if (meg.PrunedRuntimeVbResources.Contains(lhs)
-                        || ((lhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) || lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase))
+                        || ((lhs.Equals("dump", StringComparison.OrdinalIgnoreCase)
+                             || (lhs.Length >= 3 && lhs.StartsWith("vb", StringComparison.OrdinalIgnoreCase) && char.IsDigit(lhs[2])))
                             && meg.PrunedRuntimeVbResources.Contains(rhsClean)))
                     {
                         continue;
@@ -1099,7 +1218,7 @@ internal static class UnsupportedEffectPruner
 
                 if (modified)
                 {
-                    meg.ReplaceSectionStatements(sec.Name, newStmts);
+                    meg.ReplaceSectionStatements(sec, newStmts);
                 }
             }
         }
@@ -1239,25 +1358,35 @@ internal static class UnsupportedEffectPruner
 
     private static bool BranchReferencesAnyResource(IReadOnlyList<IniStmtNode> stmts, HashSet<string> targetResources)
     {
+        var bindsValidStaticIb = false;
         foreach (var s in stmts)
         {
-            switch (s)
+            if (s is IniAssignmentStmt a && a.LeftTarget.Trim().Equals("ib", StringComparison.OrdinalIgnoreCase))
             {
-                case IniAssignmentStmt a:
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (targetResources.Contains(rhs))
                 {
-                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
-                    if (targetResources.Contains(rhs) || targetResources.Contains(a.LeftTarget.Trim()))
-                    {
-                        return true;
-                    }
-                    break;
+                    return true;
                 }
-                case IniIfChainStmt ic:
-                    if (ic.Branches.Count > 0 && ic.Branches.All(b => BranchReferencesAnyResource(b.Body, targetResources)))
-                    {
-                        return true;
-                    }
-                    break;
+                if (!string.IsNullOrEmpty(rhs) && !rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                {
+                    bindsValidStaticIb = true;
+                }
+            }
+        }
+
+        if (bindsValidStaticIb)
+        {
+            return false;
+        }
+
+        foreach (var s in stmts)
+        {
+            if (s is IniIfChainStmt ic
+                && ic.Branches.Count > 0
+                && ic.Branches.All(b => BranchReferencesAnyResource(b.Body, targetResources)))
+            {
+                return true;
             }
         }
         return false;
@@ -1649,6 +1778,115 @@ internal static class UnsupportedEffectPruner
                 }
             }
         }
+        return list;
+    }
+
+    private static bool IsOutputSlotName(string lhs)
+    {
+        if (lhs.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase)
+            || lhs.StartsWith("ps-u", StringComparison.OrdinalIgnoreCase)
+            || lhs.StartsWith("gs-u", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (lhs.Length >= 2 && (lhs[0] is 'u' or 'U') && char.IsAsciiDigit(lhs[1]))
+        {
+            return true;
+        }
+        if (lhs.Length == 2 && (lhs[0] is 'o' or 'O') && char.IsAsciiDigit(lhs[1]))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsInputSlotName(string lhs)
+    {
+        if (lhs.Equals("cs-t120", StringComparison.OrdinalIgnoreCase)
+            || lhs.Equals("vs-t120", StringComparison.OrdinalIgnoreCase)
+            || lhs.Equals("ps-t120", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return lhs.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase)
+            || lhs.StartsWith("cs-cb", StringComparison.OrdinalIgnoreCase)
+            || lhs.StartsWith("ps-t", StringComparison.OrdinalIgnoreCase)
+            || lhs.StartsWith("vs-t", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<string> CollectAllWrittenOutputResources(ModExecutionGraph meg, string shaderSectionName)
+    {
+        var list = new List<string>();
+        var found = meg.FindSection(shaderSectionName);
+        if (found is not null)
+        {
+            foreach (var a in EnumerateAllAssignments(found.Value.Section.Statements))
+            {
+                if (a.Phase == IniStmtPhase.Post) continue;
+                var lhs = a.LeftTarget.Trim();
+                if (!IsOutputSlotName(lhs)) continue;
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !list.Contains(rhs, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(rhs);
+                }
+            }
+        }
+
+        if (meg.FlowContext.CallerBoundSlotsByShader is not null
+            && meg.FlowContext.CallerBoundSlotsByShader.TryGetValue(shaderSectionName, out var callerSlots))
+        {
+            foreach (var (slot, vals) in callerSlots)
+            {
+                if (!IsOutputSlotName(slot)) continue;
+                foreach (var rhs in vals)
+                {
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !list.Contains(rhs, StringComparer.OrdinalIgnoreCase))
+                    {
+                        list.Add(rhs);
+                    }
+                }
+            }
+        }
+
+        return list;
+    }
+
+    private static List<string> CollectAllReadInputResources(ModExecutionGraph meg, string shaderSectionName)
+    {
+        var list = new List<string>();
+        var found = meg.FindSection(shaderSectionName);
+        if (found is not null)
+        {
+            foreach (var a in EnumerateAllAssignments(found.Value.Section.Statements))
+            {
+                if (a.Phase == IniStmtPhase.Post) continue;
+                var lhs = a.LeftTarget.Trim();
+                if (!IsInputSlotName(lhs)) continue;
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !list.Contains(rhs, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(rhs);
+                }
+            }
+        }
+
+        if (meg.FlowContext.CallerBoundSlotsByShader is not null
+            && meg.FlowContext.CallerBoundSlotsByShader.TryGetValue(shaderSectionName, out var callerSlots))
+        {
+            foreach (var (slot, vals) in callerSlots)
+            {
+                if (!IsInputSlotName(slot)) continue;
+                foreach (var rhs in vals)
+                {
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && !list.Contains(rhs, StringComparer.OrdinalIgnoreCase))
+                    {
+                        list.Add(rhs);
+                    }
+                }
+            }
+        }
+
         return list;
     }
 

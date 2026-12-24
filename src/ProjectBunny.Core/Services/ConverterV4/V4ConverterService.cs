@@ -367,13 +367,27 @@ public sealed class V4ConverterService
                 .ToList();
             syntheticActiveFlags = resolvedActives.Count > 0 ? resolvedActives : ["$active"];
         }
+        var extraCallables = meg.EmittedCbvPatchShaderSections
+            .Select(s => s.Name)
+            .Concat(meg.EmittedStandaloneMorphShaderSections.Select(s => s.Name))
+            .ToList();
         var frontend = Dx11ModFrontend.Parse(
             overlayVfs,
             namespacesAlreadyFlattened: true,
             extraActiveFlags: syntheticActiveFlags,
-            extraValidCallableSections: meg.EmittedCbvPatchShaderSections.Select(s => s.Name));
+            extraValidCallableSections: extraCallables);
         var candidateProfiles = ResolveCandidateProfiles(characterOverride);
-        var matched = Dx11ProfileMatcher.Match(overlayVfs, frontend, sourcePath, candidateProfiles, characterOverride, skinOverride);
+        var multiPartGroups = meg.MultiPartSkeletonAssemblyChains
+            .Select(c => (IReadOnlyList<string>)c.CaptureSources.Select(s => s.VbDx11Hash).ToList())
+            .ToList();
+        var matched = Dx11ProfileMatcher.Match(
+            overlayVfs,
+            frontend,
+            sourcePath,
+            candidateProfiles,
+            characterOverride,
+            skinOverride,
+            multiPartSkeletonGroupsByVbHash: multiPartGroups.Count > 0 ? multiPartGroups : null);
 
         // Merge V4 structured compiler warnings into the preflight report without duplication.
         var mergedWarnings = matched.Report.Warnings.ToList();

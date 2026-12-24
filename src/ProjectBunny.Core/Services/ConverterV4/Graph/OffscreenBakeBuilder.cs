@@ -202,7 +202,7 @@ internal static class OffscreenBakeBuilder
                     var strippedEx = StripCallsToHoistedWrappers(sec.Statements, rtExchangeCmdNames, out var exChanged);
                     if (exChanged)
                     {
-                        meg.ReplaceSectionStatements(sec.Name, strippedEx);
+                        meg.ReplaceSectionStatements(sec, strippedEx);
                     }
                 }
             }
@@ -501,7 +501,7 @@ internal static class OffscreenBakeBuilder
                 var stripped = StripCallsToHoistedWrappers(sec.Statements, wrapperCmdNames, out var changed);
                 if (changed)
                 {
-                    meg.ReplaceSectionStatements(sec.Name, stripped);
+                    meg.ReplaceSectionStatements(sec, stripped);
                 }
             }
         }

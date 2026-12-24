@@ -14,7 +14,10 @@ internal sealed record HlslPackageFlowContext(
     HashSet<string>? CallerNonBoneTaintedCustomShaders = null,
     HashSet<string>? CbCapturedResources = null,
     HashSet<string>? CbWrittenBackResources = null,
-    HashSet<string>? NonCbTaintedGameResources = null);
+    HashSet<string>? NonCbTaintedGameResources = null,
+    Dictionary<string, Dictionary<string, HashSet<string>>>? CallerBoundSlotsByShader = null,
+    HashSet<string>? AssembledBoneBuffers = null,
+    Dictionary<string, List<string>>? AssembledBoneInputSourcesByBuffer = null);
 
 internal static class HlslSemanticClassifier
 {
@@ -126,6 +129,10 @@ internal static class HlslSemanticClassifier
                 {
                     taintPropagated = true;
                 }
+                if (vsT0Captured.Contains(rhs) && vsT0Captured.Add(lhs))
+                {
+                    taintPropagated = true;
+                }
             }
         }
 
@@ -133,6 +140,7 @@ internal static class HlslSemanticClassifier
         // or is invoked from a CommandList while a `cs-t*`/`cs-cb*` slot holds a tainted game resource, is coupled to game CBs.
         var callerTaintedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var callerNonBoneTaintedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var callerBoundSlotsByShader = new Dictionary<string, Dictionary<string, HashSet<string>>>(StringComparer.OrdinalIgnoreCase);
         foreach (var doc in docList)
         {
             foreach (var sec in doc.Sections)
@@ -153,8 +161,99 @@ internal static class HlslSemanticClassifier
                     }
                 }
 
-                ScanCallerTaintedRuns(sec.Statements, tainted, writtenBackToGameCb, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), callerTaintedShaders, ignoreVsT0: false);
-                ScanCallerTaintedRuns(sec.Statements, nonBoneTainted, writtenBackToGameCb, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), callerNonBoneTaintedShaders, ignoreVsT0: true);
+                ScanCallerTaintedRuns(sec.Statements, tainted, writtenBackToGameCb, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), callerTaintedShaders, ignoreVsT0: false, callerBoundSlotsByShader);
+                ScanCallerTaintedRuns(sec.Statements, nonBoneTainted, writtenBackToGameCb, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), callerNonBoneTaintedShaders, ignoreVsT0: true, recordSlotsByShader: null);
+            }
+        }
+
+        // Pass 2: Identify multi-source bone palette assembly outputs (any UAV written by a CustomShader whose
+        // effective cs-t* bindings — from the shader section itself or its callers — reference >= 2 distinct
+        // vs-t0-captured bone buffers). Propagate through copy/ref aliases.
+        var assembledBoneBuffers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assembledBoneInputSourcesByBuffer = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        if (vsT0Captured.Count >= 2)
+        {
+            foreach (var doc in docList)
+            {
+                foreach (var sec in doc.Sections)
+                {
+                    if (sec.Kind != IniSectionKind.CustomShader) continue;
+                    var mergedSlots = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var a in CollectPreExecutionAssignments(sec.Statements))
+                    {
+                        var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+                        if (lhs.StartsWith("cs-t", StringComparison.Ordinal) || lhs.StartsWith("cs-u", StringComparison.Ordinal))
+                        {
+                            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                            if (!rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!mergedSlots.TryGetValue(lhs, out var set))
+                                {
+                                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    mergedSlots[lhs] = set;
+                                }
+                                set.Add(rhs);
+                            }
+                        }
+                    }
+
+                    if (callerBoundSlotsByShader.TryGetValue(sec.Name, out var callerSlots))
+                    {
+                        foreach (var (slot, vals) in callerSlots)
+                        {
+                            if (slot.StartsWith("cs-t", StringComparison.Ordinal) || slot.StartsWith("cs-u", StringComparison.Ordinal))
+                            {
+                                if (!mergedSlots.TryGetValue(slot, out var set))
+                                {
+                                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    mergedSlots[slot] = set;
+                                }
+                                set.UnionWith(vals);
+                            }
+                        }
+                    }
+
+                    var distinctBoneInputs = mergedSlots
+                        .Where(kv => kv.Key.StartsWith("cs-t", StringComparison.Ordinal) && uint.TryParse(kv.Key[4..], out _))
+                        .OrderBy(kv => uint.Parse(kv.Key[4..]))
+                        .SelectMany(kv => kv.Value)
+                        .Where(vsT0Captured.Contains)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    if (distinctBoneInputs.Count >= 2)
+                    {
+                        foreach (var (slot, vals) in mergedSlots)
+                        {
+                            if (!slot.StartsWith("cs-u", StringComparison.Ordinal)) continue;
+                            foreach (var uavRes in vals)
+                            {
+                                if (uavRes.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    assembledBoneBuffers.Add(uavRes);
+                                    assembledBoneInputSourcesByBuffer[uavRes] = distinctBoneInputs;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            var assembledPropagated = true;
+            while (assembledPropagated)
+            {
+                assembledPropagated = false;
+                foreach (var (lhs, rhs) in resourceAliasEdges)
+                {
+                    if (assembledBoneBuffers.Contains(rhs) && assembledBoneBuffers.Add(lhs))
+                    {
+                        if (assembledBoneInputSourcesByBuffer.TryGetValue(rhs, out var srcList))
+                        {
+                            assembledBoneInputSourcesByBuffer[lhs] = srcList;
+                        }
+                        assembledPropagated = true;
+                    }
+                }
             }
         }
 
@@ -174,7 +273,10 @@ internal static class HlslSemanticClassifier
             callerNonBoneTaintedShaders,
             cbCaptured,
             writtenBackToGameCb,
-            nonCbTainted);
+            nonCbTainted,
+            callerBoundSlotsByShader,
+            assembledBoneBuffers,
+            assembledBoneInputSourcesByBuffer);
     }
 
     private static void ScanCallerTaintedRuns(
@@ -183,7 +285,8 @@ internal static class HlslSemanticClassifier
         HashSet<string> writtenBackToGameCb,
         Dictionary<string, string> activeComputeSlots,
         HashSet<string> callerTaintedShaders,
-        bool ignoreVsT0)
+        bool ignoreVsT0,
+        Dictionary<string, Dictionary<string, HashSet<string>>>? recordSlotsByShader = null)
     {
         foreach (var s in stmts)
         {
@@ -197,8 +300,12 @@ internal static class HlslSemanticClassifier
                         || lhs.StartsWith("cs-u", StringComparison.Ordinal)
                         || lhs.StartsWith("ps-t", StringComparison.Ordinal)
                         || lhs.StartsWith("ps-cb", StringComparison.Ordinal)
+                        || lhs.StartsWith("ps-u", StringComparison.Ordinal)
+                        || lhs.StartsWith("gs-u", StringComparison.Ordinal)
                         || lhs.StartsWith("vs-t", StringComparison.Ordinal)
-                        || lhs.StartsWith("vs-cb", StringComparison.Ordinal))
+                        || lhs.StartsWith("vs-cb", StringComparison.Ordinal)
+                        || (lhs.Length >= 2 && lhs[0] == 'u' && char.IsAsciiDigit(lhs[1]))
+                        || (lhs.Length == 2 && lhs[0] == 'o' && char.IsAsciiDigit(lhs[1])))
                     {
                         var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
                         if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
@@ -214,6 +321,24 @@ internal static class HlslSemanticClassifier
                 }
                 case IniRunStmt r when r.TargetSection.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase):
                 {
+                    if (recordSlotsByShader is not null && activeComputeSlots.Count > 0)
+                    {
+                        if (!recordSlotsByShader.TryGetValue(r.TargetSection, out var shaderSlotMap))
+                        {
+                            shaderSlotMap = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                            recordSlotsByShader[r.TargetSection] = shaderSlotMap;
+                        }
+                        foreach (var (slot, val) in activeComputeSlots)
+                        {
+                            if (!shaderSlotMap.TryGetValue(slot, out var set))
+                            {
+                                set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                shaderSlotMap[slot] = set;
+                            }
+                            set.Add(val);
+                        }
+                    }
+
                     if (activeComputeSlots.Values.Any(v =>
                             (GameGraphicsRegisterSlotRegex.IsMatch(v) && !(ignoreVsT0 && v.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)))
                             || taintedResources.Contains(v)
@@ -228,7 +353,7 @@ internal static class HlslSemanticClassifier
                     foreach (var br in ic.Branches)
                     {
                         var branchSlots = new Dictionary<string, string>(activeComputeSlots, StringComparer.OrdinalIgnoreCase);
-                        ScanCallerTaintedRuns(br.Body, taintedResources, writtenBackToGameCb, branchSlots, callerTaintedShaders, ignoreVsT0);
+                        ScanCallerTaintedRuns(br.Body, taintedResources, writtenBackToGameCb, branchSlots, callerTaintedShaders, ignoreVsT0, recordSlotsByShader);
                     }
                     break;
                 }
@@ -419,7 +544,54 @@ internal static class HlslSemanticClassifier
         var csRefl = reflections.FirstOrDefault(r => r.Stage == HlslStageKind.Compute);
         var unboundGameCbs = readCbs.Where(cb => cb <= 13 && !modBoundCbSlots.Contains(cb)).ToList();
 
-        if (csRefl is not null && unboundGameCbs.Count == 0)
+        // Only inspect pre-draw / pre-dispatch slot assignments (`preAssignments`) so post-draw slot restores
+        // without the explicit `post` keyword (e.g. `draw = 6, 0` followed by `ps-t34 = ref ResourceBackup34`)
+        // never clobber the active pre-draw resource bindings.
+        var preBoundBySlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var a in preAssignments)
+        {
+            var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+            if (lhs.StartsWith("vs-t", StringComparison.Ordinal)
+                || lhs.StartsWith("ps-t", StringComparison.Ordinal)
+                || lhs.StartsWith("cs-t", StringComparison.Ordinal)
+                || lhs.StartsWith("vs-cb", StringComparison.Ordinal)
+                || lhs.StartsWith("ps-cb", StringComparison.Ordinal)
+                || lhs.StartsWith("cs-cb", StringComparison.Ordinal)
+                || lhs.StartsWith("cs-u", StringComparison.Ordinal)
+                || lhs.StartsWith("ps-u", StringComparison.Ordinal))
+            {
+                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                preBoundBySlot[lhs] = rhs;
+            }
+        }
+
+        // Merge pre-execution slot bindings inside this CustomShader with caller-bound slots from CommandLists.
+        var effectiveBoundBySlot = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (slot, rhs) in preBoundBySlot)
+        {
+            effectiveBoundBySlot[slot] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rhs };
+        }
+        if (flowContext?.CallerBoundSlotsByShader is not null
+            && flowContext.CallerBoundSlotsByShader.TryGetValue(section.Name, out var callerSlotBindings))
+        {
+            foreach (var (slot, vals) in callerSlotBindings)
+            {
+                if (!effectiveBoundBySlot.TryGetValue(slot, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    effectiveBoundBySlot[slot] = set;
+                }
+                set.UnionWith(vals);
+            }
+        }
+
+        var assembledBoneBuffers = flowContext?.AssembledBoneBuffers;
+        var consumesAssembledBoneBuffer = assembledBoneBuffers is { Count: > 0 }
+            && effectiveBoundBySlot.Any(kv =>
+                kv.Key.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase)
+                && kv.Value.Any(assembledBoneBuffers.Contains));
+
+        if (csRefl is not null && unboundGameCbs.Count == 0 && !consumesAssembledBoneBuffer)
         {
             var uavs = csRefl.BoundResources
                 .Where(b => b.Kind is HlslResourceKind.UavRwTyped
@@ -450,27 +622,6 @@ internal static class HlslSemanticClassifier
             }
         }
 
-        // Only inspect pre-draw / pre-dispatch slot assignments (`preAssignments`) so post-draw slot restores
-        // without the explicit `post` keyword (e.g. `draw = 6, 0` followed by `ps-t34 = ref ResourceBackup34`)
-        // never clobber the active pre-draw resource bindings.
-        var preBoundBySlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var a in preAssignments)
-        {
-            var lhs = a.LeftTarget.Trim().ToLowerInvariant();
-            if (lhs.StartsWith("vs-t", StringComparison.Ordinal)
-                || lhs.StartsWith("ps-t", StringComparison.Ordinal)
-                || lhs.StartsWith("cs-t", StringComparison.Ordinal)
-                || lhs.StartsWith("vs-cb", StringComparison.Ordinal)
-                || lhs.StartsWith("ps-cb", StringComparison.Ordinal)
-                || lhs.StartsWith("cs-cb", StringComparison.Ordinal)
-                || lhs.StartsWith("cs-u", StringComparison.Ordinal)
-                || lhs.StartsWith("ps-u", StringComparison.Ordinal))
-            {
-                var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
-                preBoundBySlot[lhs] = rhs;
-            }
-        }
-
         string? capturedGameSource = null;
         foreach (var (_, rhs) in preBoundBySlot)
         {
@@ -492,12 +643,141 @@ internal static class HlslSemanticClassifier
         var vsT0Rebound = flowContext?.VsT0ReboundResources;
         var nonBoneTainted = flowContext?.NonBoneTaintedGameResources;
 
+        // Detect multi-part bone-palette assembly Compute Shaders:
+        // Pure compute stage reading zero game ConstantBuffers and zero non-vs-t0 game registers,
+        // consuming >= 2 distinct vs-t0-captured bone buffers on Buffer SRV slots and writing a Buffer UAV
+        // (merged bone palette) for downstream merged-skeleton LBS skinning.
+        var isBonePaletteAssembleCs = false;
+        if (csRefl is not null
+            && reflections.All(r => r.Stage == HlslStageKind.Compute)
+            && unboundGameCbs.Count == 0
+            && !isCallerNonBoneTainted
+            && vsT0Captured is { Count: >= 2 })
+        {
+            var hasNonBoneGameSource = false;
+            var distinctVsT0BoneInputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var writesBoneBufferUav = false;
+
+            foreach (var (slot, vals) in effectiveBoundBySlot)
+            {
+                foreach (var rhs in vals)
+                {
+                    if (GameGraphicsRegisterSlotRegex.IsMatch(rhs)
+                        && !rhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasNonBoneGameSource = true;
+                        break;
+                    }
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && nonBoneTainted is not null
+                        && nonBoneTainted.Contains(rhs))
+                    {
+                        hasNonBoneGameSource = true;
+                        break;
+                    }
+
+                    if (slot.StartsWith("cs-t", StringComparison.Ordinal)
+                        && uint.TryParse(slot[4..], out var tSlot)
+                        && vsT0Captured.Contains(rhs)
+                        && csRefl.BoundResources.Any(b =>
+                            b.BindPoint == tSlot
+                            && (b.Kind is HlslResourceKind.Structured or HlslResourceKind.ByteAddress
+                                || (b.Kind == HlslResourceKind.Texture && b.Dimension == HlslSrvDimension.Buffer))))
+                    {
+                        distinctVsT0BoneInputs.Add(rhs);
+                    }
+                    else if (slot.StartsWith("cs-u", StringComparison.Ordinal)
+                             && uint.TryParse(slot[4..], out var uSlot)
+                             && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                             && csRefl.BoundResources.Any(b =>
+                                 b.BindPoint == uSlot
+                                 && (b.Kind is HlslResourceKind.UavRwStructured or HlslResourceKind.UavRwByteAddress
+                                     || (b.Kind == HlslResourceKind.UavRwTyped && b.Dimension == HlslSrvDimension.Buffer))))
+                    {
+                        writesBoneBufferUav = true;
+                    }
+                }
+                if (hasNonBoneGameSource) break;
+            }
+
+            isBonePaletteAssembleCs = !hasNonBoneGameSource && distinctVsT0BoneInputs.Count >= 2 && writesBoneBufferUav;
+        }
+
+        // Detect merged-skeleton custom LBS skinning Compute Shaders:
+        // Pure compute stage consuming an assembled multi-part bone buffer UAV on a Buffer SRV slot,
+        // plus >= 2 other Buffer SRVs (Position + Blend), writing a Buffer UAV (skinned vertex output).
+        var isMergedSkeletonLbsCs = false;
+        if (!isBonePaletteAssembleCs
+            && csRefl is not null
+            && reflections.All(r => r.Stage == HlslStageKind.Compute)
+            && unboundGameCbs.Count == 0
+            && !isCallerNonBoneTainted
+            && consumesAssembledBoneBuffer
+            && assembledBoneBuffers is { Count: > 0 })
+        {
+            var hasNonBoneGameSource = false;
+            var boneSrvSlots = new HashSet<uint>();
+            var writesVertexBufferUav = false;
+
+            foreach (var (slot, vals) in effectiveBoundBySlot)
+            {
+                foreach (var rhs in vals)
+                {
+                    if (GameGraphicsRegisterSlotRegex.IsMatch(rhs)
+                        && !rhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasNonBoneGameSource = true;
+                        break;
+                    }
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && nonBoneTainted is not null
+                        && nonBoneTainted.Contains(rhs))
+                    {
+                        hasNonBoneGameSource = true;
+                        break;
+                    }
+
+                    if (slot.StartsWith("cs-t", StringComparison.Ordinal)
+                        && uint.TryParse(slot[4..], out var tSlot)
+                        && assembledBoneBuffers.Contains(rhs)
+                        && csRefl.BoundResources.Any(b =>
+                            b.BindPoint == tSlot
+                            && (b.Kind is HlslResourceKind.Structured or HlslResourceKind.ByteAddress
+                                || (b.Kind == HlslResourceKind.Texture && b.Dimension == HlslSrvDimension.Buffer))))
+                    {
+                        boneSrvSlots.Add(tSlot);
+                    }
+                    else if (slot.StartsWith("cs-u", StringComparison.Ordinal)
+                             && uint.TryParse(slot[4..], out var uSlot)
+                             && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                             && csRefl.BoundResources.Any(b =>
+                                 b.BindPoint == uSlot
+                                 && (b.Kind is HlslResourceKind.UavRwStructured or HlslResourceKind.UavRwByteAddress
+                                     || (b.Kind == HlslResourceKind.UavRwTyped && b.Dimension == HlslSrvDimension.Buffer))))
+                    {
+                        writesVertexBufferUav = true;
+                    }
+                }
+                if (hasNonBoneGameSource) break;
+            }
+
+            var otherBufferSrvCount = csRefl.BoundResources.Count(b =>
+                b.BindPoint != 120
+                && !boneSrvSlots.Contains(b.BindPoint)
+                && (b.Kind is HlslResourceKind.Structured or HlslResourceKind.ByteAddress
+                    || (b.Kind == HlslResourceKind.Texture && b.Dimension == HlslSrvDimension.Buffer)));
+
+            isMergedSkeletonLbsCs = !hasNonBoneGameSource && boneSrvSlots.Count >= 1 && otherBufferSrvCount >= 2 && writesVertexBufferUav;
+        }
+
         // Detect DX11 `DRAW_TYPE == 1` vs-t0 bone-palette rewrite Compute Shaders:
         // Pure compute stage reading zero game ConstantBuffers and zero non-vs-t0 game registers,
         // taking a Buffer<float4> bound to a vs-t0-captured resource and writing an RWBuffer<float4>
         // that is rebound to vs-t0 for skinning. These are lowered in DX12 via PreSkin bone-format bridges.
         var isBonePaletteRewriteCs = false;
-        if (csRefl is not null
+        if (!isBonePaletteAssembleCs
+            && !isMergedSkeletonLbsCs
+            && csRefl is not null
             && reflections.All(r => r.Stage == HlslStageKind.Compute)
             && unboundGameCbs.Count == 0
             && !isCallerNonBoneTainted
@@ -626,7 +906,9 @@ internal static class HlslSemanticClassifier
         var hasPs = reflections.Any(r => r.Stage == HlslStageKind.Pixel);
         var isPureUiOverlay2D = targetsBackbuffer && hasPs && unboundGameCbs.Count == 0 && capturedGameSource is null;
 
-        if (!isBonePaletteRewriteCs
+        if (!isBonePaletteAssembleCs
+            && !isMergedSkeletonLbsCs
+            && !isBonePaletteRewriteCs
             && !isCbvPatchCs
             && !isPureUiOverlay2D
             && (unboundGameCbs.Count > 0 || capturedGameSource is not null || isCallerTainted))
@@ -644,7 +926,17 @@ internal static class HlslSemanticClassifier
         HlslSemanticCategory category = HlslSemanticCategory.SelfContainedAuxiliaryShader;
         string reason = "Self-contained custom shader stage";
 
-        if (isBonePaletteRewriteCs)
+        if (isBonePaletteAssembleCs)
+        {
+            category = HlslSemanticCategory.BonePaletteAssembleCompute;
+            reason = "Multi-part vs-t0 bone-palette assembly compute (>= 2 bone sources -> merged bone UAV)";
+        }
+        else if (isMergedSkeletonLbsCs)
+        {
+            category = HlslSemanticCategory.MergedSkeletonLbsCompute;
+            reason = "Merged-skeleton custom LBS skinning compute (assembled bone UAV + pos/blend -> skinned VB UAV)";
+        }
+        else if (isBonePaletteRewriteCs)
         {
             category = HlslSemanticCategory.BonePaletteRewriteCompute;
             reason = "DX11 vs-t0 bone-palette rewrite compute (Buffer<float4> -> RWBuffer<float4>)";

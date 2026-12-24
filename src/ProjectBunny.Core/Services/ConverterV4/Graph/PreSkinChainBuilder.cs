@@ -28,6 +28,11 @@ internal static class PreSkinChainBuilder
             return;
         }
 
+        // Pass 0: discover & hoist multi-part skeleton assembly chains
+        // (`vs-t0` captures across >= 2 parts -> `BonePaletteAssembleCompute` -> `MergedSkeletonLbsCompute`).
+        // Runs before VB group extraction so normalized `vb0` Position bindings are visible to downstream passes.
+        DiscoverAndHoistMultiPartSkeletonAssemblyChains(meg);
+
         // Index surviving VertexMorphCompute shaders by their written UAV output resource (`cs-u0 = Resource044`).
         var morphShaderByOutputRes = new Dictionary<string, (ClassifiedCustomShaderInfo Info, IniDocumentNode Doc, IniSectionNode Section)>(StringComparer.OrdinalIgnoreCase);
         foreach (var (secName, info) in meg.ClassifiedShaders)
@@ -369,6 +374,10 @@ internal static class PreSkinChainBuilder
         // Fifth pass: discover & hoist multi-stage DRAW_TYPE==1 VB-stream (`vb0` stride=40 and/or `vb2` stride=32)
         // static-file-backed Compute pipelines (e.g. shape sliders, blend-weight lerps, LVD1/LVD2 state-table patches).
         DiscoverAndHoistVbStreamPreSkinChains(meg);
+
+        // Sixth pass: precompile any remaining surviving caller-bound copy-back VertexMorphCompute shaders
+        // (e.g. `cs-u5 = copy Res_PreSkin` -> `run = Helper` -> `Res_Pos = copy cs-u5`) to retail-signed SM6 `.cso`.
+        PrecompileCallerBoundCopyBackMorphShaders(meg);
     }
 
     private static void LinkObfuscatedNumericVbTripletsByUniqueVertexCount(ModExecutionGraph meg)
@@ -2683,5 +2692,548 @@ internal static class PreSkinChainBuilder
         s = Regex.Replace(s, @"\bvb0\b", vb0CurAlias, RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"\bvb2\b", vb2CurAlias, RegexOptions.IgnoreCase);
         return s;
+    }
+
+    private static void DiscoverAndHoistMultiPartSkeletonAssemblyChains(ModExecutionGraph meg)
+    {
+        var assembleShaders = meg.ClassifiedShaders.Values
+            .Where(s => !meg.PrunedSectionNames.Contains(s.SectionName)
+                        && s.Category == HlslSemanticCategory.BonePaletteAssembleCompute
+                        && s.Sm6CompileSucceeded)
+            .ToList();
+        if (assembleShaders.Count == 0)
+        {
+            return;
+        }
+
+        var mergedLbsShaderNames = meg.ClassifiedShaders.Values
+            .Where(s => !meg.PrunedSectionNames.Contains(s.SectionName)
+                        && s.Category == HlslSemanticCategory.MergedSkeletonLbsCompute)
+            .Select(s => s.SectionName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (mergedLbsShaderNames.Count == 0)
+        {
+            return;
+        }
+
+        // Index VB/Blend [TextureOverride] sections by `copy vs-t0` target resource and by `vb2` Blend resource.
+        var captureVbByBoneRes = new Dictionary<string, (string SectionName, string Dx11Hash)>(StringComparer.OrdinalIgnoreCase);
+        var vbByBlendRes = new Dictionary<string, (string SectionName, string Dx11Hash)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind != IniSectionKind.TextureOverride || meg.PrunedSectionNames.Contains(sec.Name))
+                {
+                    continue;
+                }
+                var props = CollectTopLevelProperties(sec.Statements);
+                if (!props.TryGetValue("hash", out var hash) || string.IsNullOrWhiteSpace(hash)) continue;
+                if (props.ContainsKey("ib") || props.ContainsKey("match_first_index") || props.ContainsKey("match_index_count")) continue;
+                hash = hash.Trim().ToLowerInvariant();
+
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    if (a.Phase == IniStmtPhase.Post) continue;
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        && rhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        captureVbByBoneRes.TryAdd(lhs, (sec.Name, hash));
+                    }
+                    else if (lhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)
+                             && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        vbByBlendRes.TryAdd(rhs, (sec.Name, hash));
+                    }
+                }
+            }
+        }
+
+        var vsT0Captured = meg.FlowContext.VsT0CapturedResources ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var chainIdx = 0;
+
+        foreach (var assembleInfo in assembleShaders)
+        {
+            var foundAssemble = meg.FindSection(assembleInfo.SectionName);
+            if (foundAssemble is null) continue;
+
+            var csAssign = foundAssemble.Value.Section.Statements
+                .OfType<IniAssignmentStmt>()
+                .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
+            if (csAssign is null) continue;
+
+            var rawCsPath = (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim();
+            var chainId = $"sa{chainIdx}";
+            var compiledRel = meg.TryPrecompileShaderToSm6Cso(
+                foundAssemble.Value.Doc.BaseDirPosix,
+                rawCsPath,
+                HlslStageKind.Compute,
+                $"v4_cs_{chainId}_assemble");
+            if (compiledRel is null)
+            {
+                continue;
+            }
+
+            // Collect effective cs-t* and cs-u* bindings from the shader section and its caller CommandLists.
+            var slotResources = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in EnumeratePreDispatchAssignments(foundAssemble.Value.Section.Statements))
+            {
+                var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+                if (lhs.StartsWith("cs-t", StringComparison.Ordinal) || lhs.StartsWith("cs-u", StringComparison.Ordinal))
+                {
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (!rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!slotResources.TryGetValue(lhs, out var set))
+                        {
+                            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            slotResources[lhs] = set;
+                        }
+                        set.Add(rhs);
+                    }
+                }
+            }
+
+            var assembleCallerCmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var doc in meg.Documents)
+            {
+                foreach (var sec in doc.Sections)
+                {
+                    if (sec.Kind != IniSectionKind.CommandList || meg.PrunedSectionNames.Contains(sec.Name)) continue;
+                    if (!EnumerateRunStmtsRecursive(sec.Statements).Any(r =>
+                            r.TargetSection.Equals(assembleInfo.SectionName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    assembleCallerCmds.Add(sec.Name);
+                    foreach (var a in EnumerateAllAssignments(sec.Statements))
+                    {
+                        if (a.Phase == IniStmtPhase.Post) continue;
+                        var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+                        if (lhs.StartsWith("cs-t", StringComparison.Ordinal) || lhs.StartsWith("cs-u", StringComparison.Ordinal))
+                        {
+                            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                            if (!rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!slotResources.TryGetValue(lhs, out var set))
+                                {
+                                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    slotResources[lhs] = set;
+                                }
+                                set.Add(rhs);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Build ordered capture sources from cs-t* slots referencing vs-t0-captured resources.
+            var captureSources = new List<V4SkeletonCaptureSource>();
+            var seenVbHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in slotResources
+                         .Where(kv => kv.Key.StartsWith("cs-t", StringComparison.Ordinal) && int.TryParse(kv.Key[4..], out _))
+                         .OrderBy(kv => int.Parse(kv.Key[4..])))
+            {
+                var slotNum = int.Parse(kv.Key[4..]);
+                foreach (var boneRes in kv.Value)
+                {
+                    if (!vsT0Captured.Contains(boneRes)) continue;
+                    if (!captureVbByBoneRes.TryGetValue(boneRes, out var capVb)) continue;
+                    if (seenVbHashes.Add(capVb.Dx11Hash))
+                    {
+                        captureSources.Add(new V4SkeletonCaptureSource(capVb.SectionName, capVb.Dx11Hash, boneRes, slotNum));
+                    }
+                }
+            }
+
+            var mergedBoneRes = slotResources
+                .Where(kv => kv.Key.StartsWith("cs-u", StringComparison.Ordinal))
+                .SelectMany(kv => kv.Value)
+                .FirstOrDefault(r => r.StartsWith("Resource", StringComparison.OrdinalIgnoreCase));
+
+            if (captureSources.Count < 2 || string.IsNullOrWhiteSpace(mergedBoneRes))
+            {
+                continue;
+            }
+
+            var mergedDispatchX = 0;
+            if (meg.Resources.TryGetValue(mergedBoneRes, out var mergedResNode)
+                && mergedResNode.Properties.TryGetValue("array", out var arrStr)
+                && int.TryParse(arrStr.Trim(), out var arrCount)
+                && arrCount > 0)
+            {
+                mergedDispatchX = (arrCount + 63) / 64;
+            }
+
+            // Discover all CommandLists invoking a MergedSkeletonLbsCompute shader with mergedBoneRes.
+            var lbsTargets = new List<V4MergedLbsTarget>();
+            var lbsCallerCmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var usedLbsShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var doc in meg.Documents)
+            {
+                foreach (var sec in doc.Sections)
+                {
+                    if (sec.Kind != IniSectionKind.CommandList || meg.PrunedSectionNames.Contains(sec.Name)) continue;
+                    var calledLbs = EnumerateRunStmtsRecursive(sec.Statements)
+                        .Select(r => r.TargetSection)
+                        .FirstOrDefault(mergedLbsShaderNames.Contains);
+                    if (calledLbs is null) continue;
+
+                    var boundT = new List<(int Slot, string Res)>();
+                    string? boundU = null;
+                    foreach (var a in EnumerateAllAssignments(sec.Statements))
+                    {
+                        if (a.Phase == IniStmtPhase.Post) continue;
+                        var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase)
+                            || !rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        if (lhs.StartsWith("cs-t", StringComparison.Ordinal) && int.TryParse(lhs[4..], out var tSlot) && tSlot != 120)
+                        {
+                            boundT.Add((tSlot, rhs));
+                        }
+                        else if (lhs.StartsWith("cs-u", StringComparison.Ordinal) && boundU is null)
+                        {
+                            boundU = rhs;
+                        }
+                    }
+
+                    if (!boundT.Any(x => x.Res.Equals(mergedBoneRes, StringComparison.OrdinalIgnoreCase))
+                        || string.IsNullOrWhiteSpace(boundU))
+                    {
+                        continue;
+                    }
+
+                    var otherInputs = boundT
+                        .Where(x => !x.Res.Equals(mergedBoneRes, StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(x => x.Slot)
+                        .Select(x => x.Res)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    string? blendRes = otherInputs.FirstOrDefault(vbByBlendRes.ContainsKey);
+                    string? posRes = otherInputs.FirstOrDefault(r => !r.Equals(blendRes, StringComparison.OrdinalIgnoreCase));
+                    if (blendRes is null || posRes is null || !vbByBlendRes.TryGetValue(blendRes, out var targetVb))
+                    {
+                        continue;
+                    }
+
+                    lbsCallerCmds.Add(sec.Name);
+                    usedLbsShaders.Add(calledLbs);
+                    lbsTargets.Add(new V4MergedLbsTarget(
+                        targetVb.SectionName,
+                        targetVb.Dx11Hash,
+                        sec.Name,
+                        posRes,
+                        blendRes,
+                        boundU));
+                }
+            }
+
+            // Also support direct [CustomShader] MergedSkeletonLbsCompute sections with in-section cs-t*/cs-u* bindings
+            // (invoked directly from [TextureOverride] without an intermediate wrapper [CommandList]).
+            foreach (var lbsName in mergedLbsShaderNames)
+            {
+                if (usedLbsShaders.Contains(lbsName)) continue;
+                var foundLbs = meg.FindSection(lbsName);
+                if (foundLbs is null) continue;
+
+                var boundT = new List<(int Slot, string Res)>();
+                string? boundU = null;
+                foreach (var a in EnumeratePreDispatchAssignments(foundLbs.Value.Section.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase)
+                        || !rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (lhs.StartsWith("cs-t", StringComparison.Ordinal) && int.TryParse(lhs[4..], out var tSlot) && tSlot != 120)
+                    {
+                        boundT.Add((tSlot, rhs));
+                    }
+                    else if (lhs.StartsWith("cs-u", StringComparison.Ordinal) && boundU is null)
+                    {
+                        boundU = rhs;
+                    }
+                }
+
+                if (!boundT.Any(x => x.Res.Equals(mergedBoneRes, StringComparison.OrdinalIgnoreCase))
+                    || string.IsNullOrWhiteSpace(boundU))
+                {
+                    continue;
+                }
+
+                var otherInputs = boundT
+                    .Where(x => !x.Res.Equals(mergedBoneRes, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(x => x.Slot)
+                    .Select(x => x.Res)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                string? blendRes = otherInputs.FirstOrDefault(vbByBlendRes.ContainsKey);
+                string? posRes = otherInputs.FirstOrDefault(r => !r.Equals(blendRes, StringComparison.OrdinalIgnoreCase));
+                if (blendRes is null || posRes is null || !vbByBlendRes.TryGetValue(blendRes, out var targetVb))
+                {
+                    continue;
+                }
+
+                usedLbsShaders.Add(lbsName);
+                lbsTargets.Add(new V4MergedLbsTarget(
+                    targetVb.SectionName,
+                    targetVb.Dx11Hash,
+                    lbsName,
+                    posRes,
+                    blendRes,
+                    boundU));
+            }
+
+            if (lbsTargets.Count == 0)
+            {
+                continue;
+            }
+
+            var hoistedSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { assembleInfo.SectionName };
+            hoistedSections.UnionWith(assembleCallerCmds);
+            hoistedSections.UnionWith(usedLbsShaders);
+            hoistedSections.UnionWith(lbsCallerCmds);
+
+            meg.MultiPartSkeletonAssemblyChains.Add(new V4MultiPartSkeletonAssemblyChain(
+                chainId,
+                assembleInfo.SectionName,
+                compiledRel,
+                mergedBoneRes,
+                mergedDispatchX,
+                captureSources,
+                lbsTargets,
+                hoistedSections.ToList()));
+            chainIdx++;
+
+            // Normalize target VB [TextureOverride] sections so Dx11ModFrontend sees complete (vb0, vb2) pairs,
+            // and strip DX11 `Resource* = copy vs-t0` captures from source VB sections.
+            var boneResSet = captureSources.Select(s => s.TargetBoneResource).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var cap in captureSources)
+            {
+                var foundVb = meg.FindSection(cap.VbSectionName);
+                if (foundVb is null) continue;
+                var stripped = StripVsT0CapturesRecursive(foundVb.Value.Section.Statements, boneResSet);
+                meg.ReplaceSectionStatements(cap.VbSectionName, stripped);
+            }
+
+            foreach (var target in lbsTargets)
+            {
+                var foundVb = meg.FindSection(target.VbSectionName);
+                if (foundVb is null) continue;
+                var hasFileBackedVb0 = EnumerateAllAssignments(foundVb.Value.Section.Statements).Any(a =>
+                    a.Phase != IniStmtPhase.Post
+                    && a.LeftTarget.Equals("vb0", StringComparison.OrdinalIgnoreCase)
+                    && meg.Resources.TryGetValue((a.CleanTargetExpr ?? a.RightRawValue).Trim(), out var r)
+                    && r.ResolvedVfsPath is not null);
+                if (!hasFileBackedVb0)
+                {
+                    var updated = InjectVb0IntoDrawType1OrTop(foundVb.Value.Section.Statements, foundVb.Value.Section.StartLine, target.InputPosResource);
+                    meg.ReplaceSectionStatements(target.VbSectionName, updated);
+                }
+            }
+
+            // Strip hoisted sections and all `run = <hoisted>` calls from 3D Draw / CommandLists.
+            foreach (var h in hoistedSections)
+            {
+                meg.PrunedSectionNames.Add(h);
+            }
+            meg.RemoveSectionsWhere(s => hoistedSections.Contains(s.Name));
+
+            foreach (var doc in meg.Documents.ToList())
+            {
+                foreach (var sec in doc.Sections.ToList())
+                {
+                    if (sec.RawPayloadBody is not null || sec.Kind is IniSectionKind.Resource or IniSectionKind.Constants or IniSectionKind.Key)
+                    {
+                        continue;
+                    }
+                    var cleaned = sec.Statements;
+                    var modified = false;
+                    foreach (var h in hoistedSections)
+                    {
+                        var next = StripRunTargetRecursive(cleaned, h);
+                        if (next.Count != cleaned.Count || !ReferenceEquals(next, cleaned))
+                        {
+                            cleaned = next;
+                            modified = true;
+                        }
+                    }
+                    if (modified)
+                    {
+                        meg.ReplaceSectionStatements(sec, cleaned);
+                    }
+                }
+            }
+
+            meg.Diagnostics.AddInfo(
+                "V4_MULTI_PART_SKEL_ASSEMBLE_HOISTED",
+                nameof(PreSkinChainBuilder),
+                assembleInfo.SectionName,
+                $"已识别多部位骨骼合并管线 [{assembleInfo.SectionName}]（{captureSources.Count} 个骨骼源 → {lbsTargets.Count} 个蒙皮目标），将自动提升至 DX12 PreSkin 屏障并接入原生蒙皮。");
+        }
+    }
+
+    private static List<IniStmtNode> StripVsT0CapturesRecursive(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> boneResSet)
+    {
+        var output = new List<IniStmtNode>(stmts.Count);
+        foreach (var s in stmts)
+        {
+            switch (s)
+            {
+                case IniAssignmentStmt a when boneResSet.Contains(a.LeftTarget.Trim())
+                    && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("vs-t0", StringComparison.OrdinalIgnoreCase):
+                    continue;
+                case IniIfChainStmt ic:
+                    output.Add(ic with
+                    {
+                        Branches = ic.Branches.Select(b => b with { Body = StripVsT0CapturesRecursive(b.Body, boneResSet) }).ToList()
+                    });
+                    break;
+                default:
+                    output.Add(s);
+                    break;
+            }
+        }
+        return output;
+    }
+
+    private static List<IniStmtNode> InjectVb0IntoDrawType1OrTop(
+        IReadOnlyList<IniStmtNode> stmts,
+        int startLine,
+        string posResource)
+    {
+        var vb0Stmt = new IniAssignmentStmt(
+            startLine, IniStmtPhase.Normal, "vb0", posResource,
+            CleanTargetExpr: posResource);
+        var injected = false;
+        var output = new List<IniStmtNode>(stmts.Count + 1);
+        foreach (var s in stmts)
+        {
+            if (!injected && s is IniIfChainStmt ic)
+            {
+                var newBranches = new List<IniIfBranch>(ic.Branches.Count);
+                foreach (var br in ic.Branches)
+                {
+                    if (!injected
+                        && br.ConditionRaw is not null
+                        && Regex.IsMatch(br.ConditionRaw, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase))
+                    {
+                        var body = new List<IniStmtNode>(br.Body.Count + 1) { vb0Stmt };
+                        body.AddRange(br.Body);
+                        newBranches.Add(br with { Body = body });
+                        injected = true;
+                    }
+                    else
+                    {
+                        newBranches.Add(br);
+                    }
+                }
+                output.Add(ic with { Branches = newBranches });
+            }
+            else
+            {
+                output.Add(s);
+            }
+        }
+
+        if (!injected)
+        {
+            var insertAt = Math.Min(1, output.Count);
+            output.Insert(insertAt, vb0Stmt);
+        }
+
+        return output;
+    }
+
+    private static void PrecompileCallerBoundCopyBackMorphShaders(ModExecutionGraph meg)
+    {
+        var remainingMorphs = meg.ClassifiedShaders.Values
+            .Where(s => !meg.PrunedSectionNames.Contains(s.SectionName)
+                        && s.Category == HlslSemanticCategory.VertexMorphCompute
+                        && s.Sm6CompileSucceeded)
+            .ToList();
+        if (remainingMorphs.Count == 0)
+        {
+            return;
+        }
+
+        var hoistedMorphNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var info in remainingMorphs)
+        {
+            var found = meg.FindSection(info.SectionName);
+            if (found is null) continue;
+
+            // Only handle caller-bound UAV morph shaders (no cs-u* inside the CustomShader itself)
+            // that are NOT standard t51 shape-key shaders (which Dx11ModFrontend.BuildShapeKeyPipelines handles).
+            var hasInternalUav = EnumeratePreDispatchAssignments(found.Value.Section.Statements)
+                .Any(a => a.LeftTarget.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase));
+            var hasT51 = EnumeratePreDispatchAssignments(found.Value.Section.Statements)
+                .Any(a => a.LeftTarget.Equals("cs-t51", StringComparison.OrdinalIgnoreCase));
+            if (hasInternalUav || hasT51)
+            {
+                continue;
+            }
+
+            var csAssign = found.Value.Section.Statements
+                .OfType<IniAssignmentStmt>()
+                .FirstOrDefault(a => a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase));
+            if (csAssign is null) continue;
+
+            var rawCsPath = (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim();
+            var safeStem = Regex.Replace(info.SectionName, @"[^A-Za-z0-9_]", "_");
+            var compiledRel = meg.TryPrecompileShaderToSm6Cso(
+                found.Value.Doc.BaseDirPosix,
+                rawCsPath,
+                HlslStageKind.Compute,
+                $"v4_cs_{safeStem}");
+            if (compiledRel is null)
+            {
+                continue;
+            }
+
+            var newStmts = new List<IniStmtNode>(found.Value.Section.Statements.Count);
+            foreach (var st in found.Value.Section.Statements)
+            {
+                if (st is IniAssignmentStmt a && a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase))
+                {
+                    newStmts.Add(a with { RightRawValue = compiledRel, CleanTargetExpr = compiledRel });
+                }
+                else
+                {
+                    if (st is IniAssignmentStmt a2
+                        && a2.LeftTarget.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rhs = (a2.CleanTargetExpr ?? a2.RightRawValue).Trim();
+                        if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                        {
+                            meg.RetainedExtraResourceNames.Add(rhs);
+                        }
+                    }
+                    newStmts.Add(st);
+                }
+            }
+
+            meg.EmittedStandaloneMorphShaderSections.Add(found.Value.Section with { Statements = newStmts });
+            hoistedMorphNames.Add(info.SectionName);
+        }
+
+        if (hoistedMorphNames.Count > 0)
+        {
+            meg.RemoveSectionsWhere(s => s.Kind == IniSectionKind.CustomShader && hoistedMorphNames.Contains(s.Name));
+        }
     }
 }

@@ -3650,6 +3650,724 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4_MultiPartSkeletonAssembly_EndToEnd_GenericBarrierAndMergedBoneCeiling()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pbmm-v4-mp-skel-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            // Dynamically select any real skin with >= 2 PreSkin parts having KnownDx11Hashes + KnownDx11VbHashes (zero hardcoding).
+            CharacterSkinProfile? chosenSkin = null;
+            List<CharacterPartProfile>? chosenParts = null;
+            foreach (var prof in profileSvc.LoadAllProfiles())
+            {
+                foreach (var skin in prof.Skins)
+                {
+                    var candidates = skin.Parts
+                        .Where(p => p.PreSkin?.BoneCount >= 10
+                                    && p.KnownDx11Hashes is { Count: > 0 }
+                                    && p.KnownDx11VbHashes is { Count: > 0 })
+                        .GroupBy(p => p.KnownDx11Hashes![0], StringComparer.OrdinalIgnoreCase)
+                        .Select(g => g.First())
+                        .ToList();
+                    if (candidates.Count >= 2
+                        && !string.Equals(candidates[0].KnownDx11VbHashes![0], candidates[1].KnownDx11VbHashes![0], StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosenSkin = skin;
+                        chosenParts = [candidates[0], candidates[1]];
+                        break;
+                    }
+                }
+                if (chosenSkin is not null) break;
+            }
+
+            Assert.NotNull(chosenSkin);
+            Assert.NotNull(chosenParts);
+            var partA = chosenParts![0];
+            var partB = chosenParts[1];
+            var ibHashA = partA.KnownDx11Hashes![0];
+            var vbHashA = partA.KnownDx11VbHashes![0];
+            var ibHashB = partB.KnownDx11Hashes![0];
+            var vbHashB = partB.KnownDx11VbHashes![0];
+            var boneA = partA.PreSkin!.BoneCount!.Value;
+            var boneB = partB.PreSkin!.BoneCount!.Value;
+            var totalBones = boneA + boneB;
+            var rowsA = boneA * 3;
+            var totalRows = totalBones * 3;
+            const int vertCount = 64;
+
+            // Build Blend buffers where partA intentionally uses cross-part bone indices (> boneA, < totalBones).
+            var crossBoneLow = boneA + Math.Min(5, boneB - 1);
+            var crossBoneHigh = totalBones - 1;
+            var blendA = new byte[vertCount * 32];
+            var blendB = new byte[vertCount * 32];
+            for (var v = 0; v < vertCount; v++)
+            {
+                var off = v * 32;
+                BitConverter.TryWriteBytes(blendA.AsSpan(off + 0, 4), 0.6f);
+                BitConverter.TryWriteBytes(blendA.AsSpan(off + 4, 4), 0.4f);
+                BitConverter.TryWriteBytes(blendA.AsSpan(off + 16, 4), (uint)crossBoneLow);
+                BitConverter.TryWriteBytes(blendA.AsSpan(off + 20, 4), (uint)crossBoneHigh);
+
+                BitConverter.TryWriteBytes(blendB.AsSpan(off + 0, 4), 0.5f);
+                BitConverter.TryWriteBytes(blendB.AsSpan(off + 4, 4), 0.5f);
+                BitConverter.TryWriteBytes(blendB.AsSpan(off + 16, 4), 0u);
+                BitConverter.TryWriteBytes(blendB.AsSpan(off + 20, 4), (uint)(boneA + 1));
+            }
+
+            File.WriteAllBytes(Path.Combine(srcDir, "AlphaPos.buf"), new byte[vertCount * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "AlphaBlend.buf"), blendA);
+            File.WriteAllBytes(Path.Combine(srcDir, "AlphaTex.buf"), new byte[vertCount * 20]);
+            File.WriteAllBytes(Path.Combine(srcDir, "Alpha.ib"), new byte[12]);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "BetaPos.buf"), new byte[vertCount * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BetaBlend.buf"), blendB);
+            File.WriteAllBytes(Path.Combine(srcDir, "BetaTex.buf"), new byte[vertCount * 20]);
+            File.WriteAllBytes(Path.Combine(srcDir, "Beta.ib"), new byte[12]);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "Diff.dds"), [0x44, 0x44, 0x53, 0x20, 0x7C, 0x00, 0x00, 0x00]);
+
+            var concatHlsl = $$"""
+                Buffer<float4> t0 : register(t0);
+                Buffer<float4> t1 : register(t1);
+                RWBuffer<float4> u0 : register(u0);
+                [numthreads(64, 1, 1)]
+                void main(uint3 tid : SV_DispatchThreadID)
+                {
+                    uint id = tid.x;
+                    if (id < {{rowsA}}u) { u0[id] = t0[id]; return; }
+                    if (id < {{totalRows}}u) { u0[id] = t1[id - {{rowsA}}u]; return; }
+                }
+                """;
+            File.WriteAllText(Path.Combine(srcDir, "concat_bones.hlsl"), concatHlsl, Encoding.UTF8);
+
+            const string mergedLbsHlsl = """
+                ByteAddressBuffer srcPos : register(t0);
+                ByteAddressBuffer srcBlend : register(t1);
+                Buffer<float4> mergedBones : register(t2);
+                RWBuffer<float> dstPos : register(u0);
+                [numthreads(64, 1, 1)]
+                void main(uint3 tid : SV_DispatchThreadID)
+                {
+                    uint v = tid.x;
+                    if (v >= 64u) return;
+                    float3 p = asfloat(srcPos.Load3(v * 40u));
+                    uint4 bi = srcBlend.Load4(v * 32u + 16u);
+                    float4 bw = asfloat(srcBlend.Load4(v * 32u));
+                    float4 r0 = mergedBones[bi.x * 3u];
+                    float3 outP = p * bw.x + r0.xyz * bw.y;
+                    dstPos[v * 10u + 0u] = outP.x;
+                    dstPos[v * 10u + 1u] = outP.y;
+                    dstPos[v * 10u + 2u] = outP.z;
+                }
+                """;
+            File.WriteAllText(Path.Combine(srcDir, "merged_lbs.hlsl"), mergedLbsHlsl, Encoding.UTF8);
+
+            var modIni = $$"""
+                [Constants]
+                global $active = 0
+
+                [Present]
+                post $active = 0
+
+                [ResourceCapturedBonesA]
+                [ResourceCapturedBonesB]
+
+                [ResourceCombinedBones]
+                type = RWBuffer
+                format = R32G32B32A32_FLOAT
+                array = {{totalRows}}
+
+                [ResourceSkinnedOutA]
+                type = RWBuffer
+                format = R32_FLOAT
+                array = {{vertCount * 10}}
+
+                [ResourceSkinnedOutB]
+                type = RWBuffer
+                format = R32_FLOAT
+                array = {{vertCount * 10}}
+
+                [CustomShaderConcatPalette]
+                cs = concat_bones.hlsl
+                cs-t0 = ResourceCapturedBonesA
+                cs-t1 = ResourceCapturedBonesB
+                cs-u0 = ResourceCombinedBones
+                Dispatch = {{(totalRows + 63) / 64}}, 1, 1
+                cs-t0 = null
+                cs-t1 = null
+                cs-u0 = null
+
+                [CustomShaderMergedLbsAlpha]
+                cs = merged_lbs.hlsl
+                cs-t0 = ResourceAlphaPos
+                cs-t1 = ResourceAlphaBlend
+                cs-t2 = ResourceCombinedBones
+                cs-u0 = ResourceSkinnedOutA
+                Dispatch = 1, 1, 1
+                cs-u0 = null
+
+                [CustomShaderMergedLbsBeta]
+                cs = merged_lbs.hlsl
+                cs-t0 = ResourceBetaPos
+                cs-t1 = ResourceBetaBlend
+                cs-t2 = ResourceCombinedBones
+                cs-u0 = ResourceSkinnedOutB
+                Dispatch = 1, 1, 1
+                cs-u0 = null
+
+                [TextureOverrideAlphaBlend]
+                hash = {{vbHashA}}
+                handling = skip
+                vb2 = ResourceAlphaBlend
+                ResourceCapturedBonesA = copy vs-t0
+                if DRAW_TYPE == 1
+                    run = CustomShaderConcatPalette
+                    run = CustomShaderMergedLbsAlpha
+                endif
+
+                [TextureOverrideAlphaTex]
+                hash = aaaa1111
+                vb1 = ResourceAlphaTex
+
+                [TextureOverrideAlphaDraw]
+                hash = aaaa2222
+                vb0 = ResourceSkinnedOutA
+                override_vertex_count = {{vertCount}}
+                override_byte_stride = 40
+
+                [TextureOverrideAlphaIB]
+                hash = {{ibHashA}}
+                handling = skip
+
+                [TextureOverrideAlphaSub]
+                hash = {{ibHashA}}
+                match_first_index = 0
+                $active = 1
+                ib = ResourceAlphaIB
+                Resource\ZZMI\Diffuse = ref ResourceDiff
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideBetaBlend]
+                hash = {{vbHashB}}
+                handling = skip
+                vb2 = ResourceBetaBlend
+                ResourceCapturedBonesB = copy vs-t0
+                if DRAW_TYPE == 1
+                    run = CustomShaderConcatPalette
+                    run = CustomShaderMergedLbsBeta
+                endif
+
+                [TextureOverrideBetaTex]
+                hash = bbbb1111
+                vb1 = ResourceBetaTex
+
+                [TextureOverrideBetaDraw]
+                hash = bbbb2222
+                vb0 = ResourceSkinnedOutB
+                override_vertex_count = {{vertCount}}
+                override_byte_stride = 40
+
+                [TextureOverrideBetaIB]
+                hash = {{ibHashB}}
+                handling = skip
+
+                [TextureOverrideBetaSub]
+                hash = {{ibHashB}}
+                match_first_index = 0
+                $active = 1
+                ib = ResourceBetaIB
+                Resource\ZZMI\Diffuse = ref ResourceDiff
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [ResourceAlphaPos]
+                type = Buffer
+                stride = 40
+                filename = AlphaPos.buf
+
+                [ResourceAlphaBlend]
+                type = Buffer
+                stride = 32
+                filename = AlphaBlend.buf
+
+                [ResourceAlphaTex]
+                type = Buffer
+                stride = 20
+                filename = AlphaTex.buf
+
+                [ResourceAlphaIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Alpha.ib
+
+                [ResourceBetaPos]
+                type = Buffer
+                stride = 40
+                filename = BetaPos.buf
+
+                [ResourceBetaBlend]
+                type = Buffer
+                stride = 32
+                filename = BetaBlend.buf
+
+                [ResourceBetaTex]
+                type = Buffer
+                stride = 20
+                filename = BetaTex.buf
+
+                [ResourceBetaIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Beta.ib
+
+                [ResourceDiff]
+                filename = Diff.dds
+                """;
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), modIni, Encoding.UTF8);
+
+            var outZip = Path.Combine(tempRoot, "out-mp-skel.zip");
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            Assert.NotNull(res.Diagnostics);
+            Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            var ini = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Verify merged palette, barrier, globals, Present resets, and rewired Skin shaders.
+            Assert.Contains("[Resource_V4_sa0_MergedDx12Palette]", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains($"array = {totalBones}", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CustomShader_V4_sa0_Assemble]", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CustomShader_V4_sa0_Dx11ToDx12]", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CommandList_V4_SkelBarrier_sa0]", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("global $v4_sa0_cap_0 = 0", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("global $v4_sa0_ever_ready = 0", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("post $v4_sa0_done = 0", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("cs-t2 = Resource_V4_sa0_MergedDx12Palette", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(Path.Combine(outDir, "shaders", "v4_cs_sa0_assemble.cso")));
+            Assert.True(File.Exists(Path.Combine(outDir, "shaders", "generic_dx12_palette_to_dx11_bones.cso")));
+            Assert.True(File.Exists(Path.Combine(outDir, "shaders", "generic_dx11_bones_to_dx12_palette.cso")));
+
+            // Verify SkinnedOut buffers for merged-skeleton parts are persistent (never compute_scope = command_list).
+            foreach (var partId in new[] { partA.PartId, partB.PartId })
+            {
+                var skinnedMatch = System.Text.RegularExpressions.Regex.Match(
+                    ini,
+                    $@"^\[Resource_{System.Text.RegularExpressions.Regex.Escape(partId)}_SkinnedOut\]\r?\n(?<body>.*?)(?=^\[|\z)",
+                    System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Singleline);
+                Assert.True(skinnedMatch.Success, $"Missing [Resource_{partId}_SkinnedOut]");
+                Assert.DoesNotContain("compute_scope", skinnedMatch.Groups["body"].Value, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // Verify AlphaBlend.buf preserved cross-part bone indices without sanitization zeroing.
+            var exportedAlphaBlend = Path.Combine(outDir, "PortMeshes", "AlphaBlend.buf");
+            Assert.True(File.Exists(exportedAlphaBlend));
+            var outBytes = File.ReadAllBytes(exportedAlphaBlend);
+            var outIdx0 = BitConverter.ToUInt32(outBytes, 16);
+            var outIdx1 = BitConverter.ToUInt32(outBytes, 20);
+            Assert.Equal((uint)crossBoneLow, outIdx0);
+            Assert.Equal((uint)crossBoneHigh, outIdx1);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4_FixedPointDeadConsumerCascadePruning_PrunesTransitiveConsumersAndPreservesSelfFeedback()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pbmm-v4-cascade-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempRoot, "probe_gs.hlsl"), """
+                [maxvertexcount(3)]
+                void main(triangle float4 inp[3] : SV_Position, inout TriangleStream<float4> stream) {}
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(tempRoot, "consumer1.hlsl"), """
+                Texture2D<float4> src : register(t0);
+                RWTexture2D<float4> dst : register(u0);
+                [numthreads(1,1,1)]
+                void main(uint3 tid : SV_DispatchThreadID) { dst[tid.xy] = src.Load(int3(tid.xy, 0)); }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(tempRoot, "consumer2.hlsl"), """
+                Texture2D<float4> src : register(t0);
+                RWTexture2D<float4> dst : register(u0);
+                [numthreads(1,1,1)]
+                void main(uint3 tid : SV_DispatchThreadID) { dst[tid.xy] = src.Load(int3(tid.xy, 0)) * 2.0; }
+                """, Encoding.UTF8);
+
+            File.WriteAllBytes(Path.Combine(tempRoot, "self_seed.buf"), new byte[64]);
+            File.WriteAllText(Path.Combine(tempRoot, "self_feedback.hlsl"), """
+                Buffer<float4> seed : register(t0);
+                RWBuffer<float4> state : register(u0);
+                [numthreads(1,1,1)]
+                void main(uint3 tid : SV_DispatchThreadID) { state[tid.x] = state[tid.x] + seed[tid.x]; }
+                """, Encoding.UTF8);
+
+            const string modIni = """
+                [ResourceUavStage0]
+                type = RWTexture2D
+                format = R32G32B32A32_FLOAT
+                width = 4
+                height = 4
+
+                [ResourceUavStage1]
+                type = RWTexture2D
+                format = R32G32B32A32_FLOAT
+                width = 4
+                height = 4
+
+                [ResourceUavStage2]
+                type = RWTexture2D
+                format = R32G32B32A32_FLOAT
+                width = 4
+                height = 4
+
+                [ResourceSelfSeed]
+                type = Buffer
+                format = R32G32B32A32_FLOAT
+                filename = self_seed.buf
+
+                [ResourceSelfState]
+                type = RWBuffer
+                format = R32G32B32A32_FLOAT
+                array = 4
+
+                [CustomShaderProbeGS]
+                gs = probe_gs.hlsl
+                u0 = ResourceUavStage0
+                draw = 3, 0
+
+                [CustomShaderConsumer1]
+                cs = consumer1.hlsl
+                cs-t0 = ResourceUavStage0
+                cs-u0 = ResourceUavStage1
+                Dispatch = 1, 1, 1
+
+                [CustomShaderConsumer2]
+                cs = consumer2.hlsl
+                cs-t0 = ResourceUavStage1
+                cs-u0 = ResourceUavStage2
+                Dispatch = 1, 1, 1
+
+                [CustomShaderSelfFeedback]
+                cs = self_feedback.hlsl
+                cs-t0 = ResourceSelfSeed
+                cs-u0 = ResourceSelfState
+                Dispatch = 1, 1, 1
+
+                [Present]
+                run = CustomShaderProbeGS
+                run = CustomShaderConsumer1
+                run = CustomShaderConsumer2
+                run = CustomShaderSelfFeedback
+
+                [TextureOverrideConsumedStage2]
+                hash = 11223344
+                vb0 = ResourceUavStage2
+
+                [TextureOverrideConsumedSelf]
+                hash = 55667788
+                vb0 = ResourceSelfState
+                """;
+            File.WriteAllText(Path.Combine(tempRoot, "mod.ini"), modIni, Encoding.UTF8);
+
+            using var vfs = ModSourceVfs.Open(tempRoot, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tempRoot);
+            UnsupportedEffectPruner.Apply(meg);
+
+            var formatted = IniParser.FormatDocument(meg.Documents.Single());
+            Assert.DoesNotContain("[CustomShaderProbeGS]", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("[CustomShaderConsumer1]", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("[CustomShaderConsumer2]", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CustomShaderSelfFeedback]", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(meg.Diagnostics.Entries, d => d.Code == "V4_SHADER_DEAD_CONSUMER_CASCADE_PRUNED");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void UnsupportedEffectPruner_PreservesOuterStaticIbGuard_WhenNestedBranchBindsPrunedNonIbUav()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_non_ib_uav_guard_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            const string topoComputeHlsl = """
+                RWBuffer<uint> outIB : register(u0);
+                RWByteAddressBuffer outTempVB : register(u1);
+                RWByteAddressBuffer outDebugDump : register(u2);
+
+                [numthreads(1, 1, 1)]
+                void main(uint3 tid : SV_DispatchThreadID)
+                {
+                    outIB[tid.x] = tid.x;
+                    outTempVB.Store(tid.x * 4, tid.x);
+                    outDebugDump.Store(tid.x * 4, tid.x);
+                }
+                """;
+            File.WriteAllText(Path.Combine(tempRoot, "topo_compute.hlsl"), topoComputeHlsl, Encoding.UTF8);
+
+            const string modIni = """
+                [Constants]
+                global $skin_on = 0
+                global $detect_on = 0
+                global $deform_on = 0
+
+                [ResourceStaticIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = static.ib
+
+                [ResourceDynIB]
+                type = RWBuffer
+                format = R32_UINT
+                array = 64
+
+                [ResourceTempVB0]
+                type = RWBuffer
+                stride = 40
+                array = 64
+
+                [ResourceDebugDump]
+                type = RWBuffer
+                stride = 16
+                array = 4
+
+                [CustomShaderTopoCompute]
+                cs = topo_compute.hlsl
+                cs-u0 = ResourceDynIB
+                cs-u1 = ResourceTempVB0
+                cs-u2 = ResourceDebugDump
+                Dispatch = 1, 1, 1
+
+                [TextureOverrideDynIbConsumer]
+                hash = 11223344
+                ib = ResourceDynIB
+
+                [CommandListPartDraw]
+                if $skin_on == 1
+                    if $detect_on == 1
+                        dump = ResourceDebugDump
+                    endif
+                    if $deform_on == 1
+                        vb0 = ResourceTempVB0
+                    endif
+                    ib = ResourceStaticIB
+                    drawindexed = 120, 0, 0
+                endif
+                """;
+            File.WriteAllText(Path.Combine(tempRoot, "mod.ini"), modIni, Encoding.UTF8);
+
+            using var vfs = ModSourceVfs.Open(tempRoot, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tempRoot);
+            UnsupportedEffectPruner.Apply(meg);
+
+            Assert.Contains("ResourceDynIB", meg.PrunedDynamicIbResources);
+            Assert.DoesNotContain("ResourceTempVB0", meg.PrunedDynamicIbResources);
+            Assert.DoesNotContain("ResourceDebugDump", meg.PrunedDynamicIbResources);
+            Assert.Contains("ResourceTempVB0", meg.PrunedRuntimeVbResources);
+            Assert.Contains("ResourceDebugDump", meg.PrunedRuntimeVbResources);
+
+            var formatted = IniParser.FormatDocument(meg.Documents.Single());
+            Assert.Contains("ib = ResourceStaticIB", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("drawindexed = 120, 0, 0", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("dump = ResourceDebugDump", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("vb0 = ResourceTempVB0", formatted, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void MultiplePresentSections_InSameIni_ArePreservedWithoutOverwritingOrDuplicating()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_multi_present_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            const string probeGsHlsl = """
+                RWTexture2D<float4> outTex : register(u0);
+                [maxvertexcount(1)]
+                void main(point float4 input[1] : SV_Position, inout PointStream<float4> stream)
+                {
+                    outTex[uint2(0, 0)] = float4(1, 0, 0, 1);
+                    stream.Append(input[0]);
+                }
+                """;
+            File.WriteAllText(Path.Combine(tempRoot, "probe_gs.hlsl"), probeGsHlsl, Encoding.UTF8);
+
+            const string modIni = """
+                [Constants]
+                global $state_a = 0
+                global $seen_a = 0
+                global $mode = 1
+                global $derived_cover = 0
+
+                [ResourceProbeOut]
+                type = RWTexture2D
+                format = R32G32B32A32_FLOAT
+                width = 4
+                height = 4
+
+                [CustomShaderDeadGS]
+                gs = probe_gs.hlsl
+                u0 = ResourceProbeOut
+                draw = 3, 0
+
+                [Present]
+                $state_a = $seen_a
+                $seen_a = 0
+
+                [Present]
+                if $mode == 1
+                    $derived_cover = 1
+                endif
+
+                [Present]
+                run = CustomShaderDeadGS
+                run = CommandListAfterPresent
+
+                [CommandListAfterPresent]
+                $mode = 1
+                """;
+            File.WriteAllText(Path.Combine(tempRoot, "mod.ini"), modIni, Encoding.UTF8);
+
+            using var vfs = ModSourceVfs.Open(tempRoot, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tempRoot);
+            UnsupportedEffectPruner.Apply(meg);
+
+            var formatted = IniParser.FormatDocument(meg.Documents.Single());
+            Assert.Contains("$state_a = $seen_a", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("$derived_cover = 1", formatted, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("run = CustomShaderDeadGS", formatted, StringComparison.OrdinalIgnoreCase);
+
+            var afterPresentMatches = System.Text.RegularExpressions.Regex.Matches(
+                formatted,
+                @"run\s*=\s*CommandListAfterPresent",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            Assert.Single(afterPresentMatches);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void RelocateCrossPartVsCb1BorrowedDraws_CarriesConsumerSiblingAndInlineTexturesIntoProducer()
+    {
+        var preSkin = new PreSkinSignature("00000000", "11111111", "22222222", PaletteSrvSlot: 2, BlendStride: 32, ThreadsX: 64, BoneCount: 128, OriginalVertexCount: 128);
+        var hairPart = new CharacterPartProfile("Hair", "Hair", "aaaaaaaa", [new PartDrawRange("HairA", 0, 300)], PreSkin: preSkin);
+        var bodyPart = new CharacterPartProfile("Body", "Body", "bbbbbbbb", [new PartDrawRange("BodyA", 0, 600)], PreSkin: preSkin);
+
+        var hairDraw = new IbDrawInfo(
+            SourceIni: "mod.ini",
+            SectionName: "TextureOverrideHairA",
+            Body: """
+                hash = 1111aaaa
+                match_first_index = 0
+                ib = ResourceHairIB
+                ResourceHairCB1 = copy vs-cb1
+                ps-t3 = ResourceHairDiff
+                drawindexed = 300, 0, 0
+                """,
+            Dx11Hash: "1111aaaa",
+            FirstIndex: 0,
+            IndexCount: 300,
+            IndexResource: "ResourceHairIB",
+            InlineVb1Texcoord: null);
+
+        var bodyDraw = new IbDrawInfo(
+            SourceIni: "mod.ini",
+            SectionName: "TextureOverrideBodyA",
+            Body: """
+                hash = 2222bbbb
+                match_first_index = 0
+                ps-t4 = ResourceBodySkinNorm
+                ib = ResourceBodyIB
+                drawindexed = 400, 0, 0
+                ib = ResourceLowerBodyBorrowedIB
+                ResourceBodyCB1 = ref vs-cb1
+                vs-cb1 = ResourceHairCB1
+                drawindexed = 200, 400, 0
+                vs-cb1 = ResourceBodyCB1
+                """,
+            Dx11Hash: "2222bbbb",
+            FirstIndex: 0,
+            IndexCount: 600,
+            IndexResource: "ResourceBodyIB",
+            InlineVb1Texcoord: null,
+            SiblingTextures: [("Diffuse", "hash = 3333cccc\nthis = ResourceBodySkinDiff\n", "3333cccc")]);
+
+        var matched = new List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)>
+        {
+            (hairDraw, hairPart, hairPart.Ranges[0], null),
+            (bodyDraw, bodyPart, bodyPart.Ranges[0], null)
+        };
+
+        V3ScheduleEmitter.RelocateCrossPartVsCb1BorrowedDraws(matched);
+
+        var updatedHairBody = matched[0].Draw.Body;
+        var updatedBodyBody = matched[1].Draw.Body;
+
+        Assert.DoesNotContain("vs-cb1 = ResourceHairCB1", updatedBodyBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("drawindexed = 200, 400, 0", updatedBodyBody, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("drawindexed = 400, 0, 0", updatedBodyBody, StringComparison.OrdinalIgnoreCase);
+
+        var hairOwnDrawIdx = updatedHairBody.IndexOf("drawindexed = 300, 0, 0", StringComparison.OrdinalIgnoreCase);
+        var consumerDiffIdx = updatedHairBody.IndexOf("ps-t3 = ResourceBodySkinDiff", StringComparison.OrdinalIgnoreCase);
+        var consumerNormIdx = updatedHairBody.IndexOf("ps-t4 = ResourceBodySkinNorm", StringComparison.OrdinalIgnoreCase);
+        var borrowedDrawIdx = updatedHairBody.IndexOf("drawindexed = 200, 400, 0", StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(hairOwnDrawIdx >= 0);
+        Assert.True(consumerDiffIdx > hairOwnDrawIdx, "Relocated consumer Diffuse must be bound after producer's own draw.");
+        Assert.True(consumerNormIdx > hairOwnDrawIdx, "Relocated consumer inline NormalMap must be bound after producer's own draw.");
+        Assert.True(borrowedDrawIdx > consumerDiffIdx && borrowedDrawIdx > consumerNormIdx, "Consumer textures must be bound before the relocated drawindexed call.");
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

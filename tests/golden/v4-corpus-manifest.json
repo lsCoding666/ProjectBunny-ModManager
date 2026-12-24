@@ -1,0 +1,126 @@
+{
+  "version": "1.0",
+  "description": "Phase 0 Converter V4 Golden Corpus Gate manifest covering 19 representative DX11 mods across the full feature matrix plus 1 ExpectedBlocked canary.",
+  "entries": [
+    {
+      "id": "ellen-in-the-city-basic",
+      "category": "basic-single-part",
+      "path": "PendingMods/Ellen Joe/754620-Ellen Joe in the City/ellen_joe_in_the_city.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "astra-holy-maiden-basic",
+      "category": "basic-single-part",
+      "path": "PendingMods/Astra Yao/739379-Holy Maiden - Astra/astra_-_holy_maiden.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "remielle-ultimate-multipart",
+      "category": "multipart-skeleton-assembly",
+      "path": "待测试mod/mod6/[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "vivian-cross-part-vscb1",
+      "category": "cross-part-vs-cb1-borrow",
+      "path": "待测试mod/mod6/[LL] Vivian下半身肤色出错，发色出错.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "belle-hazeker-vscb1-so0",
+      "category": "cross-part-vs-cb1-so0-multi-ini",
+      "path": "PendingMods/Belle/belle - hazeker redux nsfw/belle_-_hazeker_redux_nsfw_.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "rina-nornium-so0-gui",
+      "category": "cross-part-so0-borrow-ui",
+      "path": "PendingMods/Alexandrina Sebastiane/757726-Rina Nornium _ remake/rina_nornium.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "yuzuha-graffiti-so0",
+      "category": "cross-part-so0-borrow",
+      "path": "PendingMods/Yuzuha Ukinami/611326-Yuzuha Hollow Graffiti/yzmodori.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "drekina-casual-so0-bake",
+      "category": "cross-part-so0-cs-bake",
+      "path": "PendingMods/Drekina/小挽昼常服/小挽昼常服.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "yeshunguang-dawnlight-ui",
+      "category": "2d-ui-menu-overlay-slider",
+      "path": "PendingMods/Ye Shunguang/Yeshunguang Touch of Dawnlight nude&half nude&slider V1.04/Yeshunguang Touch of Dawnlight nude&half nude&slider V1.04.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "robin-toggle-gui",
+      "category": "2d-ui-toggle-gui",
+      "path": "PendingMods/Robin/750612-Robin Mod Toggle GUI/monsoon-robinmodtoggleui.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "phoenix-bellydancer-ttl",
+      "category": "ttl-transparency",
+      "path": "PendingMods/Phoenix Reffaella/phoenix bellydancer no toggle --by gaogaoygg/phoenix_bellydancer_no_toggle_--by_gaogaoygg.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "roxy-face-hair-ttl-ui",
+      "category": "ttl-transparency-ui",
+      "path": "PendingMods/Roxy Ifrita Pryce/roxyface hair glasses/roxyface_hair_glasses_2d932.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "yeshunguang-crimson-rabbitfx",
+      "category": "rabbitfx-multi-ini",
+      "path": "待测试mod/mod6/ye_shunguang_crimson_moon_white_plume_base_ver_34_d52af.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "yuzuha-naughty-rebel-multi-ib",
+      "category": "multi-ib-conditional-geometry",
+      "path": "PendingMods/Yuzuha Ukinami/709208-Yuzuha_ Naughty Rebel/yuzuha_634eb.rar",
+      "expectedOutcome": "ExpectedBlocked"
+    },
+    {
+      "id": "yeshunguang-qipao-dense",
+      "category": "high-mesh-density-conditional",
+      "path": "待测试mod/mod5/叶瞬光-镇海旗袍.7z",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "yuzuha-siris-shapekey",
+      "category": "shapekey-livemorph",
+      "path": "PendingMods/Yuzuha Ukinami/736268-Yuzuha Siris-Ksana (Snowbreak)/yuzuha_siris-ksana_snowbreak_96_861fe.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "dracaene-sweater-morph-bake",
+      "category": "shapekey-cs-bake",
+      "path": "待测试mod/mod6/sweater_dracaene_fe899.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "ellen-noshoes-classic-this",
+      "category": "classic-xxmi-this-sibling-tex",
+      "path": "PendingMods/Ellen Joe/724727-Ellen Hoodie+no shoe fix/ellen_noshoes_fix.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "eldreda-nightvine-offscreen-bake",
+      "category": "offscreen-graphics-compute-bake",
+      "path": "PendingMods/Eldreda/Eldreda Sunbringer Night Vine full ver 4.2/Eldreda Sunbringer Night Vine full ver 4.2.zip",
+      "expectedOutcome": "Success"
+    },
+    {
+      "id": "velina-glow-eyes-blocked-canary",
+      "category": "expected-blocked-canary",
+      "path": "PendingMods/Velina Airgid/745386-Velina Glow Eyes/velinagloweyes_d4134.rar",
+      "expectedOutcome": "ExpectedBlocked"
+    }
+  ]
+}

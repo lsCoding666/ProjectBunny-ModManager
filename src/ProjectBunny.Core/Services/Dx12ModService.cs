@@ -743,7 +743,9 @@ public sealed class Dx12ModService
             "                        $pb_censor = 1\r\n" +
             "                    endif\r\n" +
             "                elif ps-t5->format == 99\r\n" +
-            "                    $pb_censor = 1\r\n" +
+            "                    if ps-t7->width >= 64 && ps-t7->width == ps-t7->height && ps-t7->array == 1 && (ps-t7->format == 98 || ps-t7->format == 71 || ps-t7->format == 77 || ps-t7->format == 28)\r\n" +
+            "                        $pb_censor = 1\r\n" +
+            "                    endif\r\n" +
             "                endif\r\n" +
             "\r\n" +
             "                ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
