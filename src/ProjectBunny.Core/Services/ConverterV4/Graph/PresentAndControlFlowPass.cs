@@ -947,7 +947,8 @@ internal static class PresentAndControlFlowPass
             case IniBinaryExpr b when b.Left is IniIdentifierExpr id
                 && ActiveVarNameRegex.IsMatch(id.Identifier)
                 && !assignedNonZeroVars.Contains(id.Identifier)
-                && b.Right is IniNumberLiteralExpr
+                && b.Right is IniNumberLiteralExpr num
+                && !(num.Value == 0 && b.Operator is "==" or "<=")
                 && b.Operator is "==" or "<=" or ">=" or ">" or "!=":
                 replacedDead = true;
                 return gateAst;

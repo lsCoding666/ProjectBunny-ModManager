@@ -271,6 +271,67 @@ internal static class Dx11ProfileMatcher
 
                 foreach (var pt in pureTexOverrides)
                 {
+                    // Classic XXMI `CommandListSkinTexture` IB-trigger group followed by a shared `this =` texture override
+                    // (e.g. `[TextureOverrideFaceIB]` + `[TextureOverrideEllen.HeadA.Diffuse.1024]`, or 3 hair IB triggers
+                    // `[TextureOverridehairIB/2/3]` sharing one `[TextureOverridehair]`): distribute to ALL matched IB parts
+                    // unless `pt.Dx11Hash` explicitly belongs to a disjoint part's KnownDx11TextureHashes.
+                    if (!pt.IsSkipOnly && !pt.IsFlagOnly && pt.AssociatedSkinTextureIbHashes is { Count: > 0 })
+                    {
+                        var assocParts = new List<CharacterPartProfile>();
+                        var seenAssocIbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var ibH in pt.AssociatedSkinTextureIbHashes)
+                        {
+                            var ap = skin.Parts.FirstOrDefault(p =>
+                                !replacedPartIbs.Contains(p.Dx12IbHash)
+                                && p.KnownDx11Hashes is not null
+                                && p.KnownDx11Hashes.Any(h => h.Equals(ibH, StringComparison.OrdinalIgnoreCase)));
+                            if (ap is not null && seenAssocIbs.Add(ap.Dx12IbHash))
+                            {
+                                assocParts.Add(ap);
+                            }
+                        }
+
+                        if (assocParts.Count > 0)
+                        {
+                            var exactSlotByPartIb = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            var hasDisjointExactTexMatch = false;
+                            foreach (var candidatePart in skin.Parts)
+                            {
+                                if (replacedPartIbs.Contains(candidatePart.Dx12IbHash)) continue;
+                                if (candidatePart.KnownDx11TextureHashes is null) continue;
+                                foreach (var (slotKey, hashes) in candidatePart.KnownDx11TextureHashes)
+                                {
+                                    if (hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        if (seenAssocIbs.Contains(candidatePart.Dx12IbHash))
+                                        {
+                                            exactSlotByPartIb.TryAdd(candidatePart.Dx12IbHash, slotKey);
+                                        }
+                                        else
+                                        {
+                                            hasDisjointExactTexMatch = true;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (!hasDisjointExactTexMatch || exactSlotByPartIb.Count > 0)
+                            {
+                                foreach (var ap in assocParts)
+                                {
+                                    var apSlot = exactSlotByPartIb.TryGetValue(ap.Dx12IbHash, out var exactS)
+                                        ? exactS
+                                        : InferTextureSlotFromSectionName(pt.SectionName, ap.TextureSlotMap);
+                                    exactMatchedPurePartIbs.Add(ap.Dx12IbHash);
+                                    score += 3;
+                                    curPureTex.Add((pt, ap, apSlot));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+
                     string? targetSlot = null;
                     var part = skin.Parts.FirstOrDefault(p =>
                         p.KnownDx11Hashes is not null
@@ -759,7 +820,8 @@ internal static class Dx11ProfileMatcher
 
         // Warn when a 3D mesh mod has unmatched pure-texture overrides and a primary part (Body/Hair) lacks `ps-t3` (Diffuse),
         // which strongly indicates missing legacy DX11 texture hashes in the character profile (would render vanilla texture on modded UV).
-        var unmatchedPureTexCount = pureTexOverrides.Count(p => !p.IsSkipOnly && !p.IsFlagOnly) - bestPureTex.Count(p => !p.Override.IsSkipOnly && !p.Override.IsFlagOnly);
+        var unmatchedPureTexCount = pureTexOverrides.Count(p => !p.IsSkipOnly && !p.IsFlagOnly)
+            - bestPureTex.Where(p => !p.Override.IsSkipOnly && !p.Override.IsFlagOnly).Select(p => p.Override).Distinct().Count();
         if (unmatchedPureTexCount > 0 && bestMatches.Count > 0)
         {
             var pureTexPartsWithDiffuse = bestPureTex

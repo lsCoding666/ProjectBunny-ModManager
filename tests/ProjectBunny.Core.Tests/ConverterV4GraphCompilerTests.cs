@@ -4708,6 +4708,319 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_DoesNotHoistTransientUltActiveFlag_FromFlagOnlyTriggerIntoBodyDraws()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_ult_flag_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extract");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), CreateValidBlendBuffer(3));
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 20]);
+            var ib = new byte[3 * 4];
+            BitConverter.GetBytes(0u).CopyTo(ib, 0);
+            BitConverter.GetBytes(1u).CopyTo(ib, 4);
+            BitConverter.GetBytes(2u).CopyTo(ib, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), ib);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global $active1 = 0
+                global $ult_active = 0
+                global $prev_ult_state = 0
+                global $pre_ult_swapkey1 = 0
+                global persist $swapkey1 = 0
+
+                [Present]
+                post $active1 = 0
+                post $prev_ult_state = $ult_active
+                post $ult_active = 0
+                if $prev_ult_state == 1 && $ult_active == 0
+                    $swapkey1 = $pre_ult_swapkey1
+                endif
+                if $ult_active == 0 && $prev_ult_state == 0
+                    $pre_ult_swapkey1 = $swapkey1
+                endif
+
+                [KeySwap_Mode]
+                condition = $active1 == 1 && $ult_active == 0
+                key = No_Alt No_Ctrl down
+                type = cycle
+                $swapkey1 = 0,1
+
+                [TextureOverride_VB_c209c22b_Position]
+                hash = 79c7949c
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                $active1 = 1
+                handling = skip
+                draw = 3, 0
+
+                [TextureOverride_VB_c209c22b_Texcoord]
+                hash = cf0b69fc
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_c209c22b]
+                hash = c209c22b
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_Ultimate_Start]
+                hash = dd46b065
+                $ult_active = 1
+                $swapkey1 = 1
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 20
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Body draw must set `$active1 = 1`, NEVER `$ult_active = 1`!
+            var bodyIdx = portIni.IndexOf("[TextureOverride_Body_BodyA_", StringComparison.Ordinal);
+            Assert.True(bodyIdx >= 0, "Expected Body draw section.");
+            var nextSecIdx = portIni.IndexOf("\n[", bodyIdx + 1, StringComparison.Ordinal);
+            var bodyBlock = nextSecIdx > bodyIdx ? portIni[bodyIdx..nextSecIdx] : portIni[bodyIdx..];
+            Assert.Contains("$active1 = 1", bodyBlock, StringComparison.Ordinal);
+            Assert.DoesNotContain("$ult_active = 1", bodyBlock, StringComparison.Ordinal);
+
+            // WhiteBackRing FlagOnly trigger must keep `$ult_active = 1` and `$swapkey1 = 1`.
+            var flagIdx = portIni.IndexOf("[TextureOverride_WhiteBackRing_Flag_", StringComparison.Ordinal);
+            Assert.True(flagIdx >= 0, "Expected WhiteBackRing Flag section.");
+            var flagEndIdx = portIni.IndexOf("\n[", flagIdx + 1, StringComparison.Ordinal);
+            var flagBlock = flagEndIdx > flagIdx ? portIni[flagIdx..flagEndIdx] : portIni[flagIdx..];
+            Assert.Contains("hash = b134e131", flagBlock, StringComparison.Ordinal);
+            Assert.Contains("$ult_active = 1", flagBlock, StringComparison.Ordinal);
+            Assert.Contains("$swapkey1 = 1", flagBlock, StringComparison.Ordinal);
+
+            // Key condition must preserve `$ult_active == 0`.
+            Assert.Contains("$ult_active == 0", portIni, StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_AssociatesContiguousCommandListSkinTextureIbGroup_WithSharedThisPureTexAcrossAllPartsAndUnrelatedNames()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_skintex_grp_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extract");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), CreateValidBlendBuffer(3));
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 20]);
+            var ib = new byte[3 * 4];
+            BitConverter.GetBytes(0u).CopyTo(ib, 0);
+            BitConverter.GetBytes(1u).CopyTo(ib, 4);
+            BitConverter.GetBytes(2u).CopyTo(ib, 8);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), ib);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "face1.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "face2.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "hair1.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "hair2.dds"), CreateMinimalDdsBytes());
+
+            // Separate INI using a copy-pasted section name (`Ellen.HeadA.Diffuse.1024`) after `[TextureOverrideFaceIB]`.
+            File.WriteAllText(Path.Combine(srcDir, "face.ini"), """
+                [Constants]
+                global $active0 = 0
+                global persist $swapkey0 = 0
+
+                [Present]
+                post $active0 = 0
+
+                [KeySwap0]
+                condition = $active0 == 1
+                key = 0
+                type = cycle
+                $swapkey0 = 0,1
+
+                [TextureOverrideFaceIB]
+                hash = c28e6303
+                run = CommandListSkinTexture
+
+                [TextureOverrideEllen.HeadA.Diffuse.1024]
+                hash = 6ed0c951
+                $active0 = 1
+                this = Resource_Face1
+                if $swapkey0 == 1
+                    this = Resource_Face2
+                endif
+
+                [Resource_Face1]
+                filename = face1.dds
+                [Resource_Face2]
+                filename = face2.dds
+                """, Encoding.UTF8);
+
+            // Main INI with 3 contiguous hair IB triggers sharing one `[TextureOverridehair]` PureTex.
+            File.WriteAllText(Path.Combine(srcDir, "main.ini"), """
+                [Constants]
+                global $active1 = 0
+                global persist $swapkey1 = 0
+
+                [Present]
+                post $active1 = 0
+
+                [KeySwap1]
+                condition = $active1 == 1
+                key = 1
+                type = cycle
+                $swapkey1 = 0,1
+
+                [TextureOverride_VB_c209c22b_Position]
+                hash = 79c7949c
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                $active1 = 1
+                handling = skip
+                draw = 3, 0
+
+                [TextureOverride_VB_c209c22b_Texcoord]
+                hash = cf0b69fc
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_c209c22b]
+                hash = c209c22b
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [TextureOverridehairIB]
+                hash = 01ef4403
+                run = CommandListSkinTexture
+
+                [TextureOverridehairIB2]
+                hash = 999bff94
+                run = CommandListSkinTexture
+
+                [TextureOverridehairIB3]
+                hash = 38b3bd13
+                run = CommandListSkinTexture
+
+                [TextureOverridehair]
+                hash = 79f6acd7
+                this = Resource_hair1
+                if $swapkey1 == 1
+                    this = Resource_hair2
+                endif
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 20
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                [Resource_hair1]
+                filename = hair1.dds
+                [Resource_hair2]
+                filename = hair2.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Face (`471ce033`) must be emitted via its preceding `[TextureOverrideFaceIB]` (`c28e6303`) despite copy-pasted name.
+            Assert.Contains("[TextureOverride_Face_FaceA_", portIni, StringComparison.Ordinal);
+            Assert.Contains("hash = 471ce033", portIni, StringComparison.Ordinal);
+            Assert.Contains("face1.dds", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("face2.dds", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("_Face1", portIni, StringComparison.Ordinal);
+            Assert.Contains("_Face2", portIni, StringComparison.Ordinal);
+
+            // ALL THREE hair IB triggers (`01ef4403` -> Part4, `999bff94` -> Hair, `38b3bd13` -> Part7) must emit PureTex!
+            Assert.Contains("[TextureOverride_Part4_Part4A_", portIni, StringComparison.Ordinal);
+            Assert.Contains("hash = 41759657", portIni, StringComparison.Ordinal);
+            Assert.Contains("[TextureOverride_Hair_HairA_", portIni, StringComparison.Ordinal);
+            Assert.Contains("hash = 3791bbf0", portIni, StringComparison.Ordinal);
+            Assert.Contains("[TextureOverride_Part7_Part7A_", portIni, StringComparison.Ordinal);
+            Assert.Contains("hash = 372b9800", portIni, StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

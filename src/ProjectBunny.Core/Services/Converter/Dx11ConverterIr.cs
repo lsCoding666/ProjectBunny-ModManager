@@ -51,7 +51,8 @@ internal sealed record PureTexOverrideInfo(
     string Body,
     string Dx11Hash,
     bool IsSkipOnly = false,
-    bool IsFlagOnly = false);
+    bool IsFlagOnly = false,
+    IReadOnlyList<string>? AssociatedSkinTextureIbHashes = null);
 
 internal sealed record EmittedPreSkinInfo(
     string PartId,

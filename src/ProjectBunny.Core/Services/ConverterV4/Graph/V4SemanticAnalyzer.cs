@@ -224,10 +224,17 @@ internal static class V4SemanticAnalyzer
             docs.Add(new ParsedIniDoc(iniPath, baseDir, rawText, parsedSections));
 
             // Second pass per document: classify TextureOverride sections directly from AST.
+            var pendingSkinTexIbHashes = new List<string>();
+            var pendingSkinTexGroupConsumed = false;
             foreach (var sec in doc.Sections)
             {
                 if (sec.Kind != IniSectionKind.TextureOverride)
                 {
+                    if (pendingSkinTexGroupConsumed)
+                    {
+                        pendingSkinTexIbHashes.Clear();
+                        pendingSkinTexGroupConsumed = false;
+                    }
                     continue;
                 }
 
@@ -295,6 +302,8 @@ internal static class V4SemanticAnalyzer
 
                 if (hasOnlyVb1)
                 {
+                    pendingSkinTexIbHashes.Clear();
+                    pendingSkinTexGroupConsumed = false;
                     texcoordByHash[hash] = (iniPath, vb1!, effectiveVbBody);
                     var stem = Dx11IniSyntax.ExtractMeshStem(sec.Name);
                     if (!string.IsNullOrEmpty(stem))
@@ -308,6 +317,8 @@ internal static class V4SemanticAnalyzer
                     && string.IsNullOrEmpty(ibRes)
                     && (!isNullIb || (!kv.ContainsKey("match_first_index") && !kv.ContainsKey("match_index_count") && !Dx11IniSyntax.DrawIndexedRegex.IsMatch(body))))
                 {
+                    pendingSkinTexIbHashes.Clear();
+                    pendingSkinTexGroupConsumed = false;
                     var variants = Dx11ModFrontend.ExtractVbVariants(effectiveVbBody);
                     var vbFlags = Dx11ModFrontend.ExtractTopLevelFlagAssignments(effectiveVbBody);
                     var vbExtraTextures = ExtractTopLevelPsTextureBindings(effectiveVbBody);
@@ -430,18 +441,34 @@ internal static class V4SemanticAnalyzer
 
                 if (!string.IsNullOrEmpty(ibRes) || isNullIb || count.HasValue || hasFirst)
                 {
+                    pendingSkinTexIbHashes.Clear();
+                    pendingSkinTexGroupConsumed = false;
                     var draw = new IbDrawInfo(iniPath, sec.Name, effectiveBody, hash, first, count, ibRes, vb1, isNullIb, []);
                     ibDraws.Add(draw);
                     ibDrawSources[draw] = [sec];
                 }
                 else if (Dx11IniSyntax.ContainsTextureBinding(effectiveBody))
                 {
-                    var pt = new PureTexOverrideInfo(iniPath, sec.Name, effectiveBody, hash);
+                    IReadOnlyList<string>? assocIbs = null;
+                    if (pendingSkinTexIbHashes.Count > 0
+                        && Regex.IsMatch(effectiveBody, @"^[ \t]*this[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    {
+                        assocIbs = pendingSkinTexIbHashes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                        pendingSkinTexGroupConsumed = true;
+                    }
+                    else
+                    {
+                        pendingSkinTexIbHashes.Clear();
+                        pendingSkinTexGroupConsumed = false;
+                    }
+                    var pt = new PureTexOverrideInfo(iniPath, sec.Name, effectiveBody, hash, AssociatedSkinTextureIbHashes: assocIbs);
                     pureTexOverrides.Add(pt);
                     pureTexSources[pt] = sec;
                 }
                 else if (Regex.IsMatch(effectiveBody, @"^[ \t]*handling[ \t]*=[ \t]*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
+                    pendingSkinTexIbHashes.Clear();
+                    pendingSkinTexGroupConsumed = false;
                     if (Dx11IniSyntax.HasTopLevelHandlingSkip(effectiveBody))
                     {
                         ibWrapperHasUnconditionalSkipHashes.Add(hash);
@@ -459,9 +486,32 @@ internal static class V4SemanticAnalyzer
                 }
                 else if (Dx11ModFrontend.ExtractTopLevelFlagAssignments(effectiveBody).Count > 0)
                 {
+                    if (Dx11ModFrontend.HasCommandListSkinTextureRun(effectiveBody))
+                    {
+                        if (pendingSkinTexGroupConsumed)
+                        {
+                            pendingSkinTexIbHashes.Clear();
+                            pendingSkinTexGroupConsumed = false;
+                        }
+                        pendingSkinTexIbHashes.Add(hash);
+                    }
+                    else
+                    {
+                        pendingSkinTexIbHashes.Clear();
+                        pendingSkinTexGroupConsumed = false;
+                    }
                     var flagPt = new PureTexOverrideInfo(iniPath, sec.Name, effectiveBody, hash, IsFlagOnly: true);
                     pureTexOverrides.Add(flagPt);
                     pureTexSources[flagPt] = sec;
+                }
+                else if (Dx11ModFrontend.HasCommandListSkinTextureRun(effectiveBody))
+                {
+                    if (pendingSkinTexGroupConsumed)
+                    {
+                        pendingSkinTexIbHashes.Clear();
+                        pendingSkinTexGroupConsumed = false;
+                    }
+                    pendingSkinTexIbHashes.Add(hash);
                 }
             }
         }
@@ -499,6 +549,7 @@ internal static class V4SemanticAnalyzer
         }
 
         var ibDrawHashes = ibDraws.Select(d => d.Dx11Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Dx11ModFrontend.PruneIbDrawHashesFromAssociatedSkinTextures(pureTexOverrides, ibDrawHashes, pureTexSources);
         foreach (var skipOv in skipOnlyOverrides)
         {
             if (!ibDrawHashes.Contains(skipOv.Dx11Hash))
@@ -717,13 +768,10 @@ internal static class V4SemanticAnalyzer
 
         CoalesceSplitSameRangeIbDrawsWithProvenance(ibDraws, callableSectionBodies, ibDrawSources);
 
-        // Do not globally hoist per-form/per-part state flags tested inside IB draw conditional branches.
-        allActiveFlags.RemoveWhere(flag =>
-            !flag.Equals("$active", StringComparison.OrdinalIgnoreCase)
-            && ibDraws.Any(d => Regex.IsMatch(
-                d.Body,
-                @"^[ \t]*(?:el)?if\b[^\r\n]*" + Regex.Escape(flag) + @"\b",
-                RegexOptions.Multiline | RegexOptions.IgnoreCase)));
+        // Do not globally hoist per-form/per-part/transient state flags (e.g. `$whiteActive`, `$ult_active`)
+        // that are tested inside draw/texture conditionals, negated (`== 0`) in `[Key*]`/`[Present]`,
+        // tracked on the RHS in `[Present]`, or exclusively written by stateful `FlagOnly` triggers.
+        Dx11ModFrontend.FilterHoistableActiveFlags(allActiveFlags, docs, vbGroups, ibDraws, pureTexOverrides);
 
         var frontend = new Dx11FrontendIr(
             HasActiveInis: true,
