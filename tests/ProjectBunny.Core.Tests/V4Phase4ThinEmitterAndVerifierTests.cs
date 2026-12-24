@@ -1063,4 +1063,150 @@ public sealed class V4Phase4ThinEmitterAndVerifierTests
             if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void V4SemanticAnalyzer_PreservesDbmtCommentLines_ForMultiSubpartSiblingTextureAttachment()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"pb_v4_dbmt_comments_{Guid.NewGuid():N}");
+        var fakeShaders = Path.Combine(Path.GetTempPath(), $"pb_v4_shaders_{Guid.NewGuid():N}");
+        var outDir = Path.Combine(Path.GetTempPath(), $"pb_v4_out_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        Directory.CreateDirectory(fakeShaders);
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_1bone_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+
+            const string modIni = """
+                [TextureOverride_VB_0479bb8f_Body_Position]
+                hash = 11110001
+                vb2 = ResourceBodyBlend
+                vb0 = ResourceBodyPosition
+                handling = skip
+                draw = 6, 0
+
+                [TextureOverride_VB_0479bb8f_Body_Texcoord]
+                hash = 11110002
+                vb1 = ResourceBodyTexcoord
+
+                [TextureOverride_IB_0479bb8f]
+                hash = 0479bb8f
+                handling = skip
+
+                [TextureOverride_LOD0.0479bb8f_0]
+                hash = 0479bb8f
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_LOD0.0479bb8f_1]
+                hash = 0479bb8f
+                match_first_index = 3
+                ib = ResourceBodyBIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_988ded22]
+                ; 0479bb8f-3-0-DiffuseMap.dds
+                hash = 988ded22
+                this = ResourceTexBodyA
+
+                [TextureOverride_2ca3f765]
+                ; 0479bb8f-3-3-DiffuseMap.dds
+                hash = 2ca3f765
+                this = ResourceTexBodyB
+
+                [ResourceBodyPosition]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+
+                [ResourceBodyTexcoord]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = iba.ib
+
+                [ResourceBodyBIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ibb.ib
+
+                [ResourceTexBodyA]
+                filename = bodya_diff.dds
+
+                [ResourceTexBodyB]
+                filename = bodyb_diff.dds
+                """;
+
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[6 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[6 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[6 * 20]);
+            var ibBytes = new byte[12];
+            BitConverter.GetBytes(0u).CopyTo(ibBytes, 0);
+            BitConverter.GetBytes(1u).CopyTo(ibBytes, 4);
+            BitConverter.GetBytes(2u).CopyTo(ibBytes, 8);
+            File.WriteAllBytes(Path.Combine(tmpDir, "iba.ib"), ibBytes);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ibb.ib"), ibBytes);
+            File.WriteAllBytes(Path.Combine(tmpDir, "bodya_diff.dds"), [0x44, 0x44, 0x53, 0x20, 1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "bodyb_diff.dds"), [0x44, 0x44, 0x53, 0x20, 5, 6, 7, 8]);
+
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "dddd0001",
+                Ranges: [new PartDrawRange("BodyA", 0, 3), new PartDrawRange("BodyB", 3, 3)],
+                PreSkin: new PreSkinSignature("dddd1001", "dddd1002", "dddd1003"),
+                KnownDx11Hashes: ["0479bb8f"],
+                KnownDx11VbHashes: ["11110001", "11110002"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("dbmt_comment_test", "DbmtCommentTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            OffscreenBakeBuilder.Apply(meg);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(meg, sem, tmpDir, [profile], "dbmt_comment_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+            Assert.True(IrVerificationPass.Verify(plan));
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "DbmtCommentTest");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            var bodyAIdx = iniText.IndexOf("[TextureOverride_Body_BodyA_1Draw]", StringComparison.Ordinal);
+            var bodyBIdx = iniText.IndexOf("[TextureOverride_Body_BodyB_2Draw]", StringComparison.Ordinal);
+            var nextSecIdx = iniText.IndexOf("\n[", bodyBIdx + 1, StringComparison.Ordinal);
+            Assert.True(bodyAIdx >= 0 && bodyBIdx > bodyAIdx && nextSecIdx > bodyBIdx);
+            var bodyASection = iniText[bodyAIdx..bodyBIdx];
+            var bodyBSection = iniText[bodyBIdx..nextSecIdx];
+
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceTexBodyA", bodyASection, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceTexBodyB", bodyASection, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceTexBodyB", bodyBSection, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceTexBodyA", bodyBSection, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            if (Directory.Exists(fakeShaders)) Directory.Delete(fakeShaders, recursive: true);
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }

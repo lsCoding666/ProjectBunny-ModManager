@@ -461,7 +461,10 @@ internal static class V4SemanticAnalyzer
                         pendingSkinTexIbHashes.Clear();
                         pendingSkinTexGroupConsumed = false;
                     }
-                    var pt = new PureTexOverrideInfo(iniPath, sec.Name, effectiveBody, hash, AssociatedSkinTextureIbHashes: assocIbs);
+                    var ptBody = sec.CommentLines is { Count: > 0 }
+                        ? string.Join("\n", sec.CommentLines) + "\n" + effectiveBody
+                        : effectiveBody;
+                    var pt = new PureTexOverrideInfo(iniPath, sec.Name, ptBody, hash, AssociatedSkinTextureIbHashes: assocIbs);
                     pureTexOverrides.Add(pt);
                     pureTexSources[pt] = sec;
                 }

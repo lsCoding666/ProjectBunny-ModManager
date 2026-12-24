@@ -132,7 +132,8 @@ public sealed record IniSectionNode(
     int StartLine,
     int EndLine,
     IReadOnlyList<IniStmtNode> Statements,
-    string? RawPayloadBody = null);
+    string? RawPayloadBody = null,
+    IReadOnlyList<string>? CommentLines = null);
 
 public sealed record IniDocumentNode(
     string SourcePath,

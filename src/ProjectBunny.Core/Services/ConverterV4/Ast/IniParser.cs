@@ -165,7 +165,20 @@ public static class IniParser
                 secName,
                 kind,
                 diagnostics);
-            sections.Add(new IniSectionNode(secName, kind, secStartLine, secEndLine, stmts));
+            List<string>? commentLines = null;
+            if (kind == IniSectionKind.TextureOverride)
+            {
+                for (var ci = bodyStartIdx; ci < bodyEndIdx; ci++)
+                {
+                    var cTrim = rawLines[ci].Trim();
+                    if (cTrim.Length > 1 && cTrim[0] == ';')
+                    {
+                        commentLines ??= [];
+                        commentLines.Add(cTrim);
+                    }
+                }
+            }
+            sections.Add(new IniSectionNode(secName, kind, secStartLine, secEndLine, stmts, CommentLines: commentLines));
         }
 
         return new IniDocumentNode(

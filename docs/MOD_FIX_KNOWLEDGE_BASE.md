@@ -34,8 +34,9 @@
 | **KB-023** | 含两阶段面部实时表情重映射（`copy vb0` + `Recover` + `Apply`）的换头/换脸 Mod 被拦报「包含自定义 HLSL 着色器（Recover）」 | `PreSkinChainBuilder` 先于 `V4SemanticAnalyzer` 运行并单独吃掉后半段 `Apply` 着色器，导致前半段 `Recover` 落单无法被 `LiveMorphRetargetPipeline` 配对 | 已根治 (`fdddfe8`) | `lindremi.rar`（蕾米埃尔换林德薇恩头 `CustomShaderLRRecover/Apply`） |
 | **KB-024** | 跨部件 `copy so0` 借用绘制部位（如上衣/裙摆）严重爆面撕裂，但手臂/头发等宿主部位正常 | V4 将 `BorrowedSo0Draws` 直接展平进主 Draw `Operations` 却漏发生产者 `vb0/vb1/vb2/vb3` 绑定且未套用借用段独立 `DrawRemap`，导致借用 IB 索引错读宿主顶点流 | 已根治 (`5b7b880`) | `星见雅-歌手服.7z`（`MiyabiArms` 借用 `MiyabiBody`） |
 | **KB-025** | 原版热键条件为死变量 `$active == 0` 的 Mod 在转换后所有快捷键均在角色站场时完全失效 | `PresentAndControlFlowPass.ReplaceDeadActiveNodes` 跳过 `== 0` 落入 `IniBinaryExpr` 递归分支，将 `$active == 0` 误改写为倒置条件 `$pb_active > 0 == 0` | 已根治 (`5b7b880`) | `星见雅-歌手服.7z`（`Alt+1/2/5/6`、`F`） |
-| **KB-026** | 多配色皮肤按切换键（如 `Y`）无任何变化，且非 RabbitFX 部位的辅助换图段保留裸 `ps-t3` | `V4AssetPackager.CopyAsset` 按 `checkSameLength` 仅比对字节数，将不同子目录同分辨率同大小的 BC7 DDS 误判为同一文件覆写；3D-only 辅助 `CommandList` 写 `ps-t3..t6` 被误判为 `HelperUi` | 已根治 | `艾莲-og清凉-贴图错误.7z`（`GreatWhite` / `Megalodon`） |
-| **KB-027** | 早期 `this =` 多文件 Mod 的 `Hair`（含兔耳等头饰）错显原版贴图或杂色条纹，而 `Body`/`Legs` 正常 | 角色指纹 `Hair` 缺失与 `Legs` 共用的 DX11 贴图哈希（`knownDx11TextureHashes = null`），导致 `AllClassicTexByHash` 未将共享图集分发给 `HairA`/`HairB` | 已根治 | `nsfw__ddeb6.rar`（耀嘉音 `Hair` 共用 `Legs` 图集） |
+| **KB-026** | 多配色皮肤按切换键（如 `Y`）无任何变化，且非 RabbitFX 部位的辅助换图段保留裸 `ps-t3` | `V4AssetPackager.CopyAsset` 按 `checkSameLength` 仅比对字节数，将不同子目录同分辨率同大小的 BC7 DDS 误判为同一文件覆写；3D-only 辅助 `CommandList` 写 `ps-t3..t6` 被误判为 `HelperUi` | 已根治 (`fc39dbe`) | `艾莲-og清凉-贴图错误.7z`（`GreatWhite` / `Megalodon`） |
+| **KB-027** | 早期 `this =` 多文件 Mod 的 `Hair`（含兔耳等头饰）错显原版贴图或杂色条纹，而 `Body`/`Legs` 正常 | 角色指纹 `Hair` 缺失与 `Legs` 共用的 DX11 贴图哈希（`knownDx11TextureHashes = null`），导致 `AllClassicTexByHash` 未将共享图集分发给 `HairA`/`HairB` | 已根治 (`fc39dbe`) | `nsfw__ddeb6.rar`（耀嘉音 `Hair` 共用 `Legs` 图集） |
+| **KB-028** | DBMT 导出的多子部件 Mod（如 `BodyA`/`BodyB` 各自带独立贴图）整体退回原版贴图（如胸口多出原版白布片），且预警十余个未命中纯贴图段 | V4 `IniParser` 丢弃了 `TextureOverride` 段内 DBMT 元数据注释（`; <ibHash>-<count>-<first>-<Slot>.dds`），导致 `AttachClassicXxmiSiblingTextures` 子部件关联落空，且多子部件多哈希又被 `AllClassicTexByHash` 安全网跳过 | 已根治 | `维琳娜时装-og清凉-贴图错误.7z`（`VeSkin.ini` `BodyA`/`BodyB`） |
 
 ---
 
@@ -520,6 +521,22 @@
 - **通用修复方案**：
   - 补齐 [`astra-yao.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/astra-yao.json) 中默认皮肤 `Hair` 的 `knownDx11TextureHashes`（并补齐 `Body`/`Legs` 1024 LOD 哈希），使所有早期 `this =` 写法耀嘉音 Mod 在转换时自动把 `Legs` 共享图集（含 `$swapvar` 多色分支）完整分发至 `HairA`/`HairB`，重转后 0 警告。
 - **适用边界**：所有早期 XXMI 全局 `this =` 写法且多个游戏部位共享同一张贴图图集的角色皮肤。
+
+---
+
+### KB-028：V4 AST 丢弃 `TextureOverride` 段内 DBMT 注释导致多子部件独立贴图全部漏挂
+
+- **实机症状**：
+  - 维琳娜时装 `维琳娜时装-og清凉-贴图错误.7z`（`暇时闲影`）胸口残留原版白色蕾丝布片，转换日志报 `Body 未绑定 ps-t3，且源 Mod 仍有 18 个未命中的纯贴图段`。
+- **取证与排查过程**：
+  1. 检查源 `VeSkin.ini`：为典型 DBMT 导出格式，`[TextureOverride_LOD0.0479bb8f_0]`（`BodyA`, `first=0`）与 `[TextureOverride_LOD0.0479bb8f_1]`（`BodyB`, `first=76431`）各自配有一套 `[TextureOverride_<texHash>]` 覆写段，段内通过注释 `; 0479bb8f-76431-0-DiffuseMap.dds` 与 `; 0479bb8f-10116-76431-DiffuseMap.dds` 标明归属子部件。
+  2. 检查 `Dx11ModFrontend.AttachClassicXxmiSiblingTextures`：已内置 `dbmtCommentRegex` 支持该注释格式，但 V4 的 `V4SemanticAnalyzer` 传入的 `effectiveBody` 由 AST 打印而成，分号注释已在 `IniParser` 阶段全部剥离，导致 DBMT 匹配完全失效；随后 `Dx11ProfileMatcher` 在 `Body.knownDx11TextureHashes` 同时命中 `BodyA` 与 `BodyB` 两组不同贴图体时触发多体安全网跳过，最终 `BodyA`/`BodyB` 均无 Diffuse/LightMap/MaterialMap。
+- **通用修复方案**：
+  1. 在 [`IniAstNodes.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Ast/IniAstNodes.cs) 为 `IniSectionNode` 增加可选字段 `CommentLines`。
+  2. 在 [`IniParser.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Ast/IniParser.cs) 解析 `TextureOverride` 段时收集段内分号注释行。
+  3. 在 [`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs) 构造 `PureTexOverrideInfo` 时保留 `CommentLines`，使 `AttachClassicXxmiSiblingTextures` 的 DBMT 子部件关联与 `.1024` 伴生去重在 V4 完整生效。
+  4. 在 [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs) 新增合成回归测试 `V4SemanticAnalyzer_PreservesDbmtCommentLines_ForMultiSubpartSiblingTextureAttachment`。
+- **适用边界**：所有由 DBMT / ZZZ-Mod-Exporter 导出、通过 `; <ibHash>-<indexCount>-<firstIndex>-<Slot>.dds` 注释关联多子部件贴图的 DX11 Mod。
 
 ---
 
