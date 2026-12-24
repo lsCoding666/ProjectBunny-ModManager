@@ -36,7 +36,8 @@ internal static class V4IniCodeGenerator
         Dx11MatchedModIr analysis,
         string pkgRoot,
         string shadersDir,
-        AutoConvertOptions options)
+        AutoConvertOptions options,
+        V4CompiledPlan? plan = null)
     {
         // 1. Emit base DX12 v3 Single-PreSkin package via battle-tested profile/mesh/asset pipeline.
         var mergedBoneCeilingByDx12IbHash = ComputeMergedBoneCeilingsByDx12IbHash(meg, analysis);
@@ -47,7 +48,8 @@ internal static class V4IniCodeGenerator
             shadersDir,
             options,
             preservedCbPatchResources: meg.PreservedCbPatchAliases,
-            mergedBoneCeilingByDx12IbHash: mergedBoneCeilingByDx12IbHash.Count > 0 ? mergedBoneCeilingByDx12IbHash : null);
+            mergedBoneCeilingByDx12IbHash: mergedBoneCeilingByDx12IbHash.Count > 0 ? mergedBoneCeilingByDx12IbHash : null,
+            skipCrossPartAndSo0AstPasses: plan is not null);
 
         var outShadersDir = Path.Combine(pkgRoot, "shaders");
         var outMeshesDir = Path.Combine(pkgRoot, "PortMeshes");

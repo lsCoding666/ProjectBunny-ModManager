@@ -63,7 +63,7 @@ public sealed class V4ConverterService
             return ConvertUiTexturePackToDx12Zip(megForUi, uiPlan!, outputZipPath, options);
         }
 
-        var (meg, analysis, _) = BuildGraphAndMatch(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
+        var (meg, analysis, plan) = BuildGraphAndMatch(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
         var report = analysis.Report;
 
         if (report.Readiness == AutoConvertReadiness.AlreadyDx12)
@@ -108,6 +108,13 @@ public sealed class V4ConverterService
 
         try
         {
+            if (plan is not null)
+            {
+                CrossPartBorrowPass.Apply(plan);
+                GeometryMergePass.Apply(plan);
+                analysis = plan.LegacyMatch;
+            }
+
             using var overlayVfs = V4IniCodeGenerator.BuildNormalizedOverlayVfs(meg);
             var (generatedIni, v4Report) = V4IniCodeGenerator.EmitPackage(
                 meg,
@@ -115,7 +122,8 @@ public sealed class V4ConverterService
                 analysis,
                 pkgRoot,
                 shadersDir,
-                options);
+                options,
+                plan);
 
             // Offline self-validation via ModDiagnosticService + strict PortIniValidator.
             var diag = RunOfflineDiagnostics(tempWork, pkgRoot, generatedIni.ModId, profile.DisplayName);

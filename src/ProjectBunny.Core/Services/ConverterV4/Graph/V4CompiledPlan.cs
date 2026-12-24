@@ -35,10 +35,21 @@ internal sealed class V4CompiledPlan
     public List<IniStmtNode> MergedConstantsStmts { get; } = [];
     public List<IniSectionNode> ReachableHelperSections { get; } = [];
 
-    // 5. Explicit surviving resource dependencies.
+    // 5. Phase 2 cross-part borrow & geometry merge state.
+    public Dictionary<string, (string PreSkinKey, string PartId)> So0ProducerKeyByAlias { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> PersistentSkinnedOutPreSkinKeys { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> StrippedUnmergedSo0Conditions { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+    public List<UncoveredSubpartPlan> UncoveredSubpartPlans { get; } = [];
+    public Dictionary<string, AuxVb1Plan> SharedAuxVb1Plans { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
+
+    // 6. Explicit surviving resource dependencies.
     public HashSet<string> LiveResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    // 6. Pre-emission invariant verification findings (populated in Phase 4).
+    // 7. Pre-emission invariant verification findings (populated in Phase 4).
     public List<V4DiagnosticEntry> VerificationDiagnostics { get; } = [];
 }
 
@@ -49,20 +60,25 @@ internal sealed record CompiledPreSkinPlan(
 
 internal sealed class CompiledDrawPlan
 {
-    public required IReadOnlyList<IniSectionNode> SourceSections { get; init; }
+    public required IReadOnlyList<IniSectionNode> SourceSections { get; set; }
     public required CharacterPartProfile TargetPart { get; init; }
     public required PartDrawRange TargetRange { get; init; }
     public VbGroupInfo? VbGroup { get; init; }
-    public required IbDrawInfo SourceDraw { get; init; }
+    public required IbDrawInfo SourceDraw { get; set; }
+
+    // Phase 2 cross-part borrow provenance & AST modification flag.
+    public IReadOnlyList<RelocatedVsCb1Block> RelocatedBlocks { get; set; } = [];
+    public IReadOnlyList<BorrowedDrawPlan> BorrowedSo0Draws { get; set; } = [];
+    public bool WasModifiedByPass { get; set; }
 
     // Lowered draw IR populated in Phase 3.
-    public IReadOnlyList<LoweredDrawOp> Operations { get; init; } = [];
+    public IReadOnlyList<LoweredDrawOp> Operations { get; set; } = [];
 
     // Explicit texture-scope bindings populated in Phases 2–3.
-    public IReadOnlyList<TextureScopeBinding> TextureScopes { get; init; } = [];
+    public IReadOnlyList<TextureScopeBinding> TextureScopes { get; set; } = [];
 
     // Optional multi-IB or cross-part so0 static binary merge plan (Phase 2).
-    public GeometryMergePlan? GeometryMerge { get; init; }
+    public GeometryMergePlan? GeometryMerge { get; set; }
 }
 
 internal sealed record CompiledPureTexPlan(
@@ -71,12 +87,81 @@ internal sealed record CompiledPureTexPlan(
     CharacterPartProfile TargetPart,
     string? TargetSlot);
 
+internal sealed record BorrowedDrawPlan(
+    IbDrawInfo Draw,
+    CharacterPartProfile ProducerPart,
+    PartDrawRange ProducerRange);
+
+internal sealed record RelocatedVsCb1Block(
+    string ConsumerPartId,
+    string ProducerPartId,
+    IReadOnlyList<IniStmtNode> Statements,
+    TextureScopeBinding? ConsumerTextureScope,
+    bool ProducerLacksIb);
+
 // Placeholder base types for Phases 2–4 IR passes.
 internal abstract record LoweredDrawOp;
 
 internal sealed record TextureScopeBinding(
     string ScopeId,
-    IReadOnlyList<(string Slot, string ResourceRef)> Bindings);
+    IReadOnlyList<(string Slot, string ResourceRef)> Bindings,
+    IReadOnlyList<IniStmtNode>? ConditionalRawStmts = null,
+    string? SourcePartId = null,
+    bool RestoreAfterBlock = false);
+
+internal enum CompiledDrawKind
+{
+    StandardGeometry = 0,
+    NullIbSkip,
+    SkipOnlyPreSkinProducer,
+    ReplacedPreSkinEmptySubpartSkip,
+    SkipOnlyRangeDraw,
+    PureTextureRangeDraw,
+    ConditionalGeometryDraw
+}
+
+internal sealed record CrossPartSo0AliasStep(
+    string Alias,
+    string ProducerPreSkinKey,
+    string ProducerPartId,
+    int BaseVertexOffset,
+    int EffectiveVertexCount,
+    uint[]? GatherIndices,
+    string ShaderFileName);
+
+internal sealed record CrossPartSo0StaticPlan(
+    string ConsumerPreSkinKey,
+    int TexcoordStride,
+    int BlendStride,
+    int TotalVertexCount,
+    IReadOnlyList<CrossPartSo0AliasStep> AliasSteps,
+    IReadOnlyDictionary<int, (int Count, int Start, int Base)> LineDrawRemap);
+
+internal sealed record SequentialMultiIbStaticPlan(
+    IReadOnlyList<string> SubIbResources,
+    int TotalIndexCount,
+    string OutputFormat,
+    IReadOnlyDictionary<int, (int Count, int Start, int Base)> LineDrawRemap);
+
+internal sealed record AuxVb1Plan(
+    string SourceResourceName,
+    string OutputResourceName,
+    string SourceVfsPath,
+    int RawStride);
+
+internal sealed record UncoveredSubpartPlan(
+    CharacterPartProfile Part,
+    PartDrawRange Range,
+    bool PreserveVanillaSubpart,
+    string PreSkinKey);
 
 internal sealed record GeometryMergePlan(
-    CrossPartSo0MergePlan? So0Merge = null);
+    CompiledDrawKind DrawKind = CompiledDrawKind.StandardGeometry,
+    CrossPartSo0MergePlan? So0Merge = null,
+    CrossPartSo0StaticPlan? So0StaticPlan = null,
+    SequentialMultiIbStaticPlan? MultiIbStaticPlan = null,
+    bool HasCrossPartDynamicVb0Borrow = false,
+    IReadOnlyDictionary<string, string>? Vb0AliasProducerPreSkinKeys = null,
+    IReadOnlyList<AuxVb1Plan>? AuxVb1Buffers = null,
+    IReadOnlyList<string>? DistinctIbResources = null,
+    bool KeepInPlaceMultiIbLayout = false);

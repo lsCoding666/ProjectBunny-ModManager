@@ -62,7 +62,8 @@ internal static class V3ScheduleEmitter
         string shadersDir,
         AutoConvertOptions options,
         HashSet<string>? preservedCbPatchResources = null,
-        IReadOnlyDictionary<string, int>? mergedBoneCeilingByDx12IbHash = null)
+        IReadOnlyDictionary<string, int>? mergedBoneCeilingByDx12IbHash = null,
+        bool skipCrossPartAndSo0AstPasses = false)
     {
         var profile = analysis.SelectedProfile!;
         var skin = analysis.SelectedSkin!;
@@ -414,7 +415,10 @@ internal static class V3ScheduleEmitter
         // DX12 cannot swap `vs-cb1` mid-draw, so keeping those draws in the consumer part transforms them with the wrong
         // SkinnedMeshRenderer root-bone matrix (causing hip/thigh clipping). Moving them into the producer part's draw
         // section lets them render with the producer's native `vs-cb1`, `vb0`, `vb1`, `vb2`, and `ib`.
-        RelocateCrossPartVsCb1BorrowedDraws(analysis.MatchedDraws);
+        if (!skipCrossPartAndSo0AstPasses)
+        {
+            RelocateCrossPartVsCb1BorrowedDraws(analysis.MatchedDraws);
+        }
 
         // Detect cross-part `ResourceX = ref so0` (VB stage) and `ResourceX = copy/ref vb0` (IB draw stage) borrows
         // (e.g. HairA capturing `ResourceEllenLegsVB = copy vb0` so BodyA can draw legs with Body's shader).
@@ -1402,7 +1406,7 @@ internal static class V3ScheduleEmitter
                     neededShaders,
                     sb);
             }
-            if (so0MergePlan is null && so0ProducerKeyByAlias.Count > 0)
+            if (!skipCrossPartAndSo0AstPasses && so0MergePlan is null && so0ProducerKeyByAlias.Count > 0)
             {
                 // Only strip cross-part `vb0 = <so0Alias>` blocks whose producer has NO emitted persistent SkinnedOut UAV.
                 // When the producer HAS an emitted persistent SkinnedOut UAV (e.g. Rina Body borrowing Hair so0 into Body's
@@ -2204,7 +2208,7 @@ internal static class V3ScheduleEmitter
         {
             var emittedDrawsText = sb.ToString(drawSectionsStartPos, sb.Length - drawSectionsStartPos);
             var fixedDrawsText = emittedDrawsText;
-            if (strippedUnmergedSo0Conditions.Count > 0)
+            if (!skipCrossPartAndSo0AstPasses && strippedUnmergedSo0Conditions.Count > 0)
             {
                 fixedDrawsText = UnwrapMirroredSo0SkipGuards(fixedDrawsText, strippedUnmergedSo0Conditions);
             }
