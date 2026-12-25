@@ -47,6 +47,8 @@ internal sealed class V4CompiledPlan
         = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> PersistentSkinnedOutPreSkinKeys { get; }
         = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> InPlaceVsCb1Aliases { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> StrippedUnmergedSo0Conditions { get; }
         = new(StringComparer.OrdinalIgnoreCase);
     public List<UncoveredSubpartPlan> UncoveredSubpartPlans { get; } = [];
@@ -241,6 +243,7 @@ internal sealed record AssembledPreSkinPlan(
     AssembledVbStreamSpec? VbStream = null,
     string? PaletteResourceOverride = null,
     List<string>? SkeletonCaptureInjections = null,
+    string? SkeletonSkinGuardExpr = null,
     bool SuppressDirectSkinRun = false,
     List<string>? ExtraPreSkinRunLines = null);
 
@@ -288,6 +291,7 @@ internal sealed class CompiledDrawPlan
     // Phase 2 cross-part borrow provenance & AST modification flag.
     public IReadOnlyList<RelocatedVsCb1Block> RelocatedBlocks { get; set; } = [];
     public IReadOnlyList<BorrowedDrawPlan> BorrowedSo0Draws { get; set; } = [];
+    public bool HasInPlaceVsCb1Borrow { get; set; }
     public bool WasModifiedByPass { get; set; }
 
     // Lowered draw IR populated in Phase 3.

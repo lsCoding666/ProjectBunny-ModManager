@@ -10,7 +10,8 @@ public sealed record PartDrawRange(
     int IndexCount,
     int Instances = 1,
     string? Notes = null,
-    string? MaterialGroup = null);
+    string? MaterialGroup = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? SkipPbSlots = null);
 
 public sealed record PreSkinSignature(
     string CsHash,

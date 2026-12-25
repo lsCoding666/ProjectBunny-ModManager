@@ -1,574 +1,1991 @@
 {
-  "id": "aria",
-  "displayName": "\u7231\u82AE",
-  "aliases": [
-    "\u7231\u82AE",
-    "Aria",
-    "Airui"
-  ],
-  "skins": [
-    {
-      "skinId": "default",
-      "displayName": "\u9ED8\u8BA4\u76AE\u80A4",
-      "aliases": [
-        "default",
-        "\u9ED8\u8BA4\u76AE\u80A4"
-      ],
-      "gameVersion": "3.4.0",
-      "parts": [
-        {
-          "partId": "Body",
-          "displayName": "\u4E3B\u4F53 (Body)",
-          "dx12IbHash": "ddf40cd6",
-          "ranges": [
-            {
-              "subpartName": "BodyA",
-              "firstIndex": 0,
-              "indexCount": 44208,
-              "instances": 1,
-              "notes": null
-            },
-            {
-              "subpartName": "BodyB",
-              "firstIndex": 44208,
-              "indexCount": 2718,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "45b7b23e",
-            "t1BlendHash": "5338a108",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 159,
-            "originalVertexCount": 12936
-          },
-          "knownDx11Hashes": [
-            "8c5b553a",
-            "05be7a1d",
-            "7441deac"
-          ],
-          "knownDx11VbHashes": [
-            "a08b2a67",
-            "296e0540",
-            "1647d707",
-            "72cea90b",
-            "d5d9c44c",
-            "865ac66b",
-            "0fbfe94c",
-            "c6d258ed",
-            "48a4d0ca",
-            "7bdc71a8",
-            "f2395e8f",
-            "05154a98"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": {
-            "ps-t2": [
-              "d9a12c0a",
-              "7bb4a73e"
-            ],
-            "ps-t3": [
-              "f7871847",
-              "b64078de"
-            ],
-            "ps-t4": [
-              "56ad2098",
-              "36f10a07",
-              "bc7385f1",
-              "dc2faf6e"
-            ],
-            "ps-t5": [
-              "ff83da46",
-              "5d965172"
-            ],
-            "ps-t6": [
-              "1454b0e0",
-              "b6413bd4"
-            ]
-          },
-          "knownDx12IbHashes": [
-            "ddf40cd6"
-          ],
-          "knownDx12T0Hashes": [
-            "45b7b23e"
-          ],
-          "knownDx12T1Hashes": [
-            "5338a108"
-          ]
-        },
-        {
-          "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
-          "dx12IbHash": "a582316b",
-          "ranges": [
-            {
-              "subpartName": "HairA",
-              "firstIndex": 0,
-              "indexCount": 24666,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "415ba186",
-            "t1BlendHash": "6efc6bd4",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 73,
-            "originalVertexCount": 6276
-          },
-          "knownDx11Hashes": [
-            "e6ff7471",
-            "6f1a5b56",
-            "07801a3f"
-          ],
-          "knownDx11VbHashes": [
-            "3060206a",
-            "b9850f4d",
-            "86acdd0a",
-            "964f2afe",
-            "315847b9",
-            "854f57a2",
-            "0caa7885",
-            "c5c7c924",
-            "ac25533f",
-            "2ff0ce5d",
-            "a615e17a",
-            "dc5fa778"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": {
-            "ps-t2": [
-              "d9a12c0a",
-              "7bb4a73e"
-            ],
-            "ps-t3": [
-              "f1c9e689",
-              "b00e8610"
-            ],
-            "ps-t4": [
-              "01e2ed57",
-              "61bec7c8",
-              "f41bbc8d",
-              "94479612"
-            ],
-            "ps-t5": [
-              "607fbf4b",
-              "c26a347f"
-            ],
-            "ps-t6": [
-              "17b2f16f",
-              "b5a77a5b"
-            ]
-          },
-          "knownDx12IbHashes": [
-            "a582316b"
-          ],
-          "knownDx12T0Hashes": [
-            "415ba186"
-          ],
-          "knownDx12T1Hashes": [
-            "6efc6bd4"
-          ]
-        },
-        {
-          "partId": "Part3",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
-          "dx12IbHash": "7286d553",
-          "ranges": [
-            {
-              "subpartName": "Part3A",
-              "firstIndex": 0,
-              "indexCount": 8292,
-              "instances": 1,
-              "notes": null
-            },
-            {
-              "subpartName": "Part3B",
-              "firstIndex": 8292,
-              "indexCount": 14913,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "7094b3e5",
-            "t1BlendHash": "70a8eac3",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 58,
-            "originalVertexCount": 5762
-          },
-          "knownDx11Hashes": [
-            "8a7ae9c2",
-            "039fc6e5",
-            "7cf19fa3"
-          ],
-          "knownDx11VbHashes": [
-            "8183ba3e",
-            "08669519",
-            "374f475e",
-            "697c6c6a",
-            "ce6b012d",
-            "529d39ea",
-            "db7816cd",
-            "1215a76c",
-            "531615ab",
-            "bcde58e5",
-            "353b77c2",
-            "4f7131c0"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": {
-            "ps-t2": [
-              "d9a12c0a",
-              "7bb4a73e"
-            ],
-            "ps-t3": [
-              "f1c9e689",
-              "b00e8610"
-            ],
-            "ps-t4": [
-              "01e2ed57",
-              "61bec7c8",
-              "f41bbc8d",
-              "94479612"
-            ],
-            "ps-t5": [
-              "607fbf4b",
-              "c26a347f"
-            ],
-            "ps-t6": [
-              "17b2f16f",
-              "b5a77a5b"
-            ]
-          },
-          "knownDx12IbHashes": [
-            "7286d553"
-          ],
-          "knownDx12T0Hashes": [
-            "7094b3e5"
-          ],
-          "knownDx12T1Hashes": [
-            "70a8eac3"
-          ]
-        },
-        {
-          "partId": "Part4",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part4)",
-          "dx12IbHash": "f38dd9c4",
-          "ranges": [
-            {
-              "subpartName": "Part4A",
-              "firstIndex": 0,
-              "indexCount": 13644,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "f19b149c",
-            "t1BlendHash": "9549febc",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 6,
-            "originalVertexCount": 3781
-          },
-          "knownDx11Hashes": [
-            "16979e4f",
-            "9f72b168",
-            "cf39c981"
-          ],
-          "knownDx11VbHashes": [
-            "7a8cb9b8",
-            "f369969f",
-            "cc4044d8",
-            "380bb1a8",
-            "9f1cdcef",
-            "c9a41e47",
-            "40413160",
-            "892c80c1",
-            "0261c869",
-            "b3a5cb1a",
-            "3a40e43d",
-            "400aa23f"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": {
-            "ps-t2": [
-              "d9a12c0a",
-              "7bb4a73e"
-            ],
-            "ps-t3": [
-              "a32c10fa",
-              "e2eb7063"
-            ],
-            "ps-t4": [
-              "d0a4c1ee",
-              "b0f8eb71",
-              "082bb3f0",
-              "6877996f"
-            ],
-            "ps-t5": [
-              "38d949f7",
-              "9accc2c3"
-            ],
-            "ps-t6": [
-              "ca26c081",
-              "68334bb5"
-            ]
-          },
-          "knownDx12IbHashes": [
-            "f38dd9c4"
-          ],
-          "knownDx12T0Hashes": [
-            "f19b149c"
-          ],
-          "knownDx12T1Hashes": [
-            "9549febc"
-          ]
-        },
-        {
-          "partId": "Face",
-          "displayName": "\u9762\u90E8/\u5986\u5BB9 (Face)",
-          "dx12IbHash": "2d04cfb6",
-          "ranges": [
-            {
-              "subpartName": "FaceA",
-              "firstIndex": 0,
-              "indexCount": 6990,
-              "instances": 1,
-              "notes": null
-            },
-            {
-              "subpartName": "FaceB",
-              "firstIndex": 6990,
-              "indexCount": 2184,
-              "instances": 1,
-              "notes": null
-            },
-            {
-              "subpartName": "FaceC",
-              "firstIndex": 9174,
-              "indexCount": 3402,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "53be270b",
-            "t1BlendHash": "0d574c4f",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 10,
-            "originalVertexCount": 3150
-          },
-          "knownDx11Hashes": [
-            "27966f80",
-            "ae7340a7",
-            "cb4a11b0"
-          ],
-          "knownDx11VbHashes": [
-            "3f418ccb",
-            "b6a4a3ec",
-            "898d71ab",
-            "fc43d4db",
-            "5b54b99c",
-            "35ed8809",
-            "bc08a72e",
-            "7565168f",
-            "c629ad1a",
-            "c493b91c",
-            "4d76963b",
-            "9b3bf541"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": {
-            "ps-t2": [
-              "d9a12c0a",
-              "7bb4a73e"
-            ],
-            "ps-t3": [
-              "4f91a5fe",
-              "0e56c567"
-            ],
-            "ps-t4": [
-              "2cb1b60e",
-              "3dd2151a"
-            ]
-          },
-          "knownDx12IbHashes": [
-            "2d04cfb6"
-          ],
-          "knownDx12T0Hashes": [
-            "53be270b"
-          ],
-          "knownDx12T1Hashes": [
-            "0d574c4f"
-          ]
-        },
-        {
-          "partId": "FaceShadow",
-          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
-          "dx12IbHash": "aadff42d",
-          "ranges": [
-            {
-              "subpartName": "FaceShadowA",
-              "firstIndex": 0,
-              "indexCount": 8292,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "0e413398e86f7c2d",
-            "t0PositionHash": "992fb1b9",
-            "t1BlendHash": "738d3f2e",
-            "paletteSrvSlot": 2,
-            "blendStride": 32,
-            "threadsX": 64,
-            "boneCount": 58,
-            "originalVertexCount": 1414
-          },
-          "knownDx11Hashes": [
-            "2d1b7798",
-            "a4fe58bf",
-            "6923141b"
-          ],
-          "knownDx11VbHashes": [
-            "28f97cf3",
-            "a11c53d4",
-            "9e358193",
-            "4a05fb84",
-            "ed1296c3",
-            "d8c49ab4",
-            "5121b593",
-            "984c0432",
-            "706f8245",
-            "5a62da45",
-            "d387f562",
-            "24abe175"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
-          "knownDx12IbHashes": [
-            "aadff42d"
-          ],
-          "knownDx12T0Hashes": [
-            "992fb1b9"
-          ],
-          "knownDx12T1Hashes": [
-            "738d3f2e"
-          ]
-        },
-        {
-          "partId": "EyeBrows",
-          "displayName": "\u7709\u6BDB/\u773C\u90E8\u7EC6\u8282 (EyeBrows)",
-          "dx12IbHash": "7092c8ae",
-          "ranges": [
-            {
-              "subpartName": "EyeBrowsA",
-              "firstIndex": 0,
-              "indexCount": 108,
-              "instances": 1,
-              "notes": null
-            }
-          ],
-          "preSkin": {
-            "csHash": "943a90d03368f560",
-            "t0PositionHash": "efa65f55",
-            "t1BlendHash": "a2d6d2a5",
-            "paletteSrvSlot": 2,
-            "blendStride": 4,
-            "threadsX": 64,
-            "boneCount": 1,
-            "originalVertexCount": 40
-          },
-          "knownDx11Hashes": [
-            "c0b0db5f",
-            "4955f478",
-            "2bbbf130"
-          ],
-          "knownDx11VbHashes": [
-            "3b2d89e0",
-            "b2c8a6c7",
-            "21e651f8",
-            "cd444ce7",
-            "6a5321a0",
-            "5566e3f4",
-            "dc83ccd3",
-            "15ee7d72",
-            "f72e3526",
-            "aeeeaa7f",
-            "270b8558",
-            "f146e622"
-          ],
-          "textureSlotMap": null,
-          "knownDx11TextureHashes": {
-            "ps-t2": [
-              "d9a12c0a",
-              "7bb4a73e"
-            ],
-            "ps-t3": [
-              "4f91a5fe",
-              "0e56c567"
-            ],
-            "ps-t4": [
-              "2cb1b60e",
-              "3dd2151a"
-            ]
-          },
-          "knownDx12IbHashes": [
-            "7092c8ae"
-          ],
-          "knownDx12T0Hashes": [
-            "efa65f55"
-          ],
-          "knownDx12T1Hashes": [
-            "a2d6d2a5"
-          ]
-        }
-      ],
-      "shaderFilters": [
-        {
-          "name": "ShaderOverride_PS_CharOutline",
-          "shaderHash": "6ca74992200d35ca",
-          "filterIndex": 2,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
-        },
-        {
-          "name": "ShaderOverride_PS_Face_2be893",
-          "shaderHash": "2be89314d8642787",
-          "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
-        },
-        {
-          "name": "ShaderOverride_PS_FaceOutline",
-          "shaderHash": "cad3db915e063bfa",
-          "filterIndex": 4,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u8F6E\u5ED3/\u9634\u5F71\u901A\u9053"
-        },
-        {
-          "name": "ShaderOverride_PS_Face_6edb45",
-          "shaderHash": "6edb4566066ba8fb",
-          "filterIndex": 3,
-          "notes": "\u9759\u6001 DXIL \u53CD\u5C04 \u002B \u9762\u90E8\u4E3B\u8272\u901A\u9053 (ps-t3)"
-        }
-      ]
-    }
-  ],
-  "sharedShaderFilters": null,
-  "displayNameEn": "Aria"
+    "id":  "aria",
+    "displayName":  "爱芮",
+    "aliases":  [
+                    "爱芮",
+                    "Aria",
+                    "Airui"
+                ],
+    "skins":  [
+                  {
+                      "skinId":  "default",
+                      "displayName":  "默认皮肤",
+                      "aliases":  [
+                                      "default",
+                                      "默认皮肤"
+                                  ],
+                      "gameVersion":  "3.4.0",
+                      "parts":  [
+                                    {
+                                        "partId":  "Body",
+                                        "displayName":  "主体 (Body)",
+                                        "dx12IbHash":  "ddf40cd6",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "BodyA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  44208,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "BodyB",
+                                                           "firstIndex":  44208,
+                                                           "indexCount":  2718,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "45b7b23e",
+                                                        "t1BlendHash":  "5338a108",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  159,
+                                                        "originalVertexCount":  12936
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "8c5b553a",
+                                                                "05be7a1d",
+                                                                "7441deac"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "a08b2a67",
+                                                                  "296e0540",
+                                                                  "1647d707",
+                                                                  "72cea90b",
+                                                                  "d5d9c44c",
+                                                                  "865ac66b",
+                                                                  "0fbfe94c",
+                                                                  "c6d258ed",
+                                                                  "48a4d0ca",
+                                                                  "7bdc71a8",
+                                                                  "f2395e8f",
+                                                                  "05154a98",
+                                                                  "be8eacb4"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  {
+                                                                       "ps-t2":  [
+                                                                                     "d9a12c0a",
+                                                                                     "7bb4a73e"
+                                                                                 ],
+                                                                       "ps-t3":  [
+                                                                                     "f7871847",
+                                                                                     "b64078de"
+                                                                                 ],
+                                                                       "ps-t4":  [
+                                                                                     "56ad2098",
+                                                                                     "36f10a07",
+                                                                                     "bc7385f1",
+                                                                                     "dc2faf6e"
+                                                                                 ],
+                                                                       "ps-t5":  [
+                                                                                     "ff83da46",
+                                                                                     "5d965172",
+                                                                                     "ab389fa7",
+                                                                                     "f575fc9d"
+                                                                                 ],
+                                                                       "ps-t6":  [
+                                                                                     "1454b0e0",
+                                                                                     "b6413bd4",
+                                                                                     "40eff501"
+                                                                                 ]
+                                                                   },
+                                        "knownDx12IbHashes":  [
+                                                                  "ddf40cd6"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "45b7b23e"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "5338a108"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Hair",
+                                        "displayName":  "头发 (Hair)",
+                                        "dx12IbHash":  "a582316b",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "HairA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  24666,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "415ba186",
+                                                        "t1BlendHash":  "6efc6bd4",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  73,
+                                                        "originalVertexCount":  6276
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "e6ff7471",
+                                                                "6f1a5b56",
+                                                                "07801a3f"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "3060206a",
+                                                                  "b9850f4d",
+                                                                  "86acdd0a",
+                                                                  "964f2afe",
+                                                                  "315847b9",
+                                                                  "854f57a2",
+                                                                  "0caa7885",
+                                                                  "c5c7c924",
+                                                                  "ac25533f",
+                                                                  "2ff0ce5d",
+                                                                  "a615e17a",
+                                                                  "dc5fa778",
+                                                                  "bd9b3d7d"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  {
+                                                                       "ps-t2":  [
+                                                                                     "d9a12c0a",
+                                                                                     "7bb4a73e"
+                                                                                 ],
+                                                                       "ps-t3":  [
+                                                                                     "f1c9e689",
+                                                                                     "b00e8610"
+                                                                                 ],
+                                                                       "ps-t4":  [
+                                                                                     "01e2ed57",
+                                                                                     "61bec7c8",
+                                                                                     "f41bbc8d",
+                                                                                     "94479612"
+                                                                                 ],
+                                                                       "ps-t5":  [
+                                                                                     "607fbf4b",
+                                                                                     "c26a347f",
+                                                                                     "34c4faaa",
+                                                                                     "34583b2b"
+                                                                                 ],
+                                                                       "ps-t6":  [
+                                                                                     "17b2f16f",
+                                                                                     "b5a77a5b",
+                                                                                     "4309b48e"
+                                                                                 ]
+                                                                   },
+                                        "knownDx12IbHashes":  [
+                                                                  "a582316b"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "415ba186"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "6efc6bd4"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Part3",
+                                        "displayName":  "配件/部件 (Part3)",
+                                        "dx12IbHash":  "7286d553",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Part3A",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  8292,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "Part3B",
+                                                           "firstIndex":  8292,
+                                                           "indexCount":  14913,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "7094b3e5",
+                                                        "t1BlendHash":  "70a8eac3",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  58,
+                                                        "originalVertexCount":  5762
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "8a7ae9c2",
+                                                                "039fc6e5",
+                                                                "7cf19fa3"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "8183ba3e",
+                                                                  "08669519",
+                                                                  "374f475e",
+                                                                  "697c6c6a",
+                                                                  "ce6b012d",
+                                                                  "529d39ea",
+                                                                  "db7816cd",
+                                                                  "1215a76c",
+                                                                  "531615ab",
+                                                                  "bcde58e5",
+                                                                  "353b77c2",
+                                                                  "4f7131c0",
+                                                                  "6a495335"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  {
+                                                                       "ps-t2":  [
+                                                                                     "d9a12c0a",
+                                                                                     "7bb4a73e"
+                                                                                 ],
+                                                                       "ps-t3":  [
+                                                                                     "f1c9e689",
+                                                                                     "b00e8610"
+                                                                                 ],
+                                                                       "ps-t4":  [
+                                                                                     "01e2ed57",
+                                                                                     "61bec7c8",
+                                                                                     "f41bbc8d",
+                                                                                     "94479612"
+                                                                                 ],
+                                                                       "ps-t5":  [
+                                                                                     "607fbf4b",
+                                                                                     "c26a347f"
+                                                                                 ],
+                                                                       "ps-t6":  [
+                                                                                     "17b2f16f",
+                                                                                     "b5a77a5b"
+                                                                                 ]
+                                                                   },
+                                        "knownDx12IbHashes":  [
+                                                                  "7286d553"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "7094b3e5"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "70a8eac3"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Part4",
+                                        "displayName":  "配件/部件 (Part4)",
+                                        "dx12IbHash":  "f38dd9c4",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Part4A",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  13644,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "f19b149c",
+                                                        "t1BlendHash":  "9549febc",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  6,
+                                                        "originalVertexCount":  3781
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "16979e4f",
+                                                                "9f72b168",
+                                                                "cf39c981",
+                                                                "62cc8d20",
+                                                                "eb29a207",
+                                                                "10f9080c"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "7a8cb9b8",
+                                                                  "f369969f",
+                                                                  "cc4044d8",
+                                                                  "380bb1a8",
+                                                                  "9f1cdcef",
+                                                                  "c9a41e47",
+                                                                  "40413160",
+                                                                  "892c80c1",
+                                                                  "0261c869",
+                                                                  "b3a5cb1a",
+                                                                  "3a40e43d",
+                                                                  "400aa23f",
+                                                                  "804d2717",
+                                                                  "09a80830",
+                                                                  "3681da77",
+                                                                  "3d3f9d49",
+                                                                  "b4dab26e",
+                                                                  "7db703cf",
+                                                                  "5ca34ceb",
+                                                                  "d54663cc",
+                                                                  "af0c25ce"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  {
+                                                                       "ps-t2":  [
+                                                                                     "d9a12c0a",
+                                                                                     "7bb4a73e"
+                                                                                 ],
+                                                                       "ps-t3":  [
+                                                                                     "a32c10fa",
+                                                                                     "e2eb7063"
+                                                                                 ],
+                                                                       "ps-t4":  [
+                                                                                     "d0a4c1ee",
+                                                                                     "b0f8eb71",
+                                                                                     "082bb3f0",
+                                                                                     "6877996f"
+                                                                                 ],
+                                                                       "ps-t5":  [
+                                                                                     "38d949f7",
+                                                                                     "9accc2c3"
+                                                                                 ],
+                                                                       "ps-t6":  [
+                                                                                     "ca26c081",
+                                                                                     "68334bb5"
+                                                                                 ]
+                                                                   },
+                                        "knownDx12IbHashes":  [
+                                                                  "f38dd9c4"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "f19b149c"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "9549febc"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Face",
+                                        "displayName":  "面部/妆容 (Face)",
+                                        "dx12IbHash":  "2d04cfb6",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "FaceA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  6990,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "FaceB",
+                                                           "firstIndex":  6990,
+                                                           "indexCount":  2184,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "FaceC",
+                                                           "firstIndex":  9174,
+                                                           "indexCount":  3402,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "53be270b",
+                                                        "t1BlendHash":  "0d574c4f",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  10,
+                                                        "originalVertexCount":  3150
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "27966f80",
+                                                                "ae7340a7",
+                                                                "cb4a11b0"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "3f418ccb",
+                                                                  "b6a4a3ec",
+                                                                  "898d71ab",
+                                                                  "fc43d4db",
+                                                                  "5b54b99c",
+                                                                  "35ed8809",
+                                                                  "bc08a72e",
+                                                                  "7565168f",
+                                                                  "c629ad1a",
+                                                                  "c493b91c",
+                                                                  "4d76963b",
+                                                                  "9b3bf541"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  {
+                                                                       "ps-t2":  [
+                                                                                     "d9a12c0a",
+                                                                                     "7bb4a73e"
+                                                                                 ],
+                                                                       "ps-t3":  [
+                                                                                     "4f91a5fe",
+                                                                                     "0e56c567"
+                                                                                 ],
+                                                                       "ps-t4":  [
+                                                                                     "2cb1b60e",
+                                                                                     "3dd2151a"
+                                                                                 ]
+                                                                   },
+                                        "knownDx12IbHashes":  [
+                                                                  "2d04cfb6"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "53be270b"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "0d574c4f"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "FaceShadow",
+                                        "displayName":  "刘海阴影 (FaceShadow)",
+                                        "dx12IbHash":  "aadff42d",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "FaceShadowA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  8292,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "992fb1b9",
+                                                        "t1BlendHash":  "738d3f2e",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  58,
+                                                        "originalVertexCount":  1414
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "2d1b7798",
+                                                                "a4fe58bf",
+                                                                "6923141b"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "28f97cf3",
+                                                                  "a11c53d4",
+                                                                  "9e358193",
+                                                                  "4a05fb84",
+                                                                  "ed1296c3",
+                                                                  "d8c49ab4",
+                                                                  "5121b593",
+                                                                  "984c0432",
+                                                                  "706f8245",
+                                                                  "5a62da45",
+                                                                  "d387f562",
+                                                                  "24abe175"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "aadff42d"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "992fb1b9"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "738d3f2e"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "EyeBrows",
+                                        "displayName":  "眉毛/眼部细节 (EyeBrows)",
+                                        "dx12IbHash":  "7092c8ae",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "EyeBrowsA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  108,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "943a90d03368f560",
+                                                        "t0PositionHash":  "efa65f55",
+                                                        "t1BlendHash":  "a2d6d2a5",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  4,
+                                                        "threadsX":  64,
+                                                        "boneCount":  1,
+                                                        "originalVertexCount":  40
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "c0b0db5f",
+                                                                "4955f478",
+                                                                "2bbbf130"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "3b2d89e0",
+                                                                  "b2c8a6c7",
+                                                                  "21e651f8",
+                                                                  "cd444ce7",
+                                                                  "6a5321a0",
+                                                                  "5566e3f4",
+                                                                  "dc83ccd3",
+                                                                  "15ee7d72",
+                                                                  "f72e3526",
+                                                                  "aeeeaa7f",
+                                                                  "270b8558",
+                                                                  "f146e622"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  {
+                                                                       "ps-t2":  [
+                                                                                     "d9a12c0a",
+                                                                                     "7bb4a73e"
+                                                                                 ],
+                                                                       "ps-t3":  [
+                                                                                     "4f91a5fe",
+                                                                                     "0e56c567"
+                                                                                 ],
+                                                                       "ps-t4":  [
+                                                                                     "2cb1b60e",
+                                                                                     "3dd2151a"
+                                                                                 ]
+                                                                   },
+                                        "knownDx12IbHashes":  [
+                                                                  "7092c8ae"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "efa65f55"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "a2d6d2a5"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Body",
+                                        "displayName":  "形态2-主体 (Form2Body)",
+                                        "dx12IbHash":  "e5209571",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2BodyA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  38595,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "afb8db39",
+                                                        "t1BlendHash":  "d8b3a95f",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  88,
+                                                        "originalVertexCount":  8831
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "046400d3",
+                                                                "8d812ff4",
+                                                                "b83e9a5c"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "7c85654d",
+                                                                  "f5604a6a",
+                                                                  "ca49982d",
+                                                                  "a28a907a",
+                                                                  "059dfd3d",
+                                                                  "585f9559",
+                                                                  "d1baba7e",
+                                                                  "18d70bdf",
+                                                                  "98e0e9bb",
+                                                                  "b019dae2",
+                                                                  "39fcf5c5",
+                                                                  "43b6b3c7"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "e5209571"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "afb8db39"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "d8b3a95f"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Hair",
+                                        "displayName":  "形态2-头发/下身 (Form2Hair)",
+                                        "dx12IbHash":  "4aee7292",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2HairA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  30948,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "Form2HairB",
+                                                           "firstIndex":  30948,
+                                                           "indexCount":  636,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "a58e8193",
+                                                        "t1BlendHash":  "b10f9260",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  39,
+                                                        "originalVertexCount":  8050
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "1173ff78",
+                                                                "9896d05f",
+                                                                "b6ea2e0d"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "468e532f",
+                                                                  "cf6b7c08",
+                                                                  "f042ae4f",
+                                                                  "5bbaca72",
+                                                                  "fcada735",
+                                                                  "7a7008f0",
+                                                                  "f39527d7",
+                                                                  "3af89676",
+                                                                  "61d0b3b3",
+                                                                  "23629315",
+                                                                  "aa87bc32",
+                                                                  "d0cdfa30"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "4aee7292"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "a58e8193"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "b10f9260"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Face",
+                                        "displayName":  "形态2-面部/头饰 (Form2Face)",
+                                        "dx12IbHash":  "b9234ee2",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2FaceA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  8196,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "afd23f93",
+                                                        "t1BlendHash":  "37f579e6",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  4,
+                                                        "originalVertexCount":  1609
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "ffa703e8",
+                                                                "76422ccf",
+                                                                "19bc8dd3"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "ea540ea2",
+                                                                  "63b12185",
+                                                                  "5c98f3c2",
+                                                                  "f0c79e51",
+                                                                  "57d0f316",
+                                                                  "8efb4dad",
+                                                                  "071e628a",
+                                                                  "ce73d32b",
+                                                                  "caade790",
+                                                                  "e619a2b8",
+                                                                  "6ffc8d9f",
+                                                                  "b9b1eee5"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "b9234ee2"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "afd23f93"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "37f579e6"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Part4",
+                                        "displayName":  "形态2-1-bone配件 (Form2Part4)",
+                                        "dx12IbHash":  "f934481a",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2Part4A",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  330,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "943a90d03368f560",
+                                                        "t0PositionHash":  "2e70daac",
+                                                        "t1BlendHash":  "35a2fc90",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  4,
+                                                        "threadsX":  64,
+                                                        "boneCount":  2,
+                                                        "originalVertexCount":  82
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "db7c8d25",
+                                                                "5299a202",
+                                                                "b5001d79"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "71fabd1a",
+                                                                  "f81f923d",
+                                                                  "6b316502",
+                                                                  "390a4a23",
+                                                                  "9e1d2764",
+                                                                  "f7c6dfaa",
+                                                                  "7e23f08d",
+                                                                  "b74e412c",
+                                                                  "036033e2",
+                                                                  "22b99744",
+                                                                  "ab5cb863",
+                                                                  "27529d87"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "f934481a"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "2e70daac"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "35a2fc90"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2EyeBrows",
+                                        "displayName":  "形态2-3顶点锚点 (Form2EyeBrows)",
+                                        "dx12IbHash":  "dd1ba7e3",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2EyeBrowsA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  3,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "943a90d03368f560",
+                                                        "t0PositionHash":  "b5265db1",
+                                                        "t1BlendHash":  "2903e8e6",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  4,
+                                                        "threadsX":  64,
+                                                        "boneCount":  1,
+                                                        "originalVertexCount":  3
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "632446ed",
+                                                                "eac169ca",
+                                                                "4577a512"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "2aee75b3",
+                                                                  "a30b5a94",
+                                                                  "3025adab",
+                                                                  "bf72d9bf",
+                                                                  "1865b4f8",
+                                                                  "7bebd196",
+                                                                  "f20efeb1",
+                                                                  "3b634f10",
+                                                                  "8518a07e",
+                                                                  "24991e92",
+                                                                  "ad7c31b5",
+                                                                  "21721451"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "dd1ba7e3"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "b5265db1"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "2903e8e6"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    }
+                                ],
+                      "shaderFilters":  [
+                                            {
+                                                "name":  "ShaderOverride_PS_CharOutline",
+                                                "shaderHash":  "6ca74992200d35ca",
+                                                "filterIndex":  2,
+                                                "notes":  "静态 DXIL 反射 + 轮廓/阴影通道"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_Face_2be893",
+                                                "shaderHash":  "2be89314d8642787",
+                                                "filterIndex":  3,
+                                                "notes":  "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_FaceOutline",
+                                                "shaderHash":  "cad3db915e063bfa",
+                                                "filterIndex":  4,
+                                                "notes":  "静态 DXIL 反射 + 轮廓/阴影通道"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_Face_6edb45",
+                                                "shaderHash":  "6edb4566066ba8fb",
+                                                "filterIndex":  3,
+                                                "notes":  "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+                                            }
+                                        ],
+                      "updatedAt":  "2026-12-25T15:46:25.6196871+00:00",
+                      "overrideRemote":  false
+                  },
+                  {
+                      "skinId":  "萌力加载中",
+                      "displayName":  "萌力加载中",
+                      "aliases":  [
+                                      "萌力加载中"
+                                  ],
+                      "gameVersion":  "3.4.0",
+                      "parts":  [
+                                    {
+                                        "partId":  "Body",
+                                        "displayName":  "主体 (Body)",
+                                        "dx12IbHash":  "7e08f57c",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "BodyA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  26172,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "bd5d5029",
+                                                        "t1BlendHash":  "a3e17c65",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  102,
+                                                        "originalVertexCount":  6440
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "175a0c0a",
+                                                                "9ebf232d",
+                                                                "4612b192"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "74dfb803",
+                                                                  "fd3a9724",
+                                                                  "c2134563",
+                                                                  "39aa6fb1",
+                                                                  "9ebd02f6",
+                                                                  "37541166",
+                                                                  "beb13e41",
+                                                                  "77dc8fe0",
+                                                                  "03c01670",
+                                                                  "0e41a5a0",
+                                                                  "87a48a87",
+                                                                  "c3af6933"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "7e08f57c"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "bd5d5029"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "a3e17c65"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Hair",
+                                        "displayName":  "头发 (Hair)",
+                                        "dx12IbHash":  "a355aabd",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "HairA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  22770,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "3b9a1ba4",
+                                                        "t1BlendHash":  "da153c08",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  69,
+                                                        "originalVertexCount":  5792
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "73976aee",
+                                                                "fa7245c9",
+                                                                "37c86401"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "1db87491",
+                                                                  "945d5bb6",
+                                                                  "ab7489f1",
+                                                                  "f678c8e5",
+                                                                  "516fa5a2",
+                                                                  "2c7f7db0",
+                                                                  "a59a5297",
+                                                                  "6cf7e336",
+                                                                  "cc12b124",
+                                                                  "1f60e6f6",
+                                                                  "9685c9d1",
+                                                                  "eccf8fd3"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "a355aabd"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "3b9a1ba4"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "da153c08"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Part3",
+                                        "displayName":  "配件/部件 (Part3)",
+                                        "dx12IbHash":  "f38dd9c4",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Part3A",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  13644,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "f19b149c",
+                                                        "t1BlendHash":  "9549febc",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  6,
+                                                        "originalVertexCount":  3781
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "16979e4f",
+                                                                "9f72b168",
+                                                                "cf39c981"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "7a8cb9b8",
+                                                                  "f369969f",
+                                                                  "cc4044d8",
+                                                                  "380bb1a8",
+                                                                  "9f1cdcef",
+                                                                  "c9a41e47",
+                                                                  "40413160",
+                                                                  "892c80c1",
+                                                                  "0261c869",
+                                                                  "b3a5cb1a",
+                                                                  "3a40e43d",
+                                                                  "400aa23f"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "f38dd9c4"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "f19b149c"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "9549febc"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Face",
+                                        "displayName":  "面部/妆容 (Face)",
+                                        "dx12IbHash":  "2d04cfb6",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "FaceA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  6990,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "FaceB",
+                                                           "firstIndex":  6990,
+                                                           "indexCount":  2184,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "FaceC",
+                                                           "firstIndex":  9174,
+                                                           "indexCount":  3402,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "53be270b",
+                                                        "t1BlendHash":  "0d574c4f",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  10,
+                                                        "originalVertexCount":  3150
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "27966f80",
+                                                                "ae7340a7",
+                                                                "cb4a11b0"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "3f418ccb",
+                                                                  "b6a4a3ec",
+                                                                  "898d71ab",
+                                                                  "fc43d4db",
+                                                                  "5b54b99c",
+                                                                  "a0c4c634",
+                                                                  "2921e913",
+                                                                  "e04c58b2",
+                                                                  "c629ad1a",
+                                                                  "c493b91c",
+                                                                  "4d76963b",
+                                                                  "9b3bf541"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "2d04cfb6"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "53be270b"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "0d574c4f"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "FaceShadow",
+                                        "displayName":  "刘海阴影 (FaceShadow)",
+                                        "dx12IbHash":  "aadff42d",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "FaceShadowA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  8292,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "992fb1b9",
+                                                        "t1BlendHash":  "738d3f2e",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  58,
+                                                        "originalVertexCount":  1414
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "2d1b7798",
+                                                                "a4fe58bf",
+                                                                "6923141b"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "28f97cf3",
+                                                                  "a11c53d4",
+                                                                  "9e358193",
+                                                                  "4a05fb84",
+                                                                  "ed1296c3",
+                                                                  "d8c49ab4",
+                                                                  "5121b593",
+                                                                  "984c0432",
+                                                                  "706f8245",
+                                                                  "5a62da45",
+                                                                  "d387f562",
+                                                                  "24abe175"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "aadff42d"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "992fb1b9"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "738d3f2e"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "EyeBrows",
+                                        "displayName":  "眉毛/眼部细节 (EyeBrows)",
+                                        "dx12IbHash":  "7092c8ae",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "EyeBrowsA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  108,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "943a90d03368f560",
+                                                        "t0PositionHash":  "efa65f55",
+                                                        "t1BlendHash":  "a2d6d2a5",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  4,
+                                                        "threadsX":  64,
+                                                        "boneCount":  1,
+                                                        "originalVertexCount":  40
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "c0b0db5f",
+                                                                "4955f478",
+                                                                "2bbbf130"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "3b2d89e0",
+                                                                  "b2c8a6c7",
+                                                                  "21e651f8",
+                                                                  "cd444ce7",
+                                                                  "6a5321a0",
+                                                                  "5566e3f4",
+                                                                  "dc83ccd3",
+                                                                  "15ee7d72",
+                                                                  "f72e3526",
+                                                                  "aeeeaa7f",
+                                                                  "270b8558",
+                                                                  "f146e622"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "7092c8ae"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "efa65f55"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "a2d6d2a5"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    }
+                                ],
+                      "shaderFilters":  [
+                                            {
+                                                "name":  "ShaderOverride_PS_CharOutline",
+                                                "shaderHash":  "6ca74992200d35ca",
+                                                "filterIndex":  2,
+                                                "notes":  "静态 DXIL 反射 + 轮廓/阴影通道"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_Face_2be893",
+                                                "shaderHash":  "2be89314d8642787",
+                                                "filterIndex":  3,
+                                                "notes":  "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_FaceOutline",
+                                                "shaderHash":  "cad3db915e063bfa",
+                                                "filterIndex":  4,
+                                                "notes":  "静态 DXIL 反射 + 轮廓/阴影通道"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_Face_6edb45",
+                                                "shaderHash":  "6edb4566066ba8fb",
+                                                "filterIndex":  3,
+                                                "notes":  "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+                                            }
+                                        ],
+                      "updatedAt":  "2026-12-25T15:46:25.9877012+00:00",
+                      "overrideRemote":  false
+                  },
+                  {
+                      "skinId":  "不和谐音",
+                      "displayName":  "不和谐音",
+                      "aliases":  [
+                                      "不和谐音"
+                                  ],
+                      "gameVersion":  "3.4.0",
+                      "parts":  [
+                                    {
+                                        "partId":  "Body",
+                                        "displayName":  "主体 (Body)",
+                                        "dx12IbHash":  "26ce6df4",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "BodyA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  59211,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "BodyB",
+                                                           "firstIndex":  59211,
+                                                           "indexCount":  450,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "fef017fd",
+                                                        "t1BlendHash":  "4fe1b1f5",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  149,
+                                                        "originalVertexCount":  17067
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "c6bb960b",
+                                                                "4f5eb92c",
+                                                                "e2818894"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "56eaff1c",
+                                                                  "df0fd03b",
+                                                                  "e026027c",
+                                                                  "1ece9f27",
+                                                                  "b9d9f260",
+                                                                  "c0993096",
+                                                                  "497c1fb1",
+                                                                  "8011ae10",
+                                                                  "24a4e6e6",
+                                                                  "2046d6f4",
+                                                                  "a9a3f9d3",
+                                                                  "5e8fedc4"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "26ce6df4"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "fef017fd"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "4fe1b1f5"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Hair",
+                                        "displayName":  "头发 (Hair)",
+                                        "dx12IbHash":  "ad297878",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "HairA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  21765,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "0378c7df",
+                                                        "t1BlendHash":  "863ca06f",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  65,
+                                                        "originalVertexCount":  5532
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "923c64c0",
+                                                                "1bd94be7",
+                                                                "7513d367"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "a7682298",
+                                                                  "2e8d0dbf",
+                                                                  "11a4dff8",
+                                                                  "80b5aa5e",
+                                                                  "27a2c719",
+                                                                  "2a341aa5",
+                                                                  "a3d13582",
+                                                                  "6abc8423",
+                                                                  "badfd39f",
+                                                                  "71977be5",
+                                                                  "f87254c2",
+                                                                  "823812c0"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "ad297878"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "0378c7df"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "863ca06f"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Part3",
+                                        "displayName":  "配件/部件 (Part3)",
+                                        "dx12IbHash":  "f38dd9c4",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Part3A",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  13644,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "f19b149c",
+                                                        "t1BlendHash":  "9549febc",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  6,
+                                                        "originalVertexCount":  3781
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "16979e4f",
+                                                                "9f72b168",
+                                                                "cf39c981",
+                                                                "62cc8d20",
+                                                                "eb29a207",
+                                                                "10f9080c"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "7a8cb9b8",
+                                                                  "f369969f",
+                                                                  "cc4044d8",
+                                                                  "380bb1a8",
+                                                                  "9f1cdcef",
+                                                                  "c9a41e47",
+                                                                  "40413160",
+                                                                  "892c80c1",
+                                                                  "0261c869",
+                                                                  "b3a5cb1a",
+                                                                  "3a40e43d",
+                                                                  "400aa23f",
+                                                                  "804d2717",
+                                                                  "09a80830",
+                                                                  "3681da77",
+                                                                  "3d3f9d49",
+                                                                  "b4dab26e",
+                                                                  "7db703cf",
+                                                                  "5ca34ceb",
+                                                                  "d54663cc",
+                                                                  "af0c25ce"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "f38dd9c4"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "f19b149c"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "9549febc"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Face",
+                                        "displayName":  "面部/妆容 (Face)",
+                                        "dx12IbHash":  "2d04cfb6",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "FaceA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  6990,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "FaceB",
+                                                           "firstIndex":  6990,
+                                                           "indexCount":  2184,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "FaceC",
+                                                           "firstIndex":  9174,
+                                                           "indexCount":  3402,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "53be270b",
+                                                        "t1BlendHash":  "0d574c4f",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  10,
+                                                        "originalVertexCount":  3150
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "27966f80",
+                                                                "ae7340a7",
+                                                                "cb4a11b0"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "3f418ccb",
+                                                                  "b6a4a3ec",
+                                                                  "898d71ab",
+                                                                  "fc43d4db",
+                                                                  "5b54b99c",
+                                                                  "4df4bb19",
+                                                                  "c411943e",
+                                                                  "0d7c259f",
+                                                                  "c629ad1a",
+                                                                  "c493b91c",
+                                                                  "4d76963b",
+                                                                  "9b3bf541"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "2d04cfb6"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "53be270b"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "0d574c4f"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "FaceShadow",
+                                        "displayName":  "刘海阴影 (FaceShadow)",
+                                        "dx12IbHash":  "aadff42d",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "FaceShadowA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  8292,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "992fb1b9",
+                                                        "t1BlendHash":  "738d3f2e",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  58,
+                                                        "originalVertexCount":  1414
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "2d1b7798",
+                                                                "a4fe58bf",
+                                                                "6923141b"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "28f97cf3",
+                                                                  "a11c53d4",
+                                                                  "9e358193",
+                                                                  "4a05fb84",
+                                                                  "ed1296c3",
+                                                                  "d8c49ab4",
+                                                                  "5121b593",
+                                                                  "984c0432",
+                                                                  "706f8245",
+                                                                  "5a62da45",
+                                                                  "d387f562",
+                                                                  "24abe175"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "aadff42d"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "992fb1b9"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "738d3f2e"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "EyeBrows",
+                                        "displayName":  "眉毛/眼部细节 (EyeBrows)",
+                                        "dx12IbHash":  "7092c8ae",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "EyeBrowsA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  108,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "943a90d03368f560",
+                                                        "t0PositionHash":  "efa65f55",
+                                                        "t1BlendHash":  "a2d6d2a5",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  4,
+                                                        "threadsX":  64,
+                                                        "boneCount":  1,
+                                                        "originalVertexCount":  40
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "c0b0db5f",
+                                                                "4955f478",
+                                                                "2bbbf130"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "3b2d89e0",
+                                                                  "b2c8a6c7",
+                                                                  "21e651f8",
+                                                                  "cd444ce7",
+                                                                  "6a5321a0",
+                                                                  "b0e73d58",
+                                                                  "3902127f",
+                                                                  "f06fa3de",
+                                                                  "f72e3526",
+                                                                  "aeeeaa7f",
+                                                                  "270b8558",
+                                                                  "f146e622"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "7092c8ae"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "efa65f55"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "a2d6d2a5"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Body",
+                                        "displayName":  "形态2-主体 (Form2Body)",
+                                        "dx12IbHash":  "e5209571",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2BodyA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  38595,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "afb8db39",
+                                                        "t1BlendHash":  "d8b3a95f",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  88,
+                                                        "originalVertexCount":  8831
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "046400d3",
+                                                                "8d812ff4",
+                                                                "b83e9a5c"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "7c85654d",
+                                                                  "f5604a6a",
+                                                                  "ca49982d",
+                                                                  "a28a907a",
+                                                                  "059dfd3d",
+                                                                  "585f9559",
+                                                                  "d1baba7e",
+                                                                  "18d70bdf",
+                                                                  "98e0e9bb",
+                                                                  "b019dae2",
+                                                                  "39fcf5c5",
+                                                                  "43b6b3c7"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "e5209571"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "afb8db39"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "d8b3a95f"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Hair",
+                                        "displayName":  "形态2-头发/下身 (Form2Hair)",
+                                        "dx12IbHash":  "4aee7292",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2HairA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  30948,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       },
+                                                       {
+                                                           "subpartName":  "Form2HairB",
+                                                           "firstIndex":  30948,
+                                                           "indexCount":  636,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "a58e8193",
+                                                        "t1BlendHash":  "b10f9260",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  39,
+                                                        "originalVertexCount":  8050
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "1173ff78",
+                                                                "9896d05f",
+                                                                "b6ea2e0d"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "468e532f",
+                                                                  "cf6b7c08",
+                                                                  "f042ae4f",
+                                                                  "5bbaca72",
+                                                                  "fcada735",
+                                                                  "7a7008f0",
+                                                                  "f39527d7",
+                                                                  "3af89676",
+                                                                  "61d0b3b3",
+                                                                  "23629315",
+                                                                  "aa87bc32",
+                                                                  "d0cdfa30"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "4aee7292"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "a58e8193"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "b10f9260"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Face",
+                                        "displayName":  "形态2-面部/头饰 (Form2Face)",
+                                        "dx12IbHash":  "b9234ee2",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2FaceA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  8196,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "0e413398e86f7c2d",
+                                                        "t0PositionHash":  "afd23f93",
+                                                        "t1BlendHash":  "37f579e6",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  32,
+                                                        "threadsX":  64,
+                                                        "boneCount":  4,
+                                                        "originalVertexCount":  1609
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "ffa703e8",
+                                                                "76422ccf",
+                                                                "19bc8dd3"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "ea540ea2",
+                                                                  "63b12185",
+                                                                  "5c98f3c2",
+                                                                  "f0c79e51",
+                                                                  "57d0f316",
+                                                                  "8efb4dad",
+                                                                  "071e628a",
+                                                                  "ce73d32b",
+                                                                  "caade790",
+                                                                  "e619a2b8",
+                                                                  "6ffc8d9f",
+                                                                  "b9b1eee5"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "b9234ee2"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "afd23f93"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "37f579e6"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Extra",
+                                        "displayName":  "形态2-不和谐音独有配件 (Form2Extra)",
+                                        "dx12IbHash":  "24d64b25",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2ExtraA",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  4608,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "943a90d03368f560",
+                                                        "t0PositionHash":  "c582b413",
+                                                        "t1BlendHash":  "723bbfde",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  4,
+                                                        "threadsX":  64,
+                                                        "boneCount":  3,
+                                                        "originalVertexCount":  1416
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "ac9c2ebb",
+                                                                "2579019c",
+                                                                "9fc3b91f"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "624d99aa",
+                                                                  "eba8b68d",
+                                                                  "788641b2",
+                                                                  "8e2e89dc",
+                                                                  "2939e49b",
+                                                                  "314de478",
+                                                                  "b8a8cb5f",
+                                                                  "71c57afe",
+                                                                  "b444f01d",
+                                                                  "9f6fa4fe",
+                                                                  "168a8bd9",
+                                                                  "6cc0cddb"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "24d64b25"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "c582b413"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "723bbfde"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    },
+                                    {
+                                        "partId":  "Form2Part4",
+                                        "displayName":  "形态2-1-bone配件 (Form2Part4)",
+                                        "dx12IbHash":  "f934481a",
+                                        "ranges":  [
+                                                       {
+                                                           "subpartName":  "Form2Part4A",
+                                                           "firstIndex":  0,
+                                                           "indexCount":  330,
+                                                           "instances":  1,
+                                                           "notes":  null,
+                                                           "materialGroup":  null
+                                                       }
+                                                   ],
+                                        "preSkin":  {
+                                                        "csHash":  "943a90d03368f560",
+                                                        "t0PositionHash":  "2e70daac",
+                                                        "t1BlendHash":  "35a2fc90",
+                                                        "paletteSrvSlot":  2,
+                                                        "blendStride":  4,
+                                                        "threadsX":  64,
+                                                        "boneCount":  2,
+                                                        "originalVertexCount":  82
+                                                    },
+                                        "knownDx11Hashes":  [
+                                                                "db7c8d25",
+                                                                "5299a202",
+                                                                "b5001d79"
+                                                            ],
+                                        "knownDx11VbHashes":  [
+                                                                  "71fabd1a",
+                                                                  "f81f923d",
+                                                                  "6b316502",
+                                                                  "390a4a23",
+                                                                  "9e1d2764",
+                                                                  "f7c6dfaa",
+                                                                  "7e23f08d",
+                                                                  "b74e412c",
+                                                                  "036033e2",
+                                                                  "22b99744",
+                                                                  "ab5cb863",
+                                                                  "27529d87"
+                                                              ],
+                                        "textureSlotMap":  null,
+                                        "knownDx11TextureHashes":  null,
+                                        "knownDx12IbHashes":  [
+                                                                  "f934481a"
+                                                              ],
+                                        "knownDx12T0Hashes":  [
+                                                                  "2e70daac"
+                                                              ],
+                                        "knownDx12T1Hashes":  [
+                                                                  "35a2fc90"
+                                                              ],
+                                        "dx12Vb1Hash":  null
+                                    }
+                                ],
+                      "shaderFilters":  [
+                                            {
+                                                "name":  "ShaderOverride_PS_CharOutline",
+                                                "shaderHash":  "6ca74992200d35ca",
+                                                "filterIndex":  2,
+                                                "notes":  "静态 DXIL 反射 + 轮廓/阴影通道"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_Face_2be893",
+                                                "shaderHash":  "2be89314d8642787",
+                                                "filterIndex":  3,
+                                                "notes":  "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_FaceOutline",
+                                                "shaderHash":  "cad3db915e063bfa",
+                                                "filterIndex":  4,
+                                                "notes":  "静态 DXIL 反射 + 轮廓/阴影通道"
+                                            },
+                                            {
+                                                "name":  "ShaderOverride_PS_Face_6edb45",
+                                                "shaderHash":  "6edb4566066ba8fb",
+                                                "filterIndex":  3,
+                                                "notes":  "静态 DXIL 反射 + 面部主色通道 (ps-t3)"
+                                            }
+                                        ],
+                      "updatedAt":  "2026-12-25T15:49:59.4341069+00:00",
+                      "overrideRemote":  false
+                  }
+              ],
+    "sharedShaderFilters":  null,
+    "displayNameEn":  "Aria"
 }

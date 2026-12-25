@@ -34,7 +34,9 @@ public partial class ImportPendingModDialog : FluentWindow
         BuildCharacterOptions();
 
         ArchiveFileRun.Text = inspection.FileName;
-        ArchiveSizeRun.Text = GbModFile.FormatBytes(inspection.FileSize);
+        ArchiveSizeRun.Text = Directory.Exists(inspection.SourcePath)
+            ? Loc.Pick("本地文件夹（原位引用，不打包复制）", "Local folder (linked in place)")
+            : GbModFile.FormatBytes(inspection.FileSize);
         MatchStatusText.Text = BuildInspectionStatusSummary(inspection);
 
         NameBox.Text = inspection.SuggestedName;
@@ -49,8 +51,19 @@ public partial class ImportPendingModDialog : FluentWindow
             SetPreviewBytes(inspection.EmbeddedPreviewBytes, inspection.EmbeddedPreviewExtension ?? ".png");
         }
 
+        if (inspection.Preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
+        {
+            DirectInstallDx12Btn.Visibility = Visibility.Visible;
+            DirectInstallDx12Btn.IsDefault = true;
+            ConfirmImportBtn.Appearance = ControlAppearance.Secondary;
+            ConfirmImportBtn.IsDefault = false;
+            ConfirmImportBtn.Content = Loc.Pick("仍加入待转换库", "Stage Anyway");
+        }
+
         UpdateDestinationHint();
     }
+
+    public bool DirectInstallDx12Requested { get; private set; }
 
     public LocalPendingImportRequest BuildImportRequest()
     {
@@ -73,7 +86,8 @@ public partial class ImportPendingModDialog : FluentWindow
             Notes: NotesBox.Text.Trim(),
             PreviewImagePath: _selectedPreviewFilePath,
             PreviewImageBytes: _selectedPreviewFilePath is null ? _previewBytes : null,
-            PreviewImageExtension: _previewExtension);
+            PreviewImageExtension: _previewExtension,
+            LinkFolderInPlace: Directory.Exists(_inspection.SourcePath));
     }
 
     private void ApplyLocalization()
@@ -98,6 +112,7 @@ public partial class ImportPendingModDialog : FluentWindow
         NotesBox.PlaceholderText = Loc.Pick(
             "例如：面板热键 /、版本备注、提取码或特殊移植要求",
             "e.g. toggle hotkeys, version notes, or porting remarks");
+        DirectInstallDx12Btn.Content = Loc.Pick("直接导入", "Install Directly");
         ConfirmImportBtn.Content = Loc.Pick("确定导入", "Confirm Import");
     }
 
@@ -131,8 +146,8 @@ public partial class ImportPendingModDialog : FluentWindow
         {
             var dx12Char = charDisplay is not null ? $"（角色：{charDisplay}）" : string.Empty;
             return Loc.Pick(
-                $"ℹ 检测到该压缩包已是 DX12 Mod{dx12Char}。仍可导入待转换库归档管理，或直接前往「已安装 Mod」安装。",
-                $"ℹ This package is already a DX12 Mod. You can still stage it here or install it directly in Installed Mods.");
+                $"ℹ 检测到该压缩包已是 DX12 Mod{dx12Char}。可直接点击下方「直接导入」安装到游戏，或仍加入待转换库归档管理。",
+                $"ℹ This package is already a DX12 Mod. Click \"Install Directly\" below to install into the game, or stage it anyway.");
         }
 
         if (!string.IsNullOrWhiteSpace(charDisplay))
@@ -396,6 +411,13 @@ public partial class ImportPendingModDialog : FluentWindow
         }
     }
 
+    private void DirectInstallDx12_Click(object sender, RoutedEventArgs e)
+    {
+        DirectInstallDx12Requested = true;
+        DialogResult = true;
+        Close();
+    }
+
     private void Confirm_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(NameBox.Text))
@@ -404,6 +426,7 @@ public partial class ImportPendingModDialog : FluentWindow
             return;
         }
 
+        DirectInstallDx12Requested = false;
         DialogResult = true;
         Close();
     }

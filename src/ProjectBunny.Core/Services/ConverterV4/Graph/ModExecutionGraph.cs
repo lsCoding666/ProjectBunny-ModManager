@@ -165,6 +165,8 @@ internal sealed class ModExecutionGraph
     public List<V4HoistedComputeTextureBakePlan> HoistedComputeTextureBakes { get; } = [];
     public List<IniSectionNode> EmittedCbvPatchShaderSections { get; } = [];
     public List<IniSectionNode> EmittedStandaloneMorphShaderSections { get; } = [];
+    public List<IniSectionNode> EmittedUiOverlayShaderSections { get; } = [];
+    public Dictionary<string, (string FileName, byte[] Bytes)> SynthesizedTextureResources { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public bool RequiresCharColorFilterIndex1 { get; set; }
     public bool SuppressEmptyGlowMapOnPsT7 { get; set; }

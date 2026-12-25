@@ -226,6 +226,94 @@ public static partial class D3dxIniParser
         return GetRawIncludePaths(iniText).Any(p => p.Contains('/'));
     }
 
+    private static bool TryResolveIncludeFullPath(string gameDirectory, string rawInclude, out string fullPath)
+    {
+        fullPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(gameDirectory) || string.IsNullOrWhiteSpace(rawInclude))
+        {
+            return false;
+        }
+
+        var trimmed = rawInclude.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(trimmed)
+            || trimmed.IndexOfAny(['$', '%', '<', '>', '*', '?']) >= 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var normalized = trimmed.Replace('/', Path.DirectorySeparatorChar);
+            fullPath = Path.GetFullPath(
+                Path.IsPathRooted(normalized)
+                    ? normalized
+                    : Path.Combine(gameDirectory, normalized));
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    public static List<string> FindMissingIncludes(
+        string iniText,
+        string gameDirectory,
+        Func<string, bool>? isProtectedInclude = null)
+    {
+        var missing = new List<string>();
+        foreach (var raw in GetRawIncludePaths(iniText))
+        {
+            if (isProtectedInclude?.Invoke(raw) == true)
+            {
+                continue;
+            }
+
+            if (TryResolveIncludeFullPath(gameDirectory, raw, out var fullPath) && !File.Exists(fullPath))
+            {
+                missing.Add(raw);
+            }
+        }
+
+        return missing;
+    }
+
+    public static (string UpdatedText, List<string> RemovedPaths) RemoveMissingIncludes(
+        string iniText,
+        string gameDirectory,
+        Func<string, bool>? isProtectedInclude = null)
+    {
+        var missing = FindMissingIncludes(iniText, gameDirectory, isProtectedInclude);
+        if (missing.Count == 0)
+        {
+            return (iniText, missing);
+        }
+
+        var missingKeys = missing.Select(NormalizeIncludeKey).ToHashSet(StringComparer.Ordinal);
+        var normalizedText = NormalizeIncludeSlashes(iniText);
+        var section = FindIncludeSection(normalizedText);
+        if (section is null)
+        {
+            return (iniText, []);
+        }
+
+        var (start, end, _) = section.Value;
+        var block = normalizedText[start..end];
+        var updatedBlock = IncludeLineRegex.Replace(block, match =>
+        {
+            var raw = (match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value).Trim();
+            if (isProtectedInclude?.Invoke(raw) == true)
+            {
+                return match.Value;
+            }
+
+            return missingKeys.Contains(NormalizeIncludeKey(raw)) ? string.Empty : match.Value;
+        });
+
+        var updatedText = string.Concat(normalizedText.AsSpan(0, start), updatedBlock, normalizedText.AsSpan(end));
+        return (updatedText, missing);
+    }
+
     public static string NormalizeIncludeSlashes(string iniText)
     {
         var section = FindIncludeSection(iniText);

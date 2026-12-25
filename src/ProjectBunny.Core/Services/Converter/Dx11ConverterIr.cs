@@ -398,13 +398,19 @@ internal static class Dx11IniSyntax
             return kind.ToLowerInvariant();
         }
 
-        return kind.ToLowerInvariant() switch
+        var lower = kind.ToLowerInvariant();
+        if (lower.StartsWith("wenginefx", StringComparison.Ordinal) || lower.StartsWith("glowmap", StringComparison.Ordinal))
+        {
+            return "ps-t7";
+        }
+
+        return lower switch
         {
             "diffuse" => "ps-t3",
             "normalmap" => "ps-t4",
             "lightmap" => "ps-t5",
             "materialmap" => "ps-t6",
-            "glowmap" => "ps-t7",
+            "glowmap" or "glowgradient" => "ps-t7",
             _ => "ps-t3"
         };
     }
@@ -416,7 +422,7 @@ internal static class Dx11IniSyntax
         {
             slots.Add(m.Groups[1].Value.Trim());
         }
-        foreach (Match m in Regex.Matches(body, @"^[ \t]*(?:Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)|Resource\\RabbitFX\\(Diffuse|NormalMap|LightMap|MaterialMap))[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        foreach (Match m in Regex.Matches(body, @"^[ \t]*(?:Resource\\ZZMI\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap\d*|GlowGradient|WengineFx\d*)|Resource\\RabbitFX\\(Diffuse|NormalMap|LightMap|MaterialMap))[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
         {
             var kind = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
             slots.Add(ResolveTextureSlot(kind.Trim(), slotMap));

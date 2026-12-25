@@ -202,9 +202,34 @@ internal static class V4PreSkinEmitter
             plan.DeferredComputeAttached = true;
         }
 
+        if (asm.SkeletonCaptureInjections is { Count: > 0 })
+        {
+            foreach (var line in asm.SkeletonCaptureInjections)
+            {
+                sb.AppendLine(line);
+            }
+        }
+
         if (!asm.SuppressDirectSkinRun)
         {
-            EmitPreSkinDriverSchedule(asm, sb);
+            if (!string.IsNullOrWhiteSpace(asm.SkeletonSkinGuardExpr))
+            {
+                var inner = new StringBuilder();
+                EmitPreSkinDriverSchedule(asm, inner);
+                sb.AppendLine($"if {asm.SkeletonSkinGuardExpr}");
+                foreach (var rawLine in inner.ToString().Replace("\r\n", "\n").Split('\n'))
+                {
+                    if (!string.IsNullOrEmpty(rawLine))
+                    {
+                        sb.AppendLine($"    {rawLine}");
+                    }
+                }
+                sb.AppendLine("endif");
+            }
+            else
+            {
+                EmitPreSkinDriverSchedule(asm, sb);
+            }
         }
 
         if (hasPostSkinMorph && unconditionalPostRawRes is not null)
@@ -212,14 +237,6 @@ internal static class V4PreSkinEmitter
             foreach (var step in asm.PostSkinMorph!.PostStepRunLines)
             {
                 sb.AppendLine(step);
-            }
-        }
-
-        if (asm.SkeletonCaptureInjections is { Count: > 0 })
-        {
-            foreach (var line in asm.SkeletonCaptureInjections)
-            {
-                sb.AppendLine(line);
             }
         }
 
@@ -749,6 +766,7 @@ internal static class V4PreSkinEmitter
             sb.AppendLine("type = RWBuffer");
             sb.AppendLine("format = DXGI_FORMAT_R32G32B32A32_FLOAT");
             sb.AppendLine($"array = {sk.MergedFloat4Count}");
+            sb.AppendLine("compute_scope = command_list");
             sb.AppendLine("compute_full_write = 1");
             sb.AppendLine();
 
@@ -766,6 +784,7 @@ internal static class V4PreSkinEmitter
             sb.AppendLine("type = RWStructuredBuffer");
             sb.AppendLine("stride = 64");
             sb.AppendLine($"array = {sk.TotalMergedBones}");
+            sb.AppendLine("compute_scope = command_list");
             sb.AppendLine("compute_full_write = 1");
             sb.AppendLine();
 
@@ -778,22 +797,10 @@ internal static class V4PreSkinEmitter
 
             var allCapCond = string.Join(" && ", sk.Sources.Select(s => $"$v4_{cid}_cap_{s.Index} == 1"));
             sb.AppendLine($"[{sk.BarrierCommandListName}]");
-            sb.AppendLine($"if $v4_{cid}_done == 0 && {allCapCond}");
+            sb.AppendLine($"if {allCapCond}");
             sb.AppendLine($"    $v4_{cid}_ever_ready = 1");
             sb.AppendLine($"    run = {sk.AssembleSectionName}");
             sb.AppendLine($"    run = {sk.ToDx12SectionName}");
-            foreach (var skinSec in sk.TargetSkinRunNames)
-            {
-                sb.AppendLine($"    run = {skinSec}");
-            }
-            sb.AppendLine($"    $v4_{cid}_done = 1");
-            sb.AppendLine($"elif $v4_{cid}_ever_ready == 1 && $v4_{cid}_done == 0");
-            sb.AppendLine($"    run = {sk.AssembleSectionName}");
-            sb.AppendLine($"    run = {sk.ToDx12SectionName}");
-            foreach (var skinSec in sk.TargetSkinRunNames)
-            {
-                sb.AppendLine($"    run = {skinSec}");
-            }
             sb.AppendLine("endif");
             sb.AppendLine();
         }

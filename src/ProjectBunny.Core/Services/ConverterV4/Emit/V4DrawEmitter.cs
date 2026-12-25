@@ -449,6 +449,10 @@ internal static class V4DrawEmitter
                     var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
                     bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}{rangeSuffix}]");
                     EmitDrawMatchHeaders(bodySb, pt.TargetPart, rng);
+                    if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
+                    {
+                        bodySb.AppendLine("$pb_active = 1");
+                    }
                     bodySb.AppendLine(skipBody);
                     bodySb.AppendLine();
                 }
@@ -457,6 +461,10 @@ internal static class V4DrawEmitter
             {
                 bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}]");
                 EmitDrawMatchHeaders(bodySb, pt.TargetPart);
+                if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
+                {
+                    bodySb.AppendLine("$pb_active = 1");
+                }
                 bodySb.AppendLine(skipBody);
                 bodySb.AppendLine();
             }

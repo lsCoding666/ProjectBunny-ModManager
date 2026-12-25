@@ -183,6 +183,7 @@
                     Margin="0,0,16,0" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                     <ui:Button x:Name="CancelBtn" Content="{DynamicResource Loc_CancelBtn}" Margin="0,0,8,0" Click="Cancel_Click" IsCancel="True" />
+                    <ui:Button x:Name="DirectInstallDx12Btn" Content="直接导入" Appearance="Primary" Icon="{ui:SymbolIcon ArrowDownload24}" Margin="0,0,8,0" Visibility="Collapsed" Click="DirectInstallDx12_Click" />
                     <ui:Button x:Name="ConfirmImportBtn" Content="确定导入" Appearance="Primary" Icon="{ui:SymbolIcon Add24}" Click="Confirm_Click" IsDefault="True" />
                 </StackPanel>
             </Grid>

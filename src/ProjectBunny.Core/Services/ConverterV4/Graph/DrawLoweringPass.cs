@@ -48,7 +48,11 @@ internal sealed record DrawLoweringContext(
     bool? HasCensorSlotOffset = null,
     IReadOnlyDictionary<string, string>? PbBakeShadowBySlot = null,
     IReadOnlySet<string>? MatCapArrayResourceNames = null,
-    bool IbWrapperHasDrawAuto = false);
+    bool IbWrapperHasDrawAuto = false,
+    IReadOnlySet<string>? DefinedCallables = null,
+    HashSet<string>? DroppedUndefinedCallables = null,
+    IReadOnlySet<string>? SkipPbSlots = null,
+    IReadOnlyDictionary<string, int>? SavedRawPsSlotResources = null);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -126,7 +130,7 @@ internal static class DrawLoweringPass
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex ZzmiSlotTargetRegex = new(
-        @"^(?!Resource\\RabbitFX\\GlowMap\b)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)$",
+        @"^(?!Resource\\RabbitFX\\GlowMap\b)Resource\\(?:ZZMI|RabbitFX)\\(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap\d*|GlowGradient|WengineFx\d*)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex GlowDisableHintRegex = new(
@@ -173,12 +177,44 @@ internal static class DrawLoweringPass
         var copyBlockedResources = BuildCopyBlockedResources(meg);
         var uiSavedSlotResources = BuildUiSavedSlotResources(meg, copyBlockedResources);
         var capturedAuxPsSlotResources = BuildCapturedAuxPsSlotResources(meg, copyBlockedResources);
-        var preservedCbPatch = meg.PreservedCbPatchAliases;
+        var savedRawPsSlotResources = BuildSavedRawPsSlotResources(meg);
+        var preservedCbPatch = plan.InPlaceVsCb1Aliases.Count > 0
+            ? new HashSet<string>(meg.PreservedCbPatchAliases.Concat(plan.InPlaceVsCb1Aliases), StringComparer.OrdinalIgnoreCase)
+            : (IReadOnlySet<string>)meg.PreservedCbPatchAliases;
         var strippedSections = new HashSet<string>(
             frontend.StrippedSectionNames.Concat(meg.PrunedSectionNames),
             StringComparer.OrdinalIgnoreCase);
 
         var callableStmts = BuildCallableStatementsMap(meg);
+        var definedCallables = new HashSet<string>(callableStmts.Keys, StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind is IniSectionKind.CommandList or IniSectionKind.CustomShader)
+                {
+                    definedCallables.Add(sec.Name);
+                }
+            }
+        }
+        foreach (var k in meg.ClassifiedShaders.Keys) definedCallables.Add(k);
+        foreach (var s in meg.EmittedCbvPatchShaderSections) definedCallables.Add(s.Name);
+        foreach (var s in meg.EmittedStandaloneMorphShaderSections) definedCallables.Add(s.Name);
+        foreach (var s in plan.StandaloneCbvPatchSections) definedCallables.Add(s.Name);
+        foreach (var s in plan.StandaloneMorphSections) definedCallables.Add(s.Name);
+        foreach (var ob in plan.OffscreenBakePlans)
+        {
+            if (!string.IsNullOrWhiteSpace(ob.Source.TriggerCommandListName))
+                definedCallables.Add(ob.Source.TriggerCommandListName);
+        }
+        foreach (var cb in meg.HoistedComputeTextureBakes)
+        {
+            if (!string.IsNullOrWhiteSpace(cb.HoistedCommandListName))
+                definedCallables.Add(cb.HoistedCommandListName);
+            if (!string.IsNullOrWhiteSpace(cb.SourceCommandListName))
+                definedCallables.Add(cb.SourceCommandListName);
+        }
+        var droppedUndefinedCallables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var (faceCalledCmdLists, nonFaceCalledCmdLists, rfxCalledCmdLists, uiCalledCmdLists) =
             ClassifyHelperCallers(plan, callableStmts);
         var drawOnly3dCmdLists = new HashSet<string>(faceCalledCmdLists, StringComparer.OrdinalIgnoreCase);
@@ -216,6 +252,9 @@ internal static class DrawLoweringPass
             var ibRenameMap = BuildIbRenameMap(dp, draw, knownResources);
             var vb0RenameMap = BuildVbRenameMap(dp.GeometryMerge?.Vb0AliasProducerPreSkinKeys);
             var vb1RenameMap = BuildVb1RenameMap(dp.GeometryMerge?.AuxVb1Buffers);
+            var vb2RenameMap = (dp.HasInPlaceVsCb1Borrow || dp.GeometryMerge?.HasCrossPartDynamicVb0Borrow == true)
+                ? BuildKnownBlendRenameMap(plan)
+                : null;
 
             var boundPsSlots = CollectPreFirstDrawBoundPsSlots(effStmts, part.TextureSlotMap, callableStmts);
             var anyBoundPsSlots = CollectBoundPsSlots(effStmts, part.TextureSlotMap);
@@ -315,7 +354,9 @@ internal static class DrawLoweringPass
                         isAdditiveRfx ? null : ptPlan.TargetSlot,
                         referencedResources,
                         referencedCustomShaders,
-                        enableRabbitFxRouting: ptUsesRabbitFx);
+                        enableRabbitFxRouting: ptUsesRabbitFx,
+                        definedCallables: definedCallables,
+                        droppedUndefinedCallables: droppedUndefinedCallables);
                     var ptOps = LowerSection(ptStmts, ptCtx);
                     if (ptOps.Count == 0) continue;
 
@@ -593,7 +634,7 @@ internal static class DrawLoweringPass
                     : null,
                 Vb0RenameMap: vb0RenameMap,
                 Vb1RenameMap: vb1RenameMap,
-                Vb2RenameMap: null,
+                Vb2RenameMap: vb2RenameMap,
                 KnownResourceNames: knownResources,
                 StrippedSections: strippedSections,
                 CopyBlockedResources: copyBlockedResources,
@@ -619,7 +660,13 @@ internal static class DrawLoweringPass
                 CapturedAuxPsSlotResources: capturedAuxPsSlotResources,
                 HasCensorSlotOffset: part.HasCensorSlotOffset,
                 PbBakeShadowBySlot: activePbBakeShadows,
-                MatCapArrayResourceNames: meg.MatCapArrayResourceNames);
+                MatCapArrayResourceNames: meg.MatCapArrayResourceNames,
+                DefinedCallables: definedCallables,
+                DroppedUndefinedCallables: droppedUndefinedCallables,
+                SkipPbSlots: dp.TargetRange.SkipPbSlots is { Count: > 0 } skipSlots
+                    ? new HashSet<string>(skipSlots, StringComparer.OrdinalIgnoreCase)
+                    : null,
+                SavedRawPsSlotResources: savedRawPsSlotResources);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -730,7 +777,9 @@ internal static class DrawLoweringPass
                 ptPlan.TargetSlot,
                 referencedResources,
                 referencedCustomShaders,
-                ptPlan.TargetPart.HasCensorSlotOffset);
+                ptPlan.TargetPart.HasCensorSlotOffset,
+                definedCallables: definedCallables,
+                droppedUndefinedCallables: droppedUndefinedCallables);
             var loweredPt = LowerSection(ptStmts, ptCtx).ToList();
             if (useSharedCoreFallbackResources && ContainsPbTextureSlotOp(loweredPt))
             {
@@ -852,11 +901,24 @@ internal static class DrawLoweringPass
                 ReferencedCustomShaders: referencedCustomShaders,
                 CapturedAuxPsSlotResources: capturedAuxPsSlotResources,
                 PbBakeShadowBySlot: hoistedBakerDrawStubs.Contains(helperName) ? null : activePbBakeShadows,
-                MatCapArrayResourceNames: meg.MatCapArrayResourceNames);
+                MatCapArrayResourceNames: meg.MatCapArrayResourceNames,
+                DefinedCallables: definedCallables,
+                DroppedUndefinedCallables: droppedUndefinedCallables,
+                SavedRawPsSlotResources: savedRawPsSlotResources);
 
             var loweredHelper = LowerSection(hStmts, hCtx);
             plan.LoweredHelperCommandLists[helperName] = loweredHelper;
             CollectRunTargetsFromOps(loweredHelper, helperQueue);
+        }
+
+        if (droppedUndefinedCallables.Count > 0)
+        {
+            plan.VerificationDiagnostics.Add(new Emit.V4DiagnosticEntry(
+                "V4_DROPPED_UNDEFINED_CALLABLE",
+                Emit.V4DiagnosticSeverity.Warning,
+                "DrawLoweringPass",
+                null,
+                $"已自动忽略源 Mod 中 {droppedUndefinedCallables.Count} 个未定义的空悬调用（DX11 原生为空操作）：{string.Join(", ", droppedUndefinedCallables.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))}"));
         }
 
         // 4. Merge all surviving referenced resources into LiveResourceNames.
@@ -1180,6 +1242,15 @@ internal static class DrawLoweringPass
 
         if (ctx.StrippedSections is not null && ctx.StrippedSections.Contains(target))
         {
+            return;
+        }
+
+        // DX11 3DMigoto/XXMI treats `run = CommandListFoo` targeting an undefined section
+        // as a silent no-op. Prune such dangling source calls so V4 IR verification and
+        // PortIniValidator do not hard-fail on author-leftover dead `run =` lines.
+        if (ctx.DefinedCallables is not null && !IsKnownCallableTarget(target, ctx.DefinedCallables))
+        {
+            ctx.DroppedUndefinedCallables?.Add(target);
             return;
         }
 
@@ -1609,7 +1680,10 @@ internal static class DrawLoweringPass
                 if (ctx.PreservedCbPatchResources is not null && ctx.PreservedCbPatchResources.Contains(cleanRhs))
                 {
                     ctx.ReferencedResources.Add(cleanRhs);
-                    ops.Add(new AssignOp(phase, lhs, neutValue));
+                    var cbValue = neutValue.Contains("unless_null", StringComparison.OrdinalIgnoreCase)
+                        ? neutValue
+                        : $"{neutValue} unless_null";
+                    ops.Add(new AssignOp(phase, lhs, cbValue));
                 }
                 return;
             }
@@ -1788,6 +1862,11 @@ internal static class DrawLoweringPass
         List<LoweredDrawOp> ops,
         bool pureTexNullAsPsSlot)
     {
+        if (ctx.SkipPbSlots is not null && ctx.SkipPbSlots.Contains(semanticKind))
+        {
+            return;
+        }
+
         var resName = MapZzmiBuiltinResource(rawResName, ctx.UseSharedCoreFallbackResources);
         var isNull = resName.Equals("null", StringComparison.OrdinalIgnoreCase);
 
@@ -1902,6 +1981,16 @@ internal static class DrawLoweringPass
             && slotNum is 7 or 8
             && ctx.MatCapArrayResourceNames is not null
             && ctx.MatCapArrayResourceNames.Contains(resName))
+        {
+            ops.Add(new AssignOp(phase, $"ps-t{slotNum}", $"ref {resName}"));
+            return;
+        }
+
+        if (!isPureOrSibling
+            && Is3dMode(ctx.Mode)
+            && ctx.SavedRawPsSlotResources is not null
+            && ctx.SavedRawPsSlotResources.TryGetValue(resName, out var savedSlot)
+            && savedSlot == slotNum)
         {
             ops.Add(new AssignOp(phase, $"ps-t{slotNum}", $"ref {resName}"));
             return;
@@ -2236,6 +2325,52 @@ internal static class DrawLoweringPass
         return result;
     }
 
+    private static Dictionary<string, int> BuildSavedRawPsSlotResources(ModExecutionGraph meg)
+    {
+        var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                foreach (var st in EnumerateAllStmts(sec.Statements))
+                {
+                    if (st is not IniAssignmentStmt a) continue;
+                    var lhs = a.LeftTarget.Trim();
+                    if (!lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                        || lhs.Contains('\\'))
+                    {
+                        continue;
+                    }
+
+                    var rhs = a.RightRawValue.Trim();
+                    var m = Regex.Match(rhs, @"^ref[ \t]+ps-t(\d+)\b", RegexOptions.IgnoreCase);
+                    if (!m.Success || !int.TryParse(m.Groups[1].Value, out var slotNum) || slotNum is < 0 or > 15)
+                    {
+                        continue;
+                    }
+
+                    if (result.TryGetValue(lhs, out var existing))
+                    {
+                        if (existing != slotNum)
+                        {
+                            ambiguous.Add(lhs);
+                        }
+                    }
+                    else
+                    {
+                        result[lhs] = slotNum;
+                    }
+                }
+            }
+        }
+        foreach (var key in ambiguous)
+        {
+            result.Remove(key);
+        }
+        return result;
+    }
+
     private static HashSet<string> BuildUiSavedSlotResources(
         ModExecutionGraph meg,
         HashSet<string> copyBlockedResources)
@@ -2324,8 +2459,11 @@ internal static class DrawLoweringPass
                            && Regex.IsMatch(lhs, @"^ps-t[3-6]$", RegexOptions.IgnoreCase));
             });
 
+        // Only an unconditional top-level SetTextures call guarantees every branch flushes staged PB slots
+        // (e.g. `if CommandListSlotFix !== null ... run = CommandList\ZZMI\SetTextures else ps-t3 = ref ... endif`
+        // leaves Resource\PB\* pending on the else branch when CommandListSlotFix is absent in DX12).
         bool FlushesSetTextures(IReadOnlyList<IniStmtNode> stmts) =>
-            EnumerateAllStmts(stmts).OfType<IniRunStmt>().Any(r =>
+            stmts.OfType<IniRunStmt>().Any(r =>
                 ZzmiSetTexturesRunTargetRegex.IsMatch(r.TargetSection.Trim())
                 || r.TargetSection.Trim().Equals(Dx12ModService.SharedSetTexturesCommandListName, StringComparison.OrdinalIgnoreCase));
 
@@ -2478,6 +2616,30 @@ internal static class DrawLoweringPass
         return map;
     }
 
+    private static Dictionary<string, string>? BuildKnownBlendRenameMap(V4CompiledPlan plan)
+    {
+        Dictionary<string, string>? map = null;
+        foreach (var dp in plan.DrawPlans)
+        {
+            var vg = dp.VbGroup;
+            if (vg is null) continue;
+            if (!string.IsNullOrWhiteSpace(vg.BlendResource))
+            {
+                map ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                map[vg.BlendResource] = vg.BlendResource;
+            }
+            foreach (var v in vg.Variants)
+            {
+                if (!string.IsNullOrWhiteSpace(v.BlendResource))
+                {
+                    map ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    map[v.BlendResource] = v.BlendResource;
+                }
+            }
+        }
+        return map;
+    }
+
     private static DrawLoweringContext CreateSubContext(
         DrawLoweringMode mode,
         Dictionary<string, string>? slotMap,
@@ -2491,7 +2653,9 @@ internal static class DrawLoweringPass
         HashSet<string> referencedResources,
         HashSet<string> referencedCustomShaders,
         bool? hasCensorSlotOffset = null,
-        bool enableRabbitFxRouting = false) => new(
+        bool enableRabbitFxRouting = false,
+        IReadOnlySet<string>? definedCallables = null,
+        HashSet<string>? droppedUndefinedCallables = null) => new(
             Mode: mode,
             SlotMap: slotMap,
             DrawRemap: null,
@@ -2520,7 +2684,35 @@ internal static class DrawLoweringPass
             TargetSlotOverride: targetSlotOverride,
             ReferencedResources: referencedResources,
             ReferencedCustomShaders: referencedCustomShaders,
-            HasCensorSlotOffset: hasCensorSlotOffset);
+            HasCensorSlotOffset: hasCensorSlotOffset,
+            DefinedCallables: definedCallables,
+            DroppedUndefinedCallables: droppedUndefinedCallables);
+
+    private static bool IsKnownCallableTarget(string target, IReadOnlySet<string> definedCallables)
+    {
+        if (definedCallables.Contains(target))
+        {
+            return true;
+        }
+        if (target.StartsWith(@"CommandList\PB\", StringComparison.OrdinalIgnoreCase)
+            || target.Equals("CommandListSkinTexture", StringComparison.OrdinalIgnoreCase)
+            || target.StartsWith("BuiltInCommandList", StringComparison.OrdinalIgnoreCase)
+            || target.StartsWith("CommandList_V4_", StringComparison.OrdinalIgnoreCase)
+            || target.StartsWith("CustomShader_V4_", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (target.StartsWith(@"CommandList\", StringComparison.OrdinalIgnoreCase))
+        {
+            var slash = target.LastIndexOf('\\');
+            if (slash >= 0 && slash + 1 < target.Length
+                && definedCallables.Contains("CommandList" + target[(slash + 1)..]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static int? ToCensorHint(bool? hasCensorSlotOffset) =>
         hasCensorSlotOffset is { } b ? (b ? 1 : 0) : null;

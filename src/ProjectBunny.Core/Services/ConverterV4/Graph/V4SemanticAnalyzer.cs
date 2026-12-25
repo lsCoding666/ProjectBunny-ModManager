@@ -333,7 +333,7 @@ internal static class V4SemanticAnalyzer
                 {
                     string? lbsCmdName = null;
                     string? lbsBody = null;
-                    foreach (var rs in sec.Statements.OfType<IniRunStmt>())
+                    foreach (var rs in EnumerateAllStatements(sec.Statements).OfType<IniRunStmt>())
                     {
                         if (rs.Phase != IniStmtPhase.Normal) continue;
                         var target = rs.TargetSection.Trim();

@@ -40,6 +40,24 @@
 | **KB-029** | 早期 Mod 进游戏后角色整张脸变成纯黑空洞（身体/头发正常） | `CommandListSkinTexture` 顺序关联将紧随其后的 `this = null` 特效隐藏段或跨部位 `BodyGlow` 发光图错挂到 `Face`；且纯贴图覆写调用的 `this =` 辅助 `CommandList` 未降为 `Resource\PB\*` | 已根治 (`bb268fe`) | `朱鸳-清凉尻-Hazeker.7z`、`简-Exce - JaneDoe.7z` |
 | **KB-030** | 带 `namespace` 与倒计时防抖（`post $active = $active - 1`）的 Mod 进游戏后全部切换热键完全无反应 | `ExtractTopLevelFlagAssignments` 仅放行 `if DRAW_TYPE == 1` 却把 `elif DRAW_TYPE == 1` 视为阻塞丢弃 `$active = 2`；`FilterHoistableActiveFlags` 规则 3 未排除 `[Present]` 自身自减赋值（`LHS == $flag`），将 `$ns_*_active` 从广播标志中剔除 | 已根治 (`435172d`) | `维琳娜-母蕴.7z`（`VelinaDiplomat.ini`） |
 | **KB-031** | 多发型变体（14 组）切换失效、默认发型缺贴图/不绘制，且独立子 INI 的 RabbitFX 呼吸发光丢失 | `ExtractVbVariants` 抹除复合 `DRAW_TYPE == 1 && $var` 条件；外层 `drawindexed = auto` 缺显式 draw 分支漏绘；非穷举 `if` 污染 `CollectPreFirstDrawBoundPsSlots` 屏蔽同级贴图；独立子 INI 附加型 RabbitFX 覆写未匹配/内联到 3D 绘制 | 已根治 (`70e1391`) | `星见雅-虚狩套[增加切换]v1.zip`（`Miyabi.ini` / `MiyabiFX.ini`） |
+| **KB-032** | 胸口异形网格穿模，原版头角与后脑发夹错乱 | `V4SemanticAnalyzer` 仅扫顶层 `sec.Statements` 未递归 `if` 块，漏检条件触发的自定义 LBS 蒙皮部件导致回退错用 `Body` 缓冲 | 已根治 | `sunbringerlindvernebunny_5067c_-5aVoR8.7z`（林德薇恩逆兔女郎 `Part3`） |
+| **KB-033** | 跨部件 `so0` 借用角色严重建模炸裂；修好建模后全身与头发仍错显原版贴图 | `RedirectPureSo0BorrowedDrawsToProducerPart` 未识别经 `run = CommandList...` 间接绘制的混合借用段且把纯贴图占位段计入 `occupiedPartIbs`；`FlushesSetTextures` 误将 `if CommandListSlotFix !== null` 条件分支内 `SetTextures` 当作无条件刷新 | 已根治 | `浮波柚叶 处男杀手.zip`（`Yuzuha.ini`） |
+| **KB-034** | 皮肤 Mod 仅法线生效，身体主贴图/光照图/材质图全部回退原版导致 UV 错位花屏 | `profiles/yuzuha-ukinami.json` 皮肤 `晴空化狸` 缺失 `Body` 6 个 DX11 贴图哈希（`ps-t3`/`t5`/`t6` 及其 `.1024` 变体） | 已根治 | `Yuzuha_C1-yyzj-.rar`（浮波柚叶 `晴空化狸`） |
+| **KB-035** | 跨部件 `vs-cb1` 借用角色腰部出现锐利水平明暗色差接缝；保留原地绘制后下半身消失或位置偏移 | V4 `CrossPartBorrowPass` 将 `vs-cb1` 借用绘制整体重定位到源部件导致 `ps-cb*` 着色器不一致；原地保留后 `d3d12.dll` 图形 `vs-cb*` 绑定漏查跨 Draw/同命令列表拷贝快照致回退空 CBV | 已根治 | `[LL] Vivian下半身肤色出错，发色出错.zip`（薇薇安默认皮肤） |
+| **KB-036** | 切换回原皮/泳装皮时头发炸裂成尖锐三角面，黑皮下角色全身高频剧烈振动 | 共享部位跳过 Mod PreSkin 时 `gPreSkinOutputResizeCache` 未抑制旧重定向；多部件合并骨架 `$v4_sa0_done` 与跨部件并发蒙皮造成帧间抢写振荡 | 已根治 | `[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip`（蕾米埃尔） |
+| **KB-037** | 含删减模块/遗留 `run = CommandList*` 的 Mod 在 V4 转换校验阶段报「引用了未定义的 CommandList」直接阻断 | 源 INI 保留了指向已删段或未打包外部辅助段的 `run = CommandList...`，`DrawLoweringPass` 未在降低阶段对未定义调用剪枝 | 已根治 | `德蕾琪娜.7z`、`[幽魂小猫]柚叶 恶魔之心 H.7z` |
+| **KB-038** | 2D 交互菜单（如按 `H` 弹出）被缩成一个约 `52×52` 像素的粉色小方块而非正常竖版菜单 | 同屏存在绑定 `vb0` 的 `[Present]` Mod 使 `DX12PresentProgram` 回退到 `RunRegisteredCustomShaderElement`；该路径跳过了 `[CustomShader]` 内的 `SetShaderConstant`（`x87~w87`）、变量/控制流及 `post clear`，沿用了其他 Mod 残留的 `IniParams[87]` | 已根治 | `[幽魂小猫]柚叶 恶魔之心 H.7z`（浮波柚叶 `Menu.png`） |
+| **KB-039** | 实战触发专武效果时肩膀/锁骨红白爆亮，披风缺发光 | `ZzmiSlotTargetRegex` 漏放行 `WengineFx*`/`GlowGradient`/`GlowMap*`，`Dx11ConverterIr` 未映射到 `ps-t7` | 已根治 | `挽昼 林德薇恩-HC`、`挽昼 艾尔妲-HC` |
+| **KB-040** | 林德薇恩裙底背面呈纯品红 `#FF00FF` | `BodyC` 半透明蕾丝着色器 `ps-t5` 非标准 LightMap；`pb_core.ini` 3 槽兜底条件过宽 | 已根治 | `挽昼 林德薇恩-HC`（`BodyC`） |
+| **KB-041** | HC 系列按 `Ctrl+Alt+1/2/3` 不显示按键提示菜单，`$help == 1` 子热键盲操 | V4 未转译 DX11 `CommandList\ZZMIv1\PrintText` 纯文本菜单 | 已根治 | `德蕾琪娜-HC`、`林德薇恩-HC`、`艾尔妲-HC` |
+| **KB-042** | 纯 Skip 隐藏包热键失效；抓帧合并顶占原语义部位名 | `V4DrawEmitter` 纯 Skip 段漏写 `$pb_active = 1`；`MergeSkinPreservingHistory` 允许新 IB 抢占旧 IB 语义名 | 已根治 | `部件-蕾米埃尔-隐藏武器的翅膀` |
+| **KB-043** | 彩虹变色 Mod 被拦截：`v3-unresolved-namespace-var`（`$\Time\DeltaTime`） | DX12 无 DX11 外部时间插件命名空间 | 已根治 | `部件-伊德海莉-七彩触手` |
+| **KB-044** | 骨骼驱动鞋跟弹簧物理 CS 被剪枝导致位置缓冲断链 | DX11 `cs-t1 = ref vs-t0` 需改写对接 DX12 PreSkin 原生 64B 骨骼调色板 `Resource_Body_LivePalette` | 已手工移植范式沉淀 | `知更鸟.zip`（伊德海莉穆勒鞋后跟物理） |
+| **KB-045** | 仪玄拆分包（主体+头发+`skiphulu`）转后主体/头发缺贴图，且后腰残留黑色半椭圆（葫芦内胆） | `profiles/yixuan.json` 默认皮肤缺 `Body`/`Hair`/`Part3` DX11 贴图哈希，且漏收静态葫芦内胆 `HuluInner`（`ceb9021f`，对应 `HULU1`/`HULU2`） | 已根治 | `Yixuan Divine Bird`（3 包独立导入） |
+| **KB-046** | 角色界面与战斗界面头发边缘出现鲜红描边线条（大世界正常，3 个头发差分仅 2 个中招） | `DrawLoweringPass` 将原始槽位恢复 `ps-t3 = ref Resource231T3` 误晋升为 `Resource\PB\Diffuse`，导致 `ps == 2` 描边 Pass 将原版 `ps-t3`（LightMap 红通道）串槽塞进 `ps-t2`（描边 Diffuse） | 已根治 | `Eldreda Sunbringer Night Vine full ver 4.2.zip` |
+| **KB-047** | 上身胸口爆模拉丝成尖锐三角面，而下身/裙摆/头发/武器正常 | 源上身 IB 段仅写 `ResourceBodyVB = copy vb0` 且注释掉全部 `drawindexed`，被下身 IB 段中段借用；`Dx11ProfileMatcher` 未扫描 IB 段内的 `copy\|ref vb0` 别名，漏生成上身 PreSkin 致借用绘制错读下身顶点 | 已根治 | `daisymeow_miyabi_elegant_gown_-_simple_toggle_bc85d.zip`（星见雅） |
+| **KB-048** | 含 `namespace = ZZMI\*` 自定义子 INI 的 Mod 转换报错「调用了未定义的段落 `[CommandList_ns_ZZMI_*]`」 | `PreSkinPlanAssemblyPass.BuildUnifiedReachabilityClosure` 用 `!sec.Name.Contains("ZZMI")` 误过滤了扁平化后的 Mod 自建 `CommandList_ns_ZZMI_*` | 已根治 | `sunbringerdracaenechristmas_gb_base.7z`（德蕾琪娜圣诞） |
+| **KB-049** | Fexsc 物理抖动 Mod（`Motion.hlsl`）因 `copy vb0->Region(0, 640)` 物理 CS 被剪枝导致位置流断链；爱芮皮肤黑圈 | Fexsc 物理 CS 改 `StructuredBuffer` 零拷贝接 `Resource_Body_SkinnedOut` 后置挂入 `CommandList_PreSkin_Body`；爱芮 `aria.json` 补齐 `LightMap` DX11 哈希并收录三套皮肤双形态 | 物理范式已沉淀 / 指纹已根治 | `cowdreda_elkini_final_by_fexsc.zip`、`Aria皮肤上有黑圈.zip` |
 
 ---
 
@@ -607,6 +625,295 @@
   5. [`V4Phase4ThinEmitterAndVerifierTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs)：新增合成回归测试 `V4Converter_PreservesCompoundDrawType1VariantConds_AndFlushesWrapperAutoIbBranch`（覆盖全部 5 项修复，全量 Release 单测 **402 / 402 通过**）。
 - **适用边界**：所有含复合 `DRAW_TYPE == 1 && <cond>` 多变体、`drawindexed = auto` 包装混合显式 draw、条件分支局部覆写贴图，以及独立子 INI 附加 RabbitFX 发光/镂空层的 DX11 Mod。
 - **附注（原作者 INI 自身已知现象）**：该 Mod 原版 `MiyabiFX.ini` 中 `]` 键条件误写为 `$maxBrightness < 0.0`、`=` 键误写为 `$bodyPaint = 0,1 - $bodyPaint`，且 `MiyabiFX.dds` 发光区域（占 0.24%）主要位于背面后领与背饰；实机验证 `[` / `.` 与背面呼吸发光、`6` / `7` 胸牌及全部 14 组发型变体均正常生效。
+
+---
+
+### KB-032：`if` 条件块内的自定义 LBS 蒙皮调用被漏检，致附属部件错用 `Body` 顶点缓冲穿模
+
+- **实机症状**：
+  - 林德薇恩逆兔女郎 `sunbringerlindvernebunny_5067c_-5aVoR8.7z`（`SunbringerLindverneBunny.ini`）进入游戏后胸口位置有异形网格穿模，同时原版头角与后脑发夹错乱。
+- **取证与排查过程**：
+  1. 源 `SunbringerLindverneBunny.ini` 使用两套独立自定义 LBS 计算蒙皮（共享 `Shader/LindBunnySkinning.hlsl`）：`Body`（`9d012702` / `c0975bbf`，159,950 顶点）在顶层无条件调用 `run = CommandListLindBunnyCSPose`；`Part3`（头角 + 颈部毛领，`482b0998` / `41a44a7a`，4,723 顶点）在 `[TextureOverrideLindverneHornsPosition]` 中将 `handling = skip` 与 `run = CommandListLindHornsCSPose` 包裹在 `if $neck_fur == 0 || $horns == 1` 条件块内。
+  2. 转换告警提示 `TextureOverrideLindverneHornsPosition(482b0998)` 未命中指纹（尽管 `482b0998` 已存在于 `profiles/lindverne.json` 的 `Part3.knownDx11VbHashes`），生成的 `port_v2.ini` 将 `Part3` 的 `[Resource_Part3_v1_Position]` / `Blend` 错误绑定为 `Body` 的 `LindBunnyPos_Lind.buf` / `LindBunnyBlend.buf`（`array = 159950`），而 `Texcoord` 与 `IB` 仍是 4,723 顶点的 `LindHorns*`，导致 `Part3` 骨骼去蒙皮身体的前 4,723 个顶点并在胸口穿模。
+- **根本原因**：
+  - `V4SemanticAnalyzer` 识别 `CustomLbsSkinning` 入口时仅执行 `sec.Statements.OfType<IniRunStmt>()` 扫描顶层语句，未递归遍历 `IniIfStmt` 条件块内的 `run =`（紧邻子段扫描已使用 `EnumerateAllStatements(...)`），导致带开关条件的自定义 LBS 部件无法生成独立 `VbGroupInfo`，并在合并阶段回退错用全包其他部件的顶点/权重缓冲。
+- **通用修复方案**：
+  1. 在 [`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs) 第 336 行将 `sec.Statements.OfType<IniRunStmt>()` 改为 `EnumerateAllStatements(sec.Statements).OfType<IniRunStmt>()`。
+  2. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增合成回归测试 `V4Converter_RecognizesConditionalCustomLbsSkinning_PerPartWithoutCrossPartFallback`（全量单测 **403 / 403 通过**）。
+- **适用边界**：所有在 `[TextureOverride*Position]` 内通过 `if` / `elif` 条件分支触发自定义 LBS 计算着色器蒙皮（`CustomLbsSkinning`）的多部件 DX11 Mod。
+
+---
+
+### KB-033：混合 `so0` 跨部件借用经 `CommandList` 间接绘制漏拆致炸模 + 条件分支内 `SetTextures` 误判致贴图全退原版
+
+- **实机症状**：
+  - 浮波柚叶 `浮波柚叶 处男杀手.zip`（默认皮肤 `Yuzuha.ini`）初始转换进游戏严重建模炸裂；修复跨部件借用后模型完全恢复正常，但全身衣服与头发仍错贴原版红白校服/黑白头发贴图。
+- **取证与排查过程**：
+  1. 源 `Yuzuha.ini` 在 `[TextureOverrideYuzuhaOutfitBlend]`（`Body` `0db66603`）保存 `ResourceBodyVB0 = ref so0`，在 `[TextureOverrideYuzuhaOutfitA]`（`5144c409`）仅写 `run = CommandListSkinTexture`（无 `ib =` / `drawindexed`）；而在 `Legs` 的 `[TextureOverrideYuzuhaSkinA]`（`73757570`）里先 `ib = ResourceYuzuhaSkinAIB` + `run = CommandListYuzuhaSkinA`，再于中段切 `ib = ResourceYuzuhaOutfitAIB` + `vb0 = ResourceBodyVB0` + `run = CommandListYuzuhaOutfitA`。
+  2. 原转换产物漏生成 `PreSkin_Body` 且未拆分 `LegsA` 借用块，剥离 `vb0/vb2/vb3` 后让 `Body` 索引套用 `Legs` 顶点流致炸模。
+  3. 拆模修复后检查 `port_v2.ini` 的 `[CommandListRunSlotFix]`：仅在 `if CommandListSlotFix !== null` 分支有 `run = CommandList\PB\SetTextures`，在 `else` 分支（DX12 实际执行分支）虽将 `ps-t3..t6` 改写为 `Resource\PB\*`，但调用方 `LegsA`/`HairA`/`HairB` 在 `run = CommandListRunSlotFix` 后均未补发 `run = CommandList\PB\SetTextures`。
+- **根本原因**：
+  1. `Dx11ProfileMatcher.RedirectPureSo0BorrowedDrawsToProducerPart` 仅检查字面 `^drawindexed\b` 来定位前半段绘制，未识别 `ib =` 后经非贴图辅助 `run = CommandList...` 间接绘制的混合借用段；同时 `occupiedPartIbs` 与替换逻辑未排除无自身 `ib =` / `drawindexed` 的纯贴图空壳占位段。
+  2. `DrawLoweringPass.FlushesSetTextures` 使用 `EnumerateAllStmts(stmts)` 递归扫描整段，将 `if` 条件分支内的 `SetTextures` 误判为整段必然刷新，导致 `pbSlotSetters` 漏标该 `CommandList`（`V3ScheduleEmitter` 同理）。
+- **通用修复方案**：
+  1. [`Dx11ProfileMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs)：新增 `HasOwnMeshDraw` 与 `IsTextureHelperCommandList`，放宽混合 `so0` 借用前半段绘制判定以支持 `run = CommandList...`，并在 `occupiedPartIbs` 与占位替换中排除纯贴图空壳段。
+  2. [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 与 [`V3ScheduleEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/V3ScheduleEmitter.cs)：仅将**无条件顶层**（`depth == 0`）的 `run = CommandList\(?:ZZMI|PB)\SetTextures` 视为必然刷新，确保条件分支内刷新的辅助段由调用方在绘制前安全补刷 `CommandList\PB\SetTextures`。
+  3. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增 2 项回归测试（`V4Converter_SplitsHybridSo0BorrowedDraw_WhenPrefixUsesCommandListAndProducerHasTextureStub`、`V4Converter_FlushesSetTexturesAfterCommandList_WhenSetTexturesIsOnlyInsideConditionalBranch`），全量单测 **406 / 406 通过**。
+- **适用边界**：所有在混合借用段中使用 `run = CommandList...` 间接绘制、`Body` 侧留有纯贴图占位段，或在 `[CommandListRunSlotFix]` 等辅助段里以 `if CommandListSlotFix !== null ... else ps-t3 = ... endif` 条件分支刷贴图的 DX11 Mod。
+
+---
+
+### KB-034：浮波柚叶 `晴空化狸` 皮肤指纹缺少 `Body` DX11 贴图哈希致主/光照/材质贴图全漏绑
+
+- **实机症状**：
+  - 浮波柚叶 `Yuzuha_C1-yyzj-.rar`（皮肤 `晴空化狸`）转换后仅法线贴图生效，身体主贴图（31 套 `$T = 0..30`）、光照图与材质图全部未拷入 `PortTextures\` 且回退原版贴图。
+- **取证与排查过程**：
+  1. 源 `Yuzuha_C1.ini` 仅将法线贴图（`AT4..DT4`）内联在 `IB` 段 `ps-t4 = ...`，其余 Diffuse（`4f4c2b65` / `7fc53810`）、LightMap（`c3e64779` / `ac06a4c8`）、MaterialMap（`ac2f3dcb` / `58fd94ec`）均为独立 Hash 纯贴图段（含 `.1024` 变体）。
+  2. 核查 `profiles/yuzuha-ukinami.json` 发现 `晴空化狸` → `Body` 的 `knownDx11TextureHashes` 为 `null`，导致 6 个纯贴图段全部未命中。
+- **通用修复方案**：
+  1. 在 [`profiles/yuzuha-ukinami.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/yuzuha-ukinami.json) 为 `晴空化狸` → `Body` 补齐 `knownDx11Hashes`（`b298482d`）、`knownDx11VbHashes` 及上述 6 个 `knownDx11TextureHashes`（`ps-t3` / `ps-t5` / `ps-t6`），同步至 `publish\profiles\` 与本地指纹目录。
+  2. 在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增回归测试 `V4Converter_MatchesYuzuhaTanukiBodyDx11TextureHashes`。
+- **适用边界**：所有基于浮波柚叶 `晴空化狸` 皮肤且使用 Hash 纯贴图段的 DX11 Mod。
+
+---
+
+### KB-035：跨部件 `vs-cb1` 借用重定位致腰部着色器色差接缝 + `d3d12.dll` 图形 `vs-cb*` 漏查跨 Draw 拷贝快照
+
+- **实机症状**：
+  - 薇薇安 `[LL] Vivian下半身肤色出错，发色出错.zip`（`Vivian Ultimate.ini`）腰部出现一条锐利的水平明暗/阴影色差接缝（几何顶点 58 处腰环误差 `< 1e-3`、法线点积均值 `0.9998`，无几何裂隙，四张 `VivianBodyA` 贴图完全一致）。
+  - 改为原地保留在 `Body` 绘制并绑定 `vs-cb1 = ResourceVivianHeadCaputreCB1` 后，下半身整块消失；注释掉 `vs-cb1` 后肤色接缝彻底消失但下半身位置偏移。
+- **取证与排查过程**：
+  1. 源 `Vivian Ultimate.ini` 在 `[TextureOverrideVivianHeadA]`（`c4eb6168` → DX12 `be6302cd`）拷贝 `ResourceVivianHeadCaputreCB1 = copy vs-cb1 unless_null` 与 `vb0`，随后在 `[TextureOverrideVivianBodyA]`（`cd609d98` → DX12 `c1500c51`）中原地绘制下半身，使上下半身共享同一套 Body/Skin PixelShader 与 `ps-cb*`，同时用 `vs-cb1` 保持下半身与 Head 骨架根节点变换一致。
+  2. Converter V4 原 `CrossPartBorrowPass.RelocateVsCb1BorrowedDraws` 将下半身整段迁入 `be6302cd`（Head/Hair 着色器），造成上下半身 `ps-cb*` 光照参数不一致而出现腰部色差线。
+  3. 改为原地保留后，排查 `d3d12.dll` 的 `DX12CommandListExecutor.h` 发现：图形阶段执行 `vs-cb* = Resource*` 时仅查询当前 Draw 的 `mComputeSession->snapshots` 与静态文件资源，从未查询 `FindInputBufferSnapshot`（`recording` / `frameBuffers` / `persistentCopySnapshots`），查不到且无 `unless_null` 时直接调用 `ApplyGraphicsCbvNull` 清零 `vs-cb1` 导致下半身顶点塌缩消失；且 `FindPersistentCopySnapshot` 在同命令列表未提交前因 `!entry.submitted` 拒绝读取。
+- **通用修复方案**：
+  1. **ModManager / Converter V4**：在 [`CrossPartBorrowPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/CrossPartBorrowPass.cs)、[`GeometryMergePass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/GeometryMergePass.cs)、[`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs)、[`V4CompiledPlan.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4CompiledPlan.cs) 与 [`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs) 实现「原地 `vs-cb1` 跨部件借用」：源部件 `SkinnedOut` 保持持久缓冲、借用绘制留在消费者段继承其 `ps-cb*` 并为 `vs-cb* = Resource*` 自动补 `unless_null`；新增单测 `ConvertToDx12Zip_InPlaceVsCb1BorrowInheritingConsumerShader_StaysInConsumerWithPersistentSkinnedOut`（**407 / 407 通过**）。
+  2. **DX12 运行时 (`d3d12.dll`)**：在 [`DX12CustomCompute.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12CustomCompute.h) / [`DX12CustomCompute.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12CustomCompute.cpp) 新增 `DX12TryGetInputBufferSnapshot` 并放行同命令列表已录制拷贝（`entry.dirtyOnList == currentListId`），接入 [`DX12CommandListExecutor.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12CommandListExecutor.h) 图形 CBV 绑定路径，实机验证腰部色差接缝彻底消除且下半身位置/动作完全贴合。
+- **适用边界**：所有通过 `ResourceX = copy vs-cb1` + `vb0 = ResourceY` 在消费者绘制段原地借用另一部件骨架与根节点变换、以继承消费者 `ps-cb*` 材质/光影参数的 DX11 Mod。
+
+---
+
+### KB-036：共享部位切换皮肤时 PreSkin Resize 缓存残留致原皮/泳装头发炸裂 + 多部件合并骨架 `$v4_sa0_done` 与跨部件并发蒙皮致黑皮剧烈振动
+
+- **实机症状**：
+  - 蕾米埃尔 `[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip`（皮肤 `月夜密语面纱`，源 INI `RemielleBlack_MT.ini`）安装后出现两类问题：
+    1. 切换回**原皮**（`default`）或**泳装/冬羽皮**（`影栖冬羽`）时，头发炸裂成尖锐粉色三角面；
+    2. 在**黑皮**（`月夜密语面纱`）下，角色全身出现高频剧烈振动/抖动。
+- **取证与排查过程**：
+  1. **头发炸裂**：核查 `profiles/remielle.json` 发现蕾米埃尔 4 套皮肤共用同一套 `Hair`（`ib=06cbb285`, `t0=4313e19a`, `t1=ed260e07`, `bone=91`）与 `Wings`（`ib=b37e3b59`）。切黑皮时 `gPreSkinOutputResizeCache` 缓存了 `nativeU0 -> 12,186 顶点` 重定向；切回原皮/泳装皮时 `CommandList_PreSkin_Hair` 皮肤门控正确跳过了 `CustomShader_Hair_Skin` 令原版 PreSkin 写回 7,246 顶点，但 `DX12ModResolvePreSkinOutputResizeByGpuVaWithSummary` 在 `gPreSkinOutputResizeMap` 未命中时回落到 `gPreSkinOutputResizeCache` 并继续返回已失效的黑皮 12,186 顶点缓冲，与原版 7,246 顶点 `IB` 错配炸裂。
+  2. **黑皮剧烈振动**：实测 `RemielleBlackBodyBlend.buf`（242,110 顶点）与 `RemielleBlackLegsnBackBlend.buf`（94,220 顶点）均同时引用 261 根合并骨架（`v4_sa0`）。旧版 `V4PreSkinEmitter` 生成的 `[CommandList_V4_SkelBarrier_sa0]` 存在三重缺陷：① `$v4_sa0_done == 1` 在同帧或多线程 worker 命令列表再次触发 PreSkin 时直接跳过蒙皮，导致 `ExecuteNativePreSkinCommandList` 返回 `false` 回退原版蒙皮并与 Mod 蒙皮来回振荡；② 屏障内跨部件同时派发 `CustomShader_Part4_Skin` 与 `CustomShader_Body_Skin`，造成多线程命令列表并发抢写同一持久 `SkinnedOut` UAV；③ `Resource_V4_sa0_MergedDx11Bones` 与 `Resource_V4_sa0_MergedDx12Palette` 缺少 `compute_scope = command_list`，导致帧间与命令列表间写读竞争。
+- **通用修复方案**：
+  1. **DX12 运行时 (`d3d12.dll`)**：在 [`DX12ModRuntimeInternal.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12ModRuntimeInternal.h) 为 `DX12PreSkinOutputResizeCacheEntry` 增加 `bool redirectSuppressed = false;`，在 [`DX12PreSkinRuntime.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12PreSkinRuntime.cpp) 新增 `SuppressPreSkinOutputResizeForOriginalResource`：当 `ExecuteNativePreSkinCommandList` 中 `DX12RunNamedDispatchCommandList` 返回 `false`（皮肤门控跳过替换）时，立即抑制该 `nativeU0` 的缓存重定向、重建缓存区间并清理活动 resize 映射；再次命中 Mod PreSkin 时在 `AcquirePreSkinOutputResizeCacheEntry` 自动解除抑制并递增版本号。3 套非 SwapChain WARP GPU 审计全绿（`EXIT=0`）。
+  2. **ModManager / Converter V4**：在 [`V4CompiledPlan.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4CompiledPlan.cs)、[`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs) 与 [`V4PreSkinEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4PreSkinEmitter.cs) 中：① 为 `MergedDx11Bones` / `MergedDx12Palette` 启用 `compute_scope = command_list`；② 移除 `$v4_<cid>_done` 门控与跨部件皮肤派发，采用单调锁存 `$v4_<cid>_cap_*` 消除帧序死锁；③ 每个目标部件在自身的 `CommandList_PreSkin_<Part>` 中调用 `CommandList_V4_SkelBarrier_<cid>` 并以 `if $v4_<cid>_ever_ready == 1` 仅派发自身蒙皮着色器。同步更新单测 `V4_MultiPartSkeletonAssembly_EndToEnd_GenericBarrierAndMergedBoneCeiling`（**407 / 407 通过**），实机验证黑皮零振动且原皮/泳装皮头发完全正常。
+- **适用边界**：① 所有跨皮肤共用 `Hair`/`Wings` 等部位且由皮肤门控动态启停 PreSkin 的 DX12 Mod；② 所有使用 V4 `MultiPartSkeletonAssembly` 多部件合并骨架的 DX11→DX12 转换 Mod。
+
+---
+
+### KB-037：未定义 `run = CommandList*` 悬空调用阻断 V4 转换校验
+
+- **实机症状**：
+  - `德蕾琪娜.7z` 与 `[幽魂小猫]柚叶 恶魔之心 H.7z` 在 Converter V4 转换校验阶段报「引用了未定义的 CommandList」错误而被阻断无法输出。
+- **取证与排查过程**：
+  1. 检查源 DX11 INI 发现作者在删减可选模块或复用模板时，保留了指向不存在段名的 `run = CommandList...` 悬空调用（DX11 3DMigoto 运行时对未定义 `run =` 静默忽略，而 V4 `PortIniValidator` 严格校验所有 `run =` 目标是否存在）。
+- **通用修复方案**：
+  1. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 中，对指向既非内置库（`CommandList\PB\*` / `CommandList\ZZMI\*` / `CommandList\RabbitFX\*`）也未在合并后 INI 定义的悬空 `run = CommandList*` 自动安全剪枝，不再向最终 `port_v2.ini` 发射无效调用。
+  2. 重新发布 `publish\pbmm.exe` 后，`德蕾琪娜.7z` 与 `[幽魂小猫]柚叶 恶魔之心 H.7z` 均一次通过 V4 校验并正常安装进游戏。
+- **适用边界**：所有在源 DX11 INI 中残留未定义 `run = CommandList*` 悬空调用的 Mod。
+
+---
+
+### KB-038：`[CustomShader]` 延迟回退路径跳过 `SetShaderConstant` / VM / `post clear` 导致 2D 菜单缩成 `52×52` 小方块
+
+- **实机症状**：
+  - `[幽魂小猫]柚叶 恶魔之心 H.7z`（`yuzuha-ukinami-h-c3796b-v4`）在游戏内按 `H` 弹出菜单时，原本 `848×1200` 的竖版 `PortTextures\Menu.png` 被挤压成屏幕中央偏下的一个约 `52×52` 像素粉色小方块。
+- **取证与排查过程**：
+  1. 查看 `d3d12_log.txt` 发现同目录另一已安装 Mod（`remielle-ll-remielle-ultimate-alpha-lewdhand-ver-v4`）在 `[Present]` 中绑定了 `vb0 = ResourceLLHandNoActionVB`，导致 `DX12PresentProgram` 触发 `event=rejected reason=needs_game_input_layout`，所有 `[Present]` 内的 2D `CustomShader` 全部回退到延迟元素执行路径（`event=element_deferred` → `event=element_drawn`）。
+  2. 核查 `yuzuha-ukinami-h-c3796b-v4\port_v2.ini`：`x87 = $norm_width`、`y87 = $norm_height`、`z87 = $img_x`、`w87 = $img_y` 写在 `[CustomShaderDraw]` 内部而非 `[Present]` 中（同期安装的 `jane-doe-og-zzyj-3ab5c2-v4`、`yuzuha-ukinami-yuzuha_c1-yyzj-v4` 亦为相同写法）。
+  3. 排查 `d3d12.dll` 源码定位到 [`DX12CommandListExecutor.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12CommandListExecutor.h) 的 `RunRegisteredCustomShaderElement`：在非 `deferredPresetBody` 分支仅遍历 `SetShaderResource` 与 `Draw`，**完全跳过了 `SetShaderConstant`、`VariableAssignment`、`LocalVariableAssignment`、`ControlFlow`、`HandlingAbort` 与 `PostOnly`/`PostVariableAssignment`（含 `clear = ps-t100`）**；`IniParams[87]` 因此沿用了另一 Mod（`drekina-66cc66-v4`）残留的 `52 / $ww × 52 / $wh` 尺寸。同时 [`DX12Presets.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12Presets.cpp) 的 `PrepareDeferredPresetDraw` 也漏处理了 `Kind::SetShaderConstant`。
+- **通用修复方案**：
+  1. **DX12 运行时 (`d3d12.dll`)**：
+     - 在 [`DX12CommandListExecutor.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12CommandListExecutor.h)（`RunRegisteredCustomShaderElement`）中：新增 `hasVmActions` 判定与 `CommandVmRunScope` 顺序执行，统一通过 `ApplyVmAction(action, false, false)` 执行 `SetShaderConstant`、变量赋值与控制流；补齐 `SetShaderResource` 覆盖/非调用方空槽清理；为每次 `Draw`（含多 Draw 与隐式四边形兜底）实时抓取 `SnapshotDx12ElementIniParams()`；并在绘制后执行 `PostOnly`/`PostVariableAssignment`/`clear` 清理。
+     - 在 [`DX12Presets.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12Presets.cpp)（`PrepareDeferredPresetDraw`）中补齐 `Kind::SetShaderConstant` 到 `ApplyDx12CommandVmAction`。
+  2. 编译部署 `d3d12.dll`（`SHA256: B93F324FF503B8CAB9A2B63CF3E9D625E27DFA1A30007ED42352ADD3ED5B073E`）至游戏目录与 `publish\runtime\` 并同步更新 `runtime-meta.json`，实机验证柚叶 `H` 键菜单尺寸与交互完全恢复正常。
+- **适用边界**：所有在 `[CustomShader*]` 内部写入 `xN/yN/zN/wN` 常量、变量或 `clear = ps-t*`，且因同屏其他 Mod 导致 `DX12PresentProgram` 回退到延迟元素执行路径的 2D UI / 菜单 Mod。
+
+---
+
+---
+
+### KB-039：`Resource\ZZMI\WengineFX` / `GlowGradient` 被 `ZzmiSlotTargetRegex` 漏放行致实战肩膀爆亮与发光错位
+
+- **实机症状**：
+  - 林德薇恩-HC 进入实战触发专武效果时，肩膀与锁骨皮肤一片红白爆亮，裙底边缘发亮；艾尔妲-HC 披风缺少对应专武光效。
+- **取证与排查过程**：
+  1. 源 `0Lindverne.ini` 与 `0Eldreda.ini` 均通过 `Resource\ZZMI\WengineFX = ref Resource*WengineFX` 绑定了匹配 Mod 新 UV 的专武发光遮罩贴图，但 V4 生成的 `port_v2.ini` 与 `PortTextures\` 完全丢失了该贴图。
+  2. 核查 `DrawLoweringPass.cs`：`TryMapSemanticToPbSlotResource` 已支持 `WengineFx*` / `GlowGradient` → `Resource\PB\GlowMap`，但入口正则 `ZzmiSlotTargetRegex` 仅放行 `(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap)`；且 `Dx11ConverterIr.ResolveTextureSlot` 未将 `WengineFx*`/`GlowGradient` 映射到 `ps-t7`。
+- **根本原因**：
+  - 入口正则漏写 `WengineFx\d*`、`GlowGradient`、`GlowMap\d*`，导致所有非 `EmptyGlowMap` 的自定义专武发光贴图被前端静默丢弃，游戏继续把原版 UV 发光遮罩贴在 Mod 新 UV 上。
+- **通用修复方案**：
+  1. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 扩展 `ZzmiSlotTargetRegex` 支持 `GlowMap\d*|GlowGradient|WengineFx\d*`。
+  2. 在 [`Dx11ConverterIr.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ConverterIr.cs) 修正 `ResolveTextureSlot` 与 `CollectBoundPsSlots`，正确映射到 `ps-t7`。
+  3. 在 [`V4Phase5StaticSlotTruthTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase5StaticSlotTruthTests.cs) 补充回归单测 `V4_PrintTextOverlay_AndWengineFx_SynthesizesDdsAndMapsGlowMap`。
+- **适用边界**：所有携带自定义 `WengineFX` / `GlowGradient` / `GlowMap2..3` 贴图的 DX11 角色 Mod。
+
+---
+
+### KB-040：特殊半透明子网格（林德薇恩 `BodyC`）`ps-t5` 非标准 `LightMap` 槽致背面纯品红 `#FF00FF`
+
+- **实机症状**：
+  - 林德薇恩-HC 正面裙底半透明蕾丝正常，但从背面看裙底边缘变成两片刺眼纯品红 `#FF00FF`；若强制去掉全套 `SetTextures` 或仅绑 `Diffuse`，品红消失但半透明蕾丝退化为实心灰。
+- **取证与排查过程**：
+  1. DX11 原版实机对照确认正面与背面均为半透明渐变蕾丝。
+  2. DX12 四象限热重载验证：`MaterialMap`（`ps-t6`）携带半透明遮罩，而向 `BodyC` 写入 `LightMap`（`ps-t5`）必然导致背面纯品红；仅去掉 `BodyC` 的 `LightMap` 后，正面半透明、背面颜色和大腿环镂空全部恢复正常。
+- **根本原因**：
+  - DX12 `pb_core.ini` 在 `NativePaletteViews = 1` 下按槽位序号动态路由，但林德薇恩 `BodyC` 的半透明星空/蕾丝裙摆着色器 `ps-t5` 并非标准 `LightMap` 槽；同时 `pb_core.ini` `if $pb_is_color_pass == 0` 的 3 槽位兜底分支条件过宽（仅判 `ps-t2->width > 0`），易误覆非标准材质。
+- **通用修复方案**：
+  1. 在 [`CharacterProfileModels.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Models/CharacterProfileModels.cs) 的 `PartDrawRange` 新增数据驱动字段 `SkipPbSlots`（JSON: `skipPbSlots`），在 [`profiles/lindverne.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/lindverne.json) 为 `BodyC` 配置 `["LightMap"]`。
+  2. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 跳过 `ctx.SkipPbSlots` 指定的语义槽位；在 [`CharacterProfileService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/CharacterProfileService.cs) 的 `MergePartPreservingHistory` 保留已有 range 的 `SkipPbSlots`。
+  3. 在 [`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs) 收紧 `pb_core.ini` 3 槽位兜底分支条件，要求 `ps-t2` 为正方形 2D sRGB 颜色贴图（`width >= 64 && width == height && array == 1 && format in (99,72,78,29)`）。
+  4. 补充回归单测 `V4_ExternalDeltaTime_AndBodyCSkipLightMap_LowerCleanly`。
+- **适用边界**：所有角色中存在非标准 PBR 槽位布局的特殊半透明/特效子网格（数据驱动按 range 声明 `skipPbSlots` 即可）。
+
+---
+
+### KB-041：`CommandList\ZZMIv1\PrintText` 纯文本菜单缺失致 `$help == 1` 子热键盲操
+
+- **实机症状**：
+  - 挽昼 德蕾琪娜-HC / 林德薇恩-HC / 艾尔妲-HC 按 `Ctrl+Alt+1/2/3` 无菜单弹出，但绝大多数换装热键都带有 `condition = $active == 1 && $help == 1`，导致用户无法看到按键提示与开关状态。
+- **取证与排查过程**：
+  1. 源 INI 通过 `Resource\ZZMIv1\Text = ref ResourceHelpText`（`.buf` 纯文本）+ `Resource\ZZMIv1\TextParams`（NDC 坐标/前景色/背景色/边距）+ `run = CommandList\ZZMIv1\PrintText` 调用 DX11 ZZMI 专属文本打印库。
+  2. DX12 端无此文本渲染库，原 V4 管线直接将其剪枝。
+- **根本原因**：
+  - V4 缺少对 `ZZMIv1/XXMI` `PrintText` 外部文本菜单的转译支持。
+- **通用修复方案**：
+  1. 新增 [`PrintTextOverlayPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PrintTextOverlayPass.cs)，离线解析 `.buf`/内联文本与 `TextParams`，使用 Win32 GDI32 抗锯齿渲染（纯白掩码混合避免 GDI32 Alpha 清零）生成 Top-Down `R8G8B8A8_UNORM` DDS 贴图，并合成 `[CustomShader_V4_PrintText_N]` 调用内置 `shaders\generic_draw_2d_dx12.hlsl` 绘制。
+  2. 在 [`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs) 中将 `meg.SynthesizedTextureResources` 置于 `LiveResourceNames` 循环之前显式物化，避免被 `UnsupportedEffectPruner` 重建 `meg.Resources` 后的 `alreadyEmittedRes` 短路跳过。
+  3. 补充回归单测 `V4_PrintTextOverlay_AndWengineFx_SynthesizesDdsAndMapsGlowMap`。
+- **适用边界**：所有基于 `CommandList\ZZMIv1\PrintText` / `ZZMI\PrintText` / `XXMI\PrintText` 实现纯文本按键提示面板的 DX11 Mod。
+
+---
+
+### KB-042：纯 Skip 隐藏包热键失效（缺 `$pb_active = 1`）与抓帧合并顶占原语义部位名
+
+- **实机症状**：
+  - 蕾米埃尔「隐藏武器的翅膀」转换后默认生效，但按 `Alt+9` 无法开关（因 `[KeyRemielleWinglessToggle]` 挂了 `condition = $pb_active > 0`，但 5 个 `[TextureOverride_*_Skip_*]` 段未写 `$pb_active = 1`）。
+  - 补抓蕾米埃尔战斗武器部件入库后，新 IB `726db024` 顶点数排前被自动命名为 `Hair`，把原有 `Hair`/`Wings`/`Face`/`EyeBrows` 全部顺延改名为 `Part4`/`Part5`/`Part6`/`Part11`。
+- **根本原因**：
+  1. `V4DrawEmitter` 发射纯 `[TextureOverride_*_Skip_*]` 段时遗漏了 `$pb_active = 1` 注入。
+  2. `CharacterProfileService.MergeSkinPreservingHistory` 同版本合并时，允许新 IB 按自动分配的 `PartId`（如 `Hair`）抢占仍在 `updated` 中出现的旧 IB。
+- **通用修复方案**：
+  1. 在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 的纯 Skip 段发射逻辑中按需补写 `$pb_active = 1`。
+  2. 在 [`CharacterProfileService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/CharacterProfileService.cs) 中禁止同版本新 IB 抢占老 IB，强制保留已有 IB 的策展语义部位名并将冲突新增 IB 顺延改名为 `PartN`，并补充回归单测 `MergeSkinPreservingHistory_PreservesCuratedPartIds_AndShiftsNewCollidingIbToPartN`。
+- **适用边界**：所有纯部件隐藏包以及所有角色战斗/配件增量补抓入库场景。
+
+---
+
+### KB-043：DX11 外部时间插件变量 `$\Time\DeltaTime` 触发跨命名空间拦截
+
+- **实机症状**：
+  - 「部件-伊德海莉-七彩触手」在 V4 转换时被诊断拦截：`v3-unresolved-namespace-var`（`[Present]` 引用了未解析外部变量 `$\Time\DeltaTime`）。
+- **根本原因**：
+  - Mod 依赖 DX11 外部时间插件提供帧间时间差 `$\Time\DeltaTime` 驱动色相动画，在 DX12 下该跨命名空间变量恒为 0。
+- **通用修复方案**：
+  - 在 [`PrintTextOverlayPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PrintTextOverlayPass.cs) 新增 `LowerExternalDeltaTime`，自动将 `$\Time\DeltaTime` 替换为 `$pb_v4_dt`，并在 `[Constants]` 与首个 `[Present]` 顶部注入基于内置 `time` 的带钳位（`[0, 0.25]`）帧差计算；补充回归单测 `V4_ExternalDeltaTime_AndBodyCSkipLightMap_LowerCleanly`。
+- **适用边界**：所有在 `[Present]`/`CommandList` 中引用 `$\Time\DeltaTime` 驱动彩虹变色或平滑动画的 DX11 Mod。
+
+---
+
+### KB-044：DX11 `vs-t0` 骨骼驱动物理 CS（鞋跟弹簧/铰链摆动）对接 DX12 PreSkin 原生调色板
+
+- **实机症状**：
+  - 知更鸟 `知更鸟.zip`（伊德海莉彩绘 + 穆勒鞋后跟精修 + 碧海星泪妆）在 V4 自动转换时，其物理弹簧着色器 `[CustomShaderMuleSpring]` 因写有 `cs-t1 = ref vs-t0` 被 `UnsupportedEffectPruner` 剪枝，导致下游 `[CustomShaderMulePose]` 与 `ResourceMulePosition` 断链、未能关联静态位置缓冲而被诊断拦截。
+- **取证与排查过程**：
+  1. 拆解 `MuleSpring.hlsl` 与 `MulePose.hlsl`：
+     - `MuleSpring.hlsl` 从 DX11 `vs-t0`（每骨 3×`float4` 行主序）读取髋/脚/脚趾骨骼，解算左右脚独立弹簧角度并写入 96 字节跨帧持久状态缓冲 `ResourceMuleState`（`RWBuffer<float>`）；
+     - `MulePose.hlsl` 读取 `ResourceMuleState` 与 `ShoeMask.buf`，对 40 字节基础位置缓冲执行后跟铰链旋转并写入 `ResourceMulePosition`，再交给蒙皮。
+- **根本原因**：
+  - DX11 下物理 CS 通过 `vs-t0` 借用游戏实时骨骼调色板；DX12 在 `NativePaletteViews = 1` 下没有 `vs-t0`，而是在 `CommandList_PreSkin_*` 阶段通过 `cs_preskin_palette_resource` 零拷贝暴露 64 字节列主序 `StructuredBuffer<Bone64>`（`Resource_Body_LivePalette`）。
+- **移植与落地方案**：
+  1. 将 `MuleSpring.hlsl` 改写为 SM6 版本，直接绑定 `StructuredBuffer<Bone64> Bones : register(t1)` 并按列转行还原 `float3x4`（与 `generic_dx12_palette_to_dx11_bones48.hlsl` 等价），免除中间拷贝；
+  2. 将 `MulePose.hlsl` 改写为 40 字节 `StructuredBuffer<Vertex>` → `RWStructuredBuffer<Vertex>`，输出缓冲 `ResourceMulePosition` 标记 `compute_scope = command_list` + `compute_full_write = 1`，而跨帧弹簧状态缓冲 `ResourceMuleState` 保持持久（不加 `compute_scope`）；
+  3. 使用 `DxcCompilerInterop.CompileToSm6` 预编译为零售签名 `.cso`（`mule_spring_dx12.cso`、`mule_pose_dx12.cso`），挂载在 `[CommandList_PreSkin_Body]` 的 `generic_lbs_skin_dx12.cso` 之前，并将 `[CustomShader_Body_Skin]` 的 `cs-t0` 指向 `ResourceMulePosition`；实机跑跳抬脚验证后跟弹簧物理完全正常、零诊断错误。
+- **适用边界**：所有在 DX11 `DRAW_TYPE == 1` 阶段通过 `vs-t0` 骨骼调色板驱动自定义弹簧/铰链/布料顶点预变形 CS 的高阶物理 Mod。
+
+---
+
+### KB-045：仪玄默认皮肤缺失 DX11 贴图哈希与静态葫芦内胆（`ceb9021f`）残留
+
+- **实机症状**：
+  - 将 GameBanana `Yixuan Divine Bird` 的 3 个拆分包（主体包 `simple_toggle`、独立头发包 `hair`、`skiphulu.zip`）独立转换并启用后，预检提示 `Body`/`Hair` 未命中主贴图且 `HULU1(0fdae851)`/`HULU2(0219df6e)` 未命中；实机切回默认皮肤后，葫芦外壳已被 `skiphulu`（`Part5 / 99746d2a`）隐藏，但后腰正中仍残留一块黑色半椭圆形网格（葫芦内部墨水液面/内胆）。
+- **取证与排查过程**：
+  1. 核查 [`profiles/yixuan.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/yixuan.json) 默认皮肤：`Body`、`Hair`、`Part3` 的 `knownDx11TextureHashes` 均为 `null`，导致 DBMT/Catter 生成的 Hash 贴图覆写段（`Yixuan_Texture.ini` / `YixuanHair_Texture.ini`）无法自动绑定到 `ps-t3/t5/t6`。
+  2. 实机在仪玄默认皮肤角色界面执行 `pbmm skin-probe`，核对全帧 9 个 PreSkin 均已收录，紧跟葫芦 `Part5 (99746d2a)` 之后存在一个 24 顶点 / 66 索引的非 PreSkin 静态网格 `IB = ceb9021f`（`PS = ceba6b7808ceb3b8`）；热重载跳过 `ceb9021f` 后后腰黑块立刻消失。
+- **根本原因**：
+  - 仪玄默认皮肤指纹缺失 `Body`/`Hair`/`Part3` 的历史 DX11 贴图哈希，且漏收无 PreSkin 的静态子部件 `HuluInner`（`ceb9021f`）。
+- **通用修复方案**：
+  1. 在 [`profiles/yixuan.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/yixuan.json) 默认皮肤补全 `Body`（`2a4f37a6`/`d7db2bc6` 等）、`Hair`（`7e38b38b`/`84fe943d` 等）、`Part3`（`e6dca725`/`1fcedcc3` 等）的 `knownDx11TextureHashes`。
+  2. 新增静态部件 `HuluInner`（`dx12IbHash: "ceb9021f"`, `0+66`, `preSkin: null`, `knownDx11Hashes: ["0fdae851", "0219df6e"]`）。重新转换 3 个独立包后全部 0 错误 / 0 警告且后腰零残留。
+- **适用边界**：所有针对仪玄默认皮肤使用 DBMT Hash 贴图替换或隐藏腰间葫芦的 DX11 Mod。
+
+---
+
+### KB-046：原始 `ps-tN` 槽位保存/恢复误晋升为 `Resource\PB\Diffuse` 致 `ps == 2` 描边变鲜红
+
+- **实机症状**：
+  - `Eldreda Sunbringer Night Vine full ver 4.2.zip` 转换后，在**角色界面和战斗界面**中，3 个头发差分里有 2 个（Mod 新发型 `$v117 == 0/1`）在前发与刘海边缘出现一圈刺眼**鲜红色轮廓线**；第 3 个原版发型（`$v117 == 2`）正常，且大世界场景全部正常。
+- **取证与排查过程**：
+  1. 对照源 `a.ini` 的 `e12e13f8`（艾尔妲 `Legs` = 长发）绘制流程：`$v117 == 0/1` 会先调用 `CommandList231A` 将原始 `ps-t2..ps-t7` 备份到 `Resource231T2..T7`，调用 `CommandList022` 清空 GlowMap 后再原样恢复 `ps-t2..ps-t7 = ref Resource231T2..T7`，随后绘制前发 `CommandList057`。
+  2. 检查转换后 `port_v2.ini` 的 `[CommandList231A]`：`ps-t3 = ref Resource231T3` 被误降低为 `Resource\PB\Diffuse = ref Resource231T3`，且在 `CommandList057` 前触发了 `run = CommandList\PB\SetTextures`。
+- **根本原因**：
+  - 在角色界面和战斗界面的描边 Pass（`ps == 2` / `6ca74992200d35ca`）中，`ps-t2` 才是头发 Diffuse，而 `ps-t3` 绑定的是原版头发的 **LightMap（红通道高亮）**。
+  - `DrawLoweringPass.EmitDirectPsSlotBinding` 未识别「从 `ps-tN` 捕获又恢复回同一 `ps-tN`」的原始槽位备份，将其晋升为语义槽 `Resource\PB\Diffuse`；随后 `pb_core.ini` 的 `if ps == 2` 分支（KB-011）把 `Resource\PB\Diffuse` 写入 `ps-t2`，等价于把原版 `ps-t3` LightMap 串槽塞进了描边 Diffuse，渲染出鲜红描边。
+- **通用修复方案**：
+  1. 在 [`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs) 新增 `BuildSavedRawPsSlotResources`，自动识别所有通过 `ResourceX = ref ps-tN`（`N ∈ 0..15`）捕获的原始槽位备份。
+  2. 在 `EmitDirectPsSlotBinding` 中，当写回目标槽位与捕获来源槽位一致（`savedSlot == slotNum`）时，直接发射 `ps-tN = ref ResourceX`，禁止晋升为 `Resource\PB\*` 语义槽。
+  3. 在 [`V4Phase5StaticSlotTruthTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase5StaticSlotTruthTests.cs) 新增回归单测 `V4_SavedRawPsSlotRestore_DoesNotPromoteToPbDiffuse`。
+- **适用边界**：所有在辅助 `CommandList` 中暂存并恢复原始 `ps-t0..15` 槽位的复杂 DX11 Mod（同时避免 `ps-t7` MatCap 阵列恢复被误路由到 `Resource\PB\GlowMap`）。
+
+---
+
+### KB-047：IB 段无绘制 `ResourceX = copy vb0` 跨部件生产者漏生成 PreSkin 致上身爆模拉丝
+
+- **实机症状**：
+  - 星见雅 `daisymeow_miyabi_elegant_gown_-_simple_toggle_bc85d.zip` 转换后零诊断错误，但进游戏后**上身/胸口拉丝爆模成大片尖锐三角面**，而头发、脸部妆容、裙摆下身与武器均完全正常。
+- **取证与排查过程**：
+  1. 检查源 `Miyabi/Miyabi.ini`：`[TextureOverrideMiyabiBodyA]`（`981c1a1e`，对应星见雅指纹 `Hair` / `41ce04eb`）将所有 `drawindexed` 注释掉，仅执行 `ResourceBodyVB = copy vb0`；随后下身 `[TextureOverrideMiyabiLegsA]`（`d8003df3`，对应 `Body` / `73147da4`）在画完下身后于中段切入 `ib = ResourceMiyabiBodyAIB` + `vb0 = ResourceBodyVB` + `vb1 = ResourceMiyabiBodyTexcoord` 绘制上身。
+  2. 检查转换产物 `port_v2.ini`：`[TextureOverride_PreSkin_Hair]` 完全缺失，且 `[TextureOverride_Body_BodyA_2Draw]` 中段未切换 `vb0`，导致上身索引错读下身 `Resource_Body_SkinnedOut` 顶点。
+- **根本原因**：
+  - `Dx11ProfileMatcher.RedirectPureSo0BorrowedDrawsToProducerPart` 仅从 `vg.So0AliasResources`（VB 段内的 `ref so0`）收集生产者别名，未扫描 IB 段（含因无 `drawindexed` 被降为 `IsNullIb` 的生产者段）内的 `ResourceX = copy|ref vb0|so0`，导致 `so0ProducerByAlias` 为空而提前返回，未触发混合段拆分与 skip-only PreSkin 生产者挂载。
+- **通用修复方案**：
+  1. 在 [`Dx11ProfileMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs) 的 `RedirectPureSo0BorrowedDrawsToProducerPart` 中补充扫描 `curMatches` 所有匹配 IB 段（含 `IsNullIb` 生产者）的 `ResourceX = copy|ref vb0|so0` 别名并关联其 `VbGroup`。
+  2. 在 [`V4Phase5StaticSlotTruthTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase5StaticSlotTruthTests.cs) 新增回归单测 `V4_IbSectionCopyVb0Producer_EmitsPreSkinAndCrossPartBorrow`。
+- **适用边界**：所有通过 IB 段 `copy vb0` / `ref vb0`（而非 VB 段 `ref so0`）将蒙皮后顶点跨部件借用给另一着色器 Pass 绘制的 DX11 Mod。
+
+---
+
+### KB-048：Mod 自建 `namespace = ZZMI\*` 段落被 `PreSkinPlanAssemblyPass` 误过滤致未定义调用报错
+
+- **实机症状**：
+  - `sunbringerdracaenechristmas_gb_base.7z`（德蕾琪娜圣诞）预检通过（7/7 网格），但转换校验报错：`段 [TextureOverride_Hair_HairA_5Draw] 调用了未定义的段落 [CommandList_ns_ZZMI_SheerStockings_DracXmas_Apply / Clear]`。
+- **根本原因**：
+  - 源 Mod 子 INI 使用了 `namespace = ZZMI\SheerStockings`，扁平化后段落名变为 `CommandList_ns_ZZMI_SheerStockings_*`；`DrawLoweringPass` 认为该段在 `meg.Documents` 中已定义并保留了 `run =` 调用，但 `PreSkinPlanAssemblyPass.BuildUnifiedReachabilityClosure` 用 `!sec.Name.Contains("ZZMI")` 试图跳过外部内置库时将其一并过滤，导致输出 INI 缺失定义段。
+- **通用修复方案**：
+  1. 在 [`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs) 将过滤条件收窄为 `!sec.Name.Contains(@"\ZZMI", StringComparison.OrdinalIgnoreCase)`（仅跳过真正的外部 `\ZZMI\` 路径，保留扁平化后的 `CommandList_ns_ZZMI_*`）。
+  2. 在 [`V4Phase5StaticSlotTruthTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase5StaticSlotTruthTests.cs) 新增回归单测 `V4_ModDefinedNamespacedZzmiCommandList_IsPreservedInReachabilityClosure`。
+- **适用边界**：所有在自建子 INI 中声明 `namespace = ZZMI\...`（如 `ZZMI\SheerStockings` 等）的 DX11 Mod。
+
+---
+
+### KB-049：Fexsc 顶点姿态采样物理 CS（`Motion.hlsl`）DX12 零拷贝移植范式 & 爱芮双形态指纹补全
+
+- **实机症状**：
+  1. `cowdreda_elkini_final_by_fexsc.zip`（艾尔妲奶牛比基尼）携带 Fexsc 软体/尾巴/牛耳/丝带/牛铃物理着色器 `Motion.hlsl`（在 Draw 阶段通过 `ResourcePoseSample = copy vb0->Region(0, 640)` 采前 16 个已蒙皮顶点，原地写回 `ResourceMotionWork` 供下一帧蒙皮）；V4 剪枝该物理 CS 后 `Body` 位置流断链被拦截。
+  2. `Aria皮肤上有黑圈.zip`（爱芮）转换后皮肤出现原版机械关节暗斑黑圈，且角色默认皮肤与「不和谐音」皮肤存在未收录的第二形态。
+- **移植与修复方案**：
+  1. **Fexsc `Motion.hlsl` 通用移植范式**（与 KB-044 `vs-t0` 骨骼驱动物理并列）：
+     - 将 `Motion.hlsl` 中的 typed `Buffer<float>` / `RWBuffer<float>` / `Buffer<float4>` 替换为 `StructuredBuffer<SkinnedVert>` / `RWStructuredBuffer<SkinnedVert>` / `StructuredBuffer<float3>` / `StructuredBuffer<float4>`（原 340 行物理求解代码零改动），经 `DxcCompilerInterop.CompileToSm6` 预编译为零售签名 `shaders\motion_dx12.cso`；
+     - 将 `[Resource_Body_Position]` 设为持久 `RWStructuredBuffer`（`stride = 40`，不加 `compute_scope = command_list`），在 `[CommandList_PreSkin_Body]` 的 `run = CustomShader_Body_Skin` 之后直接紧跟 `run = CustomShaderMotion`，以 `cs-t0 = Resource_Body_SkinnedOut` 零拷贝读取当前帧蒙皮姿态并写回 `cs-u0 = Resource_Body_Position`（`cs-u1 = ResourceMotionState` 保持持久），免除 `copy vb0->Region`；实机验证软体抖动、尾巴/牛耳/丝带/牛铃与全部 38 张贴图及切换键完全正常。
+  2. **爱芮指纹补全**（[`profiles/aria.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/aria.json)）：
+     - 补齐默认皮肤 `Body`/`Hair` 的 4 个 DX11 `LightMap` 哈希（`ab389fa7`/`f575fc9d`、`34c4faaa`/`34583b2b`）与 2 个 `MaterialMap` 哈希，皮肤黑圈彻底消失；
+     - 同皮肤多形态按「同一 `skin` 内追加 `Form2*` 独立 `partId`」原则收录：`default`（双形态 12 部件）、`萌力加载中`（6 部件，形态 2 与默认皮肤共用）、`不和谐音`（双形态 11 部件，含独有 1-bone 配件 `Form2Extra / 24d64b25`）。
+- **适用边界**：所有 Fexsc 系列 `copy vb0->Region` 物理抖动 Mod，以及绝区零中单皮肤多形态角色的指纹建档。
 
 ---
 

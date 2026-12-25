@@ -1214,10 +1214,11 @@ public sealed class CharacterProfileService
                     var cand = existing.Parts[i];
                     if (!cand.PartId.Equals(part.PartId, StringComparison.OrdinalIgnoreCase)) continue;
                     if (sameGameVersion
-                        && GenericAutoPartIdRegex.IsMatch(part.PartId)
                         && !string.IsNullOrWhiteSpace(cand.Dx12IbHash)
                         && !string.IsNullOrWhiteSpace(part.Dx12IbHash)
-                        && !cand.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase))
+                        && !cand.Dx12IbHash.Equals(part.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                        && (GenericAutoPartIdRegex.IsMatch(part.PartId)
+                            || updatedIbCounts.ContainsKey(cand.Dx12IbHash.Trim())))
                     {
                         continue;
                     }
@@ -1229,11 +1230,47 @@ public sealed class CharacterProfileService
             if (matchIdx >= 0)
             {
                 consumedExisting.Add(matchIdx);
-                mergedParts.Add(MergePartPreservingHistory(existing.Parts[matchIdx], part));
+                var existingPart = existing.Parts[matchIdx];
+                var merged = MergePartPreservingHistory(existingPart, part);
+                // Preserve curated semantic part names (e.g. Hair / Wings / Face / EyeBrows) when a fresh probe
+                // shifts an existing IB into a generic PartN slot because newly captured combat/accessory IBs were inserted ahead of it.
+                if (IsGenericAutoPartId(merged.PartId) && !IsGenericAutoPartId(existingPart.PartId))
+                {
+                    merged = RenamePartId(merged, existingPart.PartId, existingPart.DisplayName);
+                }
+                mergedParts.Add(merged);
             }
             else
             {
                 mergedParts.Add(EnsurePartDx12History(part));
+            }
+        }
+
+        // Resolve any PartId collision where a newly added IB took a curated semantic name (e.g. "Hair")
+        // that was just restored to its original existing IB above: rename the *newly added* part to PartN.
+        var existingIbSet = new HashSet<string>(
+            existing.Parts.Where(p => !string.IsNullOrWhiteSpace(p.Dx12IbHash)).Select(p => p.Dx12IbHash.Trim()),
+            StringComparer.OrdinalIgnoreCase);
+        var reservedCuratedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mp in mergedParts)
+        {
+            if (!string.IsNullOrWhiteSpace(mp.Dx12IbHash) && existingIbSet.Contains(mp.Dx12IbHash.Trim()))
+            {
+                reservedCuratedIds.Add(mp.PartId);
+            }
+        }
+        var allUsedIds = new HashSet<string>(reservedCuratedIds, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < mergedParts.Count; i++)
+        {
+            var mp = mergedParts[i];
+            var isExistingIb = !string.IsNullOrWhiteSpace(mp.Dx12IbHash) && existingIbSet.Contains(mp.Dx12IbHash.Trim());
+            if (isExistingIb) continue;
+            if (!allUsedIds.Add(mp.PartId))
+            {
+                var nextNum = 3;
+                while (!allUsedIds.Add($"Part{nextNum}")) nextNum++;
+                var newId = $"Part{nextNum}";
+                mergedParts[i] = RenamePartId(mp, newId, $"配件/部件 ({newId})");
             }
         }
 
@@ -1309,6 +1346,26 @@ public sealed class CharacterProfileService
         };
     }
 
+    private static bool IsGenericAutoPartId(string? partId) =>
+        !string.IsNullOrWhiteSpace(partId)
+        && Regex.IsMatch(partId.Trim(), @"^Part\d+$", RegexOptions.IgnoreCase);
+
+    private static CharacterPartProfile RenamePartId(CharacterPartProfile part, string newPartId, string newDisplayName)
+    {
+        var oldPrefix = part.PartId;
+        var renamedRanges = part.Ranges
+            .Select((r, idx) => r.SubpartName.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase)
+                ? r with { SubpartName = newPartId + r.SubpartName[oldPrefix.Length..] }
+                : (string.IsNullOrWhiteSpace(r.SubpartName) ? r with { SubpartName = $"{newPartId}{(char)('A' + idx)}" } : r))
+            .ToList();
+        return part with
+        {
+            PartId = newPartId,
+            DisplayName = string.IsNullOrWhiteSpace(newDisplayName) ? newPartId : newDisplayName,
+            Ranges = renamedRanges
+        };
+    }
+
     public static CharacterPartProfile MergePartPreservingHistory(CharacterPartProfile existing, CharacterPartProfile updated)
     {
         var dx12Ibs = MergeHashLists(existing.KnownDx12IbHashes, updated.KnownDx12IbHashes, existing.Dx12IbHash, updated.Dx12IbHash);
@@ -1362,8 +1419,27 @@ public sealed class CharacterProfileService
             };
         }
 
+        var mergedRanges = updated.Ranges;
+        if (existing.Ranges is { Count: > 0 } && updated.Ranges is { Count: > 0 })
+        {
+            var hasExistingSkip = existing.Ranges.Any(r => r.SkipPbSlots is { Count: > 0 });
+            if (hasExistingSkip)
+            {
+                mergedRanges = updated.Ranges.Select(ur =>
+                {
+                    if (ur.SkipPbSlots is { Count: > 0 }) return ur;
+                    var match = existing.Ranges.FirstOrDefault(er =>
+                        er.SkipPbSlots is { Count: > 0 }
+                        && (string.Equals(er.SubpartName, ur.SubpartName, StringComparison.OrdinalIgnoreCase)
+                            || (er.FirstIndex == ur.FirstIndex && er.IndexCount == ur.IndexCount)));
+                    return match is not null ? ur with { SkipPbSlots = [.. match.SkipPbSlots!] } : ur;
+                }).ToList();
+            }
+        }
+
         return updated with
         {
+            Ranges = mergedRanges,
             PreSkin = mergedPreSkin,
             KnownDx11Hashes = dx11Ibs.Count > 0 ? dx11Ibs : null,
             KnownDx11VbHashes = dx11Vbs.Count > 0 ? dx11Vbs : null,

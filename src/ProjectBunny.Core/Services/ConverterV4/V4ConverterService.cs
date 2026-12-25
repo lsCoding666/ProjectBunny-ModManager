@@ -391,6 +391,7 @@ public sealed class V4ConverterService
 
         // Execute V4 ModExecutionGraph passes in deterministic compiler order:
         SaveRestoreEliminationPass.Apply(meg);
+        PrintTextOverlayPass.Apply(meg);
         UnsupportedEffectPruner.Apply(meg);
         PreSkinChainBuilder.Apply(meg);
         OffscreenBakeBuilder.Apply(meg);
@@ -410,6 +411,7 @@ public sealed class V4ConverterService
         var extraCallables = meg.EmittedCbvPatchShaderSections
             .Select(s => s.Name)
             .Concat(meg.EmittedStandaloneMorphShaderSections.Select(s => s.Name))
+            .Concat(meg.EmittedUiOverlayShaderSections.Select(s => s.Name))
             .ToList();
 
         // Phase 1: Analyze AST directly without BuildNormalizedOverlayVfs -> Dx11ModFrontend.Parse round-trip.

@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ProjectBunny.Core.Models;
+using SharpCompress.Archives;
+using SharpCompress.Readers;
 
 namespace ProjectBunny.Core.Services;
 
@@ -846,14 +848,12 @@ public sealed class Dx12ModService
             "                Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
             "            endif\r\n" +
             "        else\r\n" +
-            "            if ps-t2->width > 0\r\n" +
-            "                if ps-t2->format != 53\r\n" +
-            "                    if ps-t3->format != 53\r\n" +
-            "                        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
-            "                        ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "                        if ps-t4->width > 0\r\n" +
-            "                            ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "                        endif\r\n" +
+            "            if ps-t2->width >= 64 && ps-t2->width == ps-t2->height && ps-t2->array == 1 && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29)\r\n" +
+            "                if ps-t3->format != 53\r\n" +
+            "                    ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "                    ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    if ps-t4->width > 0\r\n" +
+            "                        ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                    endif\r\n" +
             "                endif\r\n" +
             "            endif\r\n" +
@@ -2531,16 +2531,21 @@ public sealed class Dx12ModService
         bool autoDisableConflicts = true)
     {
         var game = ValidateGameDirectory(gameDirectory);
-        if (!File.Exists(zipPath) || !Path.GetExtension(zipPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+        var archiveExt = Path.GetExtension(zipPath);
+        var isSupportedArchive = archiveExt.Equals(".zip", StringComparison.OrdinalIgnoreCase)
+            || archiveExt.Equals(".7z", StringComparison.OrdinalIgnoreCase)
+            || archiveExt.Equals(".rar", StringComparison.OrdinalIgnoreCase);
+        if (!File.Exists(zipPath) || !isSupportedArchive)
         {
-            throw new InvalidOperationException("只能导入存在的 DX12 Mod ZIP 安装包。");
+            throw new InvalidOperationException("只能导入存在的 DX12 Mod 安装包（支持 .zip / .7z / .rar）。");
         }
 
         return ExecuteWithLock(game, () =>
         {
             var storeMods = Path.Combine(game, StoreFolder, "mods");
-            using var archive = ZipFile.OpenRead(zipPath);
-            var pkg = InspectPackage(archive, Path.GetFileNameWithoutExtension(zipPath));
+            Directory.CreateDirectory(storeMods);
+            using var archiveSession = PackageArchiveSession.Open(zipPath, storeMods);
+            var pkg = InspectPackage(archiveSession.Members, Path.GetFileNameWithoutExtension(zipPath));
 
             var destination = Path.Combine(storeMods, pkg.Id);
             var existingExists = Directory.Exists(destination);
@@ -2565,7 +2570,7 @@ public sealed class Dx12ModService
                 }
             }
 
-            var entryBytes = ReadZipEntryBytes(pkg.Assets[pkg.EntryRelativePosix]);
+            var entryBytes = pkg.Assets[pkg.EntryRelativePosix].ReadBytes();
             var entryHash = ComputeSha256Hex(entryBytes);
             var record = new InstallRecord
             {
@@ -2644,9 +2649,7 @@ public sealed class Dx12ModService
                 {
                     var target = Path.Combine(stage, relPosix.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    using var reader = entry.Open();
-                    using var writer = File.Create(target);
-                    reader.CopyTo(writer);
+                    entry.WriteToFile(target);
                 }
 
                 if (!string.IsNullOrWhiteSpace(previewImageSourcePath)
@@ -3630,41 +3633,15 @@ public sealed class Dx12ModService
         return action();
     }
 
-    private static InspectedPackage InspectPackage(ZipArchive archive, string fallbackLabel)
+    private static InspectedPackage InspectPackage(Dictionary<string, PackageAssetEntry> members, string fallbackLabel)
     {
-        var members = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
-        var folded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var entry in archive.Entries)
-        {
-            // Check POSIX symlink bit in external attributes (0120000 << 16).
-            var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
-            if (unixMode == 0xA000)
-            {
-                throw new InvalidOperationException("DX12 安装包不能包含符号链接。");
-            }
-
-            if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
-            {
-                continue;
-            }
-
-            var validated = D3dxIniParser.ValidateMemberPath(entry.FullName);
-            if (!folded.Add(validated))
-            {
-                throw new InvalidOperationException($"ZIP 里有重复路径：{validated}");
-            }
-
-            members[validated] = entry;
-        }
-
         var manifests = members.Keys
             .Where(p => GetPosixFileName(p).Equals(PackageManifestName, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         if (manifests.Count > 1)
         {
-            throw new InvalidOperationException("一个 ZIP 只能包含一个 DX12 安装包清单。");
+            throw new InvalidOperationException("一个压缩包只能包含一个 DX12 安装包清单。");
         }
 
         string id;
@@ -3680,7 +3657,7 @@ public sealed class Dx12ModService
         if (manifests.Count == 1)
         {
             var manifestPath = manifests[0];
-            var manifestText = D3dxIniParser.DecodeUtf8(ReadZipEntryBytes(members[manifestPath]));
+            var manifestText = D3dxIniParser.DecodeUtf8(members[manifestPath].ReadBytes());
             var manifest = JsonSerializer.Deserialize<PackageManifest>(manifestText, JsonOptions);
             if (manifest is null || !string.Equals(manifest.Format, FormatId, StringComparison.Ordinal))
             {
@@ -3723,7 +3700,7 @@ public sealed class Dx12ModService
                     {
                         return false;
                     }
-                    var content = D3dxIniParser.DecodeUtf8(ReadZipEntryBytes(kv.Value));
+                    var content = D3dxIniParser.DecodeUtf8(kv.Value.ReadBytes());
                     return D3dxIniParser.HasDx12Marker(content);
                 })
                 .Select(kv => kv.Key)
@@ -3741,22 +3718,22 @@ public sealed class Dx12ModService
 
             if (candidates.Count != 1)
             {
-                throw new InvalidOperationException("请选择 DX12 Mod 安装 ZIP。原版 DX11 ZIP 或只含转换脚本的包无法直接安装。");
+                throw new InvalidOperationException("请选择 DX12 Mod 安装包（支持 .zip / .7z / .rar）。原版 DX11 包或只含转换脚本的包无法直接安装。");
             }
 
             sourceConfigPosix = candidates[0];
             rootPrefix = GetPosixParent(sourceConfigPosix);
             entryRelPosix = GetPosixFileName(sourceConfigPosix);
-            id = "mod-" + ComputeSha256Hex(ReadZipEntryBytes(members[sourceConfigPosix]))[..20];
+            id = "mod-" + ComputeSha256Hex(members[sourceConfigPosix].ReadBytes())[..20];
             title = fallbackLabel.Trim();
         }
 
         if (!members.ContainsKey(sourceConfigPosix) || !entryRelPosix.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException($"ZIP 找不到入口 INI：{entryRelPosix}");
+            throw new InvalidOperationException($"压缩包找不到入口 INI：{entryRelPosix}");
         }
 
-        var allowed = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+        var allowed = new Dictionary<string, PackageAssetEntry>(StringComparer.Ordinal);
         foreach (var (posixPath, entry) in members)
         {
             if (!TryGetRelativePosix(rootPrefix, posixPath, out var relative))
@@ -3795,7 +3772,7 @@ public sealed class Dx12ModService
                 continue;
             }
 
-            var iniText = D3dxIniParser.DecodeUtf8(ReadZipEntryBytes(entry));
+            var iniText = D3dxIniParser.DecodeUtf8(entry.ReadBytes());
             var relDir = GetPosixParent(relPath);
             foreach (var (command, value) in D3dxIniParser.ExtractFileReferences(iniText))
             {
@@ -3993,12 +3970,161 @@ public sealed class Dx12ModService
         return false;
     }
 
+    private sealed record PackageAssetEntry(Func<byte[]> ReadBytes, Action<string> WriteToFile);
+
+    private sealed class PackageArchiveSession : IDisposable
+    {
+        private readonly ZipArchive? _zipArchive;
+        private readonly string? _tempExtractDir;
+
+        public Dictionary<string, PackageAssetEntry> Members { get; }
+
+        private PackageArchiveSession(
+            Dictionary<string, PackageAssetEntry> members,
+            ZipArchive? zipArchive,
+            string? tempExtractDir)
+        {
+            Members = members;
+            _zipArchive = zipArchive;
+            _tempExtractDir = tempExtractDir;
+        }
+
+        public static PackageArchiveSession Open(string archivePath, string tempParentDir)
+        {
+            var members = new Dictionary<string, PackageAssetEntry>(StringComparer.Ordinal);
+            var folded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ext = Path.GetExtension(archivePath);
+
+            if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                var archive = ZipFile.OpenRead(archivePath);
+                try
+                {
+                    foreach (var entry in archive.Entries)
+                    {
+                        // Check POSIX symlink bit in external attributes (0120000 << 16).
+                        var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
+                        if (unixMode == 0xA000)
+                        {
+                            throw new InvalidOperationException("DX12 安装包不能包含符号链接。");
+                        }
+
+                        if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+                        {
+                            continue;
+                        }
+
+                        var validated = D3dxIniParser.ValidateMemberPath(entry.FullName);
+                        if (!folded.Add(validated))
+                        {
+                            throw new InvalidOperationException($"压缩包里有重复路径：{validated}");
+                        }
+
+                        var captured = entry;
+                        members[validated] = new PackageAssetEntry(
+                            () => ReadZipEntryBytes(captured),
+                            destPath =>
+                            {
+                                using var reader = captured.Open();
+                                using var writer = File.Create(destPath);
+                                reader.CopyTo(writer);
+                            });
+                    }
+
+                    return new PackageArchiveSession(members, archive, null);
+                }
+                catch
+                {
+                    archive.Dispose();
+                    throw;
+                }
+            }
+
+            var extractRoot = Path.Combine(tempParentDir, ".extract-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(extractRoot);
+            try
+            {
+                using var archive = ArchiveFactory.OpenArchive(archivePath);
+
+                void RegisterExtracted(string rawKey, Action<string> writeAction)
+                {
+                    var validated = D3dxIniParser.ValidateMemberPath(rawKey);
+                    if (!folded.Add(validated))
+                    {
+                        throw new InvalidOperationException($"压缩包里有重复路径：{validated}");
+                    }
+
+                    var diskPath = Path.Combine(extractRoot, validated.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(diskPath)!);
+                    writeAction(diskPath);
+                    members[validated] = new PackageAssetEntry(
+                        () => File.ReadAllBytes(diskPath),
+                        destPath => File.Copy(diskPath, destPath, overwrite: true));
+                }
+
+                if (archive.IsSolid || archive.Type == SharpCompress.Common.ArchiveType.SevenZip)
+                {
+                    using var reader = archive.ExtractAllEntries();
+                    while (reader.MoveToNextEntry())
+                    {
+                        var entry = reader.Entry;
+                        if (entry.IsDirectory || string.IsNullOrWhiteSpace(entry.Key)) continue;
+                        if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
+                        {
+                            throw new InvalidOperationException("DX12 安装包不能包含符号链接。");
+                        }
+
+                        RegisterExtracted(entry.Key, diskPath =>
+                        {
+                            using var fs = File.Create(diskPath);
+                            reader.WriteEntryTo(fs);
+                        });
+                    }
+                }
+                else
+                {
+                    foreach (var entry in archive.Entries)
+                    {
+                        if (entry.IsDirectory || string.IsNullOrWhiteSpace(entry.Key)) continue;
+                        if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
+                        {
+                            throw new InvalidOperationException("DX12 安装包不能包含符号链接。");
+                        }
+
+                        RegisterExtracted(entry.Key, diskPath =>
+                        {
+                            using var src = entry.OpenEntryStream();
+                            using var fs = File.Create(diskPath);
+                            src.CopyTo(fs);
+                        });
+                    }
+                }
+
+                return new PackageArchiveSession(members, null, extractRoot);
+            }
+            catch
+            {
+                try { if (Directory.Exists(extractRoot)) Directory.Delete(extractRoot, recursive: true); } catch { }
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            _zipArchive?.Dispose();
+            if (!string.IsNullOrWhiteSpace(_tempExtractDir) && Directory.Exists(_tempExtractDir))
+            {
+                try { Directory.Delete(_tempExtractDir, recursive: true); } catch { }
+            }
+        }
+    }
+
     private sealed record InspectedPackage(
         string Id,
         string Name,
         string Character,
         string EntryRelativePosix,
-        Dictionary<string, ZipArchiveEntry> Assets,
+        Dictionary<string, PackageAssetEntry> Assets,
         string? SourceUrl,
         string? Notes,
         string? Category = null);

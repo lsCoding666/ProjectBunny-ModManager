@@ -521,11 +521,13 @@ internal static class V4AssetPackager
                     if (manifest.AllKnownVb1RenameMap.TryGetValue(aux.SourceResourceName, out var knownVb1))
                     {
                         drawVb1Rename[aux.SourceResourceName] = knownVb1;
+                        drawVb1Rename[aux.OutputResourceName] = knownVb1;
                         continue;
                     }
                     if (manifest.EmittedAuxVb1Resources.TryGetValue(aux.SourceResourceName, out var existingAux))
                     {
                         drawVb1Rename[aux.SourceResourceName] = existingAux;
+                        drawVb1Rename[aux.OutputResourceName] = existingAux;
                         continue;
                     }
                     var (auxRel, effStride) = CopyOrUpgradeTexcoord(aux.SourceVfsPath, aux.RawStride, part.PartId);
@@ -730,6 +732,21 @@ internal static class V4AssetPackager
         {
             if (!string.IsNullOrWhiteSpace(cb.Source.ShadowResourceName)) alreadyEmittedRes.Add(cb.Source.ShadowResourceName);
             if (!string.IsNullOrWhiteSpace(cb.Source.CapturedSourceAliasResource)) alreadyEmittedRes.Add(cb.Source.CapturedSourceAliasResource);
+        }
+
+        // 6a. Always materialize synthesized textures (e.g. PrintTextOverlayPass DDS panels) BEFORE LiveResourceNames
+        // so alreadyEmittedRes doesn't short-circuit them if meg.Resources was rebuilt after PrintTextOverlayPass.
+        foreach (var (synthName, synthTex) in meg.SynthesizedTextureResources.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!alreadyEmittedRes.Add(synthName)) continue;
+            var outPath = Path.Combine(texDir, synthTex.FileName);
+            File.WriteAllBytes(outPath, synthTex.Bytes);
+            var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["filename"] = synthTex.FileName
+            };
+            manifest.LiveResources.Add(new MaterializedResourceEntry(
+                synthName, $@"PortTextures\{synthTex.FileName}", false, props, null, false, null));
         }
 
         foreach (var resName in plan.LiveResourceNames.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))

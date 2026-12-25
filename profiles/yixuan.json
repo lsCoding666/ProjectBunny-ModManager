@@ -58,7 +58,20 @@
             "155737d9"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "2a4f37a6",
+              "d7db2bc6"
+            ],
+            "ps-t5": [
+              "5a291e85",
+              "96f754a7"
+            ],
+            "ps-t6": [
+              "d28370ec",
+              "aa1056a5"
+            ]
+          },
           "knownDx12IbHashes": [
             "904f87bc"
           ],
@@ -123,7 +136,20 @@
             "cc898b44"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "7e38b38b",
+              "84fe943d"
+            ],
+            "ps-t5": [
+              "086ac064",
+              "5574ca9f"
+            ],
+            "ps-t6": [
+              "83b02982",
+              "f4ac690c"
+            ]
+          },
           "knownDx12IbHashes": [
             "06775445"
           ],
@@ -180,7 +206,20 @@
             "9b67bc72"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "e6dca725",
+              "1fcedcc3"
+            ],
+            "ps-t5": [
+              "59b2daf9",
+              "c4d167c3"
+            ],
+            "ps-t6": [
+              "bb581f1e",
+              "fd56fa4b"
+            ]
+          },
           "knownDx12IbHashes": [
             "a1f99fc2"
           ],
@@ -576,6 +615,35 @@
           "knownDx12T0Hashes": null,
           "knownDx12T1Hashes": null,
           "dx12Vb1Hash": null
+        },
+        {
+          "partId": "HuluInner",
+          "displayName": "\u846B\u82A6\u5185\u80C6 (HuluInner)",
+          "dx12IbHash": "ceb9021f",
+          "ranges": [
+            {
+              "subpartName": "HuluInnerA",
+              "firstIndex": 0,
+              "indexCount": 66,
+              "instances": 1,
+              "notes": null,
+              "materialGroup": null
+            }
+          ],
+          "preSkin": null,
+          "knownDx11Hashes": [
+            "0fdae851",
+            "0219df6e"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "ceb9021f"
+          ],
+          "knownDx12T0Hashes": null,
+          "knownDx12T1Hashes": null,
+          "dx12Vb1Hash": null
         }
       ],
       "shaderFilters": [
@@ -822,7 +890,17 @@
             "cc898b44"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "7e38b38b"
+            ],
+            "ps-t5": [
+              "086ac064"
+            ],
+            "ps-t6": [
+              "83b02982"
+            ]
+          },
           "knownDx12IbHashes": [
             "06775445"
           ],

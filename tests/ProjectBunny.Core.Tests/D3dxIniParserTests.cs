@@ -163,4 +163,86 @@ public sealed class D3dxIniParserTests
         Assert.False(D3dxIniParser.HasCheckForegroundWindow(disabledIni));
         Assert.Contains("check_foreground_window = 0", disabledIni);
     }
+
+    [Fact]
+    public void RemoveMissingIncludes_DropsDeadLinesAndPreservesGatesAndProtectedEntries()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"pb-ini-clean-{Guid.NewGuid():N}");
+        try
+        {
+            var existingMod = Path.Combine(tempDir, "DX12ModManager", "mods", "existing-v4");
+            Directory.CreateDirectory(existingMod);
+            File.WriteAllText(Path.Combine(existingMod, "port_v2.ini"), "; ok");
+
+            var ini = """
+                [DX12Gates]
+                descriptor_native_palette_views = 1
+                [Include]
+                include = DX12ModManager/mods/existing-v4/port_v2.ini
+                include = DX12ModManager\mods\missing-old-v3\port_v2.ini
+                include = DX12ModManager\core\pb_core.ini
+                include = %USERPROFILE%\keep-var.ini
+                include = DX12ModManager\mods\*\wildcard.ini
+                """;
+
+            var (updated, removed) = D3dxIniParser.RemoveMissingIncludes(
+                ini,
+                tempDir,
+                Dx12ModService.IsSystemManagedInclude);
+
+            Assert.Single(removed);
+            Assert.Contains("missing-old-v3", removed[0]);
+            Assert.Contains("[DX12Gates]", updated);
+            Assert.Contains("descriptor_native_palette_views = 1", updated);
+            Assert.Contains(@"include = DX12ModManager\mods\existing-v4\port_v2.ini", updated);
+            Assert.Contains(@"include = DX12ModManager\core\pb_core.ini", updated);
+            Assert.Contains(@"%USERPROFILE%\keep-var.ini", updated);
+            Assert.Contains(@"wildcard.ini", updated);
+            Assert.DoesNotContain("missing-old-v3", updated);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void CleanupMissingIncludesInFile_BacksUpAndIsIdempotent()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"pb-ini-file-{Guid.NewGuid():N}");
+        try
+        {
+            var existingMod = Path.Combine(tempDir, "DX12ModManager", "mods", "keep-v4");
+            Directory.CreateDirectory(existingMod);
+            File.WriteAllText(Path.Combine(existingMod, "port_v2.ini"), "; ok");
+
+            var iniPath = Path.Combine(tempDir, "d3dx.ini");
+            var original = "[DX12Gates]\ndescriptor_native_palette_views = 1\n[Include]\ninclude = DX12ModManager\\mods\\keep-v4\\port_v2.ini\ninclude = DX12ModManager\\mods\\dead-v3\\port_v2.ini\n";
+            File.WriteAllText(iniPath, original);
+
+            var removedFirst = ProjectBunnyRuntimeService.CleanupMissingIncludesInFile(tempDir);
+            Assert.Single(removedFirst);
+            var afterFirst = File.ReadAllText(iniPath);
+            Assert.DoesNotContain("dead-v3", afterFirst);
+            Assert.Contains("keep-v4", afterFirst);
+            Assert.Contains("[DX12Gates]", afterFirst);
+
+            var backupDir = Path.Combine(tempDir, Dx12ModService.StoreFolder, "backups");
+            Assert.True(Directory.Exists(backupDir));
+            Assert.Single(Directory.GetFiles(backupDir, "d3dx.ini.*.missing-includes.bak"));
+
+            var removedSecond = ProjectBunnyRuntimeService.CleanupMissingIncludesInFile(tempDir);
+            Assert.Empty(removedSecond);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

@@ -71,8 +71,11 @@ internal static class GeometryMergePass
                 || pureTexturesByMatchKey.Contains(drawHash);
 
             // 1. Try planning cross-part so0 static vertex merge.
+            // Skip static concat-merge when the draw uses native in-place `vs-cb1` cross-part borrow
+            // (borrowed vertices belong to the producer's skeleton/root matrix, handled via Step 2 dynamic vb0 + vs-cb1).
             CrossPartSo0StaticPlan? so0StaticPlan = null;
-            if (plan.So0ProducerKeyByAlias.Count > 0
+            if (!dp.HasInPlaceVsCb1Borrow
+                && plan.So0ProducerKeyByAlias.Count > 0
                 && part.PreSkin is not null
                 && preSkinMetaByKey.TryGetValue(part.PreSkin.T0PositionHash.ToLowerInvariant(), out var consumerMeta))
             {

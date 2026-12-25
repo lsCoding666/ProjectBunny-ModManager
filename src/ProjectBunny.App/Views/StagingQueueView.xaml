@@ -273,6 +273,13 @@
                                 <!-- Action Buttons -->
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                     <ui:Button
+                                        Content="{Binding DirectInstallDx12ButtonText}"
+                                        Appearance="Primary"
+                                        Icon="{ui:SymbolIcon ArrowDownload24}"
+                                        Command="{Binding DirectInstallDx12Command}"
+                                        Visibility="{Binding IsAlreadyDx12, Converter={StaticResource BoolToVis}}"
+                                        Margin="0,0,6,0" />
+                                    <ui:Button
                                         Content="{DynamicResource Loc_AutoConvertBtn}"
                                         Appearance="Primary"
                                         Icon="{ui:SymbolIcon Sparkle24}"

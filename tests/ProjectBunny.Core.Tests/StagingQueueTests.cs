@@ -167,6 +167,122 @@ public sealed class StagingQueueTests : IDisposable
         }
     }
 
+    [Fact]
+    public void DiscoverDx11ModFolders_ExpandsCollectionsAndKeepsMultiPartModsIntact()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pbmm_collection_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Collection layout: Root/Ellen/SkinA, Root/Ellen/SkinB, Root/Miyabi/Maid
+            var skinA = Path.Combine(root, "Ellen", "SkinA");
+            var skinB = Path.Combine(root, "Ellen", "SkinB");
+            var maid = Path.Combine(root, "Miyabi", "Maid");
+            Directory.CreateDirectory(skinA);
+            Directory.CreateDirectory(skinB);
+            Directory.CreateDirectory(maid);
+            File.WriteAllText(Path.Combine(skinA, "Ellen.ini"), "; a");
+            File.WriteAllText(Path.Combine(skinB, "Ellen.ini"), "; b");
+            File.WriteAllText(Path.Combine(maid, "Miyabi.ini"), "; m");
+
+            // Single multi-part mod with only component subfolders and no root ini
+            var multiPart = Path.Combine(root, "RemielleMultiPart");
+            Directory.CreateDirectory(Path.Combine(multiPart, "Body"));
+            Directory.CreateDirectory(Path.Combine(multiPart, "Hair"));
+            File.WriteAllText(Path.Combine(multiPart, "Body", "body.ini"), "; body");
+            File.WriteAllText(Path.Combine(multiPart, "Hair", "hair.ini"), "; hair");
+
+            // Single mod with root merged.ini and variant subfolders
+            var merged = Path.Combine(root, "MergedMod");
+            Directory.CreateDirectory(Path.Combine(merged, "VarA"));
+            Directory.CreateDirectory(Path.Combine(merged, "VarB"));
+            File.WriteAllText(Path.Combine(merged, "merged.ini"), "; merged");
+            File.WriteAllText(Path.Combine(merged, "VarA", "a.ini"), "; a");
+            File.WriteAllText(Path.Combine(merged, "VarB", "b.ini"), "; b");
+
+            var found = StagingQueueService.DiscoverDx11ModFolders(root);
+            Assert.Equal(5, found.Count);
+            Assert.Contains(skinA, found);
+            Assert.Contains(skinB, found);
+            Assert.Contains(maid, found);
+            Assert.Contains(multiPart, found);
+            Assert.Contains(merged, found);
+
+            // Direct call on a single multi-part mod must return itself.
+            var singleMultiPart = StagingQueueService.DiscoverDx11ModFolders(multiPart);
+            Assert.Single(singleMultiPart);
+            Assert.Equal(multiPart, singleMultiPart[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DiscoverDx11ModFolders_XxmiRoot_ScansModsSubfolderOnly()
+    {
+        var xxmi = Path.Combine(Path.GetTempPath(), "pbmm_xxmi_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(xxmi, "Core"));
+            Directory.CreateDirectory(Path.Combine(xxmi, "Mods", "ModOne"));
+            Directory.CreateDirectory(Path.Combine(xxmi, "Mods", "ModTwo"));
+            File.WriteAllText(Path.Combine(xxmi, "d3dx.ini"), "[Include]\n");
+            File.WriteAllText(Path.Combine(xxmi, "Core", "helper.ini"), "; ignore");
+            File.WriteAllText(Path.Combine(xxmi, "Mods", "ModOne", "one.ini"), "; 1");
+            File.WriteAllText(Path.Combine(xxmi, "Mods", "ModTwo", "two.ini"), "; 2");
+
+            var found = StagingQueueService.DiscoverDx11ModFolders(xxmi);
+            Assert.Equal(2, found.Count);
+            Assert.Contains(Path.Combine(xxmi, "Mods", "ModOne"), found);
+            Assert.Contains(Path.Combine(xxmi, "Mods", "ModTwo"), found);
+        }
+        finally
+        {
+            if (Directory.Exists(xxmi)) Directory.Delete(xxmi, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImportLocalPackageAsync_LinkFolderInPlace_DoesNotZipAndPreservesSourceOnDelete()
+    {
+        var srcDir = Path.Combine(Path.GetTempPath(), "pbmm_link_src_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(srcDir, "Textures"));
+            File.WriteAllText(Path.Combine(srcDir, "Robin.ini"), "[TextureOverrideRobinBody]\nhash = abcdef12\n");
+            File.WriteAllBytes(Path.Combine(srcDir, "Textures", "diffuse.dds"), [1, 2, 3, 4, 5]);
+
+            var imported = await _staging.ImportLocalPackageAsync(
+                _pendingDir,
+                new LocalPendingImportRequest(
+                    SourceArchivePath: srcDir,
+                    Name: "知更鸟原位引用",
+                    Character: "知更鸟",
+                    LinkFolderInPlace: true));
+
+            Assert.Equal("Robin", imported.Character);
+            Assert.Equal(Path.GetFullPath(srcDir), imported.ArchivePath);
+            Assert.Empty(Directory.GetFiles(imported.FolderPath, "*.zip", SearchOption.AllDirectories));
+            Assert.True(imported.FileSize > 0);
+
+            var scanned = _staging.ScanPendingMods(_pendingDir);
+            Assert.Contains(scanned, e => e.FolderPath == imported.FolderPath && e.ArchivePath == Path.GetFullPath(srcDir));
+
+            var prompt = StagingQueueService.BuildAiPortingPrompt(imported);
+            Assert.Contains("原版文件夹", prompt);
+
+            // Deleting the staging entry must NEVER delete the original source folder.
+            _staging.DeleteEntry(_pendingDir, imported);
+            Assert.True(Directory.Exists(srcDir));
+            Assert.True(File.Exists(Path.Combine(srcDir, "Robin.ini")));
+        }
+        finally
+        {
+            if (Directory.Exists(srcDir)) Directory.Delete(srcDir, recursive: true);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_pendingDir)) Directory.Delete(_pendingDir, recursive: true);

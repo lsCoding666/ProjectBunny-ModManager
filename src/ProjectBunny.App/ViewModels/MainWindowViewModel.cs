@@ -396,24 +396,33 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (!alreadyRunning)
             {
                 var rtStatus = await Task.Run(() => _state.Runtime.InspectStatus(dir));
-                var missingDefaultLogging = await Task.Run(() =>
+                var iniPrecheck = await Task.Run(() =>
                 {
                     try
                     {
                         var iniPath = Path.Combine(dir, "d3dx.ini");
-                        if (!File.Exists(iniPath)) return false;
+                        if (!File.Exists(iniPath))
+                        {
+                            return (MissingLogging: false, MissingIncludeCount: 0);
+                        }
                         var iniText = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(iniPath));
-                        return !D3dxIniParser.HasExplicitLoggingSetting(iniText);
+                        return (
+                            MissingLogging: !D3dxIniParser.HasExplicitLoggingSetting(iniText),
+                            MissingIncludeCount: D3dxIniParser.FindMissingIncludes(
+                                iniText,
+                                dir,
+                                Dx12ModService.IsSystemManagedInclude).Count);
                     }
                     catch
                     {
-                        return false;
+                        return (MissingLogging: false, MissingIncludeCount: 0);
                     }
                 });
                 var needsPrepare = rtStatus.NeedsInstallOrReplace
                     || !rtStatus.IsInstalled
                     || (rtStatus.HasBundledRuntime && !rtStatus.MatchesBundled)
-                    || missingDefaultLogging;
+                    || iniPrecheck.MissingLogging
+                    || iniPrecheck.MissingIncludeCount > 0;
 
                 if (needsPrepare)
                 {
@@ -427,6 +436,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     {
                         _state.Notify(Loc.Pick("准备 Mod 运行时失败", "Prepare Mod Runtime Failed"), prep.Message, isError: true);
                         return;
+                    }
+                    if (iniPrecheck.MissingIncludeCount > 0)
+                    {
+                        _state.Notify(
+                            Loc.Pick("已自动清理失联引用", "Cleaned Missing Includes"),
+                            prep.Message,
+                            isError: false);
                     }
                 }
             }

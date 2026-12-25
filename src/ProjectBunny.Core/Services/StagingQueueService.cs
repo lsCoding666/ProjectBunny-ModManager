@@ -45,6 +45,7 @@ public sealed class PendingModMetadata
     public string? OutputDx12ZipPath { get; set; }
     public string? InstalledModId { get; set; }
     public string? Notes { get; set; }
+    public string? SourceDirectory { get; set; }
 }
 
 public sealed record LocalPendingImportRequest(
@@ -56,7 +57,8 @@ public sealed record LocalPendingImportRequest(
     string? Notes = null,
     string? PreviewImagePath = null,
     byte[]? PreviewImageBytes = null,
-    string? PreviewImageExtension = null);
+    string? PreviewImageExtension = null,
+    bool LinkFolderInPlace = false);
 
 public sealed record PendingModEntry(
     string Id,
@@ -91,6 +93,246 @@ public sealed class StagingQueueService
     public const string MetaFileName = "source-meta.json";
 
     private static readonly string[] ArchiveExtensions = [".zip", ".7z", ".rar"];
+
+    private static readonly HashSet<string> SystemIniFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "d3dx.ini",
+        "d3dx_user.ini",
+        "desktop.ini"
+    };
+
+    private static readonly HashSet<string> IgnoredDiscoverySubdirNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git",
+        "__pycache__",
+        "node_modules",
+        "ShaderFixes",
+        "Core",
+        "Buffers",
+        "Buffer",
+        "Textures",
+        "Texture",
+        "Meshes",
+        "Mesh",
+        "Resources",
+        "Resource",
+        "Shaders",
+        "Shader",
+        "PortMeshes",
+        "PortTextures",
+        "Mods_Backup",
+        "Backups",
+        "backup",
+        "extracted"
+    };
+
+    private static readonly HashSet<string> ComponentSubdirNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "body", "head", "face", "hair", "legs", "leg", "arm", "arms",
+        "dress", "skirt", "coat", "jacket", "shirt", "pants", "shoes", "boots",
+        "hat", "tail", "wings", "wing", "eyes", "eye", "mouth", "weapon", "weapons",
+        "acc", "accessory", "accessories", "extras", "extra", "fx", "effect", "effects",
+        "ui", "icon", "icons", "tex", "texture", "textures", "mesh", "meshes",
+        "buf", "buffer", "buffers", "shader", "shaders", "res", "resource", "resources",
+        "part1", "part2", "parta", "partb", "lod0", "lod1"
+    };
+
+    public static bool IsSystemIniFileName(string fileName) => SystemIniFileNames.Contains(fileName);
+
+    /// <summary>
+    /// Discovers individual DX11 mod folders under a user-selected directory.
+    /// Returns the root itself when it is already a single mod (or single multi-part mod),
+    /// or recursively expands container/collection folders (e.g. ZZMI\Mods\Character\Mod).
+    /// Performs lazy .ini existence checks only and never scans asset payloads.
+    /// </summary>
+    public static List<string> DiscoverDx11ModFolders(string rootDirectory, int maxDepth = 4)
+    {
+        if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
+        {
+            return [];
+        }
+
+        var fullRoot = Path.GetFullPath(rootDirectory).TrimEnd('\\', '/');
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var discovered = new List<string>();
+        DiscoverDx11ModFoldersCore(fullRoot, depth: 0, maxDepth, visited, discovered);
+        return discovered;
+    }
+
+    private static void DiscoverDx11ModFoldersCore(
+        string dir,
+        int depth,
+        int maxDepth,
+        HashSet<string> visited,
+        List<string> results)
+    {
+        if (!visited.Add(dir))
+        {
+            return;
+        }
+
+        IEnumerable<string> directFiles;
+        IEnumerable<string> directDirs;
+        try
+        {
+            directFiles = Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly);
+            directDirs = Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly);
+        }
+        catch
+        {
+            return;
+        }
+
+        var hasRootD3dxIni = false;
+        var hasRootModIni = false;
+        foreach (var file in directFiles)
+        {
+            var name = Path.GetFileName(file);
+            if (name.Equals("d3dx.ini", StringComparison.OrdinalIgnoreCase))
+            {
+                hasRootD3dxIni = true;
+            }
+            if (name.EndsWith(".ini", StringComparison.OrdinalIgnoreCase) && !IsSystemIniFileName(name))
+            {
+                hasRootModIni = true;
+                break;
+            }
+        }
+
+        if (hasRootModIni)
+        {
+            results.Add(dir);
+            return;
+        }
+
+        if (depth >= maxDepth)
+        {
+            if (ContainsAnyModIni(dir, maxDepth: 4))
+            {
+                results.Add(dir);
+            }
+            return;
+        }
+
+        var candidateDirs = directDirs
+            .Where(sub =>
+            {
+                try
+                {
+                    var attr = File.GetAttributes(sub);
+                    if ((attr & FileAttributes.ReparsePoint) != 0) return false;
+                }
+                catch
+                {
+                    return false;
+                }
+                var subName = Path.GetFileName(sub);
+                return !IgnoredDiscoverySubdirNames.Contains(subName);
+            })
+            .OrderBy(sub => sub, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // XXMI / ZZMI root directory: focus on its Mods folder directly.
+        if (hasRootD3dxIni)
+        {
+            var modsDir = candidateDirs.FirstOrDefault(d => Path.GetFileName(d).Equals("Mods", StringComparison.OrdinalIgnoreCase));
+            if (modsDir is not null)
+            {
+                DiscoverDx11ModFoldersCore(modsDir, depth + 1, maxDepth, visited, results);
+                return;
+            }
+        }
+
+        var iniChildren = candidateDirs
+            .Where(sub => ContainsAnyModIni(sub, maxDepth: 5))
+            .ToList();
+
+        if (iniChildren.Count == 0)
+        {
+            return;
+        }
+
+        // A single multi-part mod with no root ini (e.g. Body/body.ini + Hair/hair.ini).
+        var allComponentFolders = iniChildren.All(sub => ComponentSubdirNames.Contains(Path.GetFileName(sub)));
+        if (allComponentFolders)
+        {
+            results.Add(dir);
+            return;
+        }
+
+        // Recurse into each child: unwraps single wrapper folders and expands multi-mod / character collections.
+        foreach (var child in iniChildren)
+        {
+            DiscoverDx11ModFoldersCore(child, depth + 1, maxDepth, visited, results);
+        }
+    }
+
+    private static bool ContainsAnyModIni(string dir, int maxDepth)
+    {
+        var stack = new Stack<(string Path, int Depth)>();
+        stack.Push((dir, 0));
+
+        while (stack.Count > 0)
+        {
+            var (current, depth) = stack.Pop();
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(current, "*.ini", SearchOption.TopDirectoryOnly))
+                {
+                    var name = Path.GetFileName(file);
+                    if (!IsSystemIniFileName(name))
+                    {
+                        return true;
+                    }
+                }
+
+                if (depth >= maxDepth)
+                {
+                    continue;
+                }
+
+                foreach (var sub in Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    var subName = Path.GetFileName(sub);
+                    if (!IgnoredDiscoverySubdirNames.Contains(subName))
+                    {
+                        stack.Push((sub, depth + 1));
+                    }
+                }
+            }
+            catch
+            {
+                // Skip unreadable folders.
+            }
+        }
+
+        return false;
+    }
+
+    private static long ComputeDirectorySizeSafe(string dir)
+    {
+        long total = 0;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                try { total += new FileInfo(file).Length; } catch { }
+            }
+        }
+        catch
+        {
+            // Best-effort size calculation.
+        }
+        return total;
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -147,6 +389,11 @@ public sealed class StagingQueueService
                 if (archivePath is not null && !File.Exists(archivePath))
                 {
                     archivePath = FindFirstArchive(folder);
+                }
+
+                if (archivePath is null && !string.IsNullOrWhiteSpace(meta.SourceDirectory) && Directory.Exists(meta.SourceDirectory))
+                {
+                    archivePath = Path.GetFullPath(meta.SourceDirectory).TrimEnd('\\', '/');
                 }
 
                 var fileSize = meta.FileSize;
@@ -421,29 +668,44 @@ public sealed class StagingQueueService
         }
         Directory.CreateDirectory(targetDir);
 
-        var safeFileName = isDirectory
-            ? SanitizeFileName(baseFolderSlug + ".zip", "source.zip")
-            : SanitizeFileName(Path.GetFileName(srcFull), "source" + ext.ToLowerInvariant());
-        var destArchivePath = Path.Combine(targetDir, safeFileName);
-        if (isDirectory)
+        var linkInPlace = isDirectory && request.LinkFolderInPlace;
+        var safeFileName = linkInPlace
+            ? string.Empty
+            : (isDirectory
+                ? SanitizeFileName(baseFolderSlug + ".zip", "source.zip")
+                : SanitizeFileName(Path.GetFileName(srcFull), "source" + ext.ToLowerInvariant()));
+        string? destArchivePath = linkInPlace ? null : Path.Combine(targetDir, safeFileName);
+        long finalFileSize;
+        string? md5Hex = null;
+
+        if (linkInPlace)
         {
-            if (File.Exists(destArchivePath))
+            finalFileSize = await Task.Run(() => ComputeDirectorySizeSafe(srcFull), ct);
+        }
+        else if (isDirectory)
+        {
+            if (File.Exists(destArchivePath!))
             {
-                File.Delete(destArchivePath);
+                File.Delete(destArchivePath!);
             }
             await Task.Run(
-                () => ZipFile.CreateFromDirectory(srcFull, destArchivePath, CompressionLevel.Fastest, includeBaseDirectory: false),
+                () => ZipFile.CreateFromDirectory(srcFull, destArchivePath!, CompressionLevel.Fastest, includeBaseDirectory: false),
                 ct);
+            var fi = new FileInfo(destArchivePath!);
+            finalFileSize = fi.Length;
+            await using var fs = File.OpenRead(destArchivePath!);
+            var hash = await MD5.HashDataAsync(fs, ct);
+            md5Hex = Convert.ToHexString(hash).ToLowerInvariant();
         }
-        else if (!string.Equals(srcFull, destArchivePath, StringComparison.OrdinalIgnoreCase))
+        else
         {
-            File.Copy(srcFull, destArchivePath, overwrite: true);
-        }
-
-        var fi = new FileInfo(destArchivePath);
-        string md5Hex;
-        await using (var fs = File.OpenRead(destArchivePath))
-        {
+            if (!string.Equals(srcFull, destArchivePath, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(srcFull, destArchivePath!, overwrite: true);
+            }
+            var fi = new FileInfo(destArchivePath!);
+            finalFileSize = fi.Length;
+            await using var fs = File.OpenRead(destArchivePath!);
             var hash = await MD5.HashDataAsync(fs, ct);
             md5Hex = Convert.ToHexString(hash).ToLowerInvariant();
         }
@@ -468,7 +730,7 @@ public sealed class StagingQueueService
         var meta = new PendingModMetadata
         {
             SchemaVersion = 1,
-            Source = "local",
+            Source = linkInPlace ? "local-folder" : "local",
             GameId = GameBananaConstants.ZzzGameId,
             ModId = 0,
             Name = modName,
@@ -478,8 +740,9 @@ public sealed class StagingQueueService
             ProfileUrl = request.ProfileUrl?.Trim() ?? string.Empty,
             Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
             FileName = safeFileName,
-            FileSize = fi.Length,
+            FileSize = finalFileSize,
             Md5 = md5Hex,
+            SourceDirectory = linkInPlace ? srcFull : null,
             DownloadedAtUtc = DateTimeOffset.UtcNow,
             Status = PendingModStatus.Pending,
             PreviewImage = savedPreviewName
@@ -497,8 +760,8 @@ public sealed class StagingQueueService
                    meta.Submitter,
                    PendingModStatus.Pending,
                    targetDir,
-                   destArchivePath,
-                   fi.Length,
+                   linkInPlace ? srcFull : destArchivePath,
+                   finalFileSize,
                    meta.DownloadedAtUtc.ToLocalTime(),
                    string.IsNullOrWhiteSpace(meta.ProfileUrl) ? null : meta.ProfileUrl,
                    savedPreviewName is not null ? Path.Combine(targetDir, savedPreviewName) : null,
@@ -516,7 +779,8 @@ public sealed class StagingQueueService
         sb.AppendLine($"- Mod 名称：{entry.Name}");
         if (!string.IsNullOrWhiteSpace(entry.ArchivePath))
         {
-            sb.AppendLine($"- 原版压缩包：{entry.ArchivePath}");
+            var label = Directory.Exists(entry.ArchivePath) ? "原版文件夹" : "原版压缩包";
+            sb.AppendLine($"- {label}：{entry.ArchivePath}");
         }
         sb.AppendLine($"- 待转换目录：{entry.FolderPath}");
         if (!string.IsNullOrWhiteSpace(entry.ProfileUrl))

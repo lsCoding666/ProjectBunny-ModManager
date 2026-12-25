@@ -45,8 +45,11 @@
               "firstIndex": 70746,
               "indexCount": 192,
               "instances": 1,
-              "notes": null,
-              "materialGroup": null
+              "notes": "半透明裙摆特殊着色器，ps-t5 非标准 LightMap 槽，覆写会导致背面品红",
+              "materialGroup": null,
+              "skipPbSlots": [
+                "LightMap"
+              ]
             }
           ],
           "preSkin": {

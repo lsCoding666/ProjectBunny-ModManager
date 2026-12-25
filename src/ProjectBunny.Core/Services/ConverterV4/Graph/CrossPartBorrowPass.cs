@@ -37,6 +37,7 @@ internal static class CrossPartBorrowPass
     {
         plan.So0ProducerKeyByAlias.Clear();
         plan.PersistentSkinnedOutPreSkinKeys.Clear();
+        plan.InPlaceVsCb1Aliases.Clear();
         plan.StrippedUnmergedSo0Conditions.Clear();
 
         // Populate structural BorrowedSo0Draws from matching stage (e.g. RedirectPureSo0BorrowedDrawsToProducerPart).
@@ -210,6 +211,34 @@ internal static class CrossPartBorrowPass
                 var relocatedHasOwnTex = ContainsTextureBinding(rawSlice);
                 var producerHasRealTex = HasRealTextureBinding(pStmts);
                 var consumerHasTex = ContainsTextureBinding(stmts);
+
+                // Native DX12 in-place `vs-cb1` cross-part borrow:
+                // When producer is a real drawn part (`!producerLacksIb`) with its own PreSkin and the borrowed
+                // block inherits the consumer's textures (`!relocatedHasOwnTex`) while borrowing producer's `vb0`,
+                // keeping it in-place preserves consumer's Pixel Shader & `ps-cb*` material constants (eliminating
+                // waist/body shading seams between mismatched part shaders).
+                if (!producerLacksIb
+                    && !relocatedHasOwnTex
+                    && pPlan.TargetPart.PreSkin is not null
+                    && HasProducerVb0BorrowInSlice(rawSlice, pStmts, pPlan))
+                {
+                    var prodPreSkinKey = pPlan.TargetPart.PreSkin.T0PositionHash.ToLowerInvariant();
+                    var consPreSkinKey = cPart.PreSkin.T0PositionHash.ToLowerInvariant();
+                    if (!string.IsNullOrWhiteSpace(prodPreSkinKey))
+                    {
+                        plan.PersistentSkinnedOutPreSkinKeys.Add(prodPreSkinKey);
+                    }
+                    if (!string.IsNullOrWhiteSpace(consPreSkinKey))
+                    {
+                        plan.PersistentSkinnedOutPreSkinKeys.Add(consPreSkinKey);
+                    }
+
+                    plan.InPlaceVsCb1Aliases.Add(alias);
+                    CollectVsCb1AliasesInSlice(rawSlice, plan.InPlaceVsCb1Aliases);
+                    cPlan.HasInPlaceVsCb1Borrow = true;
+                    i = blockEnd;
+                    continue;
+                }
 
                 TextureScopeBinding? texScope = null;
                 if (producerLacksIb && !producerHasRealTex && consumerHasTex)
@@ -836,6 +865,58 @@ internal static class CrossPartBorrowPass
         foreach (var (slot, resRef) in scope.Bindings)
         {
             target.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, slot, resRef, CleanTargetExpr: resRef));
+        }
+    }
+
+    private static bool HasProducerVb0BorrowInSlice(
+        IReadOnlyList<IniStmtNode> rawSlice,
+        IReadOnlyList<IniStmtNode> prodStmts,
+        CompiledDrawPlan prodPlan)
+    {
+        var prodAliases = new Dictionary<string, (string PreSkinKey, string PartId)>(StringComparer.OrdinalIgnoreCase);
+        var prodKey = prodPlan.TargetPart.PreSkin?.T0PositionHash.ToLowerInvariant() ?? string.Empty;
+        if (prodPlan.VbGroup?.So0AliasResources is { Count: > 0 })
+        {
+            foreach (var a in prodPlan.VbGroup.So0AliasResources)
+            {
+                prodAliases.TryAdd(a, (prodKey, prodPlan.TargetPart.PartId));
+            }
+        }
+        CollectSo0AliasAssignments(prodStmts, prodKey, prodPlan.TargetPart.PartId, prodAliases);
+        if (prodAliases.Count == 0) return false;
+
+        var sliceVb0s = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectVb0Targets(rawSlice, sliceVb0s);
+        foreach (var vb0 in sliceVb0s)
+        {
+            if (prodAliases.ContainsKey(vb0)) return true;
+        }
+        return false;
+    }
+
+    private static void CollectVsCb1AliasesInSlice(IReadOnlyList<IniStmtNode> slice, HashSet<string> outAliases)
+    {
+        foreach (var s in slice)
+        {
+            if (s is IniAssignmentStmt a)
+            {
+                if (IsVsCb1ResourceAssign(a, out var rhsAlias))
+                {
+                    outAliases.Add(rhsAlias);
+                }
+                else if (a.LeftTarget.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                         && string.Equals(a.CleanTargetExpr?.Trim(), "vs-cb1", StringComparison.OrdinalIgnoreCase))
+                {
+                    outAliases.Add(a.LeftTarget.Trim());
+                }
+            }
+            else if (s is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    CollectVsCb1AliasesInSlice(br.Body, outAliases);
+                }
+            }
         }
     }
 

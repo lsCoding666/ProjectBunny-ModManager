@@ -1270,11 +1270,36 @@ internal static class V3ScheduleEmitter
             }
             return false;
         }
+        static bool HasUnconditionalTopLevelSetTextures(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return false;
+            var depth = 0;
+            foreach (var rawLine in body.Split('\n'))
+            {
+                var st = rawLine.Trim();
+                if (st.StartsWith("if ", StringComparison.OrdinalIgnoreCase))
+                {
+                    depth++;
+                    continue;
+                }
+                if (st.Equals("endif", StringComparison.OrdinalIgnoreCase))
+                {
+                    depth = Math.Max(0, depth - 1);
+                    continue;
+                }
+                if (depth == 0
+                    && Regex.IsMatch(st, @"^run[ \t]*=[ \t]*CommandList\\(?:ZZMI|PB)\\SetTextures\b", RegexOptions.IgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
         foreach (var (cmdName, cmdBody) in callableBodiesForDraws)
         {
             if (cmdName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
                 && (Dx11IniSyntax.ZzmiSlotRegex.IsMatch(cmdBody) || Dx11IniSyntax.PsFilterSlotRegex.IsMatch(cmdBody))
-                && !Regex.IsMatch(cmdBody, @"^[ \t]*run[ \t]*=[ \t]*CommandList\\(?:ZZMI|PB)\\SetTextures\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                && !HasUnconditionalTopLevelSetTextures(cmdBody))
             {
                 pbSlotSettingCmdLists.Add(cmdName);
             }
@@ -1301,7 +1326,7 @@ internal static class V3ScheduleEmitter
             {
                 if (!cmdName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
                     || pbSlotSettingCmdLists.Contains(cmdName)
-                    || Regex.IsMatch(cmdBody, @"^[ \t]*run[ \t]*=[ \t]*CommandList\\(?:ZZMI|PB)\\SetTextures\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                    || HasUnconditionalTopLevelSetTextures(cmdBody))
                 {
                     continue;
                 }

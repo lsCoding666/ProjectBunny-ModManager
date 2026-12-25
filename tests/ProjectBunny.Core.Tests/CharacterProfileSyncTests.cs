@@ -328,7 +328,7 @@ public class CharacterProfileSyncTests
                 handling = skip
 
                 [TextureOverrideOutf_unmatched]
-                hash = 0fdae851
+                hash = deadbeef
                 handling = skip
 
                 [ResourceBodyPos]
@@ -367,7 +367,7 @@ public class CharacterProfileSyncTests
 
             Assert.True(res.Success, res.Message);
             Assert.NotNull(res.Preflight);
-            Assert.Contains(res.Preflight!.Warnings, w => w.Contains("TextureOverrideOutf_unmatched(0fdae851)"));
+            Assert.Contains(res.Preflight!.Warnings, w => w.Contains("TextureOverrideOutf_unmatched(deadbeef)"));
 
             using var zip = System.IO.Compression.ZipFile.OpenRead(outZip);
             var entry = zip.GetEntry("port_v2.ini")!;

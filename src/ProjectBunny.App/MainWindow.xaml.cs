@@ -384,6 +384,15 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        // Route multi-mod collection folders directly to the staging queue to avoid
+        // scanning or installing an entire 50GB+ collection as a single mod.
+        if (archives.Any(p => Directory.Exists(p) && StagingQueueService.DiscoverDx11ModFolders(p).Count > 1))
+        {
+            SelectTab(2);
+            await _stagingVm.ImportLocalPackagesWithDialogAsync(archives);
+            return;
+        }
+
         SelectTab(0);
         var converter = new Dx11AutoConverterService();
         var engineMode = _state.Settings.ResolvedConverterEngineMode;
@@ -402,10 +411,7 @@ public partial class MainWindow : FluentWindow
             var preflight = resolved?.Report;
             if (preflight is null || preflight.Readiness == AutoConvertReadiness.AlreadyDx12)
             {
-                if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                {
-                    await _installedVm.InstallZipFileAsync(file);
-                }
+                await _installedVm.InstallZipFileAsync(file);
                 continue;
             }
 

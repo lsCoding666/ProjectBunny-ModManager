@@ -982,7 +982,8 @@ internal static class PreSkinPlanAssemblyPass
                 continue;
             }
 
-            // Rewire source parts directly in IR (no regex!).
+            // Rewire source parts directly in IR (no regex!): capture each source part's live
+            // DX12 palette into its persistent DX11 bone buffer before barrier assembly.
             foreach (var src in sources)
             {
                 var idx = plan.PreSkinPlans.FindIndex(p => p.TargetPart.PartId.Equals(src.PartId, StringComparison.OrdinalIgnoreCase));
@@ -991,26 +992,45 @@ internal static class PreSkinPlanAssemblyPass
                 var injections = asm.SkeletonCaptureInjections?.ToList() ?? [];
                 injections.Add($"run = {src.Dx12ToDx11SectionName}");
                 injections.Add($"$v4_{cid}_cap_{src.Index} = 1");
-                injections.Add($"run = {barrierCmd}");
                 plan.PreSkinPlans[idx] = plan.PreSkinPlans[idx] with
                 {
                     Assembly = asm with
                     {
-                        SuppressDirectSkinRun = true,
                         SkeletonCaptureInjections = injections
                     }
                 };
             }
 
-            // Register barrier globals in [Constants] and `post` resets in [Present].
+            // Rewire target parts: run the command-list-local skeleton barrier right before each
+            // target part's own skinning schedule, gated on all source palettes having been
+            // captured at least once ($v4_<cid>_ever_ready == 1). Never run another part's skin
+            // shader from this command list (avoids multi-threaded UAV contention and fallback
+            // oscillation when Unity dispatches parts across worker command lists).
+            foreach (var tgtPartId in targetPartIds)
+            {
+                var idx = plan.PreSkinPlans.FindIndex(p => p.TargetPart.PartId.Equals(tgtPartId, StringComparison.OrdinalIgnoreCase));
+                if (idx < 0 || plan.PreSkinPlans[idx].Assembly is null) continue;
+                var asm = plan.PreSkinPlans[idx].Assembly!;
+                var injections = asm.SkeletonCaptureInjections?.ToList() ?? [];
+                injections.Add($"run = {barrierCmd}");
+                plan.PreSkinPlans[idx] = plan.PreSkinPlans[idx] with
+                {
+                    Assembly = asm with
+                    {
+                        SkeletonCaptureInjections = injections,
+                        SkeletonSkinGuardExpr = $"$v4_{cid}_ever_ready == 1"
+                    }
+                };
+            }
+
+            // Register latch globals in [Constants] (monotonically latched once each source
+            // palette has been captured; no per-Present reset so frame dispatch order never
+            // deadlocks readiness).
             for (var i = 0; i < sources.Count; i++)
             {
                 addGlobal($"$v4_{cid}_cap_{i}", "0");
-                EnsurePresentPostReset(plan, $"$v4_{cid}_cap_{i}");
             }
-            addGlobal($"$v4_{cid}_done", "0");
             addGlobal($"$v4_{cid}_ever_ready", "0");
-            EnsurePresentPostReset(plan, $"$v4_{cid}_done");
 
             plan.MultiPartSkeletonPlans.Add(new AssembledMultiPartSkeletonPlan(
                 chain,
@@ -1181,6 +1201,14 @@ internal static class PreSkinPlanAssemblyPass
             }
         }
 
+        foreach (var uiSec in meg.EmittedUiOverlayShaderSections)
+        {
+            if (seenUi.Add(uiSec.Name))
+            {
+                plan.UiOverlayShaderSections.Add(uiSec);
+            }
+        }
+
         if (plan.Semantics.Frontend.TextureComputeShaders is { Count: > 0 })
         {
             foreach (var texCs in plan.Semantics.Frontend.TextureComputeShaders.Values)
@@ -1207,7 +1235,7 @@ internal static class PreSkinPlanAssemblyPass
             foreach (var sec in doc.Sections)
             {
                 if (sec.Kind == IniSectionKind.CommandList
-                    && !sec.Name.Contains("ZZMI", StringComparison.OrdinalIgnoreCase))
+                    && !sec.Name.Contains(@"\ZZMI", StringComparison.OrdinalIgnoreCase))
                 {
                     // Allow fallback resolution for sections flagged by legacy frontend scan (e.g. PreSkin morph helpers),
                     // while strictly respecting explicit V4 graph pruning (e.g. hoisted compute bakes replaced by _V4Bake).
@@ -1498,6 +1526,10 @@ internal static class PreSkinPlanAssemblyPass
             {
                 plan.LiveResourceNames.Add(r);
             }
+        }
+        foreach (var synthRes in meg.SynthesizedTextureResources.Keys)
+        {
+            plan.LiveResourceNames.Add(synthRes);
         }
 
         if (plan.LiveResourceNames.Contains("Resource_PB_FlatNormalMap")) plan.NeedsFlatNormalMap = true;

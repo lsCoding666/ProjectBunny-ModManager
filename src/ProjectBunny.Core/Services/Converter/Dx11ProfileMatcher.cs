@@ -1352,10 +1352,42 @@ internal static class Dx11ProfileMatcher
                 so0ProducerByAlias.TryAdd(alias, vg);
             }
         }
+        // Also collect `ResourceX = copy|ref vb0|so0` aliases captured inside IB draw sections
+        // (including drawless/commented-out `IsNullIb` producers such as `[TextureOverrideMiyabiBodyA]`
+        // that only copy their skinned `vb0` for another part's draw pass to consume).
+        foreach (var (mDraw, mPart, _, mVg) in curMatches)
+        {
+            if (mPart.PreSkin is null || string.IsNullOrWhiteSpace(mDraw.Body)) continue;
+            var resolvedVg = mVg ?? ResolveVbGroup(mDraw, mPart, vbGroups, texcoordByHash);
+            if (resolvedVg is null) continue;
+            foreach (Match m in Regex.Matches(
+                mDraw.Body,
+                @"(?m)^\s*(Resource[^\s=]+)\s*=\s*(?:copy|ref)\s+(?:vb0|so0)\b",
+                RegexOptions.IgnoreCase))
+            {
+                var alias = m.Groups[1].Value.Trim();
+                so0ProducerByAlias.TryAdd(alias, resolvedVg);
+            }
+        }
         if (so0ProducerByAlias.Count == 0) return;
 
+        static bool HasOwnMeshDraw(IbDrawInfo d) =>
+            !d.IsNullIb
+            && (!string.IsNullOrEmpty(d.IndexResource)
+                || (!string.IsNullOrWhiteSpace(d.Body)
+                    && (Regex.IsMatch(d.Body, @"(?m)^\s*drawindexed\b", RegexOptions.IgnoreCase)
+                        || Regex.IsMatch(d.Body, @"(?m)^\s*ib[ \t]*=[ \t]*(?!null\b)\S+", RegexOptions.IgnoreCase))));
+
+        static bool IsTextureHelperCommandList(string cmdName) =>
+            cmdName.Equals("CommandListSkinTexture", StringComparison.OrdinalIgnoreCase)
+            || cmdName.Contains("SlotFix", StringComparison.OrdinalIgnoreCase)
+            || cmdName.Contains("TexFx", StringComparison.OrdinalIgnoreCase)
+            || cmdName.Contains(@"\ZZMI\", StringComparison.OrdinalIgnoreCase)
+            || cmdName.Contains(@"\PB\", StringComparison.OrdinalIgnoreCase)
+            || cmdName.Contains(@"\RabbitFX\", StringComparison.OrdinalIgnoreCase);
+
         var occupiedPartIbs = curMatches
-            .Where(m => !m.Draw.IsNullIb)
+            .Where(m => HasOwnMeshDraw(m.Draw))
             .Select(m => m.Part.Dx12IbHash)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -1368,6 +1400,7 @@ internal static class Dx11ProfileMatcher
             string? topLevelVb0 = null;
             var firstTopLevelVb0LineIdx = -1;
             var firstDrawIndexedLineIdx = -1;
+            var sawNonNullIb = false;
             var allVb0Targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var bodyLines = draw.Body.Replace("\r\n", "\n").Split('\n');
             var depth = 0;
@@ -1377,9 +1410,25 @@ internal static class Dx11ProfileMatcher
                 if (st.StartsWith("if ", StringComparison.OrdinalIgnoreCase)) depth++;
                 else if (st.Equals("endif", StringComparison.OrdinalIgnoreCase)) depth = Math.Max(0, depth - 1);
 
-                if (firstDrawIndexedLineIdx < 0 && Regex.IsMatch(st, @"^drawindexed\b", RegexOptions.IgnoreCase))
+                if (!sawNonNullIb && Regex.IsMatch(st, @"^ib[ \t]*=[ \t]*(?!null\b)\S+", RegexOptions.IgnoreCase))
                 {
-                    firstDrawIndexedLineIdx = li;
+                    sawNonNullIb = true;
+                }
+
+                if (firstDrawIndexedLineIdx < 0)
+                {
+                    if (Regex.IsMatch(st, @"^drawindexed\b", RegexOptions.IgnoreCase))
+                    {
+                        firstDrawIndexedLineIdx = li;
+                    }
+                    else if (sawNonNullIb)
+                    {
+                        var runM = Regex.Match(st, @"^run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+                        if (runM.Success && !IsTextureHelperCommandList(runM.Groups[1].Value.Trim()))
+                        {
+                            firstDrawIndexedLineIdx = li;
+                        }
+                    }
                 }
 
                 var m = Regex.Match(st, @"^vb0[ 	]*=[ 	]*(?:ref[ 	]+)?([^\s;]+)", RegexOptions.IgnoreCase);
@@ -1501,8 +1550,15 @@ internal static class Dx11ProfileMatcher
                     IsSkipOnlyPreSkinProducer: true);
 
                 var existingProducerNullIdx = curMatches.FindIndex(m =>
-                    m.Draw.IsNullIb
-                    && m.Part.Dx12IbHash.Equals(producerPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase));
+                    !HasOwnMeshDraw(m.Draw)
+                    && m.Part.Dx12IbHash.Equals(producerPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                    && m.Range.FirstIndex == producerRangeHybrid.FirstIndex);
+                if (existingProducerNullIdx < 0)
+                {
+                    existingProducerNullIdx = curMatches.FindIndex(m =>
+                        !HasOwnMeshDraw(m.Draw)
+                        && m.Part.Dx12IbHash.Equals(producerPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase));
+                }
                 if (existingProducerNullIdx >= 0)
                 {
                     curMatches[existingProducerNullIdx] = (producerSkipDraw, producerPart, producerRangeHybrid, resolvedProducerVgHybrid);

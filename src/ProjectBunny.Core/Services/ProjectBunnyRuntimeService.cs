@@ -506,6 +506,51 @@ public sealed class ProjectBunnyRuntimeService
         }
     }
 
+    public static List<string> CleanupMissingIncludesInFile(string gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return [];
+        }
+
+        try
+        {
+            var game = Path.GetFullPath(gameDirectory.Trim());
+            var iniPath = Path.Combine(game, "d3dx.ini");
+            if (!File.Exists(iniPath))
+            {
+                return [];
+            }
+
+            var prevBytes = File.ReadAllBytes(iniPath);
+            var prevText = D3dxIniParser.DecodeUtf8(prevBytes);
+            var (updatedText, removed) = D3dxIniParser.RemoveMissingIncludes(
+                prevText,
+                game,
+                Dx12ModService.IsSystemManagedInclude);
+
+            if (removed.Count == 0 || string.Equals(updatedText, prevText, StringComparison.Ordinal))
+            {
+                return [];
+            }
+
+            var backupDir = Path.Combine(game, Dx12ModService.StoreFolder, "backups");
+            Directory.CreateDirectory(backupDir);
+            var bakPath = Path.Combine(backupDir, $"d3dx.ini.{DateTime.Now:yyyyMMdd-HHmmss}.missing-includes.bak");
+            File.WriteAllBytes(bakPath, prevBytes);
+
+            var hasBom = prevBytes.Length >= 3 && prevBytes[0] == 0xEF && prevBytes[1] == 0xBB && prevBytes[2] == 0xBF;
+            var body = new UTF8Encoding(false).GetBytes(updatedText);
+            var outBytes = hasBom ? Encoding.UTF8.GetPreamble().Concat(body).ToArray() : body;
+            AtomicWriteBytes(iniPath, outBytes);
+            return removed;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
     public static bool HasStashedRuntime(string gameDirectory)
     {
         if (string.IsNullOrWhiteSpace(gameDirectory))
@@ -552,7 +597,11 @@ public sealed class ProjectBunnyRuntimeService
         {
             EnsureDefaultWarningLoggingInFile(game);
             Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true);
-            return new ModOperationResult(true, "Project Bunny d3d12.dll 已是最新版本，可直接启动 Mod 版本。");
+            var cleaned = CleanupMissingIncludesInFile(game);
+            var msg = cleaned.Count > 0
+                ? $"Project Bunny d3d12.dll 已是最新版本，并已自动清理 {cleaned.Count} 条失联 d3dx.ini 引用。"
+                : "Project Bunny d3d12.dll 已是最新版本，可直接启动 Mod 版本。";
+            return new ModOperationResult(true, msg);
         }
 
         if (_isGameRunning())
@@ -573,7 +622,15 @@ public sealed class ProjectBunnyRuntimeService
             throw new InvalidOperationException("未找到可用的 Project Bunny d3d12.dll（内置目录与暂存区均为空），请先在「设置」中安装运行时。");
         }
 
-        return InstallFromLocalSource(game, source);
+        var installResult = InstallFromLocalSource(game, source);
+        var removedAfterInstall = CleanupMissingIncludesInFile(game);
+        if (removedAfterInstall.Count > 0 && installResult.Success)
+        {
+            return new ModOperationResult(
+                true,
+                $"{installResult.Message} 已自动清理 {removedAfterInstall.Count} 条失联 d3dx.ini 引用。");
+        }
+        return installResult;
     }
 
     public ModOperationResult RestoreVanillaRuntime(string gameDirectory)
