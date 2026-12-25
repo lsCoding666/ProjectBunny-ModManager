@@ -112,9 +112,15 @@ public sealed class SettingsService
                     {
                         loaded.PendingModsDirectory = _defaultPendingDir;
                     }
-                    if (string.IsNullOrWhiteSpace(loaded.RuntimeDownloadUrl))
+                    if (string.IsNullOrWhiteSpace(loaded.RuntimeDownloadUrl)
+                        || IsLegacyDefaultRuntimeDownloadUrl(loaded.RuntimeDownloadUrl))
                     {
                         loaded.RuntimeDownloadUrl = AppSettings.DefaultRuntimeDownloadUrl;
+                    }
+                    if (string.IsNullOrWhiteSpace(loaded.ProfileIndexUrl)
+                        || IsLegacyDefaultProfileIndexUrl(loaded.ProfileIndexUrl))
+                    {
+                        loaded.ProfileIndexUrl = AppSettings.DefaultProfileIndexUrl;
                     }
                     if (string.IsNullOrWhiteSpace(loaded.CharacterCatalogPath) || !File.Exists(loaded.CharacterCatalogPath))
                     {
@@ -161,6 +167,16 @@ public sealed class SettingsService
             defaults.GameDirectory = string.Empty;
         }
         return defaults;
+    }
+
+    private static bool IsLegacyDefaultProfileIndexUrl(string url) =>
+        string.Equals(url.Trim(), AppSettings.FallbackProfileIndexUrl, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLegacyDefaultRuntimeDownloadUrl(string url)
+    {
+        var trimmed = url.Trim();
+        return string.Equals(trimmed, AppSettings.FallbackRuntimeDownloadUrl, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "https://api.github.com/repos/lsCoding666/ProjectBunny/releases/latest", StringComparison.OrdinalIgnoreCase);
     }
 
     public void Save(AppSettings settings)

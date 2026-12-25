@@ -620,4 +620,41 @@ public class CharacterProfileSyncTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void SettingsService_Load_MigratesLegacyDefaultGitHubUrlsToCnb_PreservesCustomUrls()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb-settings-cnb-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            File.WriteAllText(settingsPath, """
+            {
+              "RuntimeDownloadUrl": "https://api.github.com/repos/lsCoding666/ProjectBunny/releases/latest",
+              "ProfileIndexUrl": "https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json"
+            }
+            """);
+
+            var svc = new SettingsService(settingsPath);
+            var loaded = svc.Load();
+            Assert.Equal(ProjectBunny.Core.Models.AppSettings.DefaultRuntimeDownloadUrl, loaded.RuntimeDownloadUrl);
+            Assert.Equal(ProjectBunny.Core.Models.AppSettings.DefaultProfileIndexUrl, loaded.ProfileIndexUrl);
+
+            // Custom user URLs must never be overwritten.
+            File.WriteAllText(settingsPath, """
+            {
+              "RuntimeDownloadUrl": "https://mirror.example.com/runtime.zip",
+              "ProfileIndexUrl": "https://mirror.example.com/profiles/index.json"
+            }
+            """);
+            var custom = svc.Load();
+            Assert.Equal("https://mirror.example.com/runtime.zip", custom.RuntimeDownloadUrl);
+            Assert.Equal("https://mirror.example.com/profiles/index.json", custom.ProfileIndexUrl);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }
