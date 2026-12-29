@@ -27,7 +27,8 @@
 - [CONVERTER_V4_POSTSKIN_AND_SAVERESTORE_PLAN.md](CONVERTER_V4_POSTSKIN_AND_SAVERESTORE_PLAN.md) — PostSkin 与 Save/Restore 方案
 - [CONVERTER_V4_PROGRESS.md](CONVERTER_V4_PROGRESS.md) — V4 实施进展记录
 - [CONVERTER_V4_RETROSPECTIVE.md](CONVERTER_V4_RETROSPECTIVE.md) — V4 阶段复盘
-- [MOD_FIX_KNOWLEDGE_BASE.md](MOD_FIX_KNOWLEDGE_BASE.md) — **实机排障与通用修复知识库（KB-001 ~ KB-055）**
+- [MOD_FIX_KNOWLEDGE_BASE.md](MOD_FIX_KNOWLEDGE_BASE.md) — **实机排障与通用修复知识库（KB-001 ~ KB-078）**
+- [GLOBAL_SHADER_VERSION_MIGRATION_PLAN.md](GLOBAL_SHADER_VERSION_MIGRATION_PLAN.md) — 大版本全局 Shader 哈希收敛与已装 Mod 无感自动迁移方案
 - [DX12_SHEER_STOCKINGS_DEBUG_RETROSPECTIVE.md](DX12_SHEER_STOCKINGS_DEBUG_RETROSPECTIVE.md) — 大世界透纱黑丝排查复盘
 - [DX12_REMAINING_GAPS_AND_XXMI_FORK_ANALYSIS.md](DX12_REMAINING_GAPS_AND_XXMI_FORK_ANALYSIS.md) — DX12 剩余缺口与 XXMI Fork 对比分析
 - [FINGERPRINT_ARCHITECTURE_AND_FINGERPRINT_FREE_FEASIBILITY.md](FINGERPRINT_ARCHITECTURE_AND_FINGERPRINT_FREE_FEASIBILITY.md) — 角色指纹架构与免指纹可行性分析
@@ -43,6 +44,7 @@
 - [进度报告-DX12原生2.0与V4图编译器实施进展-20261221.md](mod-porting/进度报告-DX12原生2.0与V4图编译器实施进展-20261221.md)
 - [复盘-ConverterV4图编译器实机联调与通用改动总结-20261221.md](mod-porting/复盘-ConverterV4图编译器实机联调与通用改动总结-20261221.md)
 - [复盘-ConverterV4实机联调-mod8全量排查与核心修复-20261225.md](mod-porting/复盘-ConverterV4实机联调-mod8全量排查与核心修复-20261225.md)
+- [修复计划-a2a95c五包转换失败专项攻坚-20261227.md](mod-porting/修复计划-a2a95c五包转换失败专项攻坚-20261227.md)
 - [复盘-Eldreda-NightVine-v4.2-DX12移植与转换器踩坑经验-20261220.md](mod-porting/复盘-Eldreda-NightVine-v4.2-DX12移植与转换器踩坑经验-20261220.md)
 - [移植计划-Eldreda-NightVine-v4.2-DX12-档位1-20261220.md](mod-porting/移植计划-Eldreda-NightVine-v4.2-DX12-档位1-20261220.md)
 - [复盘-DX12通用反虚化与隐藏UID适配经验-20261222.md](mod-porting/复盘-DX12通用反虚化与隐藏UID适配经验-20261222.md)
@@ -70,6 +72,7 @@
   - [07-Wave11-Lock消融与显存自动回收复盘-20261220.md](performance/DX12-Perf-KB/07-Wave11-Lock消融与显存自动回收复盘-20261220.md)
   - [08-Wave12热路径与PreSkin-VB0防串模复盘-20261220.md](performance/DX12-Perf-KB/08-Wave12热路径与PreSkin-VB0防串模复盘-20261220.md)
   - [09-战斗切人卡顿与V4重型Mod独立缓存攻坚复盘-20261227.md](performance/DX12-Perf-KB/09-战斗切人卡顿与V4重型Mod独立缓存攻坚复盘-20261227.md)
+  - [10-PR1-9负优化审查与战斗双分辨率RT乒乓根治复盘-20261229.md](performance/DX12-Perf-KB/10-PR1-9负优化审查与战斗双分辨率RT乒乓根治复盘-20261229.md)
   - `scripts/` — `audit_active_mods.py`、`build_audit_deploy.ps1`、`capture_etw.ps1`、`pb_pipe_diag.py` 与 `scripts/etw/*.cpp`（不含本地编译产物 `etl_prof.exe` 与 `__pycache__`）
 
 ---
