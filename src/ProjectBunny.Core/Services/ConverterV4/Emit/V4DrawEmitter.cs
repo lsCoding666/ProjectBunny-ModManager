@@ -133,11 +133,18 @@ internal static class V4DrawEmitter
         }
 
         // 4. V4 contract main color PS filters (`filter_index = 1`) before CharOutline.
+        // When using shared pb_core.ini, globally managed filter_index 1..4 PS hashes live in pb_core.ini (SSOT)
+        // so major game updates only refresh pb_core.ini once instead of re-converting every installed mod.
         var emittedFilterHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool ShouldEmitLocalPsFilter(string shaderHash, int filterIndex) =>
+            !options.UseSharedCoreFallbackResources
+            || !GlobalShaderCatalogService.Default.IsGloballyCoveredPixelShader(shaderHash, filterIndex);
+
         if (meg.RequiresCharColorFilterIndex1)
         {
             foreach (var contract in ZzzShaderContractCatalog.CharacterMainColorShaders)
             {
+                if (!ShouldEmitLocalPsFilter(contract.ShaderHash, contract.FilterIndex)) continue;
                 if (!emittedFilterHashes.Add(contract.ShaderHash)) continue;
                 bodySb.AppendLine($"[{contract.SectionName}]");
                 bodySb.AppendLine($"hash = {contract.ShaderHash}");
@@ -150,6 +157,7 @@ internal static class V4DrawEmitter
         // 5. Character Outline PS filters (Character Menu + Overworld opaque/translucent -> filter_index = 2).
         foreach (var contract in ZzzShaderContractCatalog.CharacterOutlineShaders)
         {
+            if (!ShouldEmitLocalPsFilter(contract.ShaderHash, contract.FilterIndex)) continue;
             if (!emittedFilterHashes.Add(contract.ShaderHash)) continue;
             bodySb.AppendLine($"[{contract.SectionName}]");
             bodySb.AppendLine($"hash = {contract.ShaderHash}");
@@ -165,6 +173,7 @@ internal static class V4DrawEmitter
         {
             foreach (var sf in skin.ShaderFilters)
             {
+                if (!ShouldEmitLocalPsFilter(sf.ShaderHash, sf.FilterIndex)) continue;
                 if (!emittedFilterHashes.Add(sf.ShaderHash)) continue;
                 bodySb.AppendLine($"[{sf.Name}]");
                 bodySb.AppendLine($"hash = {sf.ShaderHash}");
@@ -175,17 +184,14 @@ internal static class V4DrawEmitter
 
             if (skin.ShaderFilters.Any(sf => sf.FilterIndex == 3))
             {
-                foreach (var (owName, owHash) in new[]
-                         {
-                             ("ShaderOverride_PS_Face_b3485a", "b3485ad316a37da4"),
-                             ("ShaderOverride_PS_Face_372522", "3725225f05757e50")
-                         })
+                foreach (var ow in ZzzShaderContractCatalog.OverworldFaceColorShaders)
                 {
-                    if (!emittedFilterHashes.Add(owHash)) continue;
-                    bodySb.AppendLine($"[{owName}]");
-                    bodySb.AppendLine($"hash = {owHash}");
+                    if (!ShouldEmitLocalPsFilter(ow.ShaderHash, ow.FilterIndex)) continue;
+                    if (!emittedFilterHashes.Add(ow.ShaderHash)) continue;
+                    bodySb.AppendLine($"[{ow.SectionName}]");
+                    bodySb.AppendLine($"hash = {ow.ShaderHash}");
                     bodySb.AppendLine("allow_duplicate_hash = true");
-                    bodySb.AppendLine("filter_index = 3");
+                    bodySb.AppendLine($"filter_index = {ow.FilterIndex}");
                     bodySb.AppendLine();
                 }
             }

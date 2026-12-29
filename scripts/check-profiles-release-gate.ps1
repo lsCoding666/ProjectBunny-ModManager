@@ -67,7 +67,7 @@ function Get-RepoProfileStats {
     $parts = 0
 
     Get-ChildItem -LiteralPath $Dir -Filter "*.json" -File | Sort-Object Name | ForEach-Object {
-        if ($_.Name -in @("index.json", "learned-dx11.json") -or $_.Name.StartsWith(".")) {
+        if ($_.Name -in @("index.json", "learned-dx11.json", "shader-catalog.json") -or $_.Name.StartsWith(".")) {
             return
         }
         $raw = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8

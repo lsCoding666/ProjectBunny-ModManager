@@ -255,7 +255,7 @@ internal static class Dx11ProfileMatcher
                     var match = MatchDrawToSkin(draw, skin, isCharHinted, siblingFirsts, candidateVbHashes);
                     if (match is null) continue;
                     score += match.Value.Score;
-                    var vg = ResolveVbGroup(draw, match.Value.Part, vbGroups, texcoordByHash);
+                    var vg = ResolveVbGroup(draw, match.Value.Part, vbGroups, texcoordByHash, skin);
                     curMatches.Add((draw, match.Value.Part, match.Value.Range, vg));
                 }
 
@@ -1596,7 +1596,7 @@ internal static class Dx11ProfileMatcher
         foreach (var (mDraw, mPart, _, mVg) in curMatches)
         {
             if (mPart.PreSkin is null || string.IsNullOrWhiteSpace(mDraw.Body)) continue;
-            var resolvedVg = mVg ?? ResolveVbGroup(mDraw, mPart, vbGroups, texcoordByHash);
+            var resolvedVg = mVg ?? ResolveVbGroup(mDraw, mPart, vbGroups, texcoordByHash, skin);
             if (resolvedVg is null) continue;
             foreach (Match m in Regex.Matches(
                 mDraw.Body,
@@ -1763,7 +1763,7 @@ internal static class Dx11ProfileMatcher
                 }
 
                 var producerRangeHybrid = producerPart.Ranges.FirstOrDefault(r => r.FirstIndex == 0) ?? producerPart.Ranges[0];
-                var resolvedProducerVgHybrid = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash) ?? producerVg;
+                var resolvedProducerVgHybrid = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash, skin) ?? producerVg;
                 var borrowedDraw = draw with
                 {
                     Body = string.Join("\n", borrowedCleanedLines),
@@ -1783,7 +1783,7 @@ internal static class Dx11ProfileMatcher
                     InlineVb1Texcoord = null,
                     CrossPartBorrowedDraws = borrowedList
                 };
-                var ownVg = ResolveVbGroup(ownDraw, part, vbGroups, texcoordByHash) ?? curMatches[i].VbGroup;
+                var ownVg = ResolveVbGroup(ownDraw, part, vbGroups, texcoordByHash, skin) ?? curMatches[i].VbGroup;
                 curMatches[i] = (ownDraw, part, curMatches[i].Range, ownVg);
 
                 var producerSkipDraw = new IbDrawInfo(
@@ -1837,7 +1837,7 @@ internal static class Dx11ProfileMatcher
             if (alreadyOnProducer && primaryIdx < 0) continue;
             if (!alreadyOnProducer && occupiedPartIbs.Contains(producerPart.Dx12IbHash)) continue;
 
-            var resolvedProducerVg = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash) ?? producerVg;
+            var resolvedProducerVg = ResolveVbGroup(draw, producerPart, vbGroups, texcoordByHash, skin) ?? producerVg;
             var producerRange = producerPart.Ranges.FirstOrDefault(r => r.FirstIndex == 0) ?? producerPart.Ranges[0];
 
             // Strip top-level vb0/vb1/vb2/vb3 bindings from the borrowed draw; V3ScheduleEmitter emits native PreSkin + vb1/vb2.
@@ -1896,7 +1896,8 @@ internal static class Dx11ProfileMatcher
         IbDrawInfo draw,
         CharacterPartProfile part,
         List<VbGroupInfo> vbGroups,
-        Dictionary<string, (string Ini, string Res, string Body)> texcoordByHash)
+        Dictionary<string, (string Ini, string Res, string Body)> texcoordByHash,
+        CharacterSkinProfile? skin = null)
     {
         // 1. Exact profile KnownDx11VbHashes + analytical VLR hash match (works even for obfuscated mods!).
         var knownSet = GetEffectiveDx11VbHashes(part);
@@ -1961,9 +1962,36 @@ internal static class Dx11ProfileMatcher
             && v.SectionName.Contains(part.PartId, StringComparison.OrdinalIgnoreCase));
         if (byPart is not null) return byPart;
 
-        // 4. Single VB group in same INI fallback.
+        // 4. Single VB group in same INI fallback — never borrow a VB group that explicitly belongs to another part
+        // (e.g. a body VB paired with a secondary IB-only trim such as horns/accessories).
         var sameIniVbs = vbGroups.Where(v => v.SourceIni == draw.SourceIni).ToList();
-        return sameIniVbs.Count == 1 ? sameIniVbs[0] : null;
+        if (sameIniVbs.Count != 1) return null;
+        var candidate = sameIniVbs[0];
+        if (skin is not null && IsVbGroupOwnedByAnotherPart(candidate, part, skin))
+        {
+            return null;
+        }
+        return candidate;
+    }
+
+    private static bool IsVbGroupOwnedByAnotherPart(
+        VbGroupInfo candidate,
+        CharacterPartProfile targetPart,
+        CharacterSkinProfile skin)
+    {
+        foreach (var other in skin.Parts)
+        {
+            if (other.PartId.Equals(targetPart.PartId, StringComparison.OrdinalIgnoreCase)) continue;
+            var otherKnown = GetEffectiveDx11VbHashes(other);
+            if (otherKnown.Count == 0) continue;
+            if ((!string.IsNullOrEmpty(candidate.Dx11Hash) && otherKnown.Contains(candidate.Dx11Hash))
+                || (!string.IsNullOrEmpty(candidate.TexcoordDx11Hash) && otherKnown.Contains(candidate.TexcoordDx11Hash))
+                || (!string.IsNullOrEmpty(candidate.VlrDx11Hash) && otherKnown.Contains(candidate.VlrDx11Hash)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Dictionary<string, List<CharacterPartProfile>> BuildSharedAtlasGroups(CharacterSkinProfile skin)

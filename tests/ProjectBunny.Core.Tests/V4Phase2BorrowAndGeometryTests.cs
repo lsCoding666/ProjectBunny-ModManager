@@ -575,4 +575,48 @@ public sealed class V4Phase2BorrowAndGeometryTests : IDisposable
         Assert.DoesNotContain(plan.UncoveredSubpartPlans, u => u.Part.PartId == "PostQuad");
         Assert.DoesNotContain(plan.UncoveredSubpartPlans, u => u.Part.PartId == "TinySib");
     }
+
+    [Fact]
+    public void ResolveVbGroup_NeverBorrowsSingleSameIniVbOwnedByAnotherPart()
+    {
+        // Reproduces Lindverne Christmas Dress (f1966f): Body replaces VB+IB, while Part3 (horns) only replaces IB
+        // to trim triangles from the vanilla Part3 mesh. Step 4 fallback must NOT attach Body's VB to Part3.
+        var bodyPart = new CharacterPartProfile(
+            "Body", "Body", "d2e39bd7",
+            [new PartDrawRange("BodyA", 0, 64986)],
+            new PreSkinSignature("0e413398e86f7c2d", "6eba7275", "c5f31d7d", 2, 32, 64),
+            ["c0975bbf"],
+            ["8688f9f0", "a41c9122", "c59ac6f0"]);
+        var part3 = new CharacterPartProfile(
+            "Part3", "Part3", "9ff84e67",
+            [new PartDrawRange("Part3A", 0, 16581)],
+            new PreSkinSignature("0e413398e86f7c2d", "ce8bd5e8", "6930a8a6", 2, 32, 64),
+            ["41a44a7a"],
+            ["66e6b18b", "3e284fd1"]);
+        var skin = new CharacterSkinProfile("default", "Default", ["default"], "3.4.0", [bodyPart, part3], []);
+
+        var bodyVb = new VbGroupInfo(
+            "mod.ini",
+            "TextureOverrideCuerpoBlend",
+            "vb0 = ResPos\nvb2 = ResBlend\nDraw = 100, 0",
+            "8688f9f0",
+            "ResPos",
+            "ResBlend",
+            "ResTc",
+            null,
+            [],
+            [new VbVariantPair(null, "ResPos", "ResBlend")],
+            "a41c9122",
+            null,
+            null,
+            "c59ac6f0");
+        var bodyDraw = new IbDrawInfo("mod.ini", "TextureOverrideCuerpoA", "ib = ResBodyIb\ndrawindexed = 100, 0, 0", "c0975bbf", 0, 64986, "ResBodyIb", null, false, []);
+        var hornsDraw = new IbDrawInfo("mod.ini", "TextureOverrideCuernosA", "ib = ResHornsIb\ndrawindexed = 50, 0, 0", "41a44a7a", 0, 16581, "ResHornsIb", null, false, []);
+
+        var bodyResolved = Dx11ProfileMatcher.ResolveVbGroup(bodyDraw, bodyPart, [bodyVb], [], skin);
+        var hornsResolved = Dx11ProfileMatcher.ResolveVbGroup(hornsDraw, part3, [bodyVb], [], skin);
+
+        Assert.Same(bodyVb, bodyResolved);
+        Assert.Null(hornsResolved);
+    }
 }

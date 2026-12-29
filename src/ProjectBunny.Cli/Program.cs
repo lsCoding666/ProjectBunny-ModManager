@@ -74,6 +74,7 @@ internal static class Program
                 "toggle" => await HandleToggleStateAsync(rest, settings, "toggle", jsonMode),
                 "uninstall" => await HandleToggleStateAsync(rest, settings, "uninstall", jsonMode),
                 "repair-v3" => await HandleRepairV3Async(rest, settings, jsonMode),
+                "migrate-shaders" => HandleMigrateShaders(rest, settings, jsonMode),
                 "capture-mode" => await HandleCaptureModeAsync(rest, settings, jsonMode),
                 "lock-keys" => await HandleLockKeysAsync(rest, settings, jsonMode),
                 "foreground-guard" => await HandleForegroundGuardAsync(rest, settings, jsonMode),
@@ -236,6 +237,48 @@ internal static class Program
 
         OutputResult(res, jsonMode);
         return res.Success ? 0 : 1;
+    }
+
+    private static int HandleMigrateShaders(string[] args, AppSettings settings, bool jsonMode)
+    {
+        var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
+        var noReload = HasFlag(args, "--no-reload");
+        var modService = new Dx12ModService(
+            characterCatalogPath: settings.CharacterCatalogPath,
+            installedModsDirectory: settings.InstalledModsDirectory);
+
+        var res = modService.MigrateInstalledModsGlobalShaderHashes(gameDir, hotReload: !noReload);
+        if (jsonMode)
+        {
+            WriteJson(res);
+        }
+        else
+        {
+            Console.WriteLine(res.Message);
+            foreach (var item in res.UpdatedMods)
+            {
+                Console.WriteLine($"  [MIGRATED] {item.ModId} ({item.ReplacedCount}处): {string.Join(", ", item.Replacements)}");
+            }
+        }
+        return res.Success ? 0 : 1;
+    }
+
+    private static List<string> GetMultiOptions(string[] args, string name)
+    {
+        var values = new List<string>();
+        var prefix = name + "=";
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals(name, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                values.Add(args[++i]);
+            }
+            else if (args[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                values.Add(args[i][prefix.Length..]);
+            }
+        }
+        return values;
     }
 
     private static async Task<int> HandleRepairV3Async(string[] args, AppSettings settings, bool jsonMode)
@@ -1324,15 +1367,103 @@ internal static class Program
         {
             var url = GetOption(args, "--url") ?? settings.ResolvedProfileIndexUrl;
             var res = await profileSvc.SyncFromRemoteIndexAsync(url, settings.HttpProxy, proxyMode: settings.ResolvedProxyMode);
+            InstalledModShaderMigrationResult? migration = null;
+            var gameDir = GetOption(args, "--game") ?? settings.GameDirectory;
+            if (res.Success && !string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+            {
+                try
+                {
+                    var modSvc = new Dx12ModService(
+                        characterCatalogPath: settings.CharacterCatalogPath,
+                        profileService: profileSvc,
+                        installedModsDirectory: settings.InstalledModsDirectory);
+                    if (modSvc.InspectHealth(gameDir).IsValid)
+                    {
+                        migration = modSvc.MigrateInstalledModsGlobalShaderHashes(gameDir, hotReload: !HasFlag(args, "--no-reload"));
+                    }
+                }
+                catch
+                {
+                    // Non-fatal migration warning after successful profile sync.
+                }
+            }
+
             if (jsonMode)
             {
-                WriteJson(res);
+                WriteJson(new { res.Success, res.Message, res.DownloadedCount, res.SkippedCount, res.UpdatedIds, shaderMigration = migration });
             }
             else
             {
                 Console.WriteLine(res.Message);
+                if (migration is not null)
+                {
+                    Console.WriteLine(migration.Message);
+                }
             }
             return res.Success ? 0 : 1;
+        }
+
+        if (sub is "sync-global-shaders" or "sync-shaders")
+        {
+            var probes = GetMultiOptions(args, "--probe");
+            if (probes.Count == 0)
+            {
+                var posProbe = GetPositional(args, 1);
+                if (!string.IsNullOrWhiteSpace(posProbe)) probes.Add(posProbe);
+            }
+            if (probes.Count == 0)
+            {
+                return Fail("用法：pbmm profile sync-global-shaders --probe <probe.json> [--probe <probe2.json>] [--repo <profilesDir>] [--game-version <ver>] [--update-profiles] [--apply] [--json]", jsonMode);
+            }
+
+            var repoDir = GetOption(args, "--repo");
+            if (string.IsNullOrWhiteSpace(repoDir))
+            {
+                foreach (var start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+                {
+                    var probe = new DirectoryInfo(start);
+                    for (var depth = 0; depth < 6 && probe is not null; depth++)
+                    {
+                        var cand = Path.Combine(probe.FullName, "profiles");
+                        if (Directory.Exists(cand) && File.Exists(Path.Combine(cand, "index.json")))
+                        {
+                            repoDir = cand;
+                            break;
+                        }
+                        probe = probe.Parent;
+                    }
+                    if (!string.IsNullOrWhiteSpace(repoDir)) break;
+                }
+            }
+
+            var catalogPath = GetOption(args, "--catalog")
+                ?? (!string.IsNullOrWhiteSpace(repoDir)
+                    ? Path.Combine(repoDir, GlobalShaderCatalogService.CatalogFileName)
+                    : GlobalShaderCatalogService.Default.LocalCatalogFilePath);
+            var apply = HasFlag(args, "--apply");
+            var updateProfiles = HasFlag(args, "--update-profiles");
+            var gameVer = GetOption(args, "--game-version");
+
+            var syncRes = GlobalShaderCatalogService.SyncFromSkinProbes(
+                probes,
+                catalogPath,
+                gameVersion: gameVer,
+                profilesDirToUpdate: updateProfiles ? repoDir : null,
+                dryRun: !apply);
+
+            if (jsonMode)
+            {
+                WriteJson(syncRes);
+            }
+            else
+            {
+                Console.WriteLine(syncRes.Message);
+                foreach (var ch in syncRes.Changes)
+                {
+                    Console.WriteLine($"  [{ch.Kind,-15}] {ch.Category}: {(ch.OldHash ?? "-")} -> {ch.NewHash} ({ch.Reason})");
+                }
+            }
+            return syncRes.Success ? 0 : 1;
         }
 
         if (sub == "list")
@@ -1679,7 +1810,7 @@ internal static class Program
             return res.Success ? 0 : 1;
         }
 
-        return Fail($"未知 profile 子命令：{sub}（支持 list | show | extract | from-capture | capture | sync | learn | promote）", jsonMode);
+        return Fail($"未知 profile 子命令：{sub}（支持 list | show | extract | from-capture | capture | sync | sync-global-shaders | learn | promote）", jsonMode);
     }
 
     private static async Task<int> HandleConvertAsync(string[] args, AppSettings settings, bool jsonMode)

@@ -70,6 +70,9 @@ public sealed class Dx12ModService
 
     private static readonly Regex ModIdRegex = new(@"^[a-z0-9][a-z0-9_-]{0,63}$", RegexOptions.Compiled);
     private static readonly Regex F9DumpBinRegex = new(@"^([0-9a-fA-F]{16}-(?:vs|hs|ds|gs|ps|cs))\.bin$", RegexOptions.Compiled);
+    private static readonly Regex PreSkinCsHashLineRegex = new(
+        @"^(?<prefix>[ \t]*cs_hash[ \t]*=[ \t]*)(?<hash>[0-9a-fA-F]{8,16})(?<suffix>[ \t]*(?:;.*)?)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly string[] F9DumpSummaryFiles =
     [
         "PsoResourceSummaryDX12.txt",
@@ -246,7 +249,10 @@ public sealed class Dx12ModService
         }
     }
 
-    internal static void EnsureSharedCoreFiles(string gameDirectory)
+    internal static bool EnsureSharedCoreFiles(
+        string gameDirectory,
+        GlobalShaderCatalogService? catalogService = null,
+        CharacterProfileService? profileService = null)
     {
         var coreDir = Path.Combine(gameDirectory, StoreFolder, CoreFolderName);
         var coreShadersDir = Path.Combine(coreDir, "shaders");
@@ -652,6 +658,38 @@ public sealed class Dx12ModService
             $"{indent}    ps-t3 = ref Resource\\PB\\TTLSavedT3\r\n" +
             $"{indent}endif\r\n";
 
+        var effectiveCatalogSvc = catalogService ?? GlobalShaderCatalogService.Default;
+        var effectiveCatalog = effectiveCatalogSvc.LoadEffectiveCatalog();
+        IReadOnlyList<CharacterProfile>? extraProfiles = null;
+        if (profileService is not null)
+        {
+            try
+            {
+                extraProfiles = profileService.LoadAllProfiles();
+            }
+            catch
+            {
+                // Fall back to shader-catalog.json entries only.
+            }
+        }
+
+        var globalPsFilters = GlobalShaderCatalogService.BuildGlobalPixelShaderFilters(
+            effectiveCatalog,
+            extraProfiles,
+            out _);
+        var globalPsFilterSb = new StringBuilder();
+        if (globalPsFilters.Count > 0)
+        {
+            globalPsFilterSb.Append("; Auto-managed Global ZZZ Character PS Filters (SSOT via shader-catalog.json)\r\n");
+            foreach (var pf in globalPsFilters)
+            {
+                globalPsFilterSb.Append('[').Append(pf.SectionName).Append("]\r\n");
+                globalPsFilterSb.Append("hash = ").Append(pf.ShaderHash).Append("\r\n");
+                globalPsFilterSb.Append("allow_duplicate_hash = true\r\n");
+                globalPsFilterSb.Append("filter_index = ").Append(pf.FilterIndex).Append("\r\n\r\n");
+            }
+        }
+
         var coreIniContent =
             "; Project Bunny DX12 Shared Core Resources & Dynamic Texture Slot Router (auto-managed by ProjectBunny Mod Manager)\r\n" +
             "namespace = PB\r\n" +
@@ -703,6 +741,7 @@ public sealed class Dx12ModService
             "shader_model = ps_6_0\r\n" +
             "CheckTextureOverride = ib\r\n" +
             "\r\n" +
+            globalPsFilterSb.ToString() +
             "[ResourceFlatNormalMap]\r\n" +
             "filename = FlatNormalMap.dds\r\n" +
             "\r\n" +
@@ -1878,11 +1917,12 @@ public sealed class Dx12ModService
             "$rfx_base = 0\r\n" +
             "$rfx_auto = 0\r\n";
 
-        WriteIfDifferent(
+        var coreIniUpdated = WriteIfDifferent(
             Path.Combine(coreDir, "pb_core.ini"),
             utf8NoBom.GetBytes(coreIniContent));
 
         QuarantineF9ShaderDumpResidue(gameDirectory);
+        return coreIniUpdated;
     }
 
     public static int CountF9ShaderDumpResidue(string gameDirectory) =>
@@ -2005,7 +2045,7 @@ public sealed class Dx12ModService
         return result;
     }
 
-    private static void WriteIfDifferent(string path, byte[] expected)
+    private static bool WriteIfDifferent(string path, byte[] expected)
     {
         if (File.Exists(path))
         {
@@ -2013,7 +2053,7 @@ public sealed class Dx12ModService
             {
                 if (File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
                 {
-                    return;
+                    return false;
                 }
             }
             catch
@@ -2023,6 +2063,7 @@ public sealed class Dx12ModService
         }
 
         AtomicReplaceFile(path, expected);
+        return true;
     }
 
     public string ValidateGameDirectory(string gameDirectory)
@@ -3497,6 +3538,221 @@ public sealed class Dx12ModService
         {
             return false;
         }
+    }
+
+    public static InstalledModShaderMigrationResult MigrateInstalledModsGlobalShaderHashes(
+        string gameDirectory,
+        GlobalShaderCatalogService? catalogService = null,
+        CharacterProfileService? profileService = null,
+        string? customModsDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
+        {
+            return new InstalledModShaderMigrationResult(
+                false,
+                false,
+                0,
+                0,
+                0,
+                0,
+                "未配置有效的游戏目录。",
+                []);
+        }
+
+        var fullGame = Path.GetFullPath(gameDirectory.Trim());
+        var effectiveCatalogSvc = catalogService ?? GlobalShaderCatalogService.Default;
+        var catalog = effectiveCatalogSvc.LoadEffectiveCatalog(bypassCache: true);
+        IReadOnlyList<CharacterProfile>? profiles = null;
+        if (profileService is not null)
+        {
+            try
+            {
+                profiles = profileService.LoadAllProfiles();
+            }
+            catch
+            {
+                // Best-effort profile PS union.
+            }
+        }
+
+        var globalPsCount = GlobalShaderCatalogService.BuildGlobalPixelShaderFilters(catalog, profiles, out _).Count;
+        var coreUpdated = EnsureSharedCoreFiles(fullGame, effectiveCatalogSvc, profileService);
+        var legacyToCurrentCs = GlobalShaderCatalogService.BuildLegacyToCurrentCsMap(catalog);
+
+        var modsRoot = ResolveModsRoot(fullGame, customModsDirectory);
+        var updatedMods = new List<InstalledModCsHashMigrationItem>();
+        var scannedModCount = 0;
+        var totalReplacements = 0;
+
+        if (Directory.Exists(modsRoot))
+        {
+            foreach (var modDir in Directory.EnumerateDirectories(modsRoot)
+                         .OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                var modId = Path.GetFileName(modDir);
+                if (string.IsNullOrWhiteSpace(modId)
+                    || modId.StartsWith(".", StringComparison.Ordinal)
+                    || modId.Equals("disabled", StringComparison.OrdinalIgnoreCase)
+                    || modId.Equals("backup", StringComparison.OrdinalIgnoreCase)
+                    || modId.Equals("backups", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                scannedModCount++;
+                if (legacyToCurrentCs.Count == 0)
+                {
+                    continue;
+                }
+
+                foreach (var iniPath in Directory.EnumerateFiles(modDir, "*.ini", SearchOption.AllDirectories)
+                             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    var relToMod = Path.GetRelativePath(modDir, iniPath);
+                    var segs = relToMod.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+                    if (segs.Any(s => s.Equals("disabled", StringComparison.OrdinalIgnoreCase)
+                                      || s.Equals("backup", StringComparison.OrdinalIgnoreCase)
+                                      || s.Equals("backups", StringComparison.OrdinalIgnoreCase)
+                                      || s.StartsWith(".", StringComparison.Ordinal)))
+                    {
+                        continue;
+                    }
+
+                    var fileName = Path.GetFileName(iniPath);
+                    if (fileName.Equals("pb_core.ini", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".bak.ini", StringComparison.OrdinalIgnoreCase)
+                        || fileName.StartsWith("DISABLED", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var (replacedCount, replacements) = MigrateLegacyCsHashesInIni(iniPath, legacyToCurrentCs);
+                    if (replacedCount > 0)
+                    {
+                        totalReplacements += replacedCount;
+                        updatedMods.Add(new InstalledModCsHashMigrationItem(modId, iniPath, replacedCount, replacements));
+                    }
+                }
+            }
+        }
+
+        var parts = new List<string>();
+        parts.Add(coreUpdated
+            ? $"已刷新 pb_core.ini 全局 PS 过滤表（{globalPsCount} 条）"
+            : $"pb_core.ini 全局 PS 过滤表已是最新（{globalPsCount} 条）");
+
+        if (totalReplacements > 0)
+        {
+            parts.Add($"已迁移 {updatedMods.Count} 个已安装 Mod 的 {totalReplacements} 处历史蒙皮 cs_hash");
+        }
+        else if (legacyToCurrentCs.Count == 0)
+        {
+            parts.Add($"当前目录无待迁移的历史蒙皮 cs_hash（已扫描 {scannedModCount} 个 Mod）");
+        }
+        else
+        {
+            parts.Add($"已扫描 {scannedModCount} 个已安装 Mod，所有蒙皮 cs_hash 均为最新版本");
+        }
+
+        return new InstalledModShaderMigrationResult(
+            Success: true,
+            CoreIniUpdated: coreUpdated,
+            GlobalPsFilterCount: globalPsCount,
+            ScannedModCount: scannedModCount,
+            UpdatedModCount: updatedMods.Count,
+            TotalCsHashReplacements: totalReplacements,
+            Message: string.Join("；", parts) + "。",
+            UpdatedMods: updatedMods);
+    }
+
+    public InstalledModShaderMigrationResult MigrateInstalledModsGlobalShaderHashes(
+        string gameDirectory,
+        bool hotReload = true,
+        GlobalShaderCatalogService? catalogService = null)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        return ExecuteWithLock(game, () =>
+        {
+            var res = MigrateInstalledModsGlobalShaderHashes(
+                game,
+                catalogService ?? GlobalShaderCatalogService.Default,
+                _profileService,
+                _installedModsDirectory);
+            if (hotReload && (res.CoreIniUpdated || res.TotalCsHashReplacements > 0))
+            {
+                var reloadMsg = TryHotReloadAfterConfigChange(game);
+                if (!string.IsNullOrWhiteSpace(reloadMsg))
+                {
+                    return res with { Message = $"{res.Message}{reloadMsg}" };
+                }
+            }
+            return res;
+        });
+    }
+
+    private static (int ReplacedCount, List<string> Replacements) MigrateLegacyCsHashesInIni(
+        string iniPath,
+        IReadOnlyDictionary<string, (string Category, string CurrentHash)> legacyToCurrentCs)
+    {
+        byte[] originalBytes;
+        try
+        {
+            originalBytes = File.ReadAllBytes(iniPath);
+        }
+        catch
+        {
+            return (0, []);
+        }
+
+        var text = D3dxIniParser.DecodeUtf8(originalBytes);
+        if (!text.Contains("cs_hash", StringComparison.OrdinalIgnoreCase))
+        {
+            return (0, []);
+        }
+
+        var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var hasTrailingNewline = text.EndsWith("\n", StringComparison.Ordinal);
+        var normalized = text.Replace("\r\n", "\n");
+        if (hasTrailingNewline)
+        {
+            normalized = normalized[..^1];
+        }
+
+        var lines = normalized.Split('\n');
+        var replaced = 0;
+        var summary = new List<string>();
+        var seenPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var m = PreSkinCsHashLineRegex.Match(lines[i]);
+            if (!m.Success) continue;
+
+            var oldHash = m.Groups["hash"].Value.ToLowerInvariant();
+            if (!legacyToCurrentCs.TryGetValue(oldHash, out var target)) continue;
+            if (oldHash.Equals(target.CurrentHash, StringComparison.OrdinalIgnoreCase)) continue;
+
+            lines[i] = $"{m.Groups["prefix"].Value}{target.CurrentHash}{m.Groups["suffix"].Value}";
+            replaced++;
+            var pair = $"{target.Category}: {oldHash} -> {target.CurrentHash}";
+            if (seenPairs.Add(pair))
+            {
+                summary.Add(pair);
+            }
+        }
+
+        if (replaced == 0)
+        {
+            return (0, []);
+        }
+
+        var rebuilt = string.Join(newline, lines) + (hasTrailingNewline ? newline : string.Empty);
+        var updatedBytes = EncodeSameBom(originalBytes, rebuilt);
+        if (!updatedBytes.AsSpan().SequenceEqual(originalBytes))
+        {
+            AtomicReplaceFile(iniPath, updatedBytes);
+        }
+        return (replaced, summary);
     }
 
     public static int SanitizeInstalledModsSharedQuadSkips(string gameDirectory, string? customModsDirectory = null)

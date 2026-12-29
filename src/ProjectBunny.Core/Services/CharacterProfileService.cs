@@ -211,6 +211,7 @@ public sealed class CharacterProfileService
         if (string.IsNullOrWhiteSpace(name)) return false;
         if (name.StartsWith(".", StringComparison.Ordinal)) return false;
         if (name.Equals("index.json", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.Equals(GlobalShaderCatalogService.CatalogFileName, StringComparison.OrdinalIgnoreCase)) return false;
         if (name.Equals(LearnedDx11FileName, StringComparison.OrdinalIgnoreCase)) return false;
         return true;
     }
@@ -692,6 +693,33 @@ public sealed class CharacterProfileService
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
 
+        // Best-effort sync of global shader-catalog.json alongside index.json.
+        var shaderCatalogSynced = false;
+        try
+        {
+            var catalogUri = new Uri(indexUri, GlobalShaderCatalogService.CatalogFileName);
+            using var catResp = await client.GetAsync(catalogUri, ct).ConfigureAwait(false);
+            if (catResp.IsSuccessStatusCode)
+            {
+                var catJson = await catResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (GlobalShaderCatalogService.TryParseAndValidate(catJson, out var parsedCatalog, out _) && parsedCatalog is not null)
+                {
+                    var destCatalog = Path.Combine(_remoteProfilesDirectory, GlobalShaderCatalogService.CatalogFileName);
+                    GlobalShaderCatalogService.SaveCatalogAtomic(destCatalog, parsedCatalog);
+                    GlobalShaderCatalogService.InvalidateDefaultCache();
+                    shaderCatalogSynced = true;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Older mirrors without shader-catalog.json or transient catalog failures do not fail profile sync.
+        }
+
         var complete = updatedIds.Count > 0 && skipped == 0;
         try
         {
@@ -711,8 +739,9 @@ public sealed class CharacterProfileService
             // Non-fatal state write error.
         }
 
+        var catalogSuffix = shaderCatalogSynced ? "（含全局着色器目录）" : string.Empty;
         var msg = complete
-            ? $"已从远端同步 {updatedIds.Count} 份角色皮肤指纹（跳过 0 份）。"
+            ? $"已从远端同步 {updatedIds.Count} 份角色皮肤指纹{catalogSuffix}（跳过 0 份）。"
             : updatedIds.Count > 0
                 ? $"远端同步未完整完成：仅下载 {updatedIds.Count}/{entries.Count} 份（失败/跳过 {skipped} 份），已保留重试标记以避免旧缓存污染。"
                 : $"同步失败：未能下载到有效的角色指纹（跳过 {skipped} 份）。";
@@ -1334,7 +1363,7 @@ public sealed class CharacterProfileService
         return combined;
     }
 
-    private static CharacterProfile? TryParseCharacterProfile(string json)
+    internal static CharacterProfile? TryParseCharacterProfile(string json)
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;

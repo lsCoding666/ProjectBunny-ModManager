@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "gameVersion": "3.4.0",
+  "updatedAt": "2026-12-29T00:00:00+00:00",
+  "skinningComputeShaders": {
+    "4bone": {
+      "current": "0e413398e86f7c2d",
+      "blendStride": 32,
+      "legacy": []
+    },
+    "2bone": {
+      "current": "0ddfde86216bfbee",
+      "blendStride": 16,
+      "legacy": []
+    },
+    "1bone": {
+      "current": "943a90d03368f560",
+      "blendStride": 4,
+      "legacy": []
+    }
+  },
+  "pixelShaderFilters": {
+    "charMainColor": {
+      "filterIndex": 1,
+      "hashes": [
+        "36b2c3c37e57ca47",
+        "bfff786484e2c872",
+        "32b7f5e35fa1f857",
+        "1c472eb14974c127",
+        "76cdc9a0f188b4e0"
+      ]
+    },
+    "charOutline": {
+      "filterIndex": 2,
+      "hashes": [
+        "6ca74992200d35ca",
+        "1535d3f1a8b3e11f",
+        "fbbfc85f9f7cf461"
+      ]
+    },
+    "faceMainColor": {
+      "filterIndex": 3,
+      "hashes": [
+        "075576ea576f3608",
+        "2be89314d8642787",
+        "6edb4566066ba8fb",
+        "b3485ad316a37da4",
+        "3725225f05757e50"
+      ]
+    },
+    "faceOutline": {
+      "filterIndex": 4,
+      "hashes": [
+        "cad3db915e063bfa"
+      ]
+    }
+  }
+}

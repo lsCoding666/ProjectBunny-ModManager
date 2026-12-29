@@ -84,6 +84,9 @@
 | **KB-073** | 跨部件 `so0` 静态合并角色进游戏后整条腿/半透明衣片完全消失（鞋子悬空） | `GeometryMergePass.TryPlanCrossPartSo0Merge` 仅扫描宿主段内直接 `IniDrawStmt` 并重建压缩 `MergedIndex`，未处理 `IniRunStmt` 调用的 `[CustomShader*]` 内 `drawindexed`（如 92352 索引腿部），导致辅助段绘制起点越界失效 | 已根治 | `26820c`（星见雅 `111Miyabi_v1.0.rar`） |
 | **KB-074** | 角色脸部被黑/灰/紫杂乱贴图（如雨伞/武器贴图）覆盖错乱，而眼睛与头发正常 | 源 INI 连续堆叠多个 `CommandListSkinTexture` 触发段（`FaceIB` + 未登记伞 IB `S1/S2/S3IB`），紧随其后的未登记 `this = ResourceS` 被位置回退误挂到 `Face` 覆写脸部漫反射；且 `vivian-banshee.json` 缺旧版脸部漫反射哈希 `7b262ab6`/`66b5da8e` | 已根治 | `bc0a03`（`薇薇安-吸血鬼-发光1.rar`）、`1615c2`（`某樱-薇薇安.zip`） |
 | **KB-075** | 知更鸟武器 Mod 转换时被跳过（`TextureOverrideRobinWeaponA(8341f01e)` 未命中），进游戏仍显示原版武器 | `profiles/robin.json` 默认皮肤已收录 `手杖`（`5a206ef9`，10758 索引）但 `knownDx11Hashes` / `knownDx11VbHashes` 为 `null` | 已根治 | `f5793f`（知更鸟 `Robin - Santa Girl`） |
+| **KB-076** | 艾尔妲旗帜等 `GameCbCoupled` 自定义 PS 剥离连带丢失静态图案（STIGMATA/AUGUSTA/FAN ART），或展示界面正常但大世界/战斗图案失效 | `UnsupportedEffectPruner` 整段删除 `GameCbCoupled` PS 未抢救静态 `ps-t*` 替换；`eldreda.json` 需用 `pureTextureFilterIndex: 91` 隔离星层 PS（展示 `43dc43d74fb09647` + 大世界/战斗 `6032a03abac0d034`）并用 `scope = caller` 重放 | 已根治 | `艾尔妲_(韩).zip`（`a2a95c` / `8d25fb`） |
+| **KB-077** | 次级部位（如双角/配饰）仅换 IB 剔除原版三角面，进游戏后左肩/胸口炸出碎裂灰色多边形且原版双角消失 | `Dx11ProfileMatcher.ResolveVbGroup` Step 4 兜底（同 INI 仅 1 个 VB 组）未核验归属，将属于 `Body` 的唯一 VB 错绑给仅换 IB 的 `Part3` | 已根治 | `f1966f`（`lindverne_christmas_dress_v10_726c1.zip`） |
+| **KB-078** | 铃旧版 Mod 预检报错「`Part7` 有 60183/82744 顶点主权重超出 1 根骨骼上限（最大骨骼 66）」并整段跳过 | `profiles/belle.json` 在 `caf82ca` 回填时误将 1.x 合并 IB 哈希 `bea4a483`（82,744 顶点 / `max_bone=66`）写入 1-bone `Part7`（默认皮）与 `Part5`（夏日晴空） | 指纹污染已清除（1.x 旧合并包另属边界外） | `efb0f2`（`daisymeow_belle_bunny_pajama_simple_toggle.zip`） |
 
 ---
 
@@ -1347,9 +1350,44 @@
   1. `UnsupportedEffectPruner.cs`：新增 `SalvagePrunedGameCbShaderTextureOverrides`，在删除 `GameCbCoupledEffect` `CustomShader` 前，若该段含 `draw = from_caller` 且包含指向静态文件贴图的 `ps-t0..15` 赋值，自动剥离 `ps =` / IniParams / save-restore 临时资源并保留条件分支与前置依赖变量赋值，去重挂载回上游纯 flag 探针 `[TextureOverride]`（记录 `V4_GAMECB_TEX_SALVAGED`）。
   2. `CharacterProfileModels.cs` / `DrawLoweringPass.cs` / `V4DrawEmitter.cs`：为 `CharacterPartProfile` 新增可选 `PureTextureFilterIndex`；当部件声明专属 `PureTextureFilterIndex` 且皮肤 `shaderFilters` 已注册对应 `filter_index` 时，保留原生 `ps-tN` 槽位、按 `if ps == <idx>` 精准隔离，并使用 `[CustomShader_V4_PureTexCallerDraw_*]`（`scope = caller` + `drawindexed`）重放绘制。
   3. `PortIniValidator.cs`：新增 `v3-shaderregex-const-blocks-indexed-draw` 静态检查警告，提醒将 `[ShaderRegex]` 主节的 `xN/yN/zN/wN` 赋值移至 `[Present]`。
-  4. `profiles/eldreda.json`：为默认皮肤 `旗子`（`698b2f58`, 3840 indices）补录 `knownDx11Hashes: ["d19943eb"]`、`pureTextureFilterIndex: 91` 及 `shaderFilters` 星层 PS `43dc43d74fb09647`（`filterIndex: 91`）。
+  4. `profiles/eldreda.json`：为默认皮肤 `旗子` 与 `晴夜闲游` 皮肤 `Part4`（`698b2f58`, 3840 indices）补录 `knownDx11Hashes: ["d19943eb"]`、`pureTextureFilterIndex: 91`，并在 `shaderFilters` 中同时登记展示界面星层 PS `43dc43d74fb09647` 与大世界/战斗星层 PS `6032a03abac0d034`（均绑定 `filterIndex: 91`）。（注：战斗场景下的动态颜色替换若需手工写 DXIL `[ShaderRegex]`，严禁对战斗 PS 注入 `t120/IniParams` 以免 `DX12AugmentedRootBindScope::Bind` 失败触发 GPU TDR，需使用不新增 SRV 的贴图隐藏像素编码或等待运行时根签名修复。）
   - 回归单测：`ConverterV4GraphCompilerTests.GameCbCoupledCustomShader_SalvagesStaticPsTextures_AndEmitsCallerScopePureTex`、`ModDiagnosticTests.PortIniValidator_WarnsWhenShaderRegexMainSectionSetsIniParamsWithIndexedDrawOverride`。
 - **适用边界**：所有通过「IB 探针 + `ShaderOverride` `checktextureoverride = ib` + `GameCbCoupled` `CustomShader`（含 `draw = from_caller`）」挂载静态贴图替换的 DX11 Mod，以及所有同时使用 DXIL `[ShaderRegex]` 与 `match_indexed_draw = 1` 的 DX12 Mod。
+
+---
+
+### KB-077：`ResolveVbGroup` Step 4 兜底将主部位唯一 VB 误绑至仅换 IB 的次级部位，致左肩爆裂灰片
+
+- **实机症状**：
+  - 林德薇恩圣诞装 `lindverne_christmas_dress_v10_726c1.zip`（`f1966f`）预检 `readiness: 1`、0 错 0 警，但进游戏后左肩/上臂出现一团碎裂灰色多边形，且头顶原版双角消失（`normal` 展示图正常）。
+- **取证与排查过程**：
+  1. 检查源 INI `LindverneNavidad.ini`：`CuerpoA`（`Body`, `c0975bbf`）替换了 VB+IB（72,800 顶点），而 `CuernosA`（`Part3`, `41a44a7a`，双角去黑颈环）**没有任何 `vb0`/`vb1`/`vb2` 覆写**，仅替换了 `ib = ResourceLindverneNavidadCuernosIB`（`max_v=4722`）。
+  2. 检查转换产物 `port_v2.ini`：V4 错误生成了 `[CustomShader_Part3_Skin]`，把 `Body` 的 `LindverneNavidadCuerpoPosition.buf` / `Blend.buf` 绑定到 `Part3` 的 `LivePalette` 上，并在 `TextureOverride_Part3_Part3A_4Draw` 中覆盖 `vb1`/`vb2`。
+  3. 对 `LindverneNavidadCuernosA.ib` 做顶点统计：`horn tris=3204`、`shared tris=0`、`overlap=3118/3118`、`x` 偏向左侧（`<-0.1` 有 1,000 顶点）、`z=[0.946, 1.426]`，恰好对应 `Body` 的左肩/胸口区域被 `Part3` 索引与 `Part3` 骨骼调色盘错误蒙皮。
+- **根本原因**：
+  - `Dx11ProfileMatcher.ResolveVbGroup` 的 Step 4 兜底（`sameIniVbs.Count == 1 ? sameIniVbs[0] : null`）未校验该唯一 VB 组的实际归属。当同一 INI 中主部位替换 VB+IB 而次级部位仅替换 IB 剔除原版三角面时，次级部位前 3 步未命中自身 VB 后会盲目借用主部位的 VB 组。
+- **通用修复方案**（已实机验收通过并回写 `f1966f` 为 `fixed`）：
+  - `src/ProjectBunny.Core/Services/Converter/Dx11ProfileMatcher.cs`：为 `ResolveVbGroup` 增加可选参数 `CharacterSkinProfile? skin = null`（5 处内部调用点传入 `skin`），并在 Step 4 增加 `IsVbGroupOwnedByAnotherPart` 归属守卫——若 `sameIniVbs[0]` 的 `Dx11Hash` / `TexcoordDx11Hash` / `VlrDx11Hash` 明确命中同皮肤另一部位的 `KnownDx11VbHashes`，则返回 `null`，保留次级部位原版 VB/蒙皮/材质，仅替换 IB。
+  - 重转验证：`port_v2.ini` 已不再生成 `CustomShader_Part3_Skin`，`TextureOverride_Part3_Part3A_4Draw` 仅执行 `ib = Resource_Part3_Part3A_4_Index` + `drawindexed = 9648, 0, 0`。
+  - 回归单测：`V4Phase2BorrowAndGeometryTests.ResolveVbGroup_NeverBorrowsSingleSameIniVbOwnedByAnotherPart`（全量 `ProjectBunny.Core.Tests` 468/468 通过）。
+- **适用边界**：所有「主部位替换 VB+IB、次级部位仅替换 IB（保留原版顶点/蒙皮以剔除领环/配饰等三角面）」的 DX11 Mod。
+
+---
+
+### KB-078：`profiles/belle.json` 1-bone 配件误收录旧版合并 IB 哈希 `bea4a483`
+
+- **实机症状**：
+  - 铃 `daisymeow_belle_bunny_pajama_simple_toggle.zip`（`efb0f2`）反馈「模型丢失（整个上半身消失），按键不生效」；预检告警 `部位 Part7 (TextureOverride_IB_Belle_leg_Component1) 有 60183/82744 个顶点主权重超出当前游戏 1 根骨骼上限（最大骨骼 66），已自动跳过`。
+- **取证与排查过程**：
+  1. 扫描 `bea4a483-Blend.buf` 与 `bea4a483-Component1.buf`：`nv=82744`、`multi_bone_verts=50081`，内部混合了 `hair`（骨 `30..66`, 37 根）、`leg.nude`（骨 `0..24`, 25 根）、`headband`（骨 `30,46,51`）、`shoes`（骨 `17..24`）。
+  2. 检索 `git log -S bea4a483 -- profiles/belle.json`，确认 commit `caf82ca` 回填历史哈希时误将 `bea4a483` 写入了 1-bone 配件 `Part7`（`9019b547`, 108 顶点，`default` 皮肤）和 `Part5`（`9019b547`, `夏日晴空` 皮肤）。
+  3. 同步检查源 `Belle.ini`：作者将 `1817f3ca`（`Body`）的全部 `drawindexed`（`body.nude/bra/sleeves/skirt`）注释并跨 IB 移入了 `bea4a483` 段中，因此 `bea4a483` 被跳过后上半身与 `swapkey2`/`swapkey3` 按键一并消失。
+- **根本原因**：
+  - `profiles/belle.json` 两处 1-bone 配件误收 `bea4a483`，导致旧版 1.x 合并 IB 撞上 1-bone 骨架越界保护。
+- **通用修复方案**：
+  - `profiles/belle.json`（已同步 `%LocalAppData%\DX12ModManager\profiles-remote\belle.json`）：移除 `default/Part7` 与 `夏日晴空/Part5` 中误填的 `bea4a483`。
+  - 清理后 `pbmm convert check` 不再触发假 `Part7` 越界报错；`efb0f2` 本身仍为 1.x 合并骨架老包（需手工拆分重构旧骨架/跨 IB 迁移），属自动转换边界外。
+- **适用边界**：消除 `bea4a483` 与铃 1-bone 配件（`9019b547`）的误碰撞；绝区零 1.x 将 `Hair`（骨 `30..66`）+ `Legs`（骨 `0..24`）合并于同一 IB 的老包不在免 AI 自动转换范围内。
 
 ---
 
@@ -1366,6 +1404,11 @@
    - **验证方式**：在菜单卡片内点模式切换按钮切到 **Mode 1（Tint / 绝对染色）** 或 **Mode 2（Duotone）**，此时直接按 `wheel(Hue)` 绝对取色，成色与滑块条完全一致。
 3. **Modding Studio `Skin Gloss`（`skin_gloss.hlsl` 油光/水光）滑块无效果**：
    - **原因**：该效果是绑定到游戏 3D 网格绘制上的附加 PixelShader（`blend = ADD ONE ONE`, `depth_func = equal`），依赖 DX11 引擎 VS 插值与常量缓冲寄存器布局；Converter V4 按预期由 `UnsupportedEffectPruner` 安全剥离为 `PrunedGameCbCoupled`（避免在 DX12 PSO 签名不匹配时黑屏或崩溃）。同页的 **Skin Tone（肤色深浅/饱和/暖度/底色/亮度）** 走 Compute 烘焙，在 DX12 下完全可用。
+4. **以下 3 类源包属于已知免 AI 自动转换边界外（排查记录归档，2026-12-29）**：
+   - **重度自定义实时布料 / 非标准 Blend 布局管线**（如 `ad2c2e` `dracaene_sundress_100.7z`）：含 25 个 `.hlsl`/`.bin`（`CLSolve.hlsl`、`SSDracBareFoot.hlsl`、`S01ArmPose.hlsl`、`S01HairTuck.hlsl` 等），`S01C4Blend.buf`/`S01C5Blend.buf` `max_bone` 高达 `48653`/`53155`，且使用 `if FIRST_INDEX == ... && INDEX_COUNT == ...` 条件分发。
+   - **纯 DX11 SM5.0 DXBC `ShaderRegex` 实时丝袜引擎**（如 `fc6cd2` `SunbringerMod(Eldreda)_Unfinished_(1).zip` 中的 137 KB `StockingsShader.ini`）：5 个 `ShaderRegexSheer_*` 被安全剥离后丝袜不显示。
+   - **绝区零 1.x 旧合并 IB + 跨 IB 注释宿主绘制**（如 `efb0f2` `daisymeow_belle_bunny_pajama_simple_toggle.zip`）：清理 `belle.json` 的 `bea4a483` 误碰撞（见 **KB-078**）后仍无法自动拆分 37 骨 `hair` + 25 骨 `legs` 及跨 IB 搬迁的 `Body` draw。
+   - **仅上传转换后 DX12 产物无 DX11 原包**（如 `cdc8a5`、`387276`、`79418d`、`6e2696`）：缺乏原包对照与复现基线，门户已支持 `wontfix`（不处理）状态与 R2 附件一键清理（2026-12-29 上线）。
 
 ---
 

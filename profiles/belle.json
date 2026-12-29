@@ -69,7 +69,8 @@
             "20645969",
             "84c8c08f",
             "c94db88c",
-            "3e61ac9b"
+            "3e61ac9b",
+            "5838ad30"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -170,7 +171,8 @@
             "b2dd49bc",
             "487d9a83",
             "6af294be",
-            "10b8d2bc"
+            "10b8d2bc",
+            "ca81bde5"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -260,7 +262,8 @@
             "a3476d5e",
             "2c0301e9",
             "564947eb",
-            "dbd537bb"
+            "dbd537bb",
+            "71d2bf80"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -615,8 +618,7 @@
           "knownDx11Hashes": [
             "3acf9aea",
             "b32ab5cd",
-            "22346cfa",
-            "bea4a483"
+            "22346cfa"
           ],
           "knownDx11VbHashes": [
             "6e583c52",
@@ -720,7 +722,8 @@
             "fe89c829",
             "a2ee3518",
             "2b0b1a3f",
-            "a7053fdb"
+            "a7053fdb",
+            "66a4bab6"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -1862,7 +1865,8 @@
             "2cf18f34",
             "992d149f",
             "76a50b18",
-            "a5e62ece"
+            "a5e62ece",
+            "71d2bf80"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -2291,7 +2295,8 @@
             "fe89c829",
             "a2ee3518",
             "2b0b1a3f",
-            "a7053fdb"
+            "a7053fdb",
+            "66a4bab6"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -2360,8 +2365,7 @@
           "knownDx11Hashes": [
             "3acf9aea",
             "b32ab5cd",
-            "22346cfa",
-            "bea4a483"
+            "22346cfa"
           ],
           "knownDx11VbHashes": [
             "6e583c52",

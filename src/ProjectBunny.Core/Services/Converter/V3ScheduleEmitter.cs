@@ -1138,9 +1138,10 @@ internal static class V3ScheduleEmitter
             }
             sb.AppendLine();
 
+            var effectiveCsHash = GlobalShaderCatalogService.Default.ResolveLatestSkinningCsHash(part.PreSkin.CsHash);
             sb.AppendLine($"[TextureOverride_PreSkin_{part.PartId}]");
             sb.AppendLine($"hash = {part.PreSkin.T0PositionHash}");
-            sb.AppendLine($"cs_hash = {part.PreSkin.CsHash}");
+            sb.AppendLine($"cs_hash = {effectiveCsHash}");
             sb.AppendLine($"match_cs_t0_hash = {part.PreSkin.T0PositionHash}");
             if (!string.IsNullOrWhiteSpace(part.PreSkin.T1BlendHash))
             {

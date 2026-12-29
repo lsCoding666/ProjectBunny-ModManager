@@ -277,14 +277,46 @@ public sealed partial class ProfilesViewModel : ObservableObject
             var url = _state.Settings.ResolvedProfileIndexUrl;
             var proxy = _state.Settings.HttpProxy;
             var res = await _profileService.SyncFromRemoteIndexAsync(url, proxy, proxyMode: _state.Settings.ResolvedProxyMode);
-            _state.Notify(
-                res.Success ? Loc.Pick("在线指纹库已同步", "Profiles Synced") : Loc.Pick("同步失败", "Sync Failed"),
-                res.Message,
-                isError: !res.Success);
             if (res.Success)
             {
+                var finalMsg = res.Message;
+                var gameDir = _state.Settings.GameDirectory;
+                if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+                {
+                    try
+                    {
+                        var modSvc = new Dx12ModService(
+                            characterCatalogPath: _state.Settings.CharacterCatalogPath,
+                            profileService: _profileService,
+                            installedModsDirectory: _state.Settings.InstalledModsDirectory);
+                        if (modSvc.InspectHealth(gameDir).IsValid)
+                        {
+                            var mig = modSvc.MigrateInstalledModsGlobalShaderHashes(gameDir, hotReload: true);
+                            if (mig.CoreIniUpdated || mig.TotalCsHashReplacements > 0)
+                            {
+                                finalMsg = $"{finalMsg}\n{mig.Message}";
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Non-fatal: profile sync already succeeded.
+                    }
+                }
+
+                _state.Notify(
+                    Loc.Pick("在线指纹库已同步", "Profiles Synced"),
+                    finalMsg,
+                    isError: false);
                 Refresh();
                 _state.RaiseProfilesChanged();
+            }
+            else
+            {
+                _state.Notify(
+                    Loc.Pick("同步失败", "Sync Failed"),
+                    res.Message,
+                    isError: true);
             }
         }
         catch (Exception ex)
@@ -297,6 +329,37 @@ public sealed partial class ProfilesViewModel : ObservableObject
         finally
         {
             IsSyncing = false;
+        }
+    }
+
+    [RelayCommand]
+    private void MigrateInstalledModsGlobalShaders()
+    {
+        var gameDir = _state.Settings.GameDirectory;
+        if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
+        {
+            _state.Notify(Loc.Pick("未配置游戏目录", "Game Folder Not Set"), Loc.Pick("请先在设置中配置游戏目录。", "Configure game folder first."), isError: true);
+            return;
+        }
+
+        try
+        {
+            var modSvc = new Dx12ModService(
+                characterCatalogPath: _state.Settings.CharacterCatalogPath,
+                profileService: _profileService,
+                installedModsDirectory: _state.Settings.InstalledModsDirectory);
+            var res = modSvc.MigrateInstalledModsGlobalShaderHashes(gameDir, hotReload: true);
+            _state.Notify(
+                res.Success ? Loc.Pick("全局着色器哈希已刷新", "Global Shaders Refreshed") : Loc.Pick("刷新失败", "Refresh Failed"),
+                res.Message,
+                isError: !res.Success);
+        }
+        catch (Exception ex)
+        {
+            _state.Notify(
+                Loc.Pick("刷新全局着色器失败", "Shader Refresh Failed"),
+                ex.Message,
+                isError: true);
         }
     }
 

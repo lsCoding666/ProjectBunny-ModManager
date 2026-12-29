@@ -33,6 +33,12 @@
                     IsEnabled="{Binding CanSync}"
                     Margin="0,0,8,0" />
                 <ui:Button
+                    Content="{DynamicResource Loc_ProfilesMigrateShadersBtn}"
+                    ToolTip="{DynamicResource Loc_ProfilesMigrateShadersTooltip}"
+                    Icon="{ui:SymbolIcon Wrench24}"
+                    Command="{Binding MigrateInstalledModsGlobalShadersCommand}"
+                    Margin="0,0,8,0" />
+                <ui:Button
                     Content="{DynamicResource Loc_ProfilesExtractBtn}"
                     Icon="{ui:SymbolIcon Sparkle24}"
                     Command="{Binding ExtractFromInstalledModsCommand}"

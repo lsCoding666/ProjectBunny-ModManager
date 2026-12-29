@@ -575,9 +575,14 @@ public sealed class FrameProfileExtractorService
                     linked = foundPs;
                 }
 
+                var knownSkinningCs = GlobalShaderCatalogService.Default.GetAllKnownSkinningCsHashes();
                 var isSkinned = linked is not null
-                    && (KnownSkinningComputeShaders.Contains(linked.Cs) || linked.HasInferredGeometrySlots);
-                var isFacePs = !string.IsNullOrWhiteSpace(psHash) && KnownFacePixelShaders.Contains(psHash);
+                    && (KnownSkinningComputeShaders.Contains(linked.Cs)
+                        || knownSkinningCs.Contains(linked.Cs)
+                        || linked.HasInferredGeometrySlots);
+                var knownFacePs = GlobalShaderCatalogService.Default.GetPixelShaderHashesByFilterIndex(3);
+                var isFacePs = !string.IsNullOrWhiteSpace(psHash)
+                    && (KnownFacePixelShaders.Contains(psHash) || knownFacePs.Contains(psHash));
 
                 if (!isSkinned && !isFacePs)
                 {

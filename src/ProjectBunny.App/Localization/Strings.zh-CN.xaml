@@ -74,6 +74,8 @@
     <sys:String x:Key="Loc_ProfilesHeader">角色皮肤指纹库 (Character Profiles)</sys:String>
     <sys:String x:Key="Loc_ProfilesCaptureBtn">抓帧建档 / 补全</sys:String>
     <sys:String x:Key="Loc_ProfilesSyncBtn">在线更新指纹库</sys:String>
+    <sys:String x:Key="Loc_ProfilesMigrateShadersBtn">刷新全局着色器</sys:String>
+    <sys:String x:Key="Loc_ProfilesMigrateShadersTooltip">刷新 pb_core.ini 全局 PS 过滤表，并批量迁移已安装 Mod 中的历史蒙皮 cs_hash（大版本更新一键复活老 Mod）</sys:String>
     <sys:String x:Key="Loc_ProfilesExtractBtn">从已安装 Mod 提取</sys:String>
     <sys:String x:Key="Loc_ProfilesImportBtn">导入 JSON</sys:String>
     <sys:String x:Key="Loc_ProfilesExportBtn">导出 JSON</sys:String>

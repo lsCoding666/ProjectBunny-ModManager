@@ -621,9 +621,16 @@ public sealed class V4Phase5StaticSlotTruthTests : IDisposable
         Assert.Contains(@"Resource\PB\MaterialMap = ref ResourceBodyMat", portIni);
         Assert.DoesNotContain(@"Resource\PB\LightMap = ref ResourceBodyLight", portIni);
         Assert.Contains(@"$\PB\skip_lightmap = 1", portIni);
-        Assert.Contains("hash = 6ca74992200d35ca", portIni);
-        Assert.Contains("hash = 1535d3f1a8b3e11f", portIni);
-        Assert.Contains("hash = fbbfc85f9f7cf461", portIni);
+        // Under shared pb_core.ini mode, global outline PS filters (filter_index=2) live in pb_core.ini (SSOT)
+        // rather than duplicating into every mod's port_v2.ini.
+        Assert.DoesNotContain("hash = 6ca74992200d35ca", portIni);
+        var coreGameDir = Path.Combine(_tempRoot, "core-check-1");
+        Directory.CreateDirectory(coreGameDir);
+        Dx12ModService.EnsureSharedCoreFiles(coreGameDir);
+        var coreIni = File.ReadAllText(Path.Combine(coreGameDir, Dx12ModService.CoreIniRelativePath), System.Text.Encoding.UTF8);
+        Assert.Contains("hash = 6ca74992200d35ca", coreIni);
+        Assert.Contains("hash = 1535d3f1a8b3e11f", coreIni);
+        Assert.Contains("hash = fbbfc85f9f7cf461", coreIni);
     }
 
     [Fact]
@@ -692,7 +699,8 @@ public sealed class V4Phase5StaticSlotTruthTests : IDisposable
             userProfilesDirectory: Path.Combine(_tempRoot, "u2"),
             remoteProfilesDirectory: Path.Combine(_tempRoot, "r2"));
         var v4 = new ProjectBunny.Core.Services.ConverterV4.V4ConverterService(profileSvc);
-        var res = v4.ConvertToDx12Zip(modDir, outZip, new AutoConvertOptions());
+        // Standalone mode (no shared pb_core.ini) must emit all 5 CharMainColor + 3 CharOutline filters locally.
+        var res = v4.ConvertToDx12Zip(modDir, outZip, new AutoConvertOptions(UseSharedCoreFallbackResources: false));
 
         Assert.True(res.Success, res.Message);
         using var z = System.IO.Compression.ZipFile.OpenRead(outZip);
@@ -706,6 +714,22 @@ public sealed class V4Phase5StaticSlotTruthTests : IDisposable
         Assert.Contains("hash = 6ca74992200d35ca", portIni);
         Assert.Contains("hash = 1535d3f1a8b3e11f", portIni);
         Assert.Contains("hash = fbbfc85f9f7cf461", portIni);
+
+        // Shared pb_core.ini mode omits global filter_index 1..2 hashes from port_v2.ini because pb_core.ini owns them.
+        var sharedZip = Path.Combine(_tempRoot, "ow-char-filters-shared-out.zip");
+        var sharedRes = v4.ConvertToDx12Zip(modDir, sharedZip, new AutoConvertOptions(UseSharedCoreFallbackResources: true));
+        Assert.True(sharedRes.Success, sharedRes.Message);
+        using var zs = System.IO.Compression.ZipFile.OpenRead(sharedZip);
+        using var srs = new StreamReader(zs.GetEntry("port_v2.ini")!.Open());
+        var sharedIni = srs.ReadToEnd();
+        Assert.DoesNotContain("hash = 36b2c3c37e57ca47", sharedIni);
+        Assert.DoesNotContain("hash = 6ca74992200d35ca", sharedIni);
+        var coreGameDir = Path.Combine(_tempRoot, "core-check-ow");
+        Directory.CreateDirectory(coreGameDir);
+        Dx12ModService.EnsureSharedCoreFiles(coreGameDir);
+        var coreIni = File.ReadAllText(Path.Combine(coreGameDir, Dx12ModService.CoreIniRelativePath), System.Text.Encoding.UTF8);
+        Assert.Contains("hash = 36b2c3c37e57ca47", coreIni);
+        Assert.Contains("hash = 6ca74992200d35ca", coreIni);
     }
 
     [Fact]

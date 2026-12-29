@@ -74,6 +74,8 @@
     <sys:String x:Key="Loc_ProfilesHeader">Character Skin Profile Library</sys:String>
     <sys:String x:Key="Loc_ProfilesCaptureBtn">Capture / Fill Skin</sys:String>
     <sys:String x:Key="Loc_ProfilesSyncBtn">Sync Online Profiles</sys:String>
+    <sys:String x:Key="Loc_ProfilesMigrateShadersBtn">Refresh Shaders</sys:String>
+    <sys:String x:Key="Loc_ProfilesMigrateShadersTooltip">Refresh global PS filters in pb_core.ini and migrate legacy skinning cs_hash across installed mods after major game updates</sys:String>
     <sys:String x:Key="Loc_ProfilesExtractBtn">Extract from Installed</sys:String>
     <sys:String x:Key="Loc_ProfilesImportBtn">Import JSON</sys:String>
     <sys:String x:Key="Loc_ProfilesExportBtn">Export JSON</sys:String>

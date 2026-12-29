@@ -20,30 +20,61 @@ public static class ZzzShaderContractCatalog
     public const int FilterFaceMainColor = 3;
     public const int FilterFaceOutline = 4;
 
-    public static IReadOnlyList<ZzzShaderFilterContract> CharacterMainColorShaders { get; } =
-    [
-        new("ShaderOverride_PS_CharColor_36b2c3", "36b2c3c37e57ca47", FilterCharMainColor),
-        new("ShaderOverride_PS_CharColor_bfff78", "bfff786484e2c872", FilterCharMainColor),
-        new("ShaderOverride_PS_CharColor_32b7f5", "32b7f5e35fa1f857", FilterCharMainColor),
-        new("ShaderOverride_PS_CharColor_1c472e", "1c472eb14974c127", FilterCharMainColor),
-        new("ShaderOverride_PS_CharColor_76cdc9", "76cdc9a0f188b4e0", FilterCharMainColor)
-    ];
+    public static IReadOnlyList<ZzzShaderFilterContract> CharacterMainColorShaders =>
+        BuildContractsFromCatalog(FilterCharMainColor, "ShaderOverride_PS_CharColor");
 
-    public static ZzzShaderFilterContract CharacterOutlineShader { get; } =
-        new("ShaderOverride_PS_CharOutline", "6ca74992200d35ca", FilterCharOutline);
+    public static ZzzShaderFilterContract CharacterOutlineShader =>
+        CharacterOutlineShaders[0];
 
-    public static IReadOnlyList<ZzzShaderFilterContract> CharacterOutlineShaders { get; } =
-    [
-        CharacterOutlineShader,
-        new("ShaderOverride_PS_CharOutline_1535d3", "1535d3f1a8b3e11f", FilterCharOutline),
-        new("ShaderOverride_PS_CharOutline_fbbfc8", "fbbfc85f9f7cf461", FilterCharOutline)
-    ];
+    public static IReadOnlyList<ZzzShaderFilterContract> CharacterOutlineShaders =>
+        BuildContractsFromCatalog(FilterCharOutline, "ShaderOverride_PS_CharOutline");
 
-    public static IReadOnlyList<ZzzShaderFilterContract> OverworldFaceColorShaders { get; } =
-    [
-        new("ShaderOverride_PS_Face_b3485a", "b3485ad316a37da4", FilterFaceMainColor),
-        new("ShaderOverride_PS_Face_372522", "3725225f05757e50", FilterFaceMainColor)
-    ];
+    public static IReadOnlyList<ZzzShaderFilterContract> OverworldFaceColorShaders =>
+        BuildContractsFromCatalog(FilterFaceMainColor, "ShaderOverride_PS_Face");
+
+    private static IReadOnlyList<ZzzShaderFilterContract> BuildContractsFromCatalog(int filterIndex, string sectionPrefix)
+    {
+        var catalog = GlobalShaderCatalogService.Default.LoadEffectiveCatalog();
+        var list = new List<ZzzShaderFilterContract>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var grp in catalog.PixelShaderFilters.Values)
+        {
+            if (grp.FilterIndex != filterIndex || grp.Hashes is null) continue;
+            foreach (var raw in grp.Hashes)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var h = raw.Trim().ToLowerInvariant();
+                if (!seen.Add(h)) continue;
+                var shortHash = h.Length >= 6 ? h[..6] : h;
+                var secName = filterIndex == FilterCharOutline && list.Count == 0
+                    ? "ShaderOverride_PS_CharOutline"
+                    : $"{sectionPrefix}_{shortHash}";
+                list.Add(new ZzzShaderFilterContract(secName, h, filterIndex));
+            }
+        }
+
+        if (list.Count == 0)
+        {
+            // Fallback to built-in default if catalog group was empty.
+            var fallback = GlobalShaderCatalogService.CreateBuiltInDefault();
+            foreach (var grp in fallback.PixelShaderFilters.Values)
+            {
+                if (grp.FilterIndex != filterIndex || grp.Hashes is null) continue;
+                foreach (var h in grp.Hashes)
+                {
+                    if (!seen.Add(h)) continue;
+                    var shortHash = h.Length >= 6 ? h[..6] : h;
+                    var secName = filterIndex == FilterCharOutline && list.Count == 0
+                        ? "ShaderOverride_PS_CharOutline"
+                        : $"{sectionPrefix}_{shortHash}";
+                    list.Add(new ZzzShaderFilterContract(secName, h, filterIndex));
+                }
+            }
+        }
+
+        return list;
+    }
 
     private static readonly Regex NegatedSlotFixOutlineRegex = new(
         @"!\s*\$\\SlotFix\\is_outline_shader\b",
