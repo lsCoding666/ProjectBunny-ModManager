@@ -130,7 +130,7 @@ public static class ZzzCharacterRegistry
         lock (SyncLock)
         {
             EnsureInitializedLocked();
-            return _cachedAll!;
+            return _cachedAll!.ToArray();
         }
     }
 
