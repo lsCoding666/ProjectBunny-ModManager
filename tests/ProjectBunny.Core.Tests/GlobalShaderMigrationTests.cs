@@ -468,6 +468,88 @@ public sealed class GlobalShaderMigrationTests : IDisposable
         Assert.True(File.Exists(Path.Combine(profilesDir, "index.json")));
     }
 
+    [Fact]
+    public void DryRunPrecheck_ElevationMigrateShaders_AndEnsureSharedCoreResources_WorkEndToEndWithoutTouchingCleanDisk()
+    {
+        var gameDir = Path.Combine(_tempRoot, "game-upgrade");
+        var modsRoot = Path.Combine(gameDir, Dx12ModService.StoreFolder, "mods");
+        var modDir = Path.Combine(modsRoot, "legacy-ellen");
+        Directory.CreateDirectory(modDir);
+        File.WriteAllText(Path.Combine(gameDir, GameLauncherService.GameExeName), "MZ", Encoding.ASCII);
+        File.WriteAllText(Path.Combine(gameDir, "d3d12.dll"), "MZ", Encoding.ASCII);
+
+        // Simulate an older installation whose d3dx.ini lacks pb_core.ini include and whose installed mod has a legacy cs_hash.
+        var d3dxIniPath = Path.Combine(gameDir, "d3dx.ini");
+        File.WriteAllText(d3dxIniPath, "[Include]\r\ninclude = DX12ModManager\\mods\\legacy-ellen\\port_v2.ini\r\n", new UTF8Encoding(false));
+
+        var modIniPath = Path.Combine(modDir, "port_v2.ini");
+        var originalModIni = "[TextureOverride_PreSkin_Body]\r\ncs_hash = 0e413398e86f7c2d\r\n";
+        File.WriteAllText(modIniPath, originalModIni, new UTF8Encoding(false));
+
+        var userProfilesDir = Path.Combine(_tempRoot, "upgrade-profiles-local");
+        var remoteProfilesDir = Path.Combine(_tempRoot, "upgrade-profiles-remote");
+        var catSvc = new GlobalShaderCatalogService(
+            customLocalDirectory: userProfilesDir,
+            customRemoteDirectory: remoteProfilesDir,
+            customBundledDirectories: []);
+
+        var upgradedCatalog = new GlobalShaderCatalog(
+            SchemaVersion: 1,
+            GameVersion: "3.5.0",
+            UpdatedAt: DateTimeOffset.UtcNow,
+            SkinningComputeShaders: new Dictionary<string, SkinningCsCategoryEntry>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["4bone"] = new("beef4444cafe5555", 32, ["0e413398e86f7c2d"]),
+                ["2bone"] = new("0ddfde86216bfbee", 16, []),
+                ["1bone"] = new("943a90d03368f560", 4, [])
+            },
+            PixelShaderFilters: GlobalShaderCatalogService.CreateBuiltInDefault().PixelShaderFilters);
+        GlobalShaderCatalogService.SaveCatalogAtomic(catSvc.RemoteCatalogFilePath, upgradedCatalog);
+
+        // 1. Read-only dryRun precheck detects pending pb_core.ini + d3dx.ini mount + legacy cs_hash with ZERO disk mutations.
+        var coreDir = Path.Combine(gameDir, Dx12ModService.StoreFolder, "core");
+        var preview = Dx12ModService.MigrateInstalledModsGlobalShaderHashes(
+            gameDir,
+            catSvc,
+            dryRun: true);
+        Assert.True(preview.Success);
+        Assert.True(preview.CoreIniUpdated);
+        Assert.Equal(1, preview.UpdatedModCount);
+        Assert.Equal(1, preview.TotalCsHashReplacements);
+        Assert.False(Directory.Exists(coreDir));
+        Assert.Equal(originalModIni, File.ReadAllText(modIniPath, Encoding.UTF8));
+        Assert.DoesNotContain("pb_core.ini", File.ReadAllText(d3dxIniPath, Encoding.UTF8), StringComparison.OrdinalIgnoreCase);
+
+        // 2. ElevationService "migrate-shaders" worker path applies pb_core.ini, mounts d3dx.ini, and migrates cs_hash using caller profile directories.
+        var modSvc = new Dx12ModService(
+            profileService: new CharacterProfileService(
+                searchDirectories: [],
+                userProfilesDirectory: userProfilesDir,
+                remoteProfilesDirectory: remoteProfilesDir));
+        var workerRes = ElevationService.ExecuteDirectly(modSvc, new WorkerRequest
+        {
+            Action = "migrate-shaders",
+            GameDirectory = gameDir,
+            TriggerHotReload = false,
+            UserProfilesDirectory = userProfilesDir,
+            RemoteProfilesDirectory = remoteProfilesDir
+        });
+        Assert.True(workerRes.Success, workerRes.Message);
+        Assert.True(File.Exists(Path.Combine(coreDir, "pb_core.ini")));
+        Assert.Contains("DX12ModManager\\core\\pb_core.ini", File.ReadAllText(d3dxIniPath, Encoding.UTF8), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cs_hash = beef4444cafe5555", File.ReadAllText(modIniPath, Encoding.UTF8), StringComparison.Ordinal);
+
+        // 3. Subsequent dryRun precheck reports zero pending work (so startup never triggers redundant writes or UAC prompts).
+        var afterPreview = Dx12ModService.MigrateInstalledModsGlobalShaderHashes(
+            gameDir,
+            catSvc,
+            dryRun: true);
+        Assert.True(afterPreview.Success);
+        Assert.False(afterPreview.CoreIniUpdated);
+        Assert.Equal(0, afterPreview.UpdatedModCount);
+        Assert.Equal(0, afterPreview.TotalCsHashReplacements);
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         var probe = new DirectoryInfo(AppContext.BaseDirectory);

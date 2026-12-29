@@ -79,13 +79,8 @@ public partial class MainWindow : FluentWindow
             await _installedVm.RefreshAsync();
             await _stagingVm.RefreshAsync();
             await _installedVm.RunStartupOnboardingAsync();
-            var gameDir = _state.Settings.GameDirectory;
-            if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
-            {
-                var customModsDir = _state.Settings.InstalledModsDirectory;
-                await Task.Run(() => Dx12ModService.SanitizeInstalledModsSharedQuadSkips(gameDir, customModsDir));
-            }
             await ForceSyncBundledRuntimeOnStartupAsync();
+            await AutoMigrateInstalledModsOnStartupAsync();
             await HandlePostUpgradeCompanionSyncAsync();
         };
 
@@ -187,7 +182,8 @@ public partial class MainWindow : FluentWindow
             Action = "runtime-install",
             GameDirectory = gameDir,
             Target = bundledDll,
-            CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
+            InstalledModsDirectory = _state.Settings.InstalledModsDirectory
         });
 
         _state.Notify(
@@ -198,6 +194,55 @@ public partial class MainWindow : FluentWindow
             isError: !res.Success);
         await _mainVm.RefreshStatusAsync();
         await _installedVm.RefreshAsync();
+    }
+
+    private async Task AutoMigrateInstalledModsOnStartupAsync()
+    {
+        var gameDir = _state.Settings.GameDirectory;
+        if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir)) return;
+        if (!_state.ModService.InspectHealth(gameDir).IsValid) return;
+
+        var customModsDir = _state.Settings.InstalledModsDirectory;
+        if (!_state.ModService.NeedsElevation(gameDir))
+        {
+            await Task.Run(() => Dx12ModService.SanitizeInstalledModsSharedQuadSkips(gameDir, customModsDir));
+        }
+
+        InstalledModShaderMigrationResult preview;
+        try
+        {
+            preview = await Task.Run(() => Dx12ModService.MigrateInstalledModsGlobalShaderHashes(
+                gameDir,
+                GlobalShaderCatalogService.Default,
+                new CharacterProfileService(),
+                customModsDir,
+                dryRun: true));
+        }
+        catch
+        {
+            return;
+        }
+
+        if (!preview.Success || (!preview.CoreIniUpdated && preview.TotalCsHashReplacements == 0))
+        {
+            return;
+        }
+
+        var migRes = await _state.Elevation.ExecuteAsync(new WorkerRequest
+        {
+            Action = "migrate-shaders",
+            GameDirectory = gameDir,
+            TriggerHotReload = true,
+            CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
+            InstalledModsDirectory = customModsDir
+        });
+
+        if (migRes.Success && preview.TotalCsHashReplacements > 0)
+        {
+            _state.Notify(
+                Loc.Pick("已自动迁移旧版 Mod 着色器哈希", "Auto-Migrated Installed Mod Shaders"),
+                migRes.Message);
+        }
     }
 
     private async Task HandlePostUpgradeCompanionSyncAsync()

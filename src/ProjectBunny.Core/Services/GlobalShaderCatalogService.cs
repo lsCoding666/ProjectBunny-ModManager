@@ -78,9 +78,14 @@ public sealed class GlobalShaderCatalogService
         {
             var dirs = new List<string>();
             var appProfiles = Path.Combine(AppContext.BaseDirectory, "profiles");
+            var skillProfiles = Path.Combine(AppContext.BaseDirectory, "bundled-skills", "port-dx12-mods", "references", "profiles");
             if (Directory.Exists(appProfiles))
             {
                 dirs.Add(appProfiles);
+            }
+            else if (Directory.Exists(skillProfiles))
+            {
+                dirs.Add(skillProfiles);
             }
 
             var probe = new DirectoryInfo(AppContext.BaseDirectory);

@@ -213,7 +213,10 @@ public sealed class Dx12ModService
             || norm == D3dxIniParser.NormalizeIncludeKey(CoreIniRelativePath);
     }
 
-    public static void EnsureSharedCoreResources(string gameDirectory, bool mountInD3dxIni = true)
+    public static void EnsureSharedCoreResources(
+        string gameDirectory,
+        bool mountInD3dxIni = true,
+        string? customModsDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(gameDirectory))
         {
@@ -226,42 +229,65 @@ public sealed class Dx12ModService
             return;
         }
 
-        EnsureSharedCoreFiles(full);
-        SanitizeInstalledModsSharedQuadSkips(full);
+        MigrateInstalledModsGlobalShaderHashes(
+            full,
+            customModsDirectory: customModsDirectory,
+            dryRun: false,
+            mountInD3dxIni: mountInD3dxIni);
+        SanitizeInstalledModsSharedQuadSkips(full, customModsDirectory);
         QuarantineF9ShaderDumpResidue(full);
+    }
 
-        if (!mountInD3dxIni)
+    private static bool IsSameFileBytes(string path, ReadOnlySpan<byte> expectedBytes)
+    {
+        if (!File.Exists(path))
         {
-            return;
+            return false;
         }
 
-        var iniPath = Path.Combine(full, "d3dx.ini");
-        if (!File.Exists(iniPath))
+        try
         {
-            return;
+            var existing = File.ReadAllBytes(path);
+            return existing.AsSpan().SequenceEqual(expectedBytes);
         }
-
-        var previous = File.ReadAllBytes(iniPath);
-        var updated = D3dxIniParser.ChangeIncludeBytes(previous, CoreIniRelativePath, enabled: true);
-        if (!updated.AsSpan().SequenceEqual(previous))
+        catch
         {
-            AtomicReplaceFile(iniPath, updated);
+            return false;
         }
     }
 
     internal static bool EnsureSharedCoreFiles(
         string gameDirectory,
         GlobalShaderCatalogService? catalogService = null,
-        CharacterProfileService? profileService = null)
+        CharacterProfileService? profileService = null,
+        bool dryRun = false)
     {
         var coreDir = Path.Combine(gameDirectory, StoreFolder, CoreFolderName);
         var coreShadersDir = Path.Combine(coreDir, "shaders");
-        Directory.CreateDirectory(coreShadersDir);
+        if (!dryRun)
+        {
+            Directory.CreateDirectory(coreShadersDir);
+        }
 
-        WriteIfDifferent(
+        var auxPending = false;
+        void WriteAuxOrCheck(string path, byte[] bytes)
+        {
+            if (dryRun)
+            {
+                if (!IsSameFileBytes(path, bytes))
+                {
+                    auxPending = true;
+                }
+                return;
+            }
+
+            WriteIfDifferent(path, bytes);
+        }
+
+        WriteAuxOrCheck(
             Path.Combine(coreDir, "FlatNormalMap.dds"),
             Converter.V3ScheduleEmitter.BuildFlatNormalMapDdsBytes());
-        WriteIfDifferent(
+        WriteAuxOrCheck(
             Path.Combine(coreDir, "EmptyGlowMap.dds"),
             Converter.V3ScheduleEmitter.BuildEmptyGlowMapDdsBytes());
 
@@ -291,10 +317,10 @@ public sealed class Dx12ModService
             $"    return float4(c.{channel}, 1.0, 0.0, 1.0);\r\n" +
             "}\r\n";
 
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_r.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('r')));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_g.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('g')));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_b.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('b')));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_mask_a.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('a')));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_ttl_mask_r.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('r')));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_ttl_mask_g.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('g')));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_ttl_mask_b.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('b')));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_ttl_mask_a.hlsl"), utf8NoBom.GetBytes(BuildTtlMaskShader('a')));
 
         const string ttlCompositeVs =
             "struct VSOut\r\n" +
@@ -336,8 +362,8 @@ public sealed class Dx12ModService
             "    return float4(c.rgb * v, coverage);\r\n" +
             "}\r\n";
 
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_composite_vs.hlsl"), utf8NoBom.GetBytes(ttlCompositeVs));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_ttl_composite_ps.hlsl"), utf8NoBom.GetBytes(ttlCompositePs));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_ttl_composite_vs.hlsl"), utf8NoBom.GetBytes(ttlCompositeVs));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_ttl_composite_ps.hlsl"), utf8NoBom.GetBytes(ttlCompositePs));
 
         const string rfxCutoutDepthPs =
             "Texture2D<float4> MaskTex : register(t3);\r\n" +
@@ -473,37 +499,37 @@ public sealed class Dx12ModService
 
         foreach (var (ch, suffix) in new[] { ('r', "_r"), ('g', "_g"), ('b', "_b"), ('a', "") })
         {
-            WriteIfDifferent(
+            WriteAuxOrCheck(
                 Path.Combine(coreShadersDir, $"pb_ttl_depth_solid{suffix}.hlsl"),
                 utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.85")));
-            WriteIfDifferent(
+            WriteAuxOrCheck(
                 Path.Combine(coreShadersDir, $"pb_ttl_depth_mid{suffix}.hlsl"),
                 utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.40 || c.{ch} >= 0.85")));
-            WriteIfDifferent(
+            WriteAuxOrCheck(
                 Path.Combine(coreShadersDir, $"pb_ttl_depth_light{suffix}.hlsl"),
                 utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.05 || c.{ch} >= 0.40")));
         }
 
-        WriteIfDifferent(
+        WriteAuxOrCheck(
             Path.Combine(coreShadersDir, "pb_ttl_cutout_keep_a.hlsl"),
             utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader("c.a < 0.08")));
-        WriteIfDifferent(
+        WriteAuxOrCheck(
             Path.Combine(coreShadersDir, "pb_ttl_stencil_clear.hlsl"),
             utf8NoBom.GetBytes(ttlStencilClearPs));
 
         foreach (var ch in new[] { 'r', 'g', 'b', 'a' })
         {
-            WriteIfDifferent(
+            WriteAuxOrCheck(
                 Path.Combine(coreShadersDir, $"pb_ttl_split_solid_{ch}.hlsl"),
                 utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} < 0.18")));
-            WriteIfDifferent(
+            WriteAuxOrCheck(
                 Path.Combine(coreShadersDir, $"pb_ttl_split_sheer_{ch}.hlsl"),
                 utf8NoBom.GetBytes(BuildTtlBilinearDiscardShader($"c.{ch} >= 0.18")));
         }
 
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_cutout_depth.hlsl"), utf8NoBom.GetBytes(rfxCutoutDepthPs));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_capture.hlsl"), utf8NoBom.GetBytes(rfxGlowCapturePs));
-        WriteIfDifferent(Path.Combine(coreShadersDir, "pb_rfx_glow_composite_ps.hlsl"), utf8NoBom.GetBytes(rfxGlowCompositePs));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_rfx_cutout_depth.hlsl"), utf8NoBom.GetBytes(rfxCutoutDepthPs));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_rfx_glow_capture.hlsl"), utf8NoBom.GetBytes(rfxGlowCapturePs));
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_rfx_glow_composite_ps.hlsl"), utf8NoBom.GetBytes(rfxGlowCompositePs));
 
         const string ttlDrawDispatchLines =
             "if $ttl_auto == 1\r\n" +
@@ -1917,10 +1943,14 @@ public sealed class Dx12ModService
             "$rfx_base = 0\r\n" +
             "$rfx_auto = 0\r\n";
 
-        var coreIniUpdated = WriteIfDifferent(
-            Path.Combine(coreDir, "pb_core.ini"),
-            utf8NoBom.GetBytes(coreIniContent));
+        var coreIniPath = Path.Combine(coreDir, "pb_core.ini");
+        var coreIniBytes = utf8NoBom.GetBytes(coreIniContent);
+        if (dryRun)
+        {
+            return !IsSameFileBytes(coreIniPath, coreIniBytes) || auxPending;
+        }
 
+        var coreIniUpdated = WriteIfDifferent(coreIniPath, coreIniBytes);
         QuarantineF9ShaderDumpResidue(gameDirectory);
         return coreIniUpdated;
     }
@@ -3544,7 +3574,9 @@ public sealed class Dx12ModService
         string gameDirectory,
         GlobalShaderCatalogService? catalogService = null,
         CharacterProfileService? profileService = null,
-        string? customModsDirectory = null)
+        string? customModsDirectory = null,
+        bool dryRun = false,
+        bool mountInD3dxIni = true)
     {
         if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
         {
@@ -3576,7 +3608,35 @@ public sealed class Dx12ModService
         }
 
         var globalPsCount = GlobalShaderCatalogService.BuildGlobalPixelShaderFilters(catalog, profiles, out _).Count;
-        var coreUpdated = EnsureSharedCoreFiles(fullGame, effectiveCatalogSvc, profileService);
+        var coreUpdated = EnsureSharedCoreFiles(fullGame, effectiveCatalogSvc, profileService, dryRun);
+        if (mountInD3dxIni)
+        {
+            var d3dxIniPath = Path.Combine(fullGame, "d3dx.ini");
+            if (File.Exists(d3dxIniPath))
+            {
+                try
+                {
+                    var prevIni = File.ReadAllBytes(d3dxIniPath);
+                    var nextIni = D3dxIniParser.ChangeIncludeBytes(prevIni, CoreIniRelativePath, enabled: true);
+                    if (!nextIni.AsSpan().SequenceEqual(prevIni))
+                    {
+                        coreUpdated = true;
+                        if (!dryRun)
+                        {
+                            AtomicReplaceFile(d3dxIniPath, nextIni);
+                        }
+                    }
+                }
+                catch
+                {
+                    if (!dryRun)
+                    {
+                        throw;
+                    }
+                }
+            }
+        }
+
         var legacyToCurrentCs = GlobalShaderCatalogService.BuildLegacyToCurrentCsMap(catalog);
 
         var modsRoot = ResolveModsRoot(fullGame, customModsDirectory);
@@ -3626,7 +3686,7 @@ public sealed class Dx12ModService
                         continue;
                     }
 
-                    var (replacedCount, replacements) = MigrateLegacyCsHashesInIni(iniPath, legacyToCurrentCs);
+                    var (replacedCount, replacements) = MigrateLegacyCsHashesInIni(iniPath, legacyToCurrentCs, dryRun);
                     if (replacedCount > 0)
                     {
                         totalReplacements += replacedCount;
@@ -3692,7 +3752,8 @@ public sealed class Dx12ModService
 
     private static (int ReplacedCount, List<string> Replacements) MigrateLegacyCsHashesInIni(
         string iniPath,
-        IReadOnlyDictionary<string, (string Category, string CurrentHash)> legacyToCurrentCs)
+        IReadOnlyDictionary<string, (string Category, string CurrentHash)> legacyToCurrentCs,
+        bool dryRun = false)
     {
         byte[] originalBytes;
         try
@@ -3746,11 +3807,14 @@ public sealed class Dx12ModService
             return (0, []);
         }
 
-        var rebuilt = string.Join(newline, lines) + (hasTrailingNewline ? newline : string.Empty);
-        var updatedBytes = EncodeSameBom(originalBytes, rebuilt);
-        if (!updatedBytes.AsSpan().SequenceEqual(originalBytes))
+        if (!dryRun)
         {
-            AtomicReplaceFile(iniPath, updatedBytes);
+            var rebuilt = string.Join(newline, lines) + (hasTrailingNewline ? newline : string.Empty);
+            var updatedBytes = EncodeSameBom(originalBytes, rebuilt);
+            if (!updatedBytes.AsSpan().SequenceEqual(originalBytes))
+            {
+                AtomicReplaceFile(iniPath, updatedBytes);
+            }
         }
         return (replaced, summary);
     }

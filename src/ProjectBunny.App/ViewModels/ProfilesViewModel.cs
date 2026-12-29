@@ -285,16 +285,35 @@ public sealed partial class ProfilesViewModel : ObservableObject
                 {
                     try
                     {
+                        var customModsDir = _state.Settings.InstalledModsDirectory;
                         var modSvc = new Dx12ModService(
                             characterCatalogPath: _state.Settings.CharacterCatalogPath,
                             profileService: _profileService,
-                            installedModsDirectory: _state.Settings.InstalledModsDirectory);
+                            installedModsDirectory: customModsDir);
                         if (modSvc.InspectHealth(gameDir).IsValid)
                         {
-                            var mig = modSvc.MigrateInstalledModsGlobalShaderHashes(gameDir, hotReload: true);
-                            if (mig.CoreIniUpdated || mig.TotalCsHashReplacements > 0)
+                            var preview = await Task.Run(() => Dx12ModService.MigrateInstalledModsGlobalShaderHashes(
+                                gameDir,
+                                GlobalShaderCatalogService.Default,
+                                _profileService,
+                                customModsDir,
+                                dryRun: true));
+                            if (preview.CoreIniUpdated || preview.TotalCsHashReplacements > 0)
                             {
-                                finalMsg = $"{finalMsg}\n{mig.Message}";
+                                var mig = await _state.Elevation.ExecuteAsync(new WorkerRequest
+                                {
+                                    Action = "migrate-shaders",
+                                    GameDirectory = gameDir,
+                                    TriggerHotReload = true,
+                                    CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
+                                    InstalledModsDirectory = customModsDir,
+                                    UserProfilesDirectory = _profileService.UserProfilesDirectory,
+                                    RemoteProfilesDirectory = _profileService.RemoteProfilesDirectory
+                                });
+                                if (mig.Success && !string.IsNullOrWhiteSpace(mig.Message))
+                                {
+                                    finalMsg = $"{finalMsg}\n{mig.Message}";
+                                }
                             }
                         }
                     }
@@ -333,7 +352,7 @@ public sealed partial class ProfilesViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void MigrateInstalledModsGlobalShaders()
+    private async Task MigrateInstalledModsGlobalShadersAsync()
     {
         var gameDir = _state.Settings.GameDirectory;
         if (string.IsNullOrWhiteSpace(gameDir) || !Directory.Exists(gameDir))
@@ -344,11 +363,35 @@ public sealed partial class ProfilesViewModel : ObservableObject
 
         try
         {
-            var modSvc = new Dx12ModService(
-                characterCatalogPath: _state.Settings.CharacterCatalogPath,
-                profileService: _profileService,
-                installedModsDirectory: _state.Settings.InstalledModsDirectory);
-            var res = modSvc.MigrateInstalledModsGlobalShaderHashes(gameDir, hotReload: true);
+            var customModsDir = _state.Settings.InstalledModsDirectory;
+            var preview = await Task.Run(() => Dx12ModService.MigrateInstalledModsGlobalShaderHashes(
+                gameDir,
+                GlobalShaderCatalogService.Default,
+                _profileService,
+                customModsDir,
+                dryRun: true));
+            if (!preview.Success)
+            {
+                _state.Notify(Loc.Pick("刷新失败", "Refresh Failed"), preview.Message, isError: true);
+                return;
+            }
+
+            if (!preview.CoreIniUpdated && preview.TotalCsHashReplacements == 0)
+            {
+                _state.Notify(Loc.Pick("全局着色器哈希已是最新", "Global Shaders Up to Date"), preview.Message, isError: false);
+                return;
+            }
+
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "migrate-shaders",
+                GameDirectory = gameDir,
+                TriggerHotReload = true,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
+                InstalledModsDirectory = customModsDir,
+                UserProfilesDirectory = _profileService.UserProfilesDirectory,
+                RemoteProfilesDirectory = _profileService.RemoteProfilesDirectory
+            });
             _state.Notify(
                 res.Success ? Loc.Pick("全局着色器哈希已刷新", "Global Shaders Refreshed") : Loc.Pick("刷新失败", "Refresh Failed"),
                 res.Message,

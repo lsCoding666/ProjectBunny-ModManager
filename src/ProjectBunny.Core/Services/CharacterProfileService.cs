@@ -132,10 +132,21 @@ public sealed class CharacterProfileService
         }
         else
         {
-            var dirs = new List<string>
+            var dirs = new List<string>();
+            var appProfiles = Path.Combine(AppContext.BaseDirectory, "profiles");
+            var skillProfiles = Path.Combine(AppContext.BaseDirectory, "bundled-skills", "port-dx12-mods", "references", "profiles");
+            if (Directory.Exists(appProfiles))
             {
-                Path.Combine(AppContext.BaseDirectory, "profiles")
-            };
+                dirs.Add(appProfiles);
+            }
+            else if (Directory.Exists(skillProfiles))
+            {
+                dirs.Add(skillProfiles);
+            }
+            else
+            {
+                dirs.Add(appProfiles);
+            }
 
             // Development/test fallback: walk up to repo root `profiles/` (single source of truth).
             var probe = new DirectoryInfo(AppContext.BaseDirectory);

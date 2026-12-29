@@ -352,7 +352,10 @@ public sealed class ProjectBunnyRuntimeService
         return (tempFile, label);
     }
 
-    public ModOperationResult InstallFromLocalSource(string gameDirectory, string sourcePath)
+    public ModOperationResult InstallFromLocalSource(
+        string gameDirectory,
+        string sourcePath,
+        string? customModsDirectory = null)
     {
         var game = ValidateGameExecutableDirectory(gameDirectory);
         if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
@@ -453,7 +456,7 @@ public sealed class ProjectBunnyRuntimeService
             }
         }
 
-        Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true);
+        Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true, customModsDirectory);
 
         var shortSha = newSha[..12];
         var parts = new List<string>
@@ -579,7 +582,7 @@ public sealed class ProjectBunnyRuntimeService
         }
     }
 
-    public ModOperationResult PrepareModLaunchRuntime(string gameDirectory)
+    public ModOperationResult PrepareModLaunchRuntime(string gameDirectory, string? customModsDirectory = null)
     {
         var game = ValidateGameExecutableDirectory(gameDirectory);
         var targetDllPath = Path.Combine(game, DllFileName);
@@ -600,7 +603,7 @@ public sealed class ProjectBunnyRuntimeService
         if (isUpToDate)
         {
             EnsureDefaultWarningLoggingInFile(game);
-            Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true);
+            Dx12ModService.EnsureSharedCoreResources(game, mountInD3dxIni: true, customModsDirectory);
             var cleaned = CleanupMissingIncludesInFile(game);
             var msg = cleaned.Count > 0
                 ? $"Project Bunny d3d12.dll 已是最新版本，并已自动清理 {cleaned.Count} 条失联 d3dx.ini 引用。"
@@ -626,7 +629,7 @@ public sealed class ProjectBunnyRuntimeService
             throw new InvalidOperationException("未找到可用的 Project Bunny d3d12.dll（内置目录与暂存区均为空），请先在「设置」中安装运行时。");
         }
 
-        var installResult = InstallFromLocalSource(game, source);
+        var installResult = InstallFromLocalSource(game, source, customModsDirectory);
         var removedAfterInstall = CleanupMissingIncludesInFile(game);
         if (removedAfterInstall.Count > 0 && installResult.Success)
         {

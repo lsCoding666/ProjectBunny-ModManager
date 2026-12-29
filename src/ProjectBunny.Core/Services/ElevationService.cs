@@ -8,7 +8,7 @@ namespace ProjectBunny.Core.Services;
 
 public sealed class WorkerRequest
 {
-    public string Action { get; set; } = string.Empty; // install | enable | disable | toggle | uninstall | repair-v3 | capture-mode-on | capture-mode-off | runtime-install | runtime-uninstall | update-meta | apply-wardrobe | save-preset | delete-preset | create-mix
+    public string Action { get; set; } = string.Empty; // install | enable | disable | toggle | uninstall | repair-v3 | capture-mode-on | capture-mode-off | runtime-install | runtime-uninstall | update-meta | apply-wardrobe | save-preset | delete-preset | create-mix | migrate-mods | migrate-shaders
     public string GameDirectory { get; set; } = string.Empty;
     public string? Target { get; set; }
     public bool EnableAfterInstall { get; set; }
@@ -29,6 +29,8 @@ public sealed class WorkerRequest
     public Dictionary<string, string>? MixPartSources { get; set; }
     public string? SourceModsDirectory { get; set; }
     public string? InstalledModsDirectory { get; set; }
+    public string? UserProfilesDirectory { get; set; }
+    public string? RemoteProfilesDirectory { get; set; }
     public List<string>? ProbeSkipHashes { get; set; }
 }
 
@@ -54,7 +56,16 @@ public sealed class ElevationService
             request.InstalledModsDirectory = _modService.ConfiguredInstalledModsDirectory;
         }
 
+        if (string.IsNullOrWhiteSpace(request.UserProfilesDirectory) || string.IsNullOrWhiteSpace(request.RemoteProfilesDirectory))
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            request.UserProfilesDirectory ??= Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles-local");
+            request.RemoteProfilesDirectory ??= Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles-remote");
+        }
+
         var needsElev = _modService.NeedsElevation(request.GameDirectory)
+            || (!string.IsNullOrWhiteSpace(request.InstalledModsDirectory)
+                && Dx12ModService.NeedsElevationForDirectory(request.InstalledModsDirectory))
             || (request.Action.Equals("migrate-mods", StringComparison.OrdinalIgnoreCase)
                 && (Dx12ModService.NeedsElevationForDirectory(request.SourceModsDirectory)
                     || Dx12ModService.NeedsElevationForDirectory(request.InstalledModsDirectory)));
@@ -87,9 +98,14 @@ public sealed class ElevationService
                 "foreground-guard-off" => service.SetForegroundWindowGuard(request.GameDirectory, enabled: false),
                 "dx12-logging-debug" => service.SetVerboseDx12Logging(request.GameDirectory, enableDebug: true),
                 "dx12-logging-warning" => service.SetVerboseDx12Logging(request.GameDirectory, enableDebug: false),
-                "runtime-install" => new ProjectBunnyRuntimeService().InstallFromLocalSource(request.GameDirectory, request.Target ?? string.Empty),
+                "runtime-install" => new ProjectBunnyRuntimeService().InstallFromLocalSource(
+                    request.GameDirectory,
+                    request.Target ?? string.Empty,
+                    request.InstalledModsDirectory),
                 "runtime-uninstall" => new ProjectBunnyRuntimeService().UninstallRuntime(request.GameDirectory),
-                "runtime-prepare-mod" => new ProjectBunnyRuntimeService().PrepareModLaunchRuntime(request.GameDirectory),
+                "runtime-prepare-mod" => new ProjectBunnyRuntimeService().PrepareModLaunchRuntime(
+                    request.GameDirectory,
+                    request.InstalledModsDirectory),
                 "runtime-restore-vanilla" => new ProjectBunnyRuntimeService().RestoreVanillaRuntime(request.GameDirectory),
                 "update-meta" => service.UpdateModMetadata(request.GameDirectory, request.Target ?? string.Empty, request.ModName, request.Character, request.SourceUrl, request.Notes, request.PreviewImagePath),
                 "apply-wardrobe" => new ModWardrobeService(service).ApplyVariables(
@@ -123,6 +139,10 @@ public sealed class ElevationService
                     request.GameDirectory,
                     request.SourceModsDirectory ?? string.Empty,
                     request.InstalledModsDirectory ?? Dx12ModService.ResolveModsRoot(request.GameDirectory))),
+                "migrate-shaders" => ToOperationResult(service.MigrateInstalledModsGlobalShaderHashes(
+                    request.GameDirectory,
+                    hotReload: request.TriggerHotReload,
+                    catalogService: BuildCatalogServiceForRequest(request))),
                 _ => new ModOperationResult(false, $"未知的操作类型：{request.Action}")
             };
         }
@@ -135,6 +155,33 @@ public sealed class ElevationService
     private static ModOperationResult ToOperationResult(ModMigrationResult result) =>
         new(result.Success, result.Message, Warnings: result.Warnings);
 
+    private static ModOperationResult ToOperationResult(InstalledModShaderMigrationResult result) =>
+        new(result.Success, result.Message);
+
+    private static GlobalShaderCatalogService? BuildCatalogServiceForRequest(WorkerRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.UserProfilesDirectory) && string.IsNullOrWhiteSpace(request.RemoteProfilesDirectory))
+        {
+            return null;
+        }
+
+        return new GlobalShaderCatalogService(
+            customLocalDirectory: request.UserProfilesDirectory,
+            customRemoteDirectory: request.RemoteProfilesDirectory);
+    }
+
+    private static CharacterProfileService? BuildProfileServiceForRequest(WorkerRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.UserProfilesDirectory) && string.IsNullOrWhiteSpace(request.RemoteProfilesDirectory))
+        {
+            return null;
+        }
+
+        return new CharacterProfileService(
+            userProfilesDirectory: request.UserProfilesDirectory,
+            remoteProfilesDirectory: request.RemoteProfilesDirectory);
+    }
+
     public static int RunWorkerEntrypoint(string requestJsonPath, string resultJsonPath)
     {
         ModOperationResult outcome;
@@ -145,6 +192,7 @@ public sealed class ElevationService
                 ?? throw new InvalidOperationException("提权任务参数无效。");
             var service = new Dx12ModService(
                 characterCatalogPath: req.CharacterCatalogPath,
+                profileService: BuildProfileServiceForRequest(req),
                 installedModsDirectory: req.InstalledModsDirectory);
             outcome = ExecuteDirectly(service, req);
         }
