@@ -1177,11 +1177,11 @@ internal static class PresentAndControlFlowPass
             return;
         }
 
-        plan.PureTexSkinActiveGuarded = true;
+                plan.PureTexSkinActiveGuarded = true;
         EnsureGlobalDeclared(plan.MergedConstantsStmts, "$pb_skin_active");
-        EnsurePresentPostReset(plan.PresentSections, "$pb_skin_active");
+        EnsureGlobalDeclared(plan.MergedConstantsStmts, "$pb_skin_seen");
+        EnsureSkinActiveLatch(plan.PresentSections);
     }
-
     // --- 6. `$pb_active` Lifecycle & Undeclared Globals Synthesis ---
 
     // --- 5.5. Unbox Undeclared Read-Only `if` Guards (DX11 3DMigoto/ZZMI Parity, KB-056) ---
@@ -1625,7 +1625,50 @@ internal static class PresentAndControlFlowPass
             constantsStmts.Add(new IniVarDeclStmt(0, IsGlobal: true, IsPersist: false, IsLocal: false, varName, "0"));
         }
     }
+    /// <summary>
+    /// 跨帧锁存：持续渲染期间下一帧刚录制时 $pb_skin_active 已是上一帧的 1，
+    /// 避免 DX12 多线程 CommandList 录制下 PureTex 段先于 PreSkin/Draw 置位而被挡掉。
+    /// [Present] 执行 $pb_skin_active = $pb_skin_seen，并在帧末 post 复位探针 $pb_skin_seen = 0。
+    /// </summary>
+    internal static void EnsureSkinActiveLatch(List<IniSectionNode> presentSections)
+    {
+        const string active = "$pb_skin_active";
+        const string seen = "$pb_skin_seen";
 
+        if (presentSections.Count == 0)
+        {
+            presentSections.Add(new IniSectionNode("Present", IniSectionKind.Present, 1, 1,
+            [
+                new IniAssignmentStmt(0, IniStmtPhase.Normal, active, seen),
+                new IniAssignmentStmt(0, IniStmtPhase.Post, seen, "0")
+            ]));
+            return;
+        }
+
+        // 去掉旧的 `post $pb_skin_active = 0`（改为锁存）
+        for (var i = 0; i < presentSections.Count; i++)
+        {
+            var stmts = presentSections[i].Statements
+                .Where(s => !(s is IniAssignmentStmt { Phase: IniStmtPhase.Post } a
+                              && a.LeftTarget.Trim().Equals(active, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            presentSections[i] = presentSections[i] with { Statements = stmts };
+        }
+
+        var first = presentSections[0];
+        var newStmts = first.Statements.ToList();
+        if (!newStmts.Any(s => s is IniAssignmentStmt a
+                               && a.LeftTarget.Trim().Equals(active, StringComparison.OrdinalIgnoreCase)))
+        {
+            newStmts.Insert(0, new IniAssignmentStmt(0, IniStmtPhase.Normal, active, seen));
+        }
+        if (!newStmts.Any(s => s is IniAssignmentStmt { Phase: IniStmtPhase.Post } a
+                               && a.LeftTarget.Trim().Equals(seen, StringComparison.OrdinalIgnoreCase)))
+        {
+            newStmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Post, seen, "0"));
+        }
+        presentSections[0] = first with { Statements = newStmts };
+    }
     private static void EnsurePresentPostReset(List<IniSectionNode> presentSections, string varName)
     {
         var hasReset = presentSections.Any(ps => ps.Statements.Any(s =>
