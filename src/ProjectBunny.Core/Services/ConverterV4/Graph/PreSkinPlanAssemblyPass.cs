@@ -543,8 +543,11 @@ internal static class PreSkinPlanAssemblyPass
 
             var isMergedSkeletonPart = !string.IsNullOrEmpty(part.Dx12IbHash)
                 && plan.MergedBoneCeilingsByDx12IbHash.ContainsKey(part.Dx12IbHash);
+            var hasDualVbPostSkinMorph = meg.PostSkinMorphChainsByVbHash.TryGetValue(vg.Dx11Hash, out var pmcCheck)
+                && pmcCheck.PreserveUnmorphedSkinnedOut;
             var useCmdScope = !plan.PersistentSkinnedOutPreSkinKeys.Contains(preSkinKey)
                 && !isMergedSkeletonPart
+                && !hasDualVbPostSkinMorph
                 && (long)maxVertexCount * sharedPosStride <= 4L * 1024 * 1024;
 
             var flagVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -606,7 +609,20 @@ internal static class PreSkinPlanAssemblyPass
                 if (vCount > 0)
                 {
                     var dispatch64 = (vCount + 63) / 64;
-                    var skinnedRawRes = $"Resource_{part.PartId}_SkinnedRaw";
+                    var preserveUnmorphed = postChain.PreserveUnmorphedSkinnedOut;
+                    var skinnedRawRes = preserveUnmorphed ? skinnedOutName : $"Resource_{part.PartId}_SkinnedRaw";
+                    var postMorphOutVbRes = preserveUnmorphed ? $"Resource_{part.PartId}_PostMorphOut" : null;
+                    var finalPostMorphVbRes = postMorphOutVbRes ?? skinnedOutName;
+
+                    var inputBridgeFormat = postChain.InputTypedFormatIsFloat ? "R32_FLOAT" : "R32_UINT";
+                    var outputBridgeFormat = postChain.OutputTypedFormatIsFloat ? "R32_FLOAT" : "R32_UINT";
+                    var inputBridgeShader = postChain.InputTypedFormatIsFloat
+                        ? "generic_vb40_to_f32_dx12.cso"
+                        : "generic_vb40_to_u32_dx12.cso";
+                    var outputBridgeShader = postChain.OutputTypedFormatIsFloat
+                        ? "generic_f32_to_vb40_dx12.cso"
+                        : "generic_u32_to_vb40_dx12.cso";
+
                     string? skinnedU32Res = null;
                     string? bridgeInSec = null;
                     string postMorphInRes = skinnedRawRes;
@@ -614,21 +630,29 @@ internal static class PreSkinPlanAssemblyPass
 
                     if (postChain.InputNeedsVb40ToU32Bridge)
                     {
-                        plan.RequiredGenericShaders.Add("generic_vb40_to_u32_dx12.cso");
-                        skinnedU32Res = $"Resource_{part.PartId}_SkinnedU32";
-                        bridgeInSec = $"CustomShader_{part.PartId}_Vb40ToU32";
+                        plan.RequiredGenericShaders.Add(inputBridgeShader);
+                        skinnedU32Res = postChain.InputTypedFormatIsFloat
+                            ? $"Resource_{part.PartId}_SkinnedF32"
+                            : $"Resource_{part.PartId}_SkinnedU32";
+                        bridgeInSec = postChain.InputTypedFormatIsFloat
+                            ? $"CustomShader_{part.PartId}_Vb40ToF32"
+                            : $"CustomShader_{part.PartId}_Vb40ToU32";
                         postSteps.Add($"run = {bridgeInSec}");
                         postMorphInRes = skinnedU32Res;
                     }
 
                     string? postMorphU32Res = null;
                     string? bridgeOutSec = null;
-                    string postMorphOutRes = skinnedOutName;
+                    string postMorphOutRes = finalPostMorphVbRes;
                     if (postChain.OutputNeedsU32ToVb40Bridge)
                     {
-                        plan.RequiredGenericShaders.Add("generic_u32_to_vb40_dx12.cso");
-                        postMorphU32Res = $"Resource_{part.PartId}_PostMorphU32";
-                        bridgeOutSec = $"CustomShader_{part.PartId}_U32ToVb40";
+                        plan.RequiredGenericShaders.Add(outputBridgeShader);
+                        postMorphU32Res = postChain.OutputTypedFormatIsFloat
+                            ? $"Resource_{part.PartId}_PostMorphF32"
+                            : $"Resource_{part.PartId}_PostMorphU32";
+                        bridgeOutSec = postChain.OutputTypedFormatIsFloat
+                            ? $"CustomShader_{part.PartId}_F32ToVb40"
+                            : $"CustomShader_{part.PartId}_U32ToVb40";
                         postMorphOutRes = postMorphU32Res;
                     }
 
@@ -647,7 +671,7 @@ internal static class PreSkinPlanAssemblyPass
                         postSteps.Add($"run = {bridgeOutSec}");
                     }
 
-                    var condRawSec = !string.IsNullOrWhiteSpace(postChain.GuardConditionExpr)
+                    var condRawSec = !preserveUnmorphed && !string.IsNullOrWhiteSpace(postChain.GuardConditionExpr)
                         ? $"{primaryVar.SkinShaderSectionName}_Raw"
                         : null;
 
@@ -663,7 +687,12 @@ internal static class PreSkinPlanAssemblyPass
                         condRawSec,
                         dispatch64,
                         resolvedMorphText,
-                        postSteps);
+                        postSteps,
+                        PostMorphOutVbResName: postMorphOutVbRes,
+                        InputBridgeFormat: inputBridgeFormat,
+                        OutputBridgeFormat: outputBridgeFormat,
+                        InputBridgeShaderFile: inputBridgeShader,
+                        OutputBridgeShaderFile: outputBridgeShader);
                 }
             }
 
@@ -1147,8 +1176,8 @@ internal static class PreSkinPlanAssemblyPass
                     Assembly = asm with
                     {
                         PaletteResourceOverride = outPaletteRes,
-                        SkeletonSkinGuardExpr = allReadyExpr,
-                        UseCommandListScope = false,
+                        SkeletonSkinGuardExpr = null,
+                        UseCommandListScope = true,
                         MergedSkeletonAssembleSectionName = zzmsAssembleSec
                     }
                 };

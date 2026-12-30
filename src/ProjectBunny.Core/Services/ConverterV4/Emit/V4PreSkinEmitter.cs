@@ -52,7 +52,9 @@ internal static class V4PreSkinEmitter
         var hasVbStream = asm.VbStream is not null;
 
         var activePaletteRes = asm.PaletteResourceOverride ?? asm.LivePaletteResName;
-        var unconditionalPostRawRes = hasPostSkinMorph && string.IsNullOrWhiteSpace(asm.PostSkinMorph!.Chain.GuardConditionExpr)
+        var unconditionalPostRawRes = hasPostSkinMorph
+            && !asm.PostSkinMorph!.Chain.PreserveUnmorphedSkinnedOut
+            && string.IsNullOrWhiteSpace(asm.PostSkinMorph.Chain.GuardConditionExpr)
             ? asm.PostSkinMorph.SkinnedRawResName
             : null;
         var effectiveSkinOutRes = unconditionalPostRawRes ?? asm.SkinnedOutResName;
@@ -266,11 +268,24 @@ internal static class V4PreSkinEmitter
             }
         }
 
-        if (hasPostSkinMorph && unconditionalPostRawRes is not null)
+        if (hasPostSkinMorph && (unconditionalPostRawRes is not null || asm.PostSkinMorph!.Chain.PreserveUnmorphedSkinnedOut))
         {
-            foreach (var step in asm.PostSkinMorph!.PostStepRunLines)
+            if (asm.PostSkinMorph!.Chain.PreserveUnmorphedSkinnedOut
+                && !string.IsNullOrWhiteSpace(asm.PostSkinMorph.Chain.GuardConditionExpr))
             {
-                sb.AppendLine(step);
+                sb.AppendLine($"if {asm.PostSkinMorph.Chain.GuardConditionExpr}");
+                foreach (var step in asm.PostSkinMorph.PostStepRunLines)
+                {
+                    sb.AppendLine($"    {step}");
+                }
+                sb.AppendLine("endif");
+            }
+            else
+            {
+                foreach (var step in asm.PostSkinMorph.PostStepRunLines)
+                {
+                    sb.AppendLine(step);
+                }
             }
         }
 
@@ -550,26 +565,41 @@ internal static class V4PreSkinEmitter
         string activePaletteRes,
         StringBuilder sb)
     {
-        sb.AppendLine($"[{post.SkinnedRawResName}]");
-        sb.AppendLine("type = RWStructuredBuffer");
-        sb.AppendLine("stride = 40");
-        sb.AppendLine($"array = {asm.MaxVertexCount}");
-        sb.AppendLine("compute_scope = command_list");
-        sb.AppendLine("compute_full_write = 1");
-        sb.AppendLine();
+        var finalPostMorphVbRes = post.PostMorphOutVbResName ?? asm.SkinnedOutResName;
+
+        if (!post.Chain.PreserveUnmorphedSkinnedOut)
+        {
+            sb.AppendLine($"[{post.SkinnedRawResName}]");
+            sb.AppendLine("type = RWStructuredBuffer");
+            sb.AppendLine("stride = 40");
+            sb.AppendLine($"array = {asm.MaxVertexCount}");
+            sb.AppendLine("compute_scope = command_list");
+            sb.AppendLine("compute_full_write = 1");
+            sb.AppendLine();
+        }
+        else if (post.PostMorphOutVbResName is not null)
+        {
+            // Persistent RWStructuredBuffer so 3D Draw passes can explicitly switch `vb0 = <PostMorphOutVbResName>`
+            // across command-list boundaries while keeping `SkinnedOut` untouched for unmorphed sub-draws.
+            sb.AppendLine($"[{post.PostMorphOutVbResName}]");
+            sb.AppendLine("type = RWStructuredBuffer");
+            sb.AppendLine("stride = 40");
+            sb.AppendLine($"array = {asm.MaxVertexCount}");
+            sb.AppendLine();
+        }
 
         if (post.SkinnedU32ResName is not null && post.Vb40ToU32SectionName is not null)
         {
             sb.AppendLine($"[{post.SkinnedU32ResName}]");
             sb.AppendLine("type = RWBuffer");
-            sb.AppendLine("format = R32_UINT");
+            sb.AppendLine($"format = {post.InputBridgeFormat}");
             sb.AppendLine($"array = {asm.MaxVertexCount * 10}");
             sb.AppendLine("compute_scope = command_list");
             sb.AppendLine("compute_full_write = 1");
             sb.AppendLine();
 
             sb.AppendLine($"[{post.Vb40ToU32SectionName}]");
-            sb.AppendLine(@"cs = shaders\generic_vb40_to_u32_dx12.cso");
+            sb.AppendLine($@"cs = shaders\{post.InputBridgeShaderFile}");
             sb.AppendLine($"cs-t0 = {post.SkinnedRawResName}");
             sb.AppendLine($"cs-u0 = {post.SkinnedU32ResName}");
             sb.AppendLine($"dispatch = {post.Dispatch64}, 1, 1");
@@ -580,16 +610,16 @@ internal static class V4PreSkinEmitter
         {
             sb.AppendLine($"[{post.PostMorphU32ResName}]");
             sb.AppendLine("type = RWBuffer");
-            sb.AppendLine("format = R32_UINT");
+            sb.AppendLine($"format = {post.OutputBridgeFormat}");
             sb.AppendLine($"array = {asm.MaxVertexCount * 10}");
             sb.AppendLine("compute_scope = command_list");
             sb.AppendLine("compute_full_write = 1");
             sb.AppendLine();
 
             sb.AppendLine($"[{post.U32ToVb40SectionName}]");
-            sb.AppendLine(@"cs = shaders\generic_u32_to_vb40_dx12.cso");
+            sb.AppendLine($@"cs = shaders\{post.OutputBridgeShaderFile}");
             sb.AppendLine($"cs-t0 = {post.PostMorphU32ResName}");
-            sb.AppendLine($"cs-u0 = {asm.SkinnedOutResName}");
+            sb.AppendLine($"cs-u0 = {finalPostMorphVbRes}");
             sb.AppendLine($"dispatch = {post.Dispatch64}, 1, 1");
             sb.AppendLine();
         }
@@ -971,6 +1001,8 @@ internal static class V4PreSkinEmitter
                 sb.AppendLine("type = RWStructuredBuffer");
                 sb.AppendLine("stride = 64");
                 sb.AppendLine($"array = {zt.TotalSlots}");
+                sb.AppendLine("compute_scope = command_list");
+                sb.AppendLine("compute_full_write = 1");
                 sb.AppendLine();
 
                 sb.AppendLine($"[{zt.AssembleSectionName}]");

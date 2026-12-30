@@ -735,6 +735,17 @@ public sealed class V4ZzmiMergedSkeletonTests
             Assert.Contains("[CustomShader_V4_ZZMS_Assemble_Body]", portIni, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("cs-t2 = Resource_V4_ZZMS_Palette_Body", portIni, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("cs-t8 = ResourceZZMS_Components", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[Resource_V4_ZZMS_Palette_Body]", portIni, StringComparison.OrdinalIgnoreCase);
+            var paletteSectionStart = portIni.IndexOf("[Resource_V4_ZZMS_Palette_Body]", StringComparison.OrdinalIgnoreCase);
+            var paletteSectionEnd = portIni.IndexOf("\n[", paletteSectionStart + 1, StringComparison.Ordinal);
+            var paletteSection = paletteSectionEnd > paletteSectionStart ? portIni[paletteSectionStart..paletteSectionEnd] : portIni[paletteSectionStart..];
+            Assert.Contains("compute_scope = command_list", paletteSection, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("compute_full_write = 1", paletteSection, StringComparison.OrdinalIgnoreCase);
+            var bodyOutStart = portIni.IndexOf("[Resource_Body_SkinnedOut]", StringComparison.OrdinalIgnoreCase);
+            var bodyOutEnd = portIni.IndexOf("\n[", bodyOutStart + 1, StringComparison.Ordinal);
+            var bodyOutSection = bodyOutEnd > bodyOutStart ? portIni[bodyOutStart..bodyOutEnd] : portIni[bodyOutStart..];
+            Assert.Contains("compute_scope = command_list", bodyOutSection, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("compute_full_write = 1", bodyOutSection, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("CommandListZZMS_SkinNow_body", portIni, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("PoolZZMS_Out_body", portIni, StringComparison.OrdinalIgnoreCase);
         }

@@ -35,6 +35,7 @@ RWStructuredBuffer<Bone64> OutPalette : register(u0);
 groupshared uint gOffsets[8];
 groupshared uint gCounts[8];
 groupshared uint gChosenSlot[8];
+groupshared uint gInited[8];
 groupshared uint gDonorCount;
 groupshared uint gTotalSlots;
 groupshared uint gTargetComp;
@@ -130,6 +131,9 @@ Affine ReadPoolSlot(uint slot, uint donorCount) {
         uint off = gOffsets[k];
         uint cnt = gCounts[k];
         if (slot >= off && slot < off + cnt) {
+            if (gInited[k] == 0u) {
+                break;
+            }
             uint localIdx = slot - off;
             uint srcIdx = gChosenSlot[k] * cnt + localIdx;
             if (srcIdx < GetDonorLen(k)) {
@@ -197,42 +201,15 @@ void main(uint3 tid : SV_DispatchThreadID) {
             }
         }
 
-        uint masterSeq = (dCount > 0u && inited[0]) ? latestSeq[0] : 0u;
-        uint matchedSeq = 0u;
-        if (masterSeq > 0u) {
-            [loop]
-            for (uint back = 0u; back < 7u; ++back) {
-                if (back >= masterSeq) break;
-                uint cand = masterSeq - back;
-                uint candSlot = cand & 7u;
-                bool allMatch = true;
-                [loop]
-                for (uint d = 0u; d < dCount; ++d) {
-                    uint cntD = gCounts[d];
-                    uint dLenD = GetDonorLen(d);
-                    uint tagIdx = 8u * cntD + candSlot;
-                    if (!inited[d] || cntD == 0u || tagIdx >= dLenD) {
-                        allMatch = false;
-                        break;
-                    }
-                    Joint tagMeta = ReadDonor(d, tagIdx);
-                    if (tagMeta.t.z == 0.0f || asuint(tagMeta.t.x) != cand) {
-                        allMatch = false;
-                        break;
-                    }
-                }
-                if (allMatch) {
-                    matchedSeq = cand;
-                    break;
-                }
-            }
-        }
-
+        // Always read each donor's own latest completed ring slot.
+        // For the target component (e.g. Body), this guarantees exact current-frame bones (0-frame lag).
+        // For foreign donor components (e.g. Hair), both anchor_self and the borrowed bone come from
+        // the same donor frame, so root/walking motion cancels out in inv(anchor_self) * bone and is
+        // rigidly re-anchored onto the target component's current-frame anchor_parent.
         [unroll]
         for (uint m = 0u; m < 8u; ++m) {
-            if (matchedSeq > 0u) {
-                gChosenSlot[m] = matchedSeq & 7u;
-            } else if (m < dCount && inited[m] && latestSeq[m] > 0u) {
+            gInited[m] = (m < dCount && inited[m]) ? 1u : 0u;
+            if (m < dCount && inited[m] && latestSeq[m] > 0u) {
                 gChosenSlot[m] = latestSeq[m] & 7u;
             } else {
                 gChosenSlot[m] = 0u;
