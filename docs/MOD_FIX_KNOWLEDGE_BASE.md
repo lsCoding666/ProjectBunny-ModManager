@@ -96,6 +96,7 @@
 | **KB-085** | 同角色双皮肤合一 Mod（如耀嘉音原皮+时装）仅原皮生效、时装全丢且连双皮共用 `Hair` 也丢失；跨角色多形态合集包（如挽昼艾尔妲+德蕾琪娜+林德薇恩 `3in1`）仅命中单一角色 | ① `Dx11ProfileMatcher` 单次仅选最高分单一 `(Profile, Skin)` 丢弃其余皮肤/角色；② 归属他皮的精确 IB（如 `02d8a2cb`）在主皮肤走模糊兜底误撞 `Hair` 触发越界保护连带跳过整个 `Hair` | 已根治 | `f2051f`（耀嘉音 `Astra_Yao_-_Luxurious_Seduction_(QD).7z`）与 `大中小挽昼 (3in1).zip` |
 | **KB-086** | 新版自包含 `ZZMS`（MergedSkeleton v2）角色 Mod（如知更鸟 `robin_honmei_knit_free_version.zip`）导入后整头与全身严重爆模拉伸炸裂三角面 | V4 原先仅识别旧版 `namespace = MergedSkeleton` 外部框架，未识别自包含 `ZZMS`（`ResourceZZMS_Components` + `CommandListZZMS_Skin_*` + `ResourceZZMS_SkinPosition/Blend/Params_*`），导致 `Hair` 内联蒙皮与 `Body` 合并骨架双双漏建 `PreSkin`，新 IB 跨拓扑读取原版 VB0 | 已根治 | `robin_honmei_knit_free_version.zip`（知更鸟自包含 `ZZMS`） |
 | **KB-087** | 经 `[System] extra_libraries` 同时挂载 ReShade + DLSS 5 NR / RenoDX 与 Project Bunny `d3d12.dll` 时出现三类症状：① `ReShade64.dll` 拒载（`err=1114`）；② 3D Mod 全部失效或启动崩溃；③ 登录进主城后在 `d3d12core.dll+0x232f36` / `nvwgf2umx.dll+0x85b557` 报 `0xc0000005` 并死锁卡死 | ① 非 `.asi` 名触发 ReShade 根目录 `ReShade.ini` 检查；② `D3D12ProxyRuntime::Initialize` 提前清零 `gDeferredInitPending` 致 `DXGIHooks::Install()` 与 `extra_libraries` 并发产生交叉 COM 包装层；③ `d3d12.dll` 缺标准 `IID_ReShadeUnwrappedObject` 且 `dlss5-nr` 从 `NVSDK_NGX_Parameter` 取出 `Output/Depth/MotionVectors`（含拷贝型深度图）时默认其已是原生 `ID3D12Resource*`，直接传入原生 `ResourceBarrier` / `CopyResource` | 已根治 | 实机验证（`d3d12.dll` `v1.3.54.2` @ `ace4ffd` + `ModManager` `v3.1.0`） |
+| **KB-088** | 自包含 `ZZMS`（MergedSkeleton v2）角色 Mod（如知更鸟 `robin_honmei_knit_free_version.zip`）站立正常但走路时帽子与腿部抽搐；另记 `compute_scope = recording` 跨 `CustomShader` 读 `cs-t2` 致 `nvlddmkm` 153 页错误 | ① `Resource_Body_SkinnedOut` 与 `Resource_V4_ZZMS_Palette_Body` 缺失 `compute_scope = command_list + compute_full_write = 1`，多帧并发写覆盖且破坏 `vb0/vb3` 双帧运动向量；② `generic_zzms_palette_assemble_dx12.hlsl` 原先按 `matchedSeq` 强迫主体回退 `N-1` 帧骨骼；③ `compute_scope = recording` 不向后续 `CustomShader` 发布（`publishToLaterDraws=false`），跨 CS 传递必须用 `command_list` | 已根治 | 实机验证（知更鸟 `robin_honmei_knit_free_version.zip` @ `64cd854`） |
 
 ---
 
@@ -1561,6 +1562,19 @@
   - **纯 GPU 纹理原生透传**（`DX12ExtraLibraries.h` / `DX12DeviceWrapper.h`）：新增无锁 `HasLoadedModules()`；当 `extra_libraries` 已加载外部中间件时，`TryWrapResource` 对 `DEFAULT` 堆纯 GPU 纹理（含 `RT/DS/UAV`、拷贝型深度图与 BackBuffer）直接返回原生 `ID3D12Resource*`，所有 Buffer 仍保持完整包装，Project Bunny 全部 `gResourceByPtr` / 静态与动态贴图替换 / F10 热重载链路无缝兼容；
   - **回归测试**：`parity_tests_h8.cpp`（`H8-02`）新增 `IID_ReShadeUnwrappedObject` 与外挂中间件 GPU 纹理原生透传 WARP 测试（`PASS parity-h8-02-ssmt-overlay-language-reshade-swapchain`）。
 - **适用边界**：适用于所有通过 `[System] extra_libraries` 与 Project Bunny DX12 运行时共存的 ReShade（含 DLSS 5 NR / RenoDX Add-on）及 OptiScaler / Streamline 图形增强中间件。
+
+### KB-088：自包含 `ZZMS` 走路时帽子与腿部抽搐及 `compute_scope = recording` 跨 CS 误用踩坑
+- **实机症状**：知更鸟 `robin_honmei_knit_free_version.zip`（见 **KB-086**）站立静止时完全正常，但角色行走时腿部与帽子高频抽搐。
+- **取证与排查过程**：
+  1. 核对 `Body` `Blend.buf` 骨骼直方图：主体/腿部绑定 `0..186`（`Body` 自身骨骼），帽子 9,337 顶点跨借 `199/200`（`Hair` 骨骼）；两者同时抽搐证明并非单侧锚点矩阵错误，而是整条 `Body` 蒙皮存在**帧级写冲突 / 1 帧相位滞后**。
+  2. 检查生成 `port_v2.ini`：`Resource_Body_SkinnedOut` 与 `Resource_V4_ZZMS_Palette_Body` 均未启用 `compute_scope = command_list`（单缓冲跨帧复用），高帧率/开启 DLSS 帧生成时第 `N+1` 帧蒙皮直接覆盖第 `N` 帧在途缓冲并破坏 `vb0/vb3` 双帧运动向量；同时 `generic_zzms_palette_assemble_dx12.hlsl` 的 `matchedSeq` 在 `Body` 先于 `Hair` 执行时会把 `Body` 自身骨骼（`0..186`）也拖回 `N-1` 帧。
+  3. **踩坑记录（关键护栏）**：排查中曾给 `Resource_V4_ZZMS_Palette_Body` 误设 `compute_scope = recording`，按 F10 后立刻触发 `nvlddmkm` Event ID 153（GPU 页错误）。原因在于 `DX12CustomCompute.cpp` 中 `compute_scope = recording` 设置 `publishToLaterDraws = false`，**不会跨相邻的下一个 `CustomShader` 会话发布**，导致 `CustomShader_Body_Skin` 读 `cs-t2` 时拿到未绑定描述符；改用 `compute_scope = command_list`（`publishToLaterDraws = true`）后立即消除崩溃且保持每帧完全隔离。
+- **根本原因**：① `ZZMS` 目标的 `SkinnedOut` 与 `ZZMS_Palette` 未走 `compute_scope = command_list + compute_full_write = 1` 池化（失去多帧隔离与 `vb0/vb3` 双帧历史）；② 调色板着色器强制按最老供骨方 `matchedSeq` 回退，把本可 0 延迟取得当帧骨骼的主体也拖慢 1 帧。
+- **通用修复方案**（Commit `64cd854`）：
+  - **着色器改为各供骨方直取自身最新槽位**（`generic_zzms_palette_assemble_dx12.{hlsl,cso}`）：`Body` 自身骨骼严格 0 帧延迟取当帧 `N`；跨借的 `Hair` 骨骼用同帧 `inv(anchor_self) * bone` 抵消角色行走位移后锚定到 `Body` 当帧 `N` 头部锚点；未初始化供骨方（首帧）安全回退 `IdentityAffine()`；
+  - **全链路启用 `compute_scope = command_list`**（`PreSkinPlanAssemblyPass.cs`、`V4PreSkinEmitter.cs`）：对自包含 `ZZMS` 目标设 `UseCommandListScope = true`、`SkeletonSkinGuardExpr = null`，并为 `Resource_V4_ZZMS_Palette_*` 输出 `compute_scope = command_list` + `compute_full_write = 1`；
+  - **回归单测**：`V4ZzmiMergedSkeletonTests.SelfContainedZzms_MergedSkeletonV2_AssemblesAnchoredPaletteAndSkinsBodyAndHair` 新增 `compute_scope = command_list` 与 `compute_full_write = 1` 双段断言。
+- **适用边界**：所有自包含 `ZZMS`（MergedSkeleton v2）及同类多 `CustomShader` 串联写入并喂给 `cs_preskin_output_resource` 的 V4 蒙皮管线（跨 `CustomShader` 传递临时缓冲务必使用 `compute_scope = command_list`，严禁使用 `compute_scope = recording`）。
 
 ---
 
