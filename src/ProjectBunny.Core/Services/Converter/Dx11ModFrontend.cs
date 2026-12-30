@@ -1527,14 +1527,27 @@ internal static class Dx11ModFrontend
         if (ibDraws.Count == 0 || pureTexOverrides.Count == 0) return 0;
 
         var siblingRegex = new Regex(
-            @"^(TextureOverride.+?)\.?(Diffuse|NormalMap|LightMap|MaterialMap)(\.LOD\d+)?(?:\.\d{3,4})?$",
+            @"^(TextureOverride.+?)\.?(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap\d*|GlowGradient|WengineFx\d*|StockingMap)(\.LOD\d+)?(?:\.\d{3,4})?$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
         var dbmtCommentRegex = new Regex(
-            @"^[ \t]*;[ \t]*([0-9a-f]{8})-(\d+)-(\d+)-(Diffuse(?:Map)?|NormalMap|LightMap|MaterialMap)\b",
+            @"^[ \t]*;[ \t]*([0-9a-f]{8})-(\d+)-(\d+)-(Diffuse(?:Map)?|NormalMap|LightMap|MaterialMap|GlowMap\d*|GlowGradient|WengineFx\d*|StockingMap)\b",
             RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
         var dottedMipRegex = new Regex(
-            @"\.(Diffuse|NormalMap|LightMap|MaterialMap)\.\d{3,4}$",
+            @"\.(Diffuse|NormalMap|LightMap|MaterialMap|GlowMap\d*|GlowGradient|WengineFx\d*|StockingMap)\.\d{3,4}$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static string CanonicalizeSiblingSlotKind(string rawKind)
+        {
+            if (rawKind.Equals("DiffuseMap", StringComparison.OrdinalIgnoreCase)) return "Diffuse";
+            if (rawKind.Equals("StockingMap", StringComparison.OrdinalIgnoreCase)
+                || rawKind.Equals("GlowGradient", StringComparison.OrdinalIgnoreCase)
+                || rawKind.StartsWith("GlowMap", StringComparison.OrdinalIgnoreCase)
+                || rawKind.StartsWith("WengineFx", StringComparison.OrdinalIgnoreCase))
+            {
+                return "GlowMap";
+            }
+            return rawKind;
+        }
 
         static string NormalizeTexOverrideBodyKey(string body) =>
             string.Join("\n", body.Split(['\r', '\n'])
@@ -1574,7 +1587,7 @@ internal static class Dx11ModFrontend
             {
                 var parentName = m.Groups[1].Value.TrimEnd('.') + m.Groups[3].Value;
                 var parentCompact = parentName.Replace(".", string.Empty);
-                slotKind = m.Groups[2].Value;
+                slotKind = CanonicalizeSiblingSlotKind(m.Groups[2].Value);
 
                 target = ibDraws.FirstOrDefault(d =>
                     d.SourceIni == pt.SourceIni
@@ -1604,9 +1617,7 @@ internal static class Dx11ModFrontend
                 {
                     var ibHash = cm.Groups[1].Value;
                     var rawSlot = cm.Groups[4].Value;
-                    slotKind = rawSlot.Equals("DiffuseMap", StringComparison.OrdinalIgnoreCase)
-                        ? "Diffuse"
-                        : rawSlot;
+                    slotKind = CanonicalizeSiblingSlotKind(rawSlot);
 
                     target = ibDraws.FirstOrDefault(d =>
                         d.SourceIni == pt.SourceIni

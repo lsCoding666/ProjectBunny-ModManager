@@ -14,6 +14,8 @@ public sealed class GpuCapabilityService
     public const uint VendorMicrosoftBasic = 0x1414;
 
     public const string RouteNvidiaNativeOptiScaler = "nvidia-native-optiscaler-dlss5";
+    public const string RouteNvidiaOptiScalerF5 = "nvidia-optiscaler-f5-dlssnr";
+    public const string RouteNvidiaRenoDxDlss5 = "nvidia-renodx-dlss5";
     public const string RouteNvidiaReshadeFeeder = "nvidia-reshade-feeder-dlss5";
     public const string RouteAmdNativeAmdnr = "amd-native-amdnr-optiscaler";
     public const string RouteAmdReshadeOpenNr = "amd-reshade-opennr";
@@ -157,23 +159,23 @@ public sealed class GpuCapabilityService
             case GpuArchitectureTier.NvidiaBlackwellRtx50:
                 return (
                     true,
-                    RouteNvidiaNativeOptiScaler,
-                    $"已识别 {gpu.Name}（Blackwell / sm_120，{gpu.DedicatedVramGiB} GB）— 原生支持 DLSS 5 神经渲染，推荐走原生 DX12 管线路线。",
-                    $"Detected {gpu.Name} (Blackwell / sm_120, {gpu.DedicatedVramGiB} GB) — native DLSS 5 support; Native DX12 Hook route recommended.");
+                    RouteNvidiaOptiScalerF5,
+                    $"已识别 {gpu.Name}（Blackwell / sm_120，{gpu.DedicatedVramGiB} GB）— 原生支持 DLSS 5 神经渲染，推荐走 OptiScaler F5 多遍神经渲染路线。",
+                    $"Detected {gpu.Name} (Blackwell / sm_120, {gpu.DedicatedVramGiB} GB) — native DLSS 5 support; OptiScaler F5 Multi-pass route recommended.");
 
             case GpuArchitectureTier.NvidiaAdaRtx40:
                 advisories.Add("RTX 40 系（Ada / sm_89）具备原生 FP8 硬件加速，但运行 DLSS 5 NR 需在本地导入兼容 sm_89 的神经渲染运行库。");
                 return (
                     true,
-                    RouteNvidiaNativeOptiScaler,
-                    $"已识别 {gpu.Name}（Ada Lovelace / sm_89，{gpu.DedicatedVramGiB} GB）— 支持 FP8 神经渲染，推荐走原生 DX12 管线路线（需导入 sm_89 适配运行库）。",
-                    $"Detected {gpu.Name} (Ada / sm_89, {gpu.DedicatedVramGiB} GB) — native FP8 available; Native DX12 Hook route recommended (requires user-supplied sm_89 NR runtime).");
+                    RouteNvidiaOptiScalerF5,
+                    $"已识别 {gpu.Name}（Ada Lovelace / sm_89，{gpu.DedicatedVramGiB} GB）— 支持 FP8 神经渲染，推荐走 OptiScaler F5 多遍神经渲染路线（需导入 sm_89 适配运行库）。",
+                    $"Detected {gpu.Name} (Ada / sm_89, {gpu.DedicatedVramGiB} GB) — native FP8 available; OptiScaler F5 Multi-pass route recommended (requires user-supplied sm_89 NR runtime).");
 
             case GpuArchitectureTier.NvidiaAmpereRtx30:
                 advisories.Add("RTX 30 系（Ampere / sm_86）无原生 FP8，采用 FP16 计算模拟，建议在插件面板适当调低 NR 分辨率比例以兼顾帧率。");
                 return (
                     true,
-                    RouteNvidiaNativeOptiScaler,
+                    RouteNvidiaOptiScalerF5,
                     $"已识别 {gpu.Name}（Ampere / sm_86，{gpu.DedicatedVramGiB} GB）— 受限支持（FP16 模拟，需导入 sm_86 适配运行库）。",
                     $"Detected {gpu.Name} (Ampere / sm_86, {gpu.DedicatedVramGiB} GB) — supported via FP16 fallback (requires user-supplied sm_86 NR runtime).");
 
@@ -181,7 +183,7 @@ public sealed class GpuCapabilityService
                 advisories.Add("RTX 20 系（Turing / sm_75）张量算力有限且无 FP8，开启神经渲染帧率开销较大，仅建议高配型号体验。");
                 return (
                     true,
-                    RouteNvidiaNativeOptiScaler,
+                    RouteNvidiaOptiScalerF5,
                     $"已识别 {gpu.Name}（Turing / sm_75，{gpu.DedicatedVramGiB} GB）— 受限支持（速度较慢，需导入 sm_75 适配运行库）。",
                     $"Detected {gpu.Name} (Turing / sm_75, {gpu.DedicatedVramGiB} GB) — limited support (high GPU cost; requires user-supplied sm_75 NR runtime).");
 

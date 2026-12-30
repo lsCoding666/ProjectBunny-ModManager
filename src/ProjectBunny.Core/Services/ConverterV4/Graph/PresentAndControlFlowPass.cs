@@ -1177,11 +1177,12 @@ internal static class PresentAndControlFlowPass
             return;
         }
 
-                plan.PureTexSkinActiveGuarded = true;
+        plan.PureTexSkinActiveGuarded = true;
         EnsureGlobalDeclared(plan.MergedConstantsStmts, "$pb_skin_active");
         EnsureGlobalDeclared(plan.MergedConstantsStmts, "$pb_skin_seen");
         EnsureSkinActiveLatch(plan.PresentSections);
     }
+
     // --- 6. `$pb_active` Lifecycle & Undeclared Globals Synthesis ---
 
     // --- 5.5. Unbox Undeclared Read-Only `if` Guards (DX11 3DMigoto/ZZMI Parity, KB-056) ---
@@ -1634,6 +1635,7 @@ internal static class PresentAndControlFlowPass
             constantsStmts.Add(new IniVarDeclStmt(0, IsGlobal: true, IsPersist: false, IsLocal: false, varName, "0"));
         }
     }
+
     /// <summary>
     /// 跨帧锁存：持续渲染期间下一帧刚录制时 $pb_skin_active 已是上一帧的 1，
     /// 避免 DX12 多线程 CommandList 录制下 PureTex 段先于 PreSkin/Draw 置位而被挡掉。
@@ -1678,6 +1680,7 @@ internal static class PresentAndControlFlowPass
         }
         presentSections[0] = first with { Statements = newStmts };
     }
+
     private static void EnsurePresentPostReset(List<IniSectionNode> presentSections, string varName)
     {
         var hasReset = presentSections.Any(ps => ps.Statements.Any(s =>

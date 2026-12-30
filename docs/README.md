@@ -27,7 +27,7 @@
 - [CONVERTER_V4_POSTSKIN_AND_SAVERESTORE_PLAN.md](CONVERTER_V4_POSTSKIN_AND_SAVERESTORE_PLAN.md) — PostSkin 与 Save/Restore 方案
 - [CONVERTER_V4_PROGRESS.md](CONVERTER_V4_PROGRESS.md) — V4 实施进展记录
 - [CONVERTER_V4_RETROSPECTIVE.md](CONVERTER_V4_RETROSPECTIVE.md) — V4 阶段复盘
-- [MOD_FIX_KNOWLEDGE_BASE.md](MOD_FIX_KNOWLEDGE_BASE.md) — **实机排障与通用修复知识库（KB-001 ~ KB-078）**
+- [MOD_FIX_KNOWLEDGE_BASE.md](MOD_FIX_KNOWLEDGE_BASE.md) — **实机排障与通用修复知识库（KB-001 ~ KB-086）**
 - [GLOBAL_SHADER_VERSION_MIGRATION_PLAN.md](GLOBAL_SHADER_VERSION_MIGRATION_PLAN.md) — 大版本全局 Shader 哈希收敛与已装 Mod 无感自动迁移方案
 - [DX12_SHEER_STOCKINGS_DEBUG_RETROSPECTIVE.md](DX12_SHEER_STOCKINGS_DEBUG_RETROSPECTIVE.md) — 大世界透纱黑丝排查复盘
 - [DX12_REMAINING_GAPS_AND_XXMI_FORK_ANALYSIS.md](DX12_REMAINING_GAPS_AND_XXMI_FORK_ANALYSIS.md) — DX12 剩余缺口与 XXMI Fork 对比分析
@@ -45,6 +45,9 @@
 - [复盘-ConverterV4图编译器实机联调与通用改动总结-20261221.md](mod-porting/复盘-ConverterV4图编译器实机联调与通用改动总结-20261221.md)
 - [复盘-ConverterV4实机联调-mod8全量排查与核心修复-20261225.md](mod-porting/复盘-ConverterV4实机联调-mod8全量排查与核心修复-20261225.md)
 - [修复计划-a2a95c五包转换失败专项攻坚-20261227.md](mod-porting/修复计划-a2a95c五包转换失败专项攻坚-20261227.md)
+- [复盘-艾尔妲a2a95c旗帜DXIL中段嫁接与头发条件几何全链路修复-20261230.md](mod-porting/复盘-艾尔妲a2a95c旗帜DXIL中段嫁接与头发条件几何全链路修复-20261230.md)
+- [修复计划-20261230批次门户Bug专项攻坚.md](mod-porting/修复计划-20261230批次门户Bug专项攻坚.md)
+- [复盘-20261230批次门户Bug修复与多目标合一架构落地.md](mod-porting/复盘-20261230批次门户Bug修复与多目标合一架构落地.md)
 - [复盘-Eldreda-NightVine-v4.2-DX12移植与转换器踩坑经验-20261220.md](mod-porting/复盘-Eldreda-NightVine-v4.2-DX12移植与转换器踩坑经验-20261220.md)
 - [移植计划-Eldreda-NightVine-v4.2-DX12-档位1-20261220.md](mod-porting/移植计划-Eldreda-NightVine-v4.2-DX12-档位1-20261220.md)
 - [复盘-DX12通用反虚化与隐藏UID适配经验-20261222.md](mod-porting/复盘-DX12通用反虚化与隐藏UID适配经验-20261222.md)

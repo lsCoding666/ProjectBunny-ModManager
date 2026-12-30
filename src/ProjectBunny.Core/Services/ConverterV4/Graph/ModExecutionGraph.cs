@@ -128,6 +128,13 @@ internal sealed record V4ZzmiMergedSkeletonDonor(
     int Offset,
     int Count);
 
+internal sealed record V4ZzmsMergedPartSpec(
+    string VbDx11Hash,
+    int TargetTableIndex,
+    string ComponentsResourceName,
+    int ComponentCount,
+    int TotalSlots);
+
 internal sealed record V4VbStreamPreSkinChain(
     string VbSectionName,
     string VbDx11Hash,
@@ -181,6 +188,7 @@ internal sealed class ModExecutionGraph
     public HashSet<string> ExternalSeedResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4ZzmiMergedSkeletonDonor> ZzmiMergedSkeletonDonors { get; } = [];
     public int ZzmiMergedSkeletonTotalSlots { get; set; }
+    public List<V4ZzmsMergedPartSpec> ZzmsMergedPartSpecs { get; } = [];
     public HashSet<string> CustomPreSkinPaletteBypassVbHashes { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> PreservedCbPatchAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> MatCapArrayResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);

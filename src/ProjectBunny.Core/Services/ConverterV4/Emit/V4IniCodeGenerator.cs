@@ -144,7 +144,7 @@ internal static class V4IniCodeGenerator
             {
                 return m.Value;
             }
-            return m.Groups[1].Value + "$pb_skin_active = 1" + nl + body;
+            return m.Groups[1].Value + "$pb_skin_seen = 1" + nl + "$pb_skin_active = 1" + nl + body;
         });
 
         var drawSecRx = new Regex(
@@ -163,7 +163,8 @@ internal static class V4IniCodeGenerator
             {
                 insertAt++;
             }
-            lines.Insert(insertAt, "$pb_skin_active = 1");
+            lines.Insert(insertAt, "$pb_skin_seen = 1");
+            lines.Insert(insertAt + 1, "$pb_skin_active = 1");
             return m.Groups[1].Value + string.Join(nl, lines);
         });
 
@@ -173,19 +174,21 @@ internal static class V4IniCodeGenerator
             work = presentRx.Replace(work, m =>
             {
                 var body = m.Groups["body"].Value;
-                if (Regex.IsMatch(body, @"^[ \t]*post[ \t]+\$pb_skin_active[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(body, @"^[ \t]*post[ \t]+\$pb_skin_seen[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
                     return m.Value;
                 }
-                return m.Groups[1].Value + "post $pb_skin_active = 0" + nl + body;
+                body = Regex.Replace(body, @"^[ \t]*post[ \t]+\$pb_skin_active[ \t]*=[^\r\n]*\r?\n?", string.Empty, RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                return m.Groups[1].Value + "$pb_skin_active = $pb_skin_seen" + nl + "post $pb_skin_seen = 0" + nl + body;
             }, 1);
         }
         else
         {
             var constRx = new Regex(@"^(\[Constants\][ \t]*\r?\n.*?)(?=^\[|\z)", RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var presentBlock = "[Present]" + nl + "$pb_skin_active = $pb_skin_seen" + nl + "post $pb_skin_seen = 0" + nl + nl;
             work = constRx.IsMatch(work)
-                ? constRx.Replace(work, m => m.Value.TrimEnd() + nl + nl + "[Present]" + nl + "post $pb_skin_active = 0" + nl + nl, 1)
-                : "[Present]" + nl + "post $pb_skin_active = 0" + nl + nl + work;
+                ? constRx.Replace(work, m => m.Value.TrimEnd() + nl + nl + presentBlock, 1)
+                : presentBlock + work;
         }
 
         return work;

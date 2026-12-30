@@ -292,6 +292,15 @@ internal sealed record AssembledZzmiMergedSkeletonDonorSpec(
     string? DonorOnlyTextureOverrideName,
     string? DonorOnlyStubSkinnedOutName);
 
+internal sealed record AssembledZzmsPaletteTargetSpec(
+    string PartId,
+    int TargetTableIndex,
+    string ComponentsResourceName,
+    int ComponentCount,
+    int TotalSlots,
+    string OutPaletteResourceName,
+    string AssembleSectionName);
+
 internal sealed record AssembledZzmiMergedSkeletonPlan(
     string StoreResourceName,
     string PrevResourceName,
@@ -299,7 +308,9 @@ internal sealed record AssembledZzmiMergedSkeletonPlan(
     string AssembleSectionName,
     int TotalSlots,
     IReadOnlyList<AssembledZzmiMergedSkeletonDonorSpec> Donors,
-    string AllReadyConditionExpr);
+    string AllReadyConditionExpr,
+    IReadOnlyList<AssembledZzmsPaletteTargetSpec>? ZzmsTargets = null,
+    bool EmitMergedStoreAssemble = true);
 
 internal sealed record AssembledOffscreenBakePlan(
     V4OffscreenGraphicsBakePlan Source,

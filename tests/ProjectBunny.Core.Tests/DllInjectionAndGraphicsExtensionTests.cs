@@ -177,7 +177,7 @@ public sealed class DllInjectionAndGraphicsExtensionTests : IDisposable
         Assert.True(nvReport.SupportsDlss5);
         Assert.True(nvReport.IsHybridMultiGpu);
         Assert.Equal(GpuArchitectureTier.NvidiaAdaRtx40, nvReport.PrimaryAdapter?.Tier);
-        Assert.Equal(GpuCapabilityService.RouteNvidiaNativeOptiScaler, nvReport.RecommendedRouteId);
+        Assert.Equal(GpuCapabilityService.RouteNvidiaOptiScalerF5, nvReport.RecommendedRouteId);
         Assert.Contains(nvReport.Advisories, a => a.Contains("616.64", StringComparison.Ordinal));
 
         var gtx1660 = GpuCapabilityService.ClassifyAdapter(
@@ -679,5 +679,79 @@ public sealed class DllInjectionAndGraphicsExtensionTests : IDisposable
         var wild = GraphicsHealthCheckService.ScanWildGameRootFiles(g2);
         Assert.Contains("dlssg_sm86.ini", wild);
         Assert.Contains("dinput8.dll", wild);
+    }
+
+    [Fact]
+    public void Dlss5Orchestrator_ActivatesOptiScalerF5Route_AndSkipsOptionalReleaseAssets()
+    {
+        var (pickedName, _) = GraphicsExtensionCatalogService.SelectBestReleaseAsset(
+        [
+            ("Optional-INT8-Kernels.zip", "https://example.invalid/Optional-INT8-Kernels.zip"),
+            ("Optional-Model-Weights.zip", "https://example.invalid/Optional-Model-Weights.zip"),
+            ("Optional-Vendor-Neutral-DLSS5-Forwarder.zip", "https://example.invalid/Optional-Vendor-Neutral-DLSS5-Forwarder.zip"),
+            ("OptiScaler-F5-Setup.exe", "https://example.invalid/OptiScaler-F5-Setup.exe"),
+            ("v0.1.43-Optiscaler-F5.zip", "https://example.invalid/v0.1.43-Optiscaler-F5.zip")
+        ]);
+        Assert.Equal("v0.1.43-Optiscaler-F5.zip", pickedName);
+
+        var extRoot = Path.Combine(_tempRoot, "ext-f5");
+        var gameDir = Path.Combine(_tempRoot, "game-f5");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllText(Path.Combine(gameDir, "d3dx.ini"), "[System]\n");
+
+        var catalog = new GraphicsExtensionCatalogService(extRoot);
+        var orchestrator = new Dlss5OrchestratorService(catalog);
+
+        var fakeOpti = Path.Combine(_tempRoot, "OptiScaler.dll");
+        var fakeNr = Path.Combine(_tempRoot, "nvngx_dlssnr.dll");
+        File.WriteAllBytes(fakeOpti, BuildMinimalPeBytes(0x8664, true));
+        File.WriteAllBytes(fakeNr, BuildMinimalPeBytes(0x8664, true));
+
+        Assert.True(catalog.ImportLocalPackageArchiveOrDll(GraphicsExtensionCatalogService.PkgOptiScalerF5, fakeOpti).Success);
+        Assert.True(catalog.ImportUserSuppliedBinary(fakeNr, "nvngx_dlssnr.dll").Success);
+
+        var settings = new AppSettings { GameDirectory = gameDir };
+        var res = orchestrator.ActivateRoute(GpuCapabilityService.RouteNvidiaOptiScalerF5, settings, gameDir);
+
+        Assert.True(res.Success, res.Message);
+        Assert.Equal(GpuCapabilityService.RouteNvidiaOptiScalerF5, settings.ActiveGraphicsRouteId);
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "OptiScaler.dll")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "nvngx_dlssnr.dll")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "OptiScaler.ini")));
+        var d3dxIni = File.ReadAllText(Path.Combine(gameDir, "d3dx.ini"));
+        Assert.Contains("OptiScaler.dll", d3dxIni);
+    }
+
+    [Fact]
+    public void ImportLocalPackageArchiveOrDll_ExtractsSfxExeWithRelativeZipOffsets()
+    {
+        var extRoot = Path.Combine(_tempRoot, "ext-sfx");
+        var catalog = new GraphicsExtensionCatalogService(extRoot);
+
+        // Build a valid ZIP in memory, then prepend a fake PE stub (like ReShade_Setup_6.8.0_Addon.exe)
+        // so ZIP Central Directory offsets are relative to the embedded PK header, not file offset 0.
+        using var zipMs = new MemoryStream();
+        using (var za = new System.IO.Compression.ZipArchive(zipMs, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var e = za.CreateEntry("ReShade64.dll");
+            using var s = e.Open();
+            var pe = BuildMinimalPeBytes(0x8664, true);
+            s.Write(pe, 0, pe.Length);
+        }
+
+        var stub = new byte[4096];
+        stub[0] = (byte)'M';
+        stub[1] = (byte)'Z';
+        var sfxPath = Path.Combine(_tempRoot, "ReShade_Setup_6.8.0_Addon.exe");
+        using (var outFs = File.Create(sfxPath))
+        {
+            outFs.Write(stub, 0, stub.Length);
+            var zipBytes = zipMs.ToArray();
+            outFs.Write(zipBytes, 0, zipBytes.Length);
+        }
+
+        var res = catalog.ImportLocalPackageArchiveOrDll(GraphicsExtensionCatalogService.PkgReShade64, sfxPath);
+        Assert.True(res.Success, res.Message);
+        Assert.True(File.Exists(Path.Combine(catalog.GetPackageDirectory(GraphicsExtensionCatalogService.PkgReShade64), "ReShade64.dll")));
     }
 }

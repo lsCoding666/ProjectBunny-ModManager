@@ -409,7 +409,7 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             var globals = plan.MergedConstantsStmts.OfType<IniVarDeclStmt>().Select(g => g.VariableName).ToHashSet(StringComparer.OrdinalIgnoreCase);
             Assert.Contains("$pb_active", globals);
             Assert.Contains("$pb_skin_active", globals);
-                        Assert.Contains("$pb_skin_seen", globals);
+            Assert.Contains("$pb_skin_seen", globals);
             Assert.Contains("$__pb_latch_hb", globals);
             Assert.Contains("$undecl_var", globals);
         }
@@ -1076,6 +1076,400 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             Assert.DoesNotContain("$swapkey12", globalNames);
             Assert.DoesNotContain("$swapkey10", globalNames);
             Assert.Contains("$orphan_written", globalNames);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void V4DrawEmitter_PureTexGroup_DeduplicatesIdenticalIfChainOps()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-pt-dedup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "weapon.dds"), [0x44, 0x44, 0x53, 0x20, 0x00, 0x00, 0x00, 0x00]);
+            const string modIni = """
+                [Constants]
+                global persist $color = 0
+
+                [TextureOverride_IB_weapon2]
+                hash = 760c8064
+                if $color == 1
+                    Resource\ZZMI\Diffuse = ref ResourceWeapon
+                    run = CommandList\ZZMI\SetTextures
+                endif
+
+                [TextureOverride_IB_weapon3]
+                hash = acfa670a
+                if $color == 1
+                    Resource\ZZMI\Diffuse = ref ResourceWeapon
+                    run = CommandList\ZZMI\SetTextures
+                endif
+
+                [ResourceWeapon]
+                filename = weapon.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+
+            var part = new CharacterPartProfile(
+                PartId: "Part9",
+                DisplayName: "Part9",
+                Dx12IbHash: "509896cd",
+                Ranges: [new PartDrawRange("Part9A", 0, 918)],
+                PreSkin: null,
+                KnownDx11Hashes: ["760c8064", "acfa670a"],
+                KnownDx11VbHashes: null);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("remielle_test", "RemielleTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(
+                meg, sem, tmpDir, [profile], "remielle_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+
+            var outDir = Path.Combine(tmpDir, "out");
+            var fakeShaders = Path.Combine(tmpDir, "shaders_src");
+            Directory.CreateDirectory(outDir);
+            Directory.CreateDirectory(fakeShaders);
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "RemielleDedupTest");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            var matches = System.Text.RegularExpressions.Regex.Matches(iniText, @"if \$color == 1");
+            Assert.Single(matches);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void ClassicXxmiStockingMap_MapsToSharedPbGlowMapAndPackagesDds()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-stocking-glow-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "BodyPosition.buf"), new byte[40 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "BodyBlend.buf"), new byte[32 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "BodyTexcoord.buf"), new byte[20 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "BodyA.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "BodyADiffuse.dds"), [0x44, 0x44, 0x53, 0x20, 0x00, 0x00, 0x00, 0x00]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "BodyAStockingMap.dds"), [0x44, 0x44, 0x53, 0x20, 0x00, 0x00, 0x00, 0x00]);
+
+            const string modIni = """
+                [TextureOverrideBodyBlend]
+                hash = 9381fa0b
+                handling = skip
+                vb2 = ResourceBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceBodyPosition
+                    draw = 3,0
+                endif
+
+                [TextureOverrideBodyTexcoord]
+                hash = 5204f58d
+                vb1 = ResourceBodyTexcoord
+
+                [TextureOverrideBodyIB]
+                hash = bd385763
+                handling = skip
+
+                [TextureOverrideBodyA]
+                hash = bd385763
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceBodyAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideBodyADiffuse]
+                hash = 7fc03353
+                this = ResourceBodyADiffuse
+
+                [TextureOverrideBodyAStockingMap]
+                hash = 99c3b4ac
+                this = ResourceBodyAStockingMap
+
+                [ResourceBodyPosition]
+                type = Buffer
+                stride = 40
+                filename = BodyPosition.buf
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = BodyBlend.buf
+
+                [ResourceBodyTexcoord]
+                type = Buffer
+                stride = 20
+                filename = BodyTexcoord.buf
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+
+                [ResourceBodyADiffuse]
+                filename = BodyADiffuse.dds
+
+                [ResourceBodyAStockingMap]
+                filename = BodyAStockingMap.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "9c9fb8a0",
+                Ranges: [new PartDrawRange("BodyA", 0, 39972)],
+                PreSkin: new PreSkinSignature("0e413398e86f7c2d", "98e08391", "bdccd1d3", 2, 32, 64, 184, 17621),
+                KnownDx11Hashes: ["bd385763"],
+                KnownDx11VbHashes: ["9381fa0b", "5204f58d"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("pulchra_test", "PulchraTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(
+                meg, sem, tmpDir, [profile], "pulchra_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+
+            var outDir = Path.Combine(tmpDir, "out");
+            var fakeShaders = Path.Combine(tmpDir, "shaders_src");
+            Directory.CreateDirectory(outDir);
+            Directory.CreateDirectory(fakeShaders);
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "PulchraGlowTest");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            Assert.Contains(@"Resource\PB\GlowMap = ref ResourceBodyAStockingMap", iniText);
+            Assert.True(File.Exists(Path.Combine(outDir, "PortTextures", "BodyAStockingMap.dds")));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void MultiTargetComposite_DualSkinAndCrossCharacter_NoCollisionOrLearnPollution()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-multi-target-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "Pos.buf"), new byte[40 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "Blend.buf"), new byte[32 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "Tc.buf"), new byte[20 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "A.ib"), new byte[12]);
+
+            const string modIni = """
+                [TextureOverridePrimaryBodyBlend]
+                hash = 11111111
+                handling = skip
+                vb2 = ResourceBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourcePos
+                    draw = 3,0
+                endif
+
+                [TextureOverridePrimaryBodyIB]
+                hash = aaaaaaaa
+                handling = skip
+
+                [TextureOverridePrimaryBodyA]
+                hash = aaaaaaaa
+                match_first_index = 0
+                ib = ResourceAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideSharedHairBlend]
+                hash = 22222222
+                handling = skip
+                vb2 = ResourceBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourcePos
+                    draw = 3,0
+                endif
+
+                [TextureOverrideSharedHairIB]
+                hash = bbbbbbbb
+                handling = skip
+
+                [TextureOverrideSharedHairA]
+                hash = bbbbbbbb
+                match_first_index = 0
+                ib = ResourceAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverridePaidSkinBodyBlend]
+                hash = 33333333
+                handling = skip
+                vb2 = ResourceBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourcePos
+                    draw = 3,0
+                endif
+
+                [TextureOverridePaidSkinBodyIB]
+                hash = cccccccc
+                handling = skip
+
+                [TextureOverridePaidSkinBodyA]
+                hash = cccccccc
+                match_first_index = 0
+                ib = ResourceAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverridePaidSkinBodyA_1024]
+                hash = cccc1024
+                match_first_index = 0
+                ib = ResourceAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideChar2BodyBlend]
+                hash = 44444444
+                handling = skip
+                vb2 = ResourceBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourcePos
+                    draw = 3,0
+                endif
+
+                [TextureOverrideChar2BodyIB]
+                hash = dddddddd
+                handling = skip
+
+                [TextureOverrideChar2BodyA]
+                hash = dddddddd
+                match_first_index = 0
+                ib = ResourceAIB
+                drawindexed = 3, 0, 0
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = Pos.buf
+
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = Blend.buf
+
+                [ResourceTc]
+                type = Buffer
+                stride = 20
+                filename = Tc.buf
+
+                [ResourceAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = A.ib
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+
+            var sharedHair = new CharacterPartProfile(
+                "Hair", "Hair", "db75a5fb",
+                [new PartDrawRange("HairA", 0, 4368)],
+                new PreSkinSignature("0e413398e86f7c2d", "h0000001", "h0000002", 2, 32, 64, 56, 6694),
+                KnownDx11Hashes: ["bbbbbbbb"],
+                KnownDx11VbHashes: ["22222222"]);
+
+            var primaryBody = new CharacterPartProfile(
+                "Body", "Body", "270f5050",
+                [new PartDrawRange("BodyA", 0, 38127)],
+                new PreSkinSignature("0e413398e86f7c2d", "b0000001", "b0000002", 2, 32, 64, 140, 10141),
+                KnownDx11Hashes: ["aaaaaaaa"],
+                KnownDx11VbHashes: ["11111111"]);
+
+            var paidBody = new CharacterPartProfile(
+                "Body", "Body", "7f6b45d6",
+                [new PartDrawRange("BodyA", 0, 66327)],
+                new PreSkinSignature("0e413398e86f7c2d", "p0000001", "p0000002", 2, 32, 64, 196, 17999),
+                KnownDx11Hashes: ["cccccccc"],
+                KnownDx11VbHashes: ["33333333"]);
+
+            var char2Body = new CharacterPartProfile(
+                "Body", "Body", "e1e1e1e1",
+                [new PartDrawRange("BodyA", 0, 22222)],
+                new PreSkinSignature("0e413398e86f7c2d", "c0000001", "c0000002", 2, 32, 64, 120, 9000),
+                KnownDx11Hashes: ["dddddddd"],
+                KnownDx11VbHashes: ["44444444"]);
+
+            var char1 = new CharacterProfile("astra_test", "AstraTest", [], [
+                new CharacterSkinProfile("default", "Default", [], "3.4.0", [primaryBody, sharedHair]),
+                new CharacterSkinProfile("paid", "Paid", [], "3.4.0", [paidBody, sharedHair])
+            ]);
+            var char2 = new CharacterProfile("drekina_test", "DrekinaTest", [], [
+                new CharacterSkinProfile("default", "Default", [], "3.4.0", [char2Body])
+            ]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(
+                meg, sem, tmpDir, [char1, char2], null, null, null, out var matchedIr);
+
+            Assert.NotNull(plan);
+            Assert.Equal(4, matchedIr.MatchedDraws.Count);
+            Assert.Equal(0, matchedIr.Report.UnmatchedMeshCount);
+            Assert.NotNull(matchedIr.AdditionalTargets);
+            Assert.Equal(2, matchedIr.AdditionalTargets!.Count);
+
+            var partIds = matchedIr.MatchedDraws.Select(m => m.Part.PartId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("Body", partIds);
+            Assert.Contains("Hair", partIds);
+            Assert.Contains("S2_Body", partIds);
+            Assert.Contains("drekina_test_Body", partIds);
+
+            // Auto-learned mappings must only target the primary skin's DX12 IBs (no cross-skin / cross-char pollution).
+            var learned = Dx11ProfileMatcher.CollectLearnedMappings(matchedIr);
+            Assert.DoesNotContain(learned, l => l.Dx12IbHash.Equals("7f6b45d6", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(learned, l => l.Dx12IbHash.Equals("e1e1e1e1", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void PbCoreIni_Allows2To1NonSquareCharacterTextures_ForCensorDetection()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-pbcore-nonsq-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            ProjectBunny.Core.Services.Dx12ModService.EnsureSharedCoreResources(tmpDir);
+            var corePath = Path.Combine(tmpDir, ProjectBunny.Core.Services.Dx12ModService.CoreIniRelativePath);
+            var coreText = File.ReadAllText(corePath);
+
+            // Verify 2:1 / 1:2 aspect-ratio guard is present on ps-t7 censor detection and GlowMap routing.
+            Assert.Contains("ps-t7->width == ps-t7->height || ps-t7->width == ps-t7->height * 2 || ps-t7->height == ps-t7->width * 2", coreText);
+            Assert.Contains("ps-t8->width == ps-t8->height || ps-t8->width == ps-t8->height * 2 || ps-t8->height == ps-t8->width * 2", coreText);
+            Assert.DoesNotContain("ps-t7->width >= 64 && ps-t7->width == ps-t7->height &&", coreText);
         }
         finally
         {

@@ -98,15 +98,6 @@
 
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                 <ui:Button
-                                    Content="{DynamicResource Loc_OneClickDlss5Btn}"
-                                    Appearance="Primary"
-                                    Icon="{ui:SymbolIcon Sparkle24}"
-                                    Padding="16,10"
-                                    FontWeight="SemiBold"
-                                    Command="{Binding OneClickSetupAndActivateCommand}"
-                                    IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBool}}"
-                                    Margin="0,0,8,0" />
-                                <ui:Button
                                     Content="{DynamicResource Loc_DeactivateRouteBtn}"
                                     Icon="{ui:SymbolIcon Dismiss24}"
                                     Padding="12,10"
@@ -125,6 +116,32 @@
                             BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1">
                             <StackPanel>
+                                <!-- Row 0: Foolproof 1-Click Route Switcher (auto-downloads & activates on change) -->
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock
+                                        Grid.Column="0"
+                                        Text="{DynamicResource Loc_SelectRouteLabel}"
+                                        FontSize="12.5"
+                                        FontWeight="SemiBold"
+                                        VerticalAlignment="Center"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Margin="0,0,10,0" />
+
+                                    <ComboBox
+                                        Grid.Column="1"
+                                        ItemsSource="{Binding AvailableRoutes}"
+                                        SelectedItem="{Binding SelectedRoute}"
+                                        IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBool}}"
+                                        MaxWidth="460"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center" />
+                                </Grid>
+
                                 <!-- Row 1: Foolproof 1-Click Multi-Frame Generation Selector -->
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>

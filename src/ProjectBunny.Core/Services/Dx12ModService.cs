@@ -716,6 +716,43 @@ public sealed class Dx12ModService
             }
         }
 
+        // Allow 1:1, 2:1, and 1:2 character UV atlases (e.g. Grace BodyA 2048x1024 / 4096x2048) while still
+        // rejecting 16:9/21:9 screen-space RenderTargets (1920x1080, 2560x1440, 3840x2160) and 1D/LUT textures (256x4).
+        static string CharTexDimGuard(int s) =>
+            $"ps-t{s}->width >= 64 && ps-t{s}->height >= 64 && (ps-t{s}->width == ps-t{s}->height || ps-t{s}->width == ps-t{s}->height * 2 || ps-t{s}->height == ps-t{s}->width * 2)";
+
+        static string BuildGlowMapRoutingBlock(int firstSlot, int lastSlot)
+        {
+            var sb = new StringBuilder();
+            sb.Append("                    if Resource\\PB\\GlowMap->width > 0\r\n");
+            sb.Append("                        if Resource\\PB\\GlowMap->width <= 4\r\n");
+            for (var s = firstSlot; s <= lastSlot; s++)
+            {
+                sb.Append($"                            if {CharTexDimGuard(s)} && ps-t{s}->array == 1 && (ps-t{s}->format == 99 || ps-t{s}->format == 72 || ps-t{s}->format == 71)\r\n");
+                sb.Append($"                                ps-t{s} = ref Resource\\PB\\GlowMap unless_null\r\n");
+                sb.Append("                            endif\r\n");
+            }
+            sb.Append("                        elif Resource\\PB\\GlowMap->format == 72 || Resource\\PB\\GlowMap->format == 71\r\n");
+            for (var s = firstSlot; s <= lastSlot; s++)
+            {
+                var kw = s == firstSlot ? "if" : "elif";
+                sb.Append($"                            {kw} {CharTexDimGuard(s)} && ps-t{s}->array == 1 && (ps-t{s}->format == 72 || ps-t{s}->format == 71)\r\n");
+                sb.Append($"                                ps-t{s} = ref Resource\\PB\\GlowMap unless_null\r\n");
+            }
+            sb.Append("                            endif\r\n");
+            sb.Append("                        else\r\n");
+            for (var s = firstSlot; s <= lastSlot; s++)
+            {
+                var kw = s == firstSlot ? "if" : "elif";
+                sb.Append($"                            {kw} {CharTexDimGuard(s)} && ps-t{s}->array == 1 && ps-t{s}->format == Resource\\PB\\GlowMap->format && (ps-t{s}->format == 99 || ps-t{s}->format == 72 || ps-t{s}->format == 71)\r\n");
+                sb.Append($"                                ps-t{s} = ref Resource\\PB\\GlowMap unless_null\r\n");
+            }
+            sb.Append("                            endif\r\n");
+            sb.Append("                        endif\r\n");
+            sb.Append("                    endif\r\n");
+            return sb.ToString();
+        }
+
         var coreIniContent =
             "; Project Bunny DX12 Shared Core Resources & Dynamic Texture Slot Router (auto-managed by ProjectBunny Mod Manager)\r\n" +
             "namespace = PB\r\n" +
@@ -899,7 +936,7 @@ public sealed class Dx12ModService
             "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "elif (ps-t6->format == 53 || ps-t6->format == 54 || ps-t6->format == 56) && ps-t2->width >= 64 && ps-t2->width == ps-t2->height && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29) && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
+            $"elif (ps-t6->format == 53 || ps-t6->format == 54 || ps-t6->format == 56) && {CharTexDimGuard(2)} && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29) && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
@@ -930,7 +967,7 @@ public sealed class Dx12ModService
             "                        $pb_censor = 1\r\n" +
             "                    endif\r\n" +
             "                elif ps-t5->format == 99\r\n" +
-            "                    if ps-t7->width >= 64 && ps-t7->width == ps-t7->height && ps-t7->array == 1 && (ps-t7->format == 98 || ps-t7->format == 71 || ps-t7->format == 77 || ps-t7->format == 28)\r\n" +
+            $"                    if {CharTexDimGuard(7)} && ps-t7->array == 1 && (ps-t7->format == 98 || ps-t7->format == 71 || ps-t7->format == 77 || ps-t7->format == 28)\r\n" +
             "                        $pb_censor = 1\r\n" +
             "                    endif\r\n" +
             "                endif\r\n" +
@@ -951,42 +988,17 @@ public sealed class Dx12ModService
             "\r\n" +
             "                if $pb_censor == 1\r\n" +
             "                    if $skip_lightmap == 1\r\n" +
-            "                        if ps-t6->width >= 64 && ps-t6->width == ps-t6->height && ps-t6->array == 1 && (ps-t6->format == 99 || ps-t6->format == 72 || ps-t6->format == 78 || ps-t6->format == 29)\r\n" +
+            $"                        if {CharTexDimGuard(6)} && ps-t6->array == 1 && (ps-t6->format == 99 || ps-t6->format == 72 || ps-t6->format == 78 || ps-t6->format == 29)\r\n" +
             "                            ps-t6 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "                        endif\r\n" +
             "                    else\r\n" +
             "                        ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "                    endif\r\n" +
             "                    ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
-            "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
-            "                        if ps-t8->width >= 64 && ps-t8->width == ps-t8->height && ps-t8->array == 1 && (ps-t8->format == 99 || ps-t8->format == 72 || ps-t8->format == 71)\r\n" +
-            "                            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t9->width >= 64 && ps-t9->width == ps-t9->height && ps-t9->array == 1 && (ps-t9->format == 99 || ps-t9->format == 72 || ps-t9->format == 71)\r\n" +
-            "                            ps-t9 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t10->width >= 64 && ps-t10->width == ps-t10->height && ps-t10->array == 1 && (ps-t10->format == 99 || ps-t10->format == 72 || ps-t10->format == 71)\r\n" +
-            "                            ps-t10 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t11->width >= 64 && ps-t11->width == ps-t11->height && ps-t11->array == 1 && (ps-t11->format == 99 || ps-t11->format == 72 || ps-t11->format == 71)\r\n" +
-            "                            ps-t11 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t12->width >= 64 && ps-t12->width == ps-t12->height && ps-t12->array == 1 && (ps-t12->format == 99 || ps-t12->format == 72 || ps-t12->format == 71)\r\n" +
-            "                            ps-t12 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t13->width >= 64 && ps-t13->width == ps-t13->height && ps-t13->array == 1 && (ps-t13->format == 99 || ps-t13->format == 72 || ps-t13->format == 71)\r\n" +
-            "                            ps-t13 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t14->width >= 64 && ps-t14->width == ps-t14->height && ps-t14->array == 1 && (ps-t14->format == 99 || ps-t14->format == 72 || ps-t14->format == 71)\r\n" +
-            "                            ps-t14 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t15->width >= 64 && ps-t15->width == ps-t15->height && ps-t15->array == 1 && (ps-t15->format == 99 || ps-t15->format == 72 || ps-t15->format == 71)\r\n" +
-            "                            ps-t15 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                    endif\r\n" +
+            BuildGlowMapRoutingBlock(8, 15) +
             "                else\r\n" +
             "                    if $skip_lightmap == 1\r\n" +
-            "                        if ps-t5->width >= 64 && ps-t5->width == ps-t5->height && ps-t5->array == 1 && (ps-t5->format == 99 || ps-t5->format == 72 || ps-t5->format == 78 || ps-t5->format == 29)\r\n" +
+            $"                        if {CharTexDimGuard(5)} && ps-t5->array == 1 && (ps-t5->format == 99 || ps-t5->format == 72 || ps-t5->format == 78 || ps-t5->format == 29)\r\n" +
             "                            ps-t5 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "                        endif\r\n" +
             "                    elif ps-t5->format != 53 && ps-t5->format != 54 && ps-t5->format != 56\r\n" +
@@ -995,32 +1007,7 @@ public sealed class Dx12ModService
             "                    if ps-t6->format != 53 && ps-t6->format != 54 && ps-t6->format != 56\r\n" +
             "                        ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                    endif\r\n" +
-            "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
-            "                        if ps-t7->width >= 64 && ps-t7->width == ps-t7->height && ps-t7->array == 1 && (ps-t7->format == 99 || ps-t7->format == 72 || ps-t7->format == 71)\r\n" +
-            "                            ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t8->width >= 64 && ps-t8->width == ps-t8->height && ps-t8->array == 1 && (ps-t8->format == 99 || ps-t8->format == 72 || ps-t8->format == 71)\r\n" +
-            "                            ps-t8 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t9->width >= 64 && ps-t9->width == ps-t9->height && ps-t9->array == 1 && (ps-t9->format == 99 || ps-t9->format == 72 || ps-t9->format == 71)\r\n" +
-            "                            ps-t9 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t10->width >= 64 && ps-t10->width == ps-t10->height && ps-t10->array == 1 && (ps-t10->format == 99 || ps-t10->format == 72 || ps-t10->format == 71)\r\n" +
-            "                            ps-t10 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t11->width >= 64 && ps-t11->width == ps-t11->height && ps-t11->array == 1 && (ps-t11->format == 99 || ps-t11->format == 72 || ps-t11->format == 71)\r\n" +
-            "                            ps-t11 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t12->width >= 64 && ps-t12->width == ps-t12->height && ps-t12->array == 1 && (ps-t12->format == 99 || ps-t12->format == 72 || ps-t12->format == 71)\r\n" +
-            "                            ps-t12 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t13->width >= 64 && ps-t13->width == ps-t13->height && ps-t13->array == 1 && (ps-t13->format == 99 || ps-t13->format == 72 || ps-t13->format == 71)\r\n" +
-            "                            ps-t13 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                        if ps-t14->width >= 64 && ps-t14->width == ps-t14->height && ps-t14->array == 1 && (ps-t14->format == 99 || ps-t14->format == 72 || ps-t14->format == 71)\r\n" +
-            "                            ps-t14 = ref Resource\\PB\\GlowMap unless_null\r\n" +
-            "                        endif\r\n" +
-            "                    endif\r\n" +
+            BuildGlowMapRoutingBlock(7, 14) +
             "                endif\r\n" +
             "            endif\r\n" +
             "        endif\r\n" +
@@ -1033,22 +1020,22 @@ public sealed class Dx12ModService
             "                Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
             "            endif\r\n" +
             "        else\r\n" +
-            "            if ps-t3->width >= 64 && ps-t3->width == ps-t3->height && ps-t3->array == 1 && (ps-t3->format == 99 || ps-t3->format == 72 || ps-t3->format == 78 || ps-t3->format == 29)\r\n" +
+            $"            if {CharTexDimGuard(3)} && ps-t3->array == 1 && (ps-t3->format == 99 || ps-t3->format == 72 || ps-t3->format == 78 || ps-t3->format == 29)\r\n" +
             "                $pb_is_color_pass = 1\r\n" +
             "                ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "                if Resource\\PB\\Diffuse->width > 0\r\n" +
             "                    Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
             "                endif\r\n" +
-            "                if Resource\\PB\\NormalMap->width > 0 && ps-t4->width >= 64 && ps-t4->width == ps-t4->height && ps-t4->format != 53 && ps-t4->format != 54 && ps-t4->format != 56\r\n" +
+            $"                if Resource\\PB\\NormalMap->width > 0 && {CharTexDimGuard(4)} && ps-t4->format != 53 && ps-t4->format != 54 && ps-t4->format != 56\r\n" +
             "                    ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
             "                endif\r\n" +
-            "                if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0 && ps-t5->width >= 64 && ps-t5->width == ps-t5->height && ps-t5->format != 53 && ps-t5->format != 54 && ps-t5->format != 56\r\n" +
+            $"                if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0 && {CharTexDimGuard(5)} && ps-t5->format != 53 && ps-t5->format != 54 && ps-t5->format != 56\r\n" +
             "                    ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "                endif\r\n" +
-            "                if Resource\\PB\\MaterialMap->width > 0 && ps-t6->width >= 64 && ps-t6->width == ps-t6->height && ps-t6->format != 53 && ps-t6->format != 54 && ps-t6->format != 56\r\n" +
+            $"                if Resource\\PB\\MaterialMap->width > 0 && {CharTexDimGuard(6)} && ps-t6->format != 53 && ps-t6->format != 54 && ps-t6->format != 56\r\n" +
             "                    ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                endif\r\n" +
-            "            elif ps-t2->width >= 64 && ps-t2->width == ps-t2->height && ps-t2->array == 1 && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29)\r\n" +
+            $"            elif {CharTexDimGuard(2)} && ps-t2->array == 1 && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29)\r\n" +
             "                if ps-t3->format != 53\r\n" +
             "                    ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "                    if $skip_lightmap == 0\r\n" +

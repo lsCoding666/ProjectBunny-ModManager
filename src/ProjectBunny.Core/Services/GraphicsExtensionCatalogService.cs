@@ -19,9 +19,11 @@ public sealed class GraphicsExtensionCatalogService
     public const string LicensesFolderName = "licenses";
 
     public const string PkgReShade64 = "reshade-addon-64";
+    public const string PkgRenoDxDlss5 = "renodx-dlss5";
     public const string PkgDlss5Feeder = "dlss5-feeder";
     public const string PkgRedOtterAmd = "redotter-dlss5-amd";
     public const string PkgOptiScalerDlss5 = "optiscaler-dlss5";
+    public const string PkgOptiScalerF5 = "optiscaler-f5-dlssnr";
     public const string PkgAmdnrOptiScaler = "amdnr-optiscaler";
 
     private readonly string _extensionsRoot;
@@ -57,6 +59,18 @@ public sealed class GraphicsExtensionCatalogService
             ["ReShade64.dll"]),
 
         new(
+            PkgRenoDxDlss5,
+            "RenoDX DLSS5 Generic (ReShade Add-on)",
+            "Yukikaze20170315 & clshortfuse (RenoDX)",
+            "https://github.com/Yukikaze20170315/RenoDX-DLSS5-Generic",
+            "MIT",
+            ExtensionLicenseCategory.PermissiveOpenSource,
+            string.Empty,
+            null,
+            "Copyright (C) 2026 Yukikaze20170315 & RenoDX Contributors. Licensed under the MIT License (https://github.com/Yukikaze20170315/RenoDX-DLSS5-Generic).",
+            ["renodx-dlss5.addon64"]),
+
+        new(
             PkgDlss5Feeder,
             "DLSS5-Feeder (ReShade Add-on)",
             "jlrouzies-fr / himomohi",
@@ -78,6 +92,18 @@ public sealed class GraphicsExtensionCatalogService
             "https://api.github.com/repos/Skynizz/optiscaler-dlss5/releases/latest",
             null,
             "OptiScaler is distributed as an unmodified independent aggregate under GNU General Public License v3.0. Upstream: https://github.com/optiscaler/OptiScaler & https://github.com/Skynizz/optiscaler-dlss5.",
+            ["OptiScaler.dll"]),
+
+        new(
+            PkgOptiScalerF5,
+            "OptiScaler-F5 (DLSS-NR Multi-pass & Chinese UI)",
+            "janblade & OptiScaler Contributors",
+            "https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass",
+            "GPL-3.0-only",
+            ExtensionLicenseCategory.CopyleftOrNonCommercialAggregate,
+            "https://api.github.com/repos/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/latest",
+            null,
+            "OptiScaler-F5 is distributed as an unmodified independent aggregate under GNU General Public License v3.0. Upstream: https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass.",
             ["OptiScaler.dll"]),
 
         new(
@@ -107,6 +133,21 @@ public sealed class GraphicsExtensionCatalogService
 
     public static IReadOnlyList<GraphicsRouteSpec> GetBuiltInRoutes() =>
     [
+        new(
+            GpuCapabilityService.RouteNvidiaOptiScalerF5,
+            "NVIDIA · OptiScaler F5 多遍神经渲染路线 (原生中文)",
+            "NVIDIA · OptiScaler F5 Multi-pass DLSS-NR",
+            "基于 janblade/OptiScaler-F5-DLSSNR-Multipass，支持多遍神经渲染、人物肤质/画风微调、Fake HDR 与原生中文菜单，与全部 3D Mod 100% 共存。",
+            "Uses janblade/OptiScaler-F5-DLSSNR-Multipass with multi-pass neural rendering, skin/look controls, Fake HDR, and native Chinese UI alongside 3D mods.",
+            GpuVendor.Nvidia,
+            UsesNativeGameHooks: true,
+            RecommendedInjectionMode: DllInjectionMode.RuntimeChain,
+            RequiredPackageIds: [PkgOptiScalerF5],
+            UserSuppliedFileNames: ["nvngx_dlssnr.dll"],
+            EntryDllPackageId: PkgOptiScalerF5,
+            EntryDllRelativePath: "OptiScaler.dll",
+            OverlayHotkeyHint: "Insert"),
+
         new(
             GpuCapabilityService.RouteNvidiaNativeOptiScaler,
             "NVIDIA · 原生 DX12 管线路线 (OptiScaler-DLSS5)",
@@ -218,6 +259,8 @@ public sealed class GraphicsExtensionCatalogService
                 || lower.Contains("_x86.", StringComparison.Ordinal)
                 || lower.Contains("launcher-update", StringComparison.Ordinal)
                 || lower.StartsWith("amdnr-launcher", StringComparison.Ordinal)
+                || lower.StartsWith("optional-", StringComparison.Ordinal)
+                || lower.StartsWith("optional_", StringComparison.Ordinal)
                 || lower.Contains("-component", StringComparison.Ordinal))
             {
                 continue;
@@ -607,6 +650,12 @@ public sealed class GraphicsExtensionCatalogService
 
             if (string.IsNullOrWhiteSpace(downloadUrl) || string.IsNullOrWhiteSpace(assetName))
             {
+                if (string.IsNullOrWhiteSpace(spec.OfficialReleaseApiOrDownloadUrl))
+                {
+                    return new ModOperationResult(
+                        false,
+                        $"{spec.DisplayName} 上游为源码仓库（暂无官方预编译 Release），请使用「本地导入」选择已编译的 {string.Join(" / ", spec.ExpectedRelativeFiles)}。");
+                }
                 return new ModOperationResult(
                     false,
                     $"未能在「{spec.DisplayName}」发布页找到 Windows 64 位二进制包，请打开上游仓库手动下载后本地导入。");
@@ -1069,37 +1118,49 @@ public sealed class GraphicsExtensionCatalogService
 
     private static ZipArchive OpenZipOrSfxStream(FileStream fs)
     {
+        ZipArchive? direct = null;
         try
         {
-            return new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: true);
+            direct = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: true);
+            // Force Central Directory validation inside the try block:
+            // .NET ZipArchive reads EOCD in the ctor and lazily parses CD on .Entries access,
+            // so SFX executables (like ReShade_Setup_*_Addon.exe) only throw here when CD offsets are relative to the embedded PK header.
+            if (direct.Entries.Count > 0)
+            {
+                return direct;
+            }
+
+            direct.Dispose();
         }
         catch (InvalidDataException)
         {
-            fs.Position = 0;
-            var bytes = new byte[fs.Length];
-            _ = fs.Read(bytes, 0, bytes.Length);
-            for (var i = 64; i <= bytes.Length - 22; i++)
+            direct?.Dispose();
+        }
+
+        fs.Position = 0;
+        var bytes = new byte[fs.Length];
+        fs.ReadExactly(bytes);
+        for (var i = 64; i <= bytes.Length - 22; i++)
+        {
+            if (bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x03 && bytes[i + 3] == 0x04)
             {
-                if (bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x03 && bytes[i + 3] == 0x04)
+                try
                 {
-                    try
+                    var slice = new MemoryStream(bytes, i, bytes.Length - i, writable: false);
+                    var archive = new ZipArchive(slice, ZipArchiveMode.Read, leaveOpen: false);
+                    if (archive.Entries.Count > 0)
                     {
-                        var slice = new MemoryStream(bytes, i, bytes.Length - i, writable: false);
-                        var archive = new ZipArchive(slice, ZipArchiveMode.Read, leaveOpen: false);
-                        if (archive.Entries.Count > 0)
-                        {
-                            return archive;
-                        }
-                        archive.Dispose();
+                        return archive;
                     }
-                    catch
-                    {
-                        // Continue scanning next PK signature.
-                    }
+                    archive.Dispose();
+                }
+                catch
+                {
+                    // Continue scanning next PK signature.
                 }
             }
-
-            throw new InvalidDataException("所选文件不是有效的压缩包或自解压安装包。");
         }
+
+        throw new InvalidDataException("所选文件不是有效的压缩包或自解压安装包。");
     }
 }

@@ -1816,11 +1816,18 @@ public sealed class ConverterV4GraphCompilerTests
             Assert.DoesNotContain(instV3.InstalledModId!, d3dxAfter, StringComparison.OrdinalIgnoreCase);
             Assert.Contains(instV4.InstalledModId!, d3dxAfter, StringComparison.OrdinalIgnoreCase);
 
+            static string DimGuard(int s) =>
+                $"ps-t{s}->width >= 64 && ps-t{s}->height >= 64 && (ps-t{s}->width == ps-t{s}->height || ps-t{s}->width == ps-t{s}->height * 2 || ps-t{s}->height == ps-t{s}->width * 2)";
+
             var pbCoreText = File.ReadAllText(Path.Combine(gameDir, Dx12ModService.CoreIniRelativePath), Encoding.UTF8);
-            Assert.Contains("if ps-t7->width >= 64 && ps-t7->width == ps-t7->height && ps-t7->array == 1 && (ps-t7->format == 99 || ps-t7->format == 72 || ps-t7->format == 71)", pbCoreText);
-            Assert.Contains("if ps-t11->width >= 64 && ps-t11->width == ps-t11->height && ps-t11->array == 1 && (ps-t11->format == 99 || ps-t11->format == 72 || ps-t11->format == 71)", pbCoreText);
-            Assert.Contains("if ps-t14->width >= 64 && ps-t14->width == ps-t14->height && ps-t14->array == 1 && (ps-t14->format == 99 || ps-t14->format == 72 || ps-t14->format == 71)", pbCoreText);
-            Assert.Contains("if ps-t15->width >= 64 && ps-t15->width == ps-t15->height && ps-t15->array == 1 && (ps-t15->format == 99 || ps-t15->format == 72 || ps-t15->format == 71)", pbCoreText);
+            Assert.Contains("if Resource\\PB\\GlowMap->width <= 4", pbCoreText);
+            Assert.Contains($"if {DimGuard(7)} && ps-t7->array == 1 && (ps-t7->format == 99 || ps-t7->format == 72 || ps-t7->format == 71)", pbCoreText);
+            Assert.Contains($"if {DimGuard(11)} && ps-t11->array == 1 && (ps-t11->format == 99 || ps-t11->format == 72 || ps-t11->format == 71)", pbCoreText);
+            Assert.Contains($"if {DimGuard(14)} && ps-t14->array == 1 && (ps-t14->format == 99 || ps-t14->format == 72 || ps-t14->format == 71)", pbCoreText);
+            Assert.Contains($"if {DimGuard(15)} && ps-t15->array == 1 && (ps-t15->format == 99 || ps-t15->format == 72 || ps-t15->format == 71)", pbCoreText);
+            Assert.Contains("elif Resource\\PB\\GlowMap->format == 72 || Resource\\PB\\GlowMap->format == 71", pbCoreText);
+            Assert.Contains($"elif {DimGuard(9)} && ps-t9->array == 1 && (ps-t9->format == 72 || ps-t9->format == 71)", pbCoreText);
+            Assert.Contains($"elif {DimGuard(9)} && ps-t9->array == 1 && ps-t9->format == Resource\\PB\\GlowMap->format && (ps-t9->format == 99 || ps-t9->format == 72 || ps-t9->format == 71)", pbCoreText);
         }
         finally
         {

@@ -19,6 +19,7 @@ public sealed class V4ZzmiMergedSkeletonTests
         {
             "generic_dx12_palette_to_merged_skeleton_dx12.cso",
             "generic_merged_skeleton_assemble_dx12.cso",
+            "generic_zzms_palette_assemble_dx12.cso",
             "generic_vb40_to_f32_dx12.cso",
             "generic_f32_to_vb40_dx12.cso"
         };
@@ -538,5 +539,208 @@ public sealed class V4ZzmiMergedSkeletonTests
             }
         }
         throw new DirectoryNotFoundException("Could not locate bundled-skills/port-dx12-mods/shaders directory.");
+    }
+
+    [Fact]
+    public void SelfContainedZzms_MergedSkeletonV2_AssemblesAnchoredPaletteAndSkinsBodyAndHair()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var profileSvc = new CharacterProfileService([profilesDir]);
+        var robin = profileSvc.LoadAllProfiles()
+            .FirstOrDefault(c => c.Id.Equals("robin", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(robin);
+        var skin = robin!.Skins[0];
+        var bodyPart = skin.Parts.First(p => p.PartId.Equals("Body", StringComparison.OrdinalIgnoreCase));
+        var hairPart = skin.Parts.First(p => p.PartId.Equals("Hair", StringComparison.OrdinalIgnoreCase));
+
+        var bodyIb = bodyPart.KnownDx11Hashes![0];
+        var bodyVb = bodyPart.KnownDx11VbHashes![0];
+        var hairIb = hairPart.KnownDx11Hashes![0];
+        var hairVb = hairPart.KnownDx11VbHashes![0];
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-zzms-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        Directory.CreateDirectory(srcDir);
+        try
+        {
+            // Synthesize 4 vertices for Body (using bone 205 from Hair table=1) and 4 vertices for Hair (local bone 2).
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyPos.buf"), new byte[40 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyTc.buf"), new byte[24 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyA.ib"), new byte[12]);
+            var bodyBlend = new byte[32 * 4];
+            for (var v = 0; v < 4; v++)
+            {
+                BitConverter.TryWriteBytes(bodyBlend.AsSpan(v * 32 + 0, 4), 1.0f);
+                BitConverter.TryWriteBytes(bodyBlend.AsSpan(v * 32 + 16, 4), v < 2 ? 0u : 205u);
+            }
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyBlend.buf"), bodyBlend);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "HairPos.buf"), new byte[40 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "HairTc.buf"), new byte[20 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "HairA.ib"), new byte[12]);
+            var hairBlend = new byte[32 * 4];
+            for (var v = 0; v < 4; v++)
+            {
+                BitConverter.TryWriteBytes(hairBlend.AsSpan(v * 32 + 0, 4), 1.0f);
+                BitConverter.TryWriteBytes(hairBlend.AsSpan(v * 32 + 16, 4), 2u);
+            }
+            File.WriteAllBytes(Path.Combine(srcDir, "HairBlend.buf"), hairBlend);
+
+            var modIni = $$"""
+                [Constants]
+                global $zzms_table = 0
+
+                [TextureOverride_VB_Hair_Blend]
+                hash = {{hairVb}}
+                handling = skip
+                if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                    vb1 = ResourceHairTc
+                    vb2 = ResourceHairBlend
+                    checktextureoverride = ib
+                elif DRAW_TYPE == 1 && VERTEX_COUNT == 4
+                    run = CommandListZZMS_Skin_hair
+                endif
+
+                [TextureOverride_VB_Body_Blend]
+                hash = {{bodyVb}}
+                handling = skip
+                if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                    vb1 = ResourceBodyTc
+                    vb2 = ResourceBodyBlend
+                    checktextureoverride = ib
+                elif DRAW_TYPE == 1 && VERTEX_COUNT == 4
+                    run = CommandListZZMS_Skin_body
+                endif
+
+                [TextureOverride_Hair_A]
+                hash = {{hairIb}}
+                match_first_index = 0
+                ib = ResourceHairAIB
+                run = CommandListZZMS_Record
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_Body_A]
+                hash = {{bodyIb}}
+                match_first_index = 0
+                ib = ResourceBodyAIB
+                run = CommandListZZMS_SkinNow_body
+                ResourceZZMS_GameVb0 = ref vb0
+                vb0 = ref PoolZZMS_Out_body[$zzms_o0]
+                drawindexed = 3, 0, 0
+                vb0 = ref ResourceZZMS_GameVb0
+
+                [CommandListZZMS_Skin_body]
+                ResourceZZMS_Input = ref vs-t0
+                $zzms_table = 0
+                run = CommandListZZMS_Import
+
+                [CommandListZZMS_Skin_hair]
+                ResourceZZMS_Input = ref vs-t0
+                $zzms_table = 1
+                run = CommandListZZMS_Import
+                vb0 = ResourceHairPos
+                vb2 = ResourceHairBlend
+                draw = 4, 0
+
+                [CommandListZZMS_Import]
+                x0 = $zzms_table
+
+                [CommandListZZMS_Record]
+                $zzms_claim = @vb0
+
+                [CommandListZZMS_SkinNow_body]
+                $zzms_host0 = @vb0
+
+                [ResourceZZMS_Components]
+                type = Buffer
+                format = R32G32B32A32_UINT
+                data = 0 187 0 1 0 0 0 0 199 66 0 1 5 217 0 0
+
+                [ResourceZZMS_SkinPosition_body]
+                type = Buffer
+                stride = 40
+                filename = BodyPos.buf
+
+                [ResourceZZMS_SkinBlend_body]
+                type = Buffer
+                stride = 32
+                filename = BodyBlend.buf
+
+                [ResourceZZMS_SkinParams_body]
+                type = Buffer
+                format = R32G32B32A32_UINT
+                data = 4 32 65536 16
+
+                [ResourceBodyTc]
+                type = Buffer
+                stride = 24
+                filename = BodyTc.buf
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = BodyBlend.buf
+
+                [ResourceBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = BodyA.ib
+
+                [ResourceHairPos]
+                type = Buffer
+                stride = 40
+                filename = HairPos.buf
+
+                [ResourceHairTc]
+                type = Buffer
+                stride = 20
+                filename = HairTc.buf
+
+                [ResourceHairBlend]
+                type = Buffer
+                stride = 32
+                filename = HairBlend.buf
+
+                [ResourceHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = HairA.ib
+                """;
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), modIni, Encoding.UTF8);
+
+            var converter = new V4ConverterService(profileSvc, shadersDir);
+            var res = converter.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    AllowPartialUnmatchedMeshes: false,
+                    EnableProfileAutoLearn: false,
+                    EngineVersion: ConverterEngineVersion.V4));
+
+            Assert.True(res.Success, res.Message);
+            Assert.NotNull(res.Diagnostics);
+            Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+            using var zip = ZipFile.OpenRead(outZip);
+            Assert.NotNull(zip.GetEntry("shaders/generic_dx12_palette_to_merged_skeleton_dx12.cso"));
+            Assert.NotNull(zip.GetEntry("shaders/generic_zzms_palette_assemble_dx12.cso"));
+            Assert.NotNull(zip.GetEntry("shaders/generic_lbs_skin_dx12.cso"));
+
+            using var sr = new StreamReader(zip.GetEntry("port_v2.ini")!.Open(), Encoding.UTF8);
+            var portIni = sr.ReadToEnd();
+            Assert.Contains("[TextureOverride_PreSkin_Body]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[TextureOverride_PreSkin_Hair]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CustomShader_V4_ZZMS_Assemble_Body]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("cs-t2 = Resource_V4_ZZMS_Palette_Body", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("cs-t8 = ResourceZZMS_Components", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("CommandListZZMS_SkinNow_body", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("PoolZZMS_Out_body", portIni, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
     }
 }

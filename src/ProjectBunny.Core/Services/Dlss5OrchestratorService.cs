@@ -102,40 +102,51 @@ public sealed class Dlss5OrchestratorService
                 "启用路线前需先补齐以下组件：\n• " + string.Join("\n• ", missing));
         }
 
-        RemoveManagedEntriesOnly(settings);
-        CleanupActiveWorkspace();
-
         var activeDir = _catalog.ActiveWorkspaceRoot;
         Directory.CreateDirectory(activeDir);
         var generatedFiles = new List<string>();
 
-        foreach (var pkgId in route.RequiredPackageIds)
+        try
         {
-            var srcDir = _catalog.GetPackageDirectory(pkgId);
-            CopyDirectoryRecursive(srcDir, activeDir, generatedFiles);
-        }
+            CleanupActiveWorkspace();
+            Directory.CreateDirectory(activeDir);
 
-        foreach (var propFile in route.UserSuppliedFileNames)
-        {
-            var resolved = _catalog.TryResolveProprietaryFile(propFile, gameDirectory);
-            if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+            foreach (var pkgId in route.RequiredPackageIds)
             {
-                var dest = Path.Combine(activeDir, propFile);
-                File.Copy(resolved, dest, overwrite: true);
-                generatedFiles.Add(dest);
+                var srcDir = _catalog.GetPackageDirectory(pkgId);
+                CopyDirectoryRecursive(srcDir, activeDir, generatedFiles);
+            }
+
+            foreach (var propFile in route.UserSuppliedFileNames)
+            {
+                var resolved = _catalog.TryResolveProprietaryFile(propFile, gameDirectory);
+                if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+                {
+                    var dest = Path.Combine(activeDir, propFile);
+                    SafeCopyFile(resolved, dest);
+                    generatedFiles.Add(dest);
+                }
+            }
+
+            var gameDlss = _catalog.TryResolveProprietaryFile("nvngx_dlss.dll", gameDirectory);
+            if (route.UsesNativeGameHooks && !string.IsNullOrWhiteSpace(gameDlss) && File.Exists(gameDlss))
+            {
+                var destDlss = Path.Combine(activeDir, "nvngx_dlss.dll");
+                if (!File.Exists(destDlss))
+                {
+                    SafeCopyFile(gameDlss, destDlss);
+                    generatedFiles.Add(destDlss);
+                }
             }
         }
-
-        var gameDlss = _catalog.TryResolveProprietaryFile("nvngx_dlss.dll", gameDirectory);
-        if (route.UsesNativeGameHooks && !string.IsNullOrWhiteSpace(gameDlss) && File.Exists(gameDlss))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            var destDlss = Path.Combine(activeDir, "nvngx_dlss.dll");
-            if (!File.Exists(destDlss))
-            {
-                File.Copy(gameDlss, destDlss, overwrite: true);
-                generatedFiles.Add(destDlss);
-            }
+            return new ModOperationResult(
+                false,
+                $"无法更新隔离运行区文件（文件正被占用）：请先关闭正在运行的《绝区零》，然后再切换或启用方案。\n详细信息：{ex.Message}");
         }
+
+        RemoveManagedEntriesOnly(settings);
 
         var zhFontPath = settings.EnableExtensionOverlayChinese ? ResolveSystemChineseFontPath() : null;
         var effectiveTier = ResolveEffectiveGpuTier(detectedGpuTier, route);
@@ -178,6 +189,28 @@ public sealed class Dlss5OrchestratorService
         if (!File.Exists(entryDllPath))
         {
             return new ModOperationResult(false, $"路线工作区缺少入口 DLL：{entryDllPath}");
+        }
+
+        // ReShade's DllMain checks its own filename: when loaded as "ReShade64.dll" (not a proxy or .asi),
+        // it defaults base_path to the game exe folder and returns FALSE (ERROR_DLL_INIT_FAILED 1114) if no
+        // ReShade.ini exists beside the game exe. Loading it as "ReShade64.asi" sets base_path to our isolated
+        // active-route directory so ReShade.ini, ReShade.log, and *.addon64 stay 100% isolated from the game root.
+        if (!route.UsesNativeGameHooks
+            && route.EntryDllRelativePath.Equals("ReShade64.dll", StringComparison.OrdinalIgnoreCase))
+        {
+            var asiPath = Path.Combine(activeDir, "ReShade64.asi");
+            try
+            {
+                SafeCopyFile(entryDllPath, asiPath);
+                generatedFiles.Add(asiPath);
+                entryDllPath = asiPath;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new ModOperationResult(
+                    false,
+                    $"无法更新隔离运行区 ReShade64.asi（文件正被占用）：请先关闭正在运行的《绝区零》，然后再切换方案。\n详细信息：{ex.Message}");
+            }
         }
 
         var maxOrder = settings.ExtraDllEntries.Count == 0 ? 0 : settings.ExtraDllEntries.Max(e => e.Order) + 1;
@@ -731,7 +764,7 @@ public sealed class Dlss5OrchestratorService
         foreach (var file in Directory.GetFiles(sourceDir))
         {
             var dest = Path.Combine(destDir, Path.GetFileName(file));
-            File.Copy(file, dest, overwrite: true);
+            SafeCopyFile(file, dest);
             copiedFiles.Add(dest);
         }
 
@@ -739,6 +772,25 @@ public sealed class Dlss5OrchestratorService
         {
             var destSub = Path.Combine(destDir, Path.GetFileName(sub));
             CopyDirectoryRecursive(sub, destSub, copiedFiles);
+        }
+    }
+
+    private static void SafeCopyFile(string sourcePath, string destPath)
+    {
+        try
+        {
+            File.Copy(sourcePath, destPath, overwrite: true);
+        }
+        catch (IOException) when (File.Exists(destPath))
+        {
+            // If the exact same binary (e.g. nvngx_dlssnr.dll) is already in place with matching size, reuse it.
+            var srcLen = new FileInfo(sourcePath).Length;
+            var dstLen = new FileInfo(destPath).Length;
+            if (srcLen == dstLen && srcLen > 0)
+            {
+                return;
+            }
+            throw;
         }
     }
 

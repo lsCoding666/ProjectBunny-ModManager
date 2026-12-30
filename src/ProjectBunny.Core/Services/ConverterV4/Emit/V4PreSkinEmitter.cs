@@ -179,7 +179,7 @@ internal static class V4PreSkinEmitter
 
         // 7. `[CommandList_PreSkin_<Part>]` emitted ONCE in deterministic order.
         sb.AppendLine($"[{asm.CommandListSectionName}]");
-                if (plan.PureTexSkinActiveGuarded)
+        if (plan.PureTexSkinActiveGuarded)
         {
             sb.AppendLine("$pb_skin_seen = 1");
             sb.AppendLine("$pb_skin_active = 1");
@@ -932,33 +932,78 @@ internal static class V4PreSkinEmitter
         sb.AppendLine();
 
         var cappedDonors = Math.Min(8, msPlan.Donors.Count);
-        sb.AppendLine($"[{msPlan.AssembleSectionName}]");
-        sb.AppendLine("compute_ini_params = local");
-        sb.AppendLine($"x87 = {cappedDonors}");
-        sb.AppendLine($"y87 = {msPlan.TotalSlots}");
-        for (var k = 0; k < cappedDonors; k++)
+        if (msPlan.EmitMergedStoreAssemble)
         {
-            sb.AppendLine($"x{88 + k} = {msPlan.Donors[k].Donor.Offset}");
-            sb.AppendLine($"y{88 + k} = {msPlan.Donors[k].Donor.Count}");
+            sb.AppendLine($"[{msPlan.AssembleSectionName}]");
+            sb.AppendLine("compute_ini_params = local");
+            sb.AppendLine($"x87 = {cappedDonors}");
+            sb.AppendLine($"y87 = {msPlan.TotalSlots}");
+            for (var k = 0; k < cappedDonors; k++)
+            {
+                sb.AppendLine($"x{88 + k} = {msPlan.Donors[k].Donor.Offset}");
+                sb.AppendLine($"y{88 + k} = {msPlan.Donors[k].Donor.Count}");
+            }
+            sb.AppendLine(@"cs = shaders\generic_merged_skeleton_assemble_dx12.cso");
+            for (var k = 0; k < 8; k++)
+            {
+                var ringName = k < cappedDonors
+                    ? msPlan.Donors[k].DonorRingResourceName
+                    : msPlan.Donors[0].DonorRingResourceName;
+                sb.AppendLine($"cs-t{k} = {ringName}");
+            }
+            sb.AppendLine($"cs-u0 = {msPlan.StoreResourceName}");
+            sb.AppendLine($"cs-u1 = {msPlan.PrevResourceName}");
+            sb.AppendLine("dispatch = 1, 1, 1");
+            sb.AppendLine("cs-u1 = null");
+            sb.AppendLine("cs-u0 = null");
+            for (var k = 7; k >= 0; k--)
+            {
+                sb.AppendLine($"cs-t{k} = null");
+            }
+            sb.AppendLine();
         }
-        sb.AppendLine(@"cs = shaders\generic_merged_skeleton_assemble_dx12.cso");
-        for (var k = 0; k < 8; k++)
+
+        if (msPlan.ZzmsTargets is { Count: > 0 })
         {
-            var ringName = k < cappedDonors
-                ? msPlan.Donors[k].DonorRingResourceName
-                : msPlan.Donors[0].DonorRingResourceName;
-            sb.AppendLine($"cs-t{k} = {ringName}");
+            foreach (var zt in msPlan.ZzmsTargets)
+            {
+                sb.AppendLine($"[{zt.OutPaletteResourceName}]");
+                sb.AppendLine("type = RWStructuredBuffer");
+                sb.AppendLine("stride = 64");
+                sb.AppendLine($"array = {zt.TotalSlots}");
+                sb.AppendLine();
+
+                sb.AppendLine($"[{zt.AssembleSectionName}]");
+                sb.AppendLine("compute_ini_params = local");
+                sb.AppendLine($"x87 = {cappedDonors}");
+                sb.AppendLine($"y87 = {zt.TotalSlots}");
+                sb.AppendLine($"z87 = {zt.TargetTableIndex}");
+                sb.AppendLine($"w87 = {zt.ComponentCount}");
+                for (var k = 0; k < cappedDonors; k++)
+                {
+                    sb.AppendLine($"x{88 + k} = {msPlan.Donors[k].Donor.Offset}");
+                    sb.AppendLine($"y{88 + k} = {msPlan.Donors[k].Donor.Count}");
+                }
+                sb.AppendLine(@"cs = shaders\generic_zzms_palette_assemble_dx12.cso");
+                for (var k = 0; k < 8; k++)
+                {
+                    var ringName = k < cappedDonors
+                        ? msPlan.Donors[k].DonorRingResourceName
+                        : msPlan.Donors[0].DonorRingResourceName;
+                    sb.AppendLine($"cs-t{k} = {ringName}");
+                }
+                sb.AppendLine($"cs-t8 = {zt.ComponentsResourceName}");
+                sb.AppendLine($"cs-u0 = {zt.OutPaletteResourceName}");
+                sb.AppendLine("dispatch = 1, 1, 1");
+                sb.AppendLine("cs-u0 = null");
+                sb.AppendLine("cs-t8 = null");
+                for (var k = 7; k >= 0; k--)
+                {
+                    sb.AppendLine($"cs-t{k} = null");
+                }
+                sb.AppendLine();
+            }
         }
-        sb.AppendLine($"cs-u0 = {msPlan.StoreResourceName}");
-        sb.AppendLine($"cs-u1 = {msPlan.PrevResourceName}");
-        sb.AppendLine("dispatch = 1, 1, 1");
-        sb.AppendLine("cs-u1 = null");
-        sb.AppendLine("cs-u0 = null");
-        for (var k = 7; k >= 0; k--)
-        {
-            sb.AppendLine($"cs-t{k} = null");
-        }
-        sb.AppendLine();
     }
 
     private static void EmitHoistedOffscreenBakes(V4CompiledPlan plan, StringBuilder sb)

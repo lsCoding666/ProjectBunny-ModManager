@@ -927,6 +927,22 @@ internal static class PreSkinPlanAssemblyPass
     private static void ComputeMergedBoneCeilings(V4CompiledPlan plan)
     {
         var meg = plan.Graph;
+        if (meg.ZzmsMergedPartSpecs.Count > 0)
+        {
+            foreach (var spec in meg.ZzmsMergedPartSpecs)
+            {
+                var mp = plan.DrawPlans
+                    .FirstOrDefault(dp => dp.VbGroup is not null
+                                          && dp.TargetPart.PreSkin is not null
+                                          && dp.VbGroup.Dx11Hash.Equals(spec.VbDx11Hash, StringComparison.OrdinalIgnoreCase))
+                    ?.TargetPart;
+                if (mp is not null
+                    && (!plan.MergedBoneCeilingsByDx12IbHash.TryGetValue(mp.Dx12IbHash, out var prev) || spec.TotalSlots > prev))
+                {
+                    plan.MergedBoneCeilingsByDx12IbHash[mp.Dx12IbHash] = spec.TotalSlots;
+                }
+            }
+        }
         if (meg.MultiPartSkeletonAssemblyChains.Count == 0)
         {
             return;
@@ -1075,10 +1091,7 @@ internal static class PreSkinPlanAssemblyPass
         var prevArraySize = Math.Max(3, 2 * meg.ZzmiMergedSkeletonTotalSlots + 1);
 
         plan.RequiredGenericShaders.Add("generic_dx12_palette_to_merged_skeleton_dx12.cso");
-        plan.RequiredGenericShaders.Add("generic_merged_skeleton_assemble_dx12.cso");
-        extraResources.Add(ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName);
         extraResources.Add(prevResName);
-        extraCallables.Add(assembleSecName);
 
         foreach (var d in donorSpecs)
         {
@@ -1088,14 +1101,8 @@ internal static class PreSkinPlanAssemblyPass
         }
 
         var allReadyExpr = string.Join(" && ", donorSpecs.Select(d => $"{d.LatchVarName} == 1"));
-        plan.ZzmiMergedSkeletonPlan = new AssembledZzmiMergedSkeletonPlan(
-            ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName,
-            prevResName,
-            prevArraySize,
-            assembleSecName,
-            meg.ZzmiMergedSkeletonTotalSlots,
-            donorSpecs,
-            allReadyExpr);
+        var zzmsTargets = new List<AssembledZzmsPaletteTargetSpec>();
+        var hasLegacyMergedStoreConsumer = false;
 
         // Gate every PreSkin plan consuming `Resource_V4_MergedSkeleton_Store` on `allReadyExpr`,
         // and mirror top-level `$var = frame_number` active latches from its 3D Draw section into PreSkin
@@ -1105,11 +1112,55 @@ internal static class PreSkinPlanAssemblyPass
             var asm = plan.PreSkinPlans[i].Assembly;
             if (asm is null) continue;
 
+            var zzmsSpec = plan.PreSkinPlans[i].VbGroup is { } pVg
+                ? meg.ZzmsMergedPartSpecs.FirstOrDefault(s =>
+                    pVg.Dx11Hash.Equals(s.VbDx11Hash, StringComparison.OrdinalIgnoreCase))
+                : null;
+            if (zzmsSpec is not null)
+            {
+                var outPaletteRes = $"Resource_V4_ZZMS_Palette_{asm.PartId}";
+                var zzmsAssembleSec = $"CustomShader_V4_ZZMS_Assemble_{asm.PartId}";
+                plan.RequiredGenericShaders.Add("generic_zzms_palette_assemble_dx12.cso");
+                extraResources.Add(outPaletteRes);
+                extraResources.Add(zzmsSpec.ComponentsResourceName);
+                extraCallables.Add(zzmsAssembleSec);
+                plan.LiveResourceNames.Add(zzmsSpec.ComponentsResourceName);
+
+                zzmsTargets.Add(new AssembledZzmsPaletteTargetSpec(
+                    asm.PartId,
+                    zzmsSpec.TargetTableIndex,
+                    zzmsSpec.ComponentsResourceName,
+                    zzmsSpec.ComponentCount,
+                    zzmsSpec.TotalSlots,
+                    outPaletteRes,
+                    zzmsAssembleSec));
+
+                var zTargetIbHash = plan.PreSkinPlans[i].TargetPart.Dx12IbHash;
+                if (!string.IsNullOrEmpty(zTargetIbHash)
+                    && (!plan.MergedBoneCeilingsByDx12IbHash.TryGetValue(zTargetIbHash, out var prevZ) || zzmsSpec.TotalSlots > prevZ))
+                {
+                    plan.MergedBoneCeilingsByDx12IbHash[zTargetIbHash] = zzmsSpec.TotalSlots;
+                }
+
+                plan.PreSkinPlans[i] = plan.PreSkinPlans[i] with
+                {
+                    Assembly = asm with
+                    {
+                        PaletteResourceOverride = outPaletteRes,
+                        SkeletonSkinGuardExpr = allReadyExpr,
+                        UseCommandListScope = false,
+                        MergedSkeletonAssembleSectionName = zzmsAssembleSec
+                    }
+                };
+                continue;
+            }
+
             var consumesMergedStore = asm.VbStream?.Chain.RequiredExtraResources.Contains(
                     ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName, StringComparer.OrdinalIgnoreCase) == true
                 || asm.PreSkinMorph?.Chain.RequiredExtraResources.Contains(
                     ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName, StringComparer.OrdinalIgnoreCase) == true;
             if (!consumesMergedStore) continue;
+            hasLegacyMergedStoreConsumer = true;
 
             var activeFlags = asm.ActiveFlagAssignments.ToList();
             foreach (var dp in plan.DrawPlans.Where(d =>
@@ -1155,6 +1206,25 @@ internal static class PreSkinPlanAssemblyPass
                 }
             };
         }
+
+        var emitLegacyAssemble = hasLegacyMergedStoreConsumer || zzmsTargets.Count == 0;
+        if (emitLegacyAssemble)
+        {
+            plan.RequiredGenericShaders.Add("generic_merged_skeleton_assemble_dx12.cso");
+            extraResources.Add(ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName);
+            extraCallables.Add(assembleSecName);
+        }
+
+        plan.ZzmiMergedSkeletonPlan = new AssembledZzmiMergedSkeletonPlan(
+            ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName,
+            prevResName,
+            emitLegacyAssemble ? prevArraySize : 1,
+            assembleSecName,
+            meg.ZzmiMergedSkeletonTotalSlots,
+            donorSpecs,
+            allReadyExpr,
+            zzmsTargets.Count > 0 ? zzmsTargets : null,
+            emitLegacyAssemble);
     }
 
     private static void AssembleMultiPartSkeletonPlans(
@@ -1443,7 +1513,7 @@ internal static class PreSkinPlanAssemblyPass
         V4CompiledPlan plan,
         Action<string, string> addGlobal)
     {
-                if (plan.PureTexSkinActiveGuarded)
+        if (plan.PureTexSkinActiveGuarded)
         {
             addGlobal("$pb_skin_active", "0");
             addGlobal("$pb_skin_seen", "0");

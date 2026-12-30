@@ -370,8 +370,14 @@
             "boneCount": 1,
             "originalVertexCount": 64
           },
-          "knownDx11Hashes": null,
-          "knownDx11VbHashes": null,
+          "knownDx11Hashes": [
+            "a9d76190"
+          ],
+          "knownDx11VbHashes": [
+            "258af65a",
+            "39894906",
+            "a2381c2b"
+          ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
           "knownDx12IbHashes": [

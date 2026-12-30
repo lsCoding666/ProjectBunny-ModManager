@@ -90,7 +90,11 @@
 | **KB-079** | 依赖 ZZMI `Character` + `MergedSkeleton` + `Game\UsePalette` + 自定义双四元数 `RWBuffer<float>` 蒙皮链的 Mod 无法转换；初步接入后双臂/头发僵直闪烁且胸口残留原版紫色核心光芒 | ① V4 原先不支持 `Character`/`MergedSkeleton` 外部框架与内联 `R32_FLOAT` 自定义蒙皮流；② 高帧率下跨部位共享 `MergedSkeleton` 存在 `Present()` 帧号跨越与 1 帧相位差触发 `3.16 mm` 校验回退胸口；③ 动态粒子环形缓冲 `CoreFlare` 扩容变 `vb0`/`ib` 哈希需直接用 `ShaderOverride` PS 门控跳过 | 已根治 | `6d6183`（佩洛伊斯 `Pyrois_CHRONOPATTERN`） |
 | **KB-080** | 3Dmigoto 狩猎导出型 `GameCbCoupled` 自定义像素着色器（如艾尔妲旗帜布面/星徽实时染色）静态图案生效但动态染色（`BANNER COLOR`）不生效；描述符表型 `IniParams` 在百万槽位无绑定堆上触发 `end > 2048` 退回原版，且局内战斗 `BeginRenderPass` 绑定 `Texture1D IniParams` 易触发 GPU TDR；韩文目录名在中文系统下致 DXC 报 `error reading '...'` | ① 局内战斗在 D3D12 `RenderPass` 内创建 `CUSTOM(UPLOAD) + TEXTURE1D` 返回 `E_INVALIDARG`，且 `shaderFixRoot.Bind()` 失败未回退原版 PSO；② V4 原先整段剥离耦合 `cb0`/`cb1` 的狩猎导出 PS，而运行时若以描述符表注入 `IniParams` 会撞上 Unity 百万槽位 `CBV_SRV_UAV` 堆 `end > 2048` 拷贝上限并屏蔽 `ModDrawSrvLegacy`；③ `IDxcCompiler3::Compile` 将非 CP936 韩文虚拟路径转为 `?` 通配符触发磁盘寻址失败 | 已根治 | `艾尔妲_(韩).zip`（`a2a95c`，`Eldreda_Weapon_Color.ini`） |
 | **KB-081** | 3Dmigoto 狩猎导出 PS 尾声染色接通后，全幅图案（如艾尔妲旗帜 `AUGUSTA` / `FAN ART`）仅在旗头挤出一个小图标且残留原版蓝色矩形底框、无法整面旗布变色与全幅铺开 | 狩猎导出星层 PS 除末尾 `SV_Target0` 染色外，还在中段通过 `IniParams[76]` 覆写 `_ST` UV 缩放平移（全幅铺开贴图）、通过 `IniParams[55].z > 1.5` 将 `icb` 矩形遮罩强置为 `1.0`（取消小矩形裁切使整面覆盖），并在尾声直接引用 `t0.Sample` 原始 RGBA（金边混色与 `o0.w = t0.a`）；此外零售版 `@FireFragment` 为多基本块 CFG，中段/尾声分块注入存在 SSA 跨分支不支配风险及 DXC `-O3` 预乘 Alpha 结合律折叠（`mask * (mask * rgb)`） | 已根治 | `艾尔妲_(韩).zip`（`a2a95c`，`eld_star_ps.hlsl` / `eld_star_field_ps.hlsl`） |
-| **KB-082** | 多发型切换 Mod（如艾尔妲 Augusta / Eldreda 双发型）出现原版双角陷进新头发顶、发影未替换，且默认发型下头后与肩部拖出大片银色拉伸爆裂三角面 | ① 合一型 `DRAW_TYPE == 1` + `2\|4` 段（`TextureOverrideAugHairShadowBlend`）未被识别为 `PreSkin` + `IbDraw` 双角色段且残留死 `elif 0 / draw = 2037, 0`；② 无自定义 `ib` 的纯原版拓扑顶点变形段（`TextureOverrideAugEldHornsBlend`）漏生成 1-bone `PreSkin_角`；③ `ConditionalGeometryDraw` 中不含 `ib =` 的纯隐藏分支（`TextureOverrideAugHairB` 的 `if $hsrc == 0 -> handling = skip` 与 `TextureOverrideAugEldHairClip` 的 `else -> handling = skip`）在 `DrawLoweringPass` 剥离表头 `handling` 后退化为空分支，导致原版 `HairB`（`7,044` 索引）跨拓扑索引新发 `30,861` 顶点缓冲 | 已根治 | `艾尔妲_(韩).zip`（`a2a95c`，`Eldreda_Formal_Dress_Hair.ini`） |
+| **KB-082** | 多发型切换 Mod（如艾尔妲 Augusta / Eldreda 双发型）出现原版双角陷进新头发顶、发影未替换，且默认发型下头后与肩部拖出大片银色拉伸爆裂三角面 | ① 合一型 `DRAW_TYPE == 1` + `2\|4` 段（`TextureOverrideAugHairShadowBlend`）未被识别为 `PreSkin` + `IbDraw` 双角色段且残留死 `elif 0 / draw = 2037, 0`；② 无自定义 `ib... | 已根治 | `艾尔妲_(韩).zip`（`a2a95c`，`Eldreda_Formal_Dress_Hair.ini`） |
+| **KB-083** | 经典 XXMI 角色 Mod（如波可娜）进战斗触发音擎/特殊状态后，腰部、胸口、袖口沿原版衣服轮廓亮出一圈异常橙黄色辉光 | 早期 ZZMI 导出器将战斗自发光/音擎遮罩图命名为 `*StockingMap`（如 99.1% 纯黑 `BC7_UNORM_SRGB`），`AttachClassicXxmiSiblingTextures` 未识别 `*StockingMap` / `*GlowMap*` / `*WengineFx*` 直接丢弃，导致战斗沿用原版发光图 | 已根治 | `45c488`（波可娜 `波可娜-og清凉.7z`） |
+| **KB-084** | 含 2:1 长方形 UV 贴图的角色 Mod（如格莉丝 `BodyA` 原版 `2048×1024` / Mod `4096×2048`）在战斗/训练场状态下皮肤（肚皮）出现明显像素块与异常光照 | 战斗 8 槽位反虚化布局下，`pb_core.ini` 使用 `ps-t7->width == ps-t7->height` 判定 `$pb_censor = 1`，2:1 非正方形 `MaterialMap` 恒不满足导致 `$pb_censor` 误判为 `0`，`LightMap`/`MaterialMap` 整体错位一格 | 已根治 | `99786e`（格莉丝 `Grace_Comfortable_2.0.7z`） |
+| **KB-085** | 同角色双皮肤合一 Mod（如耀嘉音原皮+时装）仅原皮生效、时装全丢且连双皮共用 `Hair` 也丢失；跨角色多形态合集包（如挽昼艾尔妲+德蕾琪娜+林德薇恩 `3in1`）仅命中单一角色 | ① `Dx11ProfileMatcher` 单次仅选最高分单一 `(Profile, Skin)` 丢弃其余皮肤/角色；② 归属他皮的精确 IB（如 `02d8a2cb`）在主皮肤走模糊兜底误撞 `Hair` 触发越界保护连带跳过整个 `Hair` | 已根治 | `f2051f`（耀嘉音 `Astra_Yao_-_Luxurious_Seduction_(QD).7z`）与 `大中小挽昼 (3in1).zip` |
+| **KB-086** | 新版自包含 `ZZMS`（MergedSkeleton v2）角色 Mod（如知更鸟 `robin_honmei_knit_free_version.zip`）导入后整头与全身严重爆模拉伸炸裂三角面 | V4 原先仅识别旧版 `namespace = MergedSkeleton` 外部框架，未识别自包含 `ZZMS`（`ResourceZZMS_Components` + `CommandListZZMS_Skin_*` + `ResourceZZMS_SkinPosition/Blend/Params_*`），导致 `Hair` 内联蒙皮与 `Body` 合并骨架双双漏建 `PreSkin`，新 IB 跨拓扑读取原版 VB0 | 已根治 | `robin_honmei_knit_free_version.zip`（知更鸟自包含 `ZZMS`） |
 
 ---
 
@@ -1487,6 +1491,57 @@
   - **条件几何纯隐藏分支保留与前置 `vb1` 去重**（`DrawLoweringPass.cs`、`V4DrawEmitter.cs`）：在 `ConditionalGeometryDraw`（`ctx.ConditionalIbPrependedOps != null`）的 `LowerIfChain` 中，凡源分支直接声明了 `handling = skip` 且降低后顶层不含 `ib` 绑定（或已有 `handling = skip`）时，自动在分支首部补回 `handling = skip`；同时在 `V4DrawEmitter.BindOps` 消除条件 `ib` 前置块与同行内联 `vb1` 的重复绑定。
   - **回归单测**：在 `ConverterV4GraphCompilerTests.cs` 新增 `CombinedDrawTypeVbIbAndStandalonePreSkin_EmitsPreSkinForBothAndPrunesDeadDrawType1Branch` 与 `ConditionalGeometryDraw_PreservesPureHideHandlingSkipBranchesWithoutEmptyIfOrElse`（`136/136` 通过，`port_v2.ini` 全文空分支归零，在线热重载实机验收完美）。
 - **适用边界**：所有将 `DRAW_TYPE == 1` 与 `DRAW_TYPE == 2|4` 合写在同一 `TextureOverride` 段、对原版配件仅做 `DRAW_TYPE == 1` 顶点位移/缩放而不换 `ib`、或在多分支 `IbDraw` 段中部分分支换 `ib` 绘制而另一部分分支仅 `handling = skip` 隐藏子网格的 DX11 角色 Mod。
+
+### KB-083：经典 XXMI `*StockingMap` / `*GlowMap` / `*WengineFX` 战斗发光遮罩图漏识别致进战斗爆光
+- **实机症状**：波可娜 `45c488`（`波可娜-og清凉.7z`）平时显示正常，进战斗触发猎手步态/音擎发光后，腰部、胸口、袖口沿原版衣服轮廓亮出一圈刺眼橙黄色辉光。
+- **取证与排查过程**：
+  1. 对比 `DISABLED_BACKUP_1767180599.Pulchra.ini` 与 `Pulchra.ini`，确认源包内存在 `[TextureOverridePulchrabodyAStockingMap]`（`99c3b4ac`）与 `[TextureOverridePulchrabodyBStockingMap]`（`5829667c`），指向 `PulchrabodyAStockingMap.dds`（`4096×4096`, `DXGI 99 = BC7_UNORM_SRGB`），但转换产物 `port_v2.ini` 与 `PortTextures\` 中完全缺失该贴图；
+  2. 对 `PulchrabodyAStockingMap.dds` 采样 4096 个 BC7 块，4060 块（99.1%）为纯黑（`RGB=0, A=255`），仅 36 块含局部图案——实为作者用来屏蔽原版战斗发光线的发光遮罩图。
+- **根本原因**：早期 ZZMI 导出器常将角色第 5 张额外贴图（战斗自发光/音擎特效贴图）命名为 `*StockingMap`。`Dx11ModFrontend.AttachClassicXxmiSiblingTextures` 原正则仅匹配 `Diffuse|NormalMap|LightMap|MaterialMap`，直接丢弃了 `*StockingMap` / `*GlowMap*` / `*GlowGradient` / `*WengineFx*`，导致游戏战斗时继续叠加原版发光贴图。
+- **通用修复方案**：
+  - 在 `Dx11ModFrontend.cs` 扩展 `siblingRegex` / `dbmtCommentRegex` / `dottedMipRegex` 并新增 `CanonicalizeSiblingSlotKind`，将经典 XXMI 的 `StockingMap`、`GlowMap*`、`GlowGradient`、`WengineFx*` 统一规范化为 `"GlowMap"`（映射至 `Resource\PB\GlowMap` 并打包 DDS），配合 `pb_core.ini` 中的 `BuildGlowMapRoutingBlock`（按 `format` 精确单槽匹配）精准覆盖战斗发光槽位；
+  - 回归单测：`V4Phase3DrawLoweringAndControlFlowTests.ClassicXxmiStockingMap_MapsToSharedPbGlowMapAndPackagesDds`。
+- **适用边界**：所有通过经典 XXMI `[TextureOverride*StockingMap|GlowMap*|GlowGradient|WengineFx*]` + `this = Resource*` 挂载第 5 张战斗发光/音擎遮罩贴图的 DX11 角色 Mod。
+
+### KB-084：2:1 长方形角色贴图在战斗 8 槽位反虚化布局下被 `pb_core.ini` `width == height` 误杀致材质错位
+- **实机症状**：格莉丝 `99786e`（`Grace_Comfortable_2.0.7z`）在战斗/训练场状态下肚皮皮肤呈现明显像素块与异常光照质感。
+- **取证与排查过程**：
+  1. 解码采样 `GraceBodyALightMap.dds`、`GraceBodyAMaterialMap.dds`、`GraceBodyANormalMap.dds`（均为 `4096×2048` 2:1 长方形 DXT1），确认像素通道完全符合绝区零规范、无槽位互反；
+  2. 核查 `Dx12ModService.cs` 的 `pb_core.ini` 模板，发现在战斗 8 槽位反虚化布局（`ps-t5` 反虚化 fmt 99、`ps-t6` LightMap、`ps-t7` MaterialMap）中，判定 `$pb_censor = 1` 的条件写死了 `ps-t7->width == ps-t7->height`。
+- **根本原因**：格莉丝原版 `BodyA` 贴图为 `2048×1024`（`width != height`），导致 `ps-t7->width == ps-t7->height` 恒为假、`$pb_censor` 误判为 `0`；`LightMap` 被错写到 `ps-t5`（反虚化槽位），`MaterialMap`（R=255）被错写到 `ps-t6`（真实 `LightMap` 槽位），真实 `MaterialMap`（`ps-t7`）未被替换，从而将 DXT1 压缩块在光滑皮肤上成倍放大。同类 `width == height` 守卫在 `pb_core.ini` 中共存在 9 处（含 `BuildGlowMapRoutingBlock`）。
+- **通用修复方案**：
+  - 在 `Dx12ModService.cs` 引入 `CharTexDimGuard(slot)`，将 `pb_core.ini` 全部角色贴图尺寸守卫统一放宽为 `width >= 64 && height >= 64 && (w == h || w == h * 2 || h == w * 2)`，放行 1:1 / 2:1 / 1:2 角色贴图的同时继续严格拦截 16:9 屏幕 RT 与 LUT；
+  - 回归单测：`V4Phase3DrawLoweringAndControlFlowTests.PbCoreIni_Allows2To1NonSquareCharacterTextures_ForCensorDetection`。
+- **适用边界**：所有使用 2:1 或 1:2 非正方形 UV 贴图（如 `2048×1024`、`4096×2048`、`1024×512`）的绝区零角色部件。
+
+### KB-085：同角色多皮肤合一与跨角色多形态合集 Mod 丢失副皮肤/副角色及跨目标误撞（Multi-Target Composite）
+- **实机症状**：耀嘉音 `f2051f`（`Astra_Yao_-_Luxurious_Seduction_(QD).7z`，原皮+水晶灯下时装合一）转换后仅原皮 `Body`/`Legs` 生效，时装全部丢失且连双皮共用的 `Hair` 也消失并报 56 根骨骼越界；跨三角色合集 `大中小挽昼 (3in1).zip`（艾尔妲+德蕾琪娜+林德薇恩）仅命中林德薇恩 4 个网格，跳过其余两角色 6 个网格。
+- **取证与排查过程**：
+  1. 核查 `profiles/astra-yao.json` 与源包 4 份 `*Blend.buf`，确认 `AstraBodyBlend.buf`（`max_bone=195`）精确对应 `水晶灯下 / Body`（196 骨，`dx11Ib=02d8a2cb`），`AstraHairBlend.buf`（`max_bone=55`）精确对应共用 `Hair`（56 骨），全包 0 越界；
+  2. `Dx11ProfileMatcher.Match` 仅选最高分单皮肤 `default`，未命中的时装 `02d8a2cb` 在 `default` 下走模糊兜底误撞 `Hair`，其 `max_bone=195` 触发越界保护将整块 `Hair` 连带跳过。
+- **根本原因**：① 缺少跨皮肤/跨角色精确 IB 哈希互斥保护，允许他皮/他角色 IB 在主皮肤走非精确兜底误撞；② 转换器原先仅支持单 `(Profile, Skin)` 匹配，无法在同一输出包内同时编排多套皮肤或多个角色。
+- **通用修复方案**：
+  - 在 `Dx11ConverterIr.cs` 新增 `MatchedSkinTarget`、`AdditionalTargets` 与 `PrimarySkinDx12IbHashes`；
+  - 在 `Dx11ProfileMatcher.cs` 预建全局精确 IB 归属表 `exactIbOwners` 阻断跨目标误撞；在主皮肤匹配后自动执行 **Multi-Target Composite** 附加目标收编（优先同角色其他皮肤、其次其他角色皮肤，严格要求 `KnownDx11Hashes` 精确命中、按 `Dx12IbHash` 去重、跨角色至少命中 1 个真实网格、重名 `PartId` 自动纯 ASCII 消歧为 `S2_Body` / `<charId>_Body`、合并去重 `ShaderFilters`）；
+  - `CollectLearnedMappings` 限定仅回写主皮肤 `Dx12IbHash` 杜绝跨皮肤/跨角色哈希学习污染，同时过滤已覆盖资源的 `_1024` 冗余未匹配告警；
+  - 回归单测：`V4Phase3DrawLoweringAndControlFlowTests.MultiTargetComposite_DualSkinAndCrossCharacter_NoCollisionOrLearnPollution`。
+- **适用边界**：所有单包集成同角色多套官方皮肤（原皮+付费时装）或跨角色多形态合集（如挽昼 艾尔妲+德蕾琪娜+林德薇恩 3in1）的 DX11 Mod。
+
+### KB-086：自包含 `ZZMS`（MergedSkeleton v2）合并骨架 Mod 漏建 `PreSkin` 致全头/全身爆模拉丝
+- **实机症状**：知更鸟 `robin_honmei_knit_free_version.zip` 转换导入后，角色面部正常，但头发和整个身体炸裂出巨型拉伸三角面。
+- **取证与排查过程**：
+  1. `pbmm convert check` 告警显示 `Hair`（`130fe8a9`）与 `Body`（`e7d37ae7`）均「未关联到新的 Position/Blend 顶点流」，同时 `CustomShaderZZMS_Import/Record/Match/Gather` 被当成不兼容引擎耦合特效剥离；
+  2. 拆包分析 `robin.ini` 与 `Shaders/MergedSkeleton_Palette.hlsl` / `MergedSkeleton_Skin.hlsl` / `Blend.buf`：
+     - `[ResourceZZMS_Components]` 以每组 8 个 `uint` 定义 5 组共 331 个合并骨骼槽位及 `(parent, anchor_parent, anchor_self)` 空间对齐锚点；
+     - `Hair`（`0d02423a`）把常规 `vb0`/`vb2`/`draw = 8108, 0` 封装在 `[CommandListZZMS_Skin_130fe8a9]`（`$zzms_table = 3`, `199+66`）；
+     - `Body`（`4a39cf87`, 117,526 顶点）在 `Blend.buf` 中同时引用自身骨骼（`0..186` 中 103 根）和 `Hair` 骨骼（`199..264` 中 4 根，`max_bone = 219 > 187`），推迟到 Draw 期通过 `CommandListZZMS_SkinNow_e7d37ae7` 做 4-bone LBS 蒙皮。
+- **根本原因**：KB-079 仅识别依赖外部 `namespace = MergedSkeleton` / `Character` / `Game\UsePalette` 的旧版合并骨架框架，未识别自包含 `ZZMS`（MergedSkeleton v2）协议，导致 `Hair` 和 `Body` 均未建立 DX12 `PreSkin`，GPU 用 117,526 顶点的新 IB 跨拓扑索引原版数千顶点的 VB0，引发整身爆模拉丝。
+- **通用修复方案**：
+  - **新增通用锚点合并调色板着色器**（`bundled-skills/port-dx12-mods/shaders/generic_zzms_palette_assemble_dx12.{hlsl,cso}`，已签名 SM 6.0 DXIL）：复用 8 槽相干环供骨捕获（`generic_dx12_palette_to_merged_skeleton_dx12.cso`）与源包 `[ResourceZZMS_Components]`，按 `E(parent <- child) = Pool[anchor_parent] * inverse(Pool[anchor_self])` 完成跨部位锚点对齐并单次 `dispatch = 1, 1, 1` 输出列主序 `RWStructuredBuffer<Bone64>` 合并调色板；
+  - **Pass 0b 识别与降级**（`ZzmiExternalFrameworkPass.cs`、`ModExecutionGraph.cs`）：新增 `TryApplySelfContainedZzms`，解析 `ResourceZZMS_Components` 注册供骨方、展开内联型 `CommandListZZMS_Skin_*`、从 `ResourceZZMS_SkinPosition/Blend/Params_*` 为延迟蒙皮目标合成 `vb0`/`vb2`/`draw`、并剥离 DX11 专用 `ZZMS` 延迟壳段与 `PoolZZMS_Out_*` 交换语句；
+  - **PreSkin 组装与发射**（`PreSkinPlanAssemblyPass.cs`、`V4PreSkinEmitter.cs`、`V4CompiledPlan.cs`、`Dx11ProfileMatcher.cs`）：透传合并骨骼上限防 187 骨越界拦截，通过 `PaletteResourceOverride` 将合并 `Bone64` 调色板直接喂给现成 `generic_lbs_skin_dx12.cso`；
+  - **回归单测**：`V4ZzmiMergedSkeletonTests.SelfContainedZzms_MergedSkeletonV2_AssemblesAnchoredPaletteAndSkinsBodyAndHair` 及 `GenericBridgeShaders_ExistInBundledDirectory_AndHaveRetailSignedSm6Dxil`（全量 `492/492` 通过）。
+- **适用边界**：所有采用新一代自包含 `ZZMS`（`ResourceZZMS_Components` + `CommandListZZMS_Skin_*` + `Shaders/MergedSkeleton_*.hlsl`）合并骨架导出的 DX11 角色 Mod。
 
 ---
 

@@ -398,7 +398,8 @@ public sealed class CharacterProfileTests : IDisposable
         var guardedOutfit = BuildSkinIni("14148d98", "6ece1c79", 64626, wrapWithGuard: true);
         Assert.Contains("allow_duplicate_hash = true", guardedDefault);
         Assert.Contains("if $pb_skin_active == 1", guardedDefault);
-        Assert.Contains("post $pb_skin_active = 0", guardedDefault);
+        Assert.Contains("$pb_skin_active = $pb_skin_seen", guardedDefault);
+        Assert.Contains("post $pb_skin_seen = 0", guardedDefault);
 
         var zipDef = CreateZipWithIni("rem-def-guarded.zip", "rem-def-g", "Remielle Default Guarded", "蕾米埃尔", guardedDefault);
         var zipOut = CreateZipWithIni("rem-out-guarded.zip", "rem-out-g", "Remielle Outfit Guarded", "蕾米埃尔", guardedOutfit);

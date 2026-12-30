@@ -139,6 +139,11 @@ internal sealed record Dx11FrontendIr(
     HashSet<string> IbWrapperHasDrawAutoHashes,
     HashSet<string> IbWrapperHasUnconditionalSkipHashes);
 
+internal sealed record MatchedSkinTarget(
+    CharacterProfile Profile,
+    CharacterSkinProfile Skin,
+    string DisambiguationPrefix);
+
 internal sealed record Dx11MatchedModIr(
     AutoConvertPreflightReport Report,
     List<ParsedIniDoc> Inis,
@@ -152,7 +157,9 @@ internal sealed record Dx11MatchedModIr(
     Dictionary<string, LiveMorphRetargetPipeline>? LiveMorphPipelines = null,
     Dictionary<string, TextureComputeShaderInfo>? TextureComputeShaders = null,
     HashSet<string>? IbWrapperHasDrawAutoHashes = null,
-    HashSet<string>? IbWrapperHasUnconditionalSkipHashes = null);
+    HashSet<string>? IbWrapperHasUnconditionalSkipHashes = null,
+    IReadOnlyList<MatchedSkinTarget>? AdditionalTargets = null,
+    HashSet<string>? PrimarySkinDx12IbHashes = null);
 
 internal sealed record BuiltPackageInfo(string ModId, string EntryIniPath);
 

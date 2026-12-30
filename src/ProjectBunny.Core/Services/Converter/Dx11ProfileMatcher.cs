@@ -24,6 +24,16 @@ internal static class Dx11ProfileMatcher
         IReadOnlyList<IReadOnlyList<string>>? multiPartSkeletonGroupsByVbHash,
         out Dx11MatchedModIr matchedIr)
     {
+        var effectiveSkeletonGroups = multiPartSkeletonGroupsByVbHash;
+        if (meg.ZzmiMergedSkeletonDonors.Count >= 2)
+        {
+            var merged = effectiveSkeletonGroups is not null
+                ? new List<IReadOnlyList<string>>(effectiveSkeletonGroups)
+                : new List<IReadOnlyList<string>>();
+            merged.Add(meg.ZzmiMergedSkeletonDonors.Select(d => d.VbDx11Hash).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+            effectiveSkeletonGroups = merged;
+        }
+
         matchedIr = Match(
             meg.Vfs,
             semantics.Frontend,
@@ -31,7 +41,7 @@ internal static class Dx11ProfileMatcher
             candidateProfiles,
             characterOverride,
             skinOverride,
-            multiPartSkeletonGroupsByVbHash);
+            effectiveSkeletonGroups);
 
         if (matchedIr.SelectedProfile is null || matchedIr.SelectedSkin is null)
         {
@@ -257,6 +267,32 @@ internal static class Dx11ProfileMatcher
         var hintedCharIds = DetectCharacterHints(sourcePath, docs, ibDraws, candidateProfiles, characterOverride);
         var hintedSkinTokens = ExtractHintTokens(sourcePath, docs);
 
+        // Pre-index exact DX11 IB hash ownership across all candidate (Profile, Skin) pairs so an IB hash
+        // that explicitly belongs to another skin or character (e.g. paid skin Body `02d8a2cb` in a dual-skin mod,
+        // or Drekina/Eldreda IBs in a Sunbringer 3-in-1 mod) never fuzzy-collides onto an unrelated part (e.g. Hair)
+        // in the primary skin.
+        var exactIbOwners = new Dictionary<string, HashSet<(string CharId, string SkinId)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prof in candidateProfiles)
+        {
+            foreach (var skin in prof.Skins)
+            {
+                foreach (var part in skin.Parts)
+                {
+                    if (part.KnownDx11Hashes is null) continue;
+                    foreach (var h in part.KnownDx11Hashes)
+                    {
+                        if (string.IsNullOrWhiteSpace(h)) continue;
+                        if (!exactIbOwners.TryGetValue(h, out var ownerSet))
+                        {
+                            ownerSet = [];
+                            exactIbOwners[h] = ownerSet;
+                        }
+                        ownerSet.Add((prof.Id.ToLowerInvariant(), skin.SkinId.ToLowerInvariant()));
+                    }
+                }
+            }
+        }
+
         CharacterProfile? bestProfile = null;
         CharacterSkinProfile? bestSkin = null;
         List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)> bestMatches = [];
@@ -282,6 +318,12 @@ internal static class Dx11ProfileMatcher
 
                 foreach (var draw in ibDraws)
                 {
+                    if (!draw.IsNullIb
+                        && exactIbOwners.TryGetValue(draw.Dx11Hash, out var owners)
+                        && !owners.Contains((prof.Id.ToLowerInvariant(), skin.SkinId.ToLowerInvariant())))
+                    {
+                        continue;
+                    }
                     siblingFirstIndicesByHash.TryGetValue(draw.Dx11Hash, out var siblingFirsts);
                     iniSiblingVbByDraw.TryGetValue(draw, out var candidateVbHashes);
                     var match = MatchDrawToSkin(draw, skin, isCharHinted, siblingFirsts, candidateVbHashes);
@@ -541,6 +583,192 @@ internal static class Dx11ProfileMatcher
                 return new Dx11MatchedModIr(
                     new AutoConvertPreflightReport(AutoConvertReadiness.NeedsManualOrAi, sourcePath, null, 0, ibDraws.Count, pureTexOverrides.Count, frontend.HasCustomHlsl, blockers, warnings, []),
                     docs, null, null, [], [], [], frontend.ShapeKeyPipelines, frontend.StrippedSectionNames, frontend.LiveMorphPipelines, frontend.TextureComputeShaders, frontend.IbWrapperHasDrawAutoHashes, frontend.IbWrapperHasUnconditionalSkipHashes);
+            }
+        }
+
+        // Multi-Target Composite Merge:
+        // When a single mod bundles multiple skins of the same character (e.g. Astra Yao default + paid skin)
+        // or multiple characters (e.g. Sunbringer 3-in-1: Eldreda + Drekina + Lindverne), absorb remaining
+        // unmatched draws that EXACTLY match KnownDx11Hashes of additional (Profile, Skin) targets without
+        // colliding on already-claimed Dx12IbHashes, disambiguating duplicate PartIds cleanly.
+        var primarySkinDx12Ibs = bestSkin.Parts
+            .Select(p => p.Dx12IbHash)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var additionalTargets = new List<MatchedSkinTarget>();
+        if (string.IsNullOrWhiteSpace(characterOverride) && string.IsNullOrWhiteSpace(skinOverride))
+        {
+            var matchedDrawSet = bestMatches
+                .Select(m => m.Draw)
+                .ToHashSet(ReferenceEqualityComparer.Instance);
+            var claimedDx12Ibs = bestMatches
+                .Select(m => m.Part.Dx12IbHash)
+                .Concat(bestPureTex.Select(p => p.Part.Dx12IbHash))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var usedPartIds = bestSkin.Parts
+                .Select(p => p.PartId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var compositeParts = new List<CharacterPartProfile>(bestSkin.Parts);
+            var mergedShaders = bestSkin.ShaderFilters is not null
+                ? new List<CharacterShaderFilterProfile>(bestSkin.ShaderFilters)
+                : new List<CharacterShaderFilterProfile>();
+            var seenShaderHashes = mergedShaders
+                .Select(s => s.ShaderHash)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var remainingDraws = ibDraws.Where(d => !matchedDrawSet.Contains(d) && !d.IsNullIb).ToList();
+            if (remainingDraws.Count > 0)
+            {
+                var orderedExtras = candidateProfiles
+                    .SelectMany(p => p.Skins.Select(s => (Profile: p, Skin: s)))
+                    .Where(t => !(t.Profile.Id.Equals(bestProfile.Id, StringComparison.OrdinalIgnoreCase)
+                                  && t.Skin.SkinId.Equals(bestSkin.SkinId, StringComparison.OrdinalIgnoreCase)))
+                    .OrderByDescending(t => t.Profile.Id.Equals(bestProfile.Id, StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ToList();
+
+                var sameCharExtraCount = 1;
+                foreach (var (extraProf, extraSkin) in orderedExtras)
+                {
+                    if (remainingDraws.Count == 0) break;
+
+                    var isSameChar = extraProf.Id.Equals(bestProfile.Id, StringComparison.OrdinalIgnoreCase);
+                    var extraHits = new List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range)>();
+                    foreach (var draw in remainingDraws)
+                    {
+                        var exactPart = extraSkin.Parts.FirstOrDefault(p =>
+                            !claimedDx12Ibs.Contains(p.Dx12IbHash)
+                            && p.KnownDx11Hashes is not null
+                            && p.KnownDx11Hashes.Any(h => h.Equals(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
+                        if (exactPart is null) continue;
+
+                        PartDrawRange? exactRange = null;
+                        if (draw.IndexCount.HasValue)
+                        {
+                            exactRange = exactPart.Ranges.FirstOrDefault(r =>
+                                r.FirstIndex == draw.FirstIndex && r.IndexCount == draw.IndexCount.Value);
+                        }
+                        exactRange ??= exactPart.Ranges.FirstOrDefault(r => r.FirstIndex == draw.FirstIndex);
+                        if (exactRange is null && exactPart.Ranges.Count > 0)
+                        {
+                            var sem = ExtractSemanticPartFromSection(draw.SectionName);
+                            exactRange = sem is not null && sem.Value.SubpartIndex < exactPart.Ranges.Count
+                                ? exactPart.Ranges[sem.Value.SubpartIndex]
+                                : exactPart.Ranges[0];
+                        }
+                        if (exactRange is null) continue;
+                        extraHits.Add((draw, exactPart, exactRange));
+                    }
+
+                    if (extraHits.Count == 0) continue;
+                    // For cross-character absorption, require at least one real mesh draw (with custom IB or PreSkin)
+                    // to prevent accidentally absorbing an unrelated character from a lone incidental hash.
+                    if (!isSameChar && !extraHits.Any(h => !string.IsNullOrEmpty(h.Draw.IndexResource) || h.Part.PreSkin is not null))
+                    {
+                        continue;
+                    }
+
+                    string prefix;
+                    if (isSameChar)
+                    {
+                        sameCharExtraCount++;
+                        prefix = $"S{sameCharExtraCount}";
+                    }
+                    else
+                    {
+                        var safeId = Regex.Replace(extraProf.Id, @"[^A-Za-z0-9]+", "_").Trim('_');
+                        prefix = string.IsNullOrEmpty(safeId) ? $"C{additionalTargets.Count + 2}" : safeId;
+                    }
+
+                    var clonedByOrigIb = new Dictionary<string, CharacterPartProfile>(StringComparer.OrdinalIgnoreCase);
+                    var extraPartMatches = new List<(IbDrawInfo Draw, CharacterPartProfile Part, PartDrawRange Range, VbGroupInfo? VbGroup)>();
+                    foreach (var (draw, origPart, range) in extraHits)
+                    {
+                        if (!clonedByOrigIb.TryGetValue(origPart.Dx12IbHash, out var effectivePart))
+                        {
+                            var desiredPartId = (!isSameChar || usedPartIds.Contains(origPart.PartId))
+                                ? $"{prefix}_{origPart.PartId}"
+                                : origPart.PartId;
+                            while (!usedPartIds.Add(desiredPartId))
+                            {
+                                desiredPartId = $"{desiredPartId}_x";
+                            }
+                            effectivePart = origPart with { PartId = desiredPartId };
+                            clonedByOrigIb[origPart.Dx12IbHash] = effectivePart;
+                            compositeParts.Add(effectivePart);
+                            claimedDx12Ibs.Add(effectivePart.Dx12IbHash);
+                        }
+
+                        var vg = ResolveVbGroup(draw, effectivePart, vbGroups, texcoordByHash, extraSkin);
+                        extraPartMatches.Add((draw, effectivePart, range, vg));
+                        matchedDrawSet.Add(draw);
+                    }
+
+                    RedirectPureSo0BorrowedDrawsToProducerPart(extraPartMatches, vbGroups, texcoordByHash, extraSkin);
+                    bestMatches.AddRange(extraPartMatches);
+                    remainingDraws.RemoveAll(matchedDrawSet.Contains);
+
+                    // Also absorb exact-hash PureTex overrides belonging exclusively to this additional skin's unclaimed parts.
+                    var extraMatchedPtSet = bestPureTex.Select(p => p.Override).ToHashSet(ReferenceEqualityComparer.Instance);
+                    foreach (var pt in pureTexOverrides)
+                    {
+                        if (extraMatchedPtSet.Contains(pt)) continue;
+                        var ptPart = extraSkin.Parts.FirstOrDefault(p =>
+                            !claimedDx12Ibs.Contains(p.Dx12IbHash)
+                            && ((p.KnownDx11Hashes?.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)) == true)
+                                || (p.KnownDx11TextureHashes?.Values.Any(hs => hs.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase))) == true)));
+                        if (ptPart is null) continue;
+                        if (!clonedByOrigIb.TryGetValue(ptPart.Dx12IbHash, out var effectivePtPart))
+                        {
+                            var desiredPartId = (!isSameChar || usedPartIds.Contains(ptPart.PartId))
+                                ? $"{prefix}_{ptPart.PartId}"
+                                : ptPart.PartId;
+                            while (!usedPartIds.Add(desiredPartId))
+                            {
+                                desiredPartId = $"{desiredPartId}_x";
+                            }
+                            effectivePtPart = ptPart with { PartId = desiredPartId };
+                            clonedByOrigIb[ptPart.Dx12IbHash] = effectivePtPart;
+                            compositeParts.Add(effectivePtPart);
+                            claimedDx12Ibs.Add(effectivePtPart.Dx12IbHash);
+                        }
+                        string? slot = null;
+                        if (ptPart.KnownDx11TextureHashes is not null)
+                        {
+                            foreach (var (sKey, sHashes) in ptPart.KnownDx11TextureHashes)
+                            {
+                                if (sHashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    slot = sKey;
+                                    break;
+                                }
+                            }
+                        }
+                        slot ??= InferTextureSlotFromSectionName(pt.SectionName, effectivePtPart.TextureSlotMap);
+                        bestPureTex.Add((pt, effectivePtPart, slot));
+                        extraMatchedPtSet.Add(pt);
+                    }
+
+                    if (extraSkin.ShaderFilters is not null)
+                    {
+                        foreach (var so in extraSkin.ShaderFilters)
+                        {
+                            if (seenShaderHashes.Add(so.ShaderHash))
+                            {
+                                mergedShaders.Add(so);
+                            }
+                        }
+                    }
+
+                    additionalTargets.Add(new MatchedSkinTarget(extraProf, extraSkin, prefix));
+                }
+
+                if (additionalTargets.Count > 0)
+                {
+                    bestSkin = bestSkin with
+                    {
+                        Parts = compositeParts,
+                        ShaderFilters = mergedShaders.Count > 0 ? mergedShaders : bestSkin.ShaderFilters
+                    };
+                }
             }
         }
 
@@ -1165,6 +1393,10 @@ internal static class Dx11ProfileMatcher
             warnings.Add(extWarning);
         }
 
+        var matchedIbResourceKeys = bestMatches
+            .Where(m => !m.Draw.IsNullIb && !string.IsNullOrEmpty(m.Draw.IndexResource))
+            .Select(m => (m.Draw.SourceIni.ToLowerInvariant(), m.Draw.IndexResource!.ToLowerInvariant()))
+            .ToHashSet();
         var unmatchedDraws = ibDraws
             .Where(d => !bestMatches.Any(m => ReferenceEquals(m.Draw, d)
                                               || (m.Draw.SourceIni.Equals(d.SourceIni, StringComparison.OrdinalIgnoreCase)
@@ -1175,6 +1407,9 @@ internal static class Dx11ProfileMatcher
             .ToList();
         var realUnmatchedDraws = unmatchedDraws
             .Except(unmatchedPureSkipDraws)
+            .Where(d => !(Regex.IsMatch(d.SectionName, @"[._]1024$", RegexOptions.IgnoreCase)
+                          && !string.IsNullOrEmpty(d.IndexResource)
+                          && matchedIbResourceKeys.Contains((d.SourceIni.ToLowerInvariant(), d.IndexResource.ToLowerInvariant()))))
             .ToList();
 
         var unmatchedCount = realUnmatchedDraws.Count;
@@ -1264,7 +1499,9 @@ internal static class Dx11ProfileMatcher
             frontend.LiveMorphPipelines,
             frontend.TextureComputeShaders,
             frontend.IbWrapperHasDrawAutoHashes,
-            frontend.IbWrapperHasUnconditionalSkipHashes);
+            frontend.IbWrapperHasUnconditionalSkipHashes,
+            additionalTargets.Count > 0 ? additionalTargets : null,
+            primarySkinDx12Ibs);
     }
 
     private static bool IsPureConditionalOrDirectSkipIbOverride(IbDrawInfo d) =>
@@ -1285,8 +1522,13 @@ internal static class Dx11ProfileMatcher
     public static List<LearnedPartDx11Mapping> CollectLearnedMappings(Dx11MatchedModIr analysis)
     {
         var list = new List<LearnedPartDx11Mapping>();
+        var primaryIbs = analysis.PrimarySkinDx12IbHashes;
         foreach (var (draw, part, _, vg) in analysis.MatchedDraws)
         {
+            if (primaryIbs is not null && !primaryIbs.Contains(part.Dx12IbHash))
+            {
+                continue;
+            }
             var vbHashes = new List<string>();
             if (vg is not null)
             {
@@ -1334,6 +1576,10 @@ internal static class Dx11ProfileMatcher
 
         foreach (var (pt, part, matchedSlot) in analysis.MatchedPureTextures)
         {
+            if (primaryIbs is not null && !primaryIbs.Contains(part.Dx12IbHash))
+            {
+                continue;
+            }
             if (string.IsNullOrWhiteSpace(pt.Dx11Hash)) continue;
             if (VbLikeSectionNameRegex.IsMatch(pt.SectionName)
                 || (part.KnownDx11VbHashes?.Contains(pt.Dx11Hash, StringComparer.OrdinalIgnoreCase) == true))

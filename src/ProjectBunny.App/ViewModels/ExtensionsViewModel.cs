@@ -36,19 +36,24 @@ public partial class HealthCheckItemViewModel : ObservableObject
 
 public sealed class GraphicsRouteOptionViewModel
 {
-    public GraphicsRouteSpec Spec { get; }
+    public GraphicsRouteSpec? Spec { get; }
 
-    public GraphicsRouteOptionViewModel(GraphicsRouteSpec spec, bool isRecommended)
+    public GraphicsRouteOptionViewModel(GraphicsRouteSpec? spec, bool isRecommended)
     {
         Spec = spec;
         IsRecommended = isRecommended;
     }
 
+    public static GraphicsRouteOptionViewModel CreateDisabledOption() => new(null, false);
+
+    public bool IsDisabledOption => Spec is null;
     public bool IsRecommended { get; }
-    public string RouteId => Spec.RouteId;
-    public string DisplayTitle => IsRecommended
-        ? $"{Loc.Pick(Spec.TitleZh, Spec.TitleEn)}  ★ {Loc.Pick("本机推荐", "Recommended")}"
-        : Loc.Pick(Spec.TitleZh, Spec.TitleEn);
+    public string RouteId => Spec?.RouteId ?? string.Empty;
+    public string DisplayTitle => Spec is null
+        ? Loc.Pick("已关闭（不启用图形增强）", "Disabled (Off)")
+        : IsRecommended
+            ? $"{Loc.Pick(Spec.TitleZh, Spec.TitleEn)}  ★ {Loc.Pick("本机推荐", "Recommended")}"
+            : Loc.Pick(Spec.TitleZh, Spec.TitleEn);
 
     public override string ToString() => DisplayTitle;
 }
@@ -316,6 +321,24 @@ public partial class ExtensionsViewModel : ObservableObject
     partial void OnSelectedRouteChanged(GraphicsRouteOptionViewModel? value)
     {
         RebuildSelectedRouteRequirements(value?.Spec);
+        if (_suppressMasterToggleSave || value is null || IsBusy)
+        {
+            return;
+        }
+
+        if (value.IsDisabledOption)
+        {
+            if (!string.IsNullOrWhiteSpace(_state.Settings.ActiveGraphicsRouteId))
+            {
+                _ = DeactivateActiveRouteAsync();
+            }
+            return;
+        }
+
+        if (!value.RouteId.Equals(_state.Settings.ActiveGraphicsRouteId, StringComparison.OrdinalIgnoreCase))
+        {
+            _ = OneClickSetupAndActivateAsync();
+        }
     }
 
     partial void OnOneClickProgressTextChanged(string value)
@@ -363,12 +386,10 @@ public partial class ExtensionsViewModel : ObservableObject
 
     private void RebuildRoutes()
     {
-        var previousId = SelectedRoute?.RouteId
-            ?? (!string.IsNullOrWhiteSpace(_state.Settings.ActiveGraphicsRouteId)
-                ? _state.Settings.ActiveGraphicsRouteId
-                : _cachedGpu?.RecommendedRouteId);
+        var activeId = _state.Settings.ActiveGraphicsRouteId;
 
         AvailableRoutes.Clear();
+        AvailableRoutes.Add(GraphicsRouteOptionViewModel.CreateDisabledOption());
         foreach (var spec in GraphicsExtensionCatalogService.GetBuiltInRoutes())
         {
             var isRec = !string.IsNullOrWhiteSpace(_cachedGpu?.RecommendedRouteId)
@@ -376,9 +397,11 @@ public partial class ExtensionsViewModel : ObservableObject
             AvailableRoutes.Add(new GraphicsRouteOptionViewModel(spec, isRec));
         }
 
-        SelectedRoute = AvailableRoutes.FirstOrDefault(r =>
-                !string.IsNullOrWhiteSpace(previousId) && r.RouteId.Equals(previousId, StringComparison.OrdinalIgnoreCase))
-            ?? AvailableRoutes.FirstOrDefault();
+        _suppressMasterToggleSave = true;
+        SelectedRoute = !string.IsNullOrWhiteSpace(activeId)
+            ? AvailableRoutes.FirstOrDefault(r => r.RouteId.Equals(activeId, StringComparison.OrdinalIgnoreCase)) ?? AvailableRoutes[0]
+            : AvailableRoutes[0];
+        _suppressMasterToggleSave = false;
 
         UpdateActiveRouteBadge();
     }
@@ -539,17 +562,19 @@ public partial class ExtensionsViewModel : ObservableObject
         if (IsBusy) return;
 
         _cachedGpu ??= await Task.Run(() => _state.GpuCapability.DetectSystemCapabilities());
-        var targetOption = SelectedRoute
+        var targetOption = (SelectedRoute is { IsDisabledOption: false } ? SelectedRoute : null)
             ?? AvailableRoutes.FirstOrDefault(r => r.IsRecommended)
-            ?? AvailableRoutes.FirstOrDefault();
+            ?? AvailableRoutes.FirstOrDefault(r => !r.IsDisabledOption);
 
-        if (targetOption is null)
+        if (targetOption?.Spec is null)
         {
             _state.Notify(Loc.Pick("无法启用", "Cannot Activate"), Loc.Pick("未找到可用增强路线。", "No graphics route available."), isError: true);
             return;
         }
 
+        _suppressMasterToggleSave = true;
         SelectedRoute = targetOption;
+        _suppressMasterToggleSave = false;
         var route = targetOption.Spec;
         var gameDir = _state.Settings.GameDirectory;
 
@@ -675,9 +700,23 @@ public partial class ExtensionsViewModel : ObservableObject
                 actRes.Message,
                 isError: !actRes.Success);
         }
+        catch (Exception ex)
+        {
+            var errMsg = Loc.Pick($"自动配置或切换方案失败：{ex.Message}", $"Auto-setup failed: {ex.Message}");
+            OneClickProgressText = errMsg;
+            _state.Notify(Loc.Pick("切换方案失败", "Route Switch Failed"), errMsg, isError: true);
+        }
         finally
         {
             IsBusy = false;
+            var actualId = _state.Settings.ActiveGraphicsRouteId;
+            if (SelectedRoute is null || !SelectedRoute.RouteId.Equals(actualId, StringComparison.OrdinalIgnoreCase))
+            {
+                _suppressMasterToggleSave = true;
+                SelectedRoute = AvailableRoutes.FirstOrDefault(r => r.RouteId.Equals(actualId, StringComparison.OrdinalIgnoreCase))
+                    ?? AvailableRoutes.FirstOrDefault();
+                _suppressMasterToggleSave = false;
+            }
         }
     }
 
@@ -920,6 +959,7 @@ public partial class ExtensionsViewModel : ObservableObject
 
             _suppressMasterToggleSave = true;
             EnableExtraDllInjection = _state.Settings.EnableExtraDllInjection;
+            SelectedRoute = AvailableRoutes.FirstOrDefault(r => r.IsDisabledOption) ?? AvailableRoutes.FirstOrDefault();
             _suppressMasterToggleSave = false;
             OneClickProgressText = string.Empty;
             UpdateActiveRouteBadge();
