@@ -64,7 +64,10 @@ internal static class V4DrawEmitter
             dst.AppendLine($"hash = {part.Dx12IbHash}");
             if (drawRange is { IndexCount: > 0 })
             {
-                dst.AppendLine("match_indexed_draw = 1");
+                if (part.MatchViaVb != true)
+                {
+                    dst.AppendLine("match_indexed_draw = 1");
+                }
                 dst.AppendLine($"match_first_index = {drawRange.FirstIndex}");
                 dst.AppendLine($"match_index_count = {drawRange.IndexCount}");
                 dst.AppendLine($"match_instance_count = {Math.Max(1, drawRange.Instances)}");
@@ -197,6 +200,145 @@ internal static class V4DrawEmitter
             }
         }
 
+        // 6b. Part-scoped DX12 PS overrides/filters for VFX skip parts:
+        // - When `MatchViaVb == true` (dynamic particle ring buffers whose VB0/IB hashes resize dynamically at runtime),
+        //   emit direct `[ShaderOverride_V4_PartPs_<Part>]` (`if $pb_active == 1 && index_count == N / handling = skip`)
+        //   so the skip never misses due to ring-buffer growth or `frame_number` Present-thread straddling.
+        // - Otherwise (`MatchViaVb != true`), emit a `filter_index` ShaderOverride and guard the IB TextureOverride on `ps == fi`.
+        var partPsFilterByPartId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var directPsSkipHandledPartIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nextPartPsFilterIndex = 8901;
+        var skipPartsWithPs = plan.DrawPlans
+            .Where(dp => (dp.GeometryMerge?.DrawKind ?? CompiledDrawKind.StandardGeometry) is CompiledDrawKind.SkipOnlyRangeDraw or CompiledDrawKind.NullIbSkip
+                         && !string.IsNullOrWhiteSpace(dp.TargetPart.Dx12PsHash))
+            .Select(dp => dp.TargetPart)
+            .Concat(plan.PureTexPlans
+                .Where(p => p.Override.IsSkipOnly && !string.IsNullOrWhiteSpace(p.TargetPart.Dx12PsHash))
+                .Select(p => p.TargetPart));
+        foreach (var skipPart in skipPartsWithPs)
+        {
+            if (partPsFilterByPartId.ContainsKey(skipPart.PartId) || directPsSkipHandledPartIds.Contains(skipPart.PartId))
+            {
+                continue;
+            }
+
+            var psHashes = skipPart.Dx12PsHash!
+                .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (psHashes.Length == 0) continue;
+
+            if (skipPart.MatchViaVb == true)
+            {
+                directPsSkipHandledPartIds.Add(skipPart.PartId);
+                var idxCounts = plan.DrawPlans
+                    .Where(dp => dp.TargetPart.PartId.Equals(skipPart.PartId, StringComparison.OrdinalIgnoreCase)
+                                 && dp.TargetRange.IndexCount > 0)
+                    .Select(dp => dp.TargetRange.IndexCount)
+                    .Concat(skipPart.Ranges.Where(r => r.IndexCount > 0).Select(r => r.IndexCount))
+                    .Distinct()
+                    .OrderBy(c => c)
+                    .ToList();
+
+                var innerSkipLines = new List<string>();
+                var hasUncondDirectSkip = false;
+                foreach (var dp in plan.DrawPlans.Where(d =>
+                             d.TargetPart.PartId.Equals(skipPart.PartId, StringComparison.OrdinalIgnoreCase)
+                             && (d.GeometryMerge?.DrawKind ?? CompiledDrawKind.StandardGeometry) is CompiledDrawKind.SkipOnlyRangeDraw or CompiledDrawKind.NullIbSkip))
+                {
+                    var printed = dp.Operations is { Count: > 0 }
+                        ? LoweredDrawOpPrinter.PrintOps(PresentAndControlFlowPass.OptimizeDrawOps(dp.Operations)).TrimEnd()
+                        : "handling = skip";
+                    if (string.IsNullOrWhiteSpace(printed)
+                        || printed.Trim().Equals("handling = skip", StringComparison.OrdinalIgnoreCase)
+                        || Regex.IsMatch(printed.Trim(), @"^if\s+1\s*\r?\n\s*handling\s*=\s*skip\s*\r?\nendif$", RegexOptions.IgnoreCase))
+                    {
+                        hasUncondDirectSkip = true;
+                        break;
+                    }
+                    if (!innerSkipLines.Contains(printed, StringComparer.Ordinal))
+                    {
+                        innerSkipLines.Add(printed);
+                    }
+                }
+                if (!hasUncondDirectSkip)
+                {
+                    foreach (var pt in plan.PureTexPlans.Where(p =>
+                                 p.Override.IsSkipOnly
+                                 && p.TargetPart.PartId.Equals(skipPart.PartId, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var printed = pt.Operations is { Count: > 0 }
+                            ? LoweredDrawOpPrinter.PrintOps(PresentAndControlFlowPass.OptimizeDrawOps(pt.Operations)).TrimEnd()
+                            : "handling = skip";
+                        if (string.IsNullOrWhiteSpace(printed)
+                            || printed.Trim().Equals("handling = skip", StringComparison.OrdinalIgnoreCase)
+                            || Regex.IsMatch(printed.Trim(), @"^if\s+1\s*\r?\n\s*handling\s*=\s*skip\s*\r?\nendif$", RegexOptions.IgnoreCase))
+                        {
+                            hasUncondDirectSkip = true;
+                            break;
+                        }
+                        if (!innerSkipLines.Contains(printed, StringComparer.Ordinal))
+                        {
+                            innerSkipLines.Add(printed);
+                        }
+                    }
+                }
+
+                var innerBody = hasUncondDirectSkip || innerSkipLines.Count == 0
+                    ? "handling = skip"
+                    : string.Join(Environment.NewLine, innerSkipLines);
+                var countExpr = idxCounts.Count switch
+                {
+                    0 => null,
+                    1 => $"index_count == {idxCounts[0]}",
+                    _ => "(" + string.Join(" || ", idxCounts.Select(c => $"index_count == {c}")) + ")"
+                };
+                var outerCond = countExpr is not null
+                    ? $"$pb_active == 1 && {countExpr}"
+                    : "$pb_active == 1";
+
+                var safePart = Regex.Replace(skipPart.PartId, @"[^A-Za-z0-9_]", "_");
+                for (var hIdx = 0; hIdx < psHashes.Length; hIdx++)
+                {
+                    var psHash = psHashes[hIdx];
+                    if (!emittedFilterHashes.Add($"directskip:{psHash}")) continue;
+                    var secSuffix = psHashes.Length == 1 ? string.Empty : $"_{hIdx + 1}";
+                    bodySb.AppendLine($"[ShaderOverride_V4_PartPs_{safePart}{secSuffix}]");
+                    bodySb.AppendLine($"hash = {psHash}");
+                    bodySb.AppendLine("allow_duplicate_hash = true");
+                    bodySb.AppendLine($"if {outerCond}");
+                    foreach (var rawLine in innerBody.Replace("\r\n", "\n").Split('\n'))
+                    {
+                        if (!string.IsNullOrWhiteSpace(rawLine))
+                        {
+                            bodySb.AppendLine($"    {rawLine}");
+                        }
+                    }
+                    bodySb.AppendLine("endif");
+                    bodySb.AppendLine();
+                }
+                continue;
+            }
+
+            var primaryPsHash = psHashes[0];
+            while (skin.ShaderFilters?.Any(f => f.FilterIndex == nextPartPsFilterIndex) == true)
+            {
+                nextPartPsFilterIndex++;
+            }
+            var fi = nextPartPsFilterIndex++;
+            partPsFilterByPartId[skipPart.PartId] = fi;
+            for (var hIdx = 0; hIdx < psHashes.Length; hIdx++)
+            {
+                var psHash = psHashes[hIdx];
+                if (!emittedFilterHashes.Add(psHash)) continue;
+                var safePart = Regex.Replace(skipPart.PartId, @"[^A-Za-z0-9_]", "_");
+                var secSuffix = psHashes.Length == 1 ? string.Empty : $"_{hIdx + 1}";
+                bodySb.AppendLine($"[ShaderOverride_V4_PartPs_{safePart}{secSuffix}]");
+                bodySb.AppendLine($"hash = {psHash}");
+                bodySb.AppendLine("allow_duplicate_hash = true");
+                bodySb.AppendLine($"filter_index = {fi}");
+                bodySb.AppendLine();
+            }
+        }
+
         // 7. PreSkin plans, V4 advanced chains, multi-part skeleton assembly, hoisted bakes & standalone CS.
         V4PreSkinEmitter.Emit(plan, assets, bodySb);
 
@@ -269,12 +411,25 @@ internal static class V4DrawEmitter
 
             if (drawKind is CompiledDrawKind.NullIbSkip or CompiledDrawKind.SkipOnlyPreSkinProducer)
             {
+                if (drawKind == CompiledDrawKind.NullIbSkip && directPsSkipHandledPartIds.Contains(part.PartId))
+                {
+                    continue;
+                }
                 var skipKey = $"{drawHash}:{range.FirstIndex}:{range.IndexCount}";
                 if (realDrawRangeKeys.Contains(skipKey)) continue;
 
                 bodySb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
                 EmitDrawMatchHeaders(bodySb, part, range);
-                bodySb.AppendLine("handling = skip");
+                if (partPsFilterByPartId.TryGetValue(part.PartId, out var nullSkipPsFi))
+                {
+                    bodySb.AppendLine($"if ps == {nullSkipPsFi}");
+                    bodySb.AppendLine("    handling = skip");
+                    bodySb.AppendLine("endif");
+                }
+                else
+                {
+                    bodySb.AppendLine("handling = skip");
+                }
 
                 var skipFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (flagAssignmentsByDrawHash.TryGetValue(drawHash, out var extraSkipFlags))
@@ -310,6 +465,10 @@ internal static class V4DrawEmitter
 
             if (drawKind is CompiledDrawKind.ReplacedPreSkinEmptySubpartSkip or CompiledDrawKind.SkipOnlyRangeDraw)
             {
+                if (drawKind == CompiledDrawKind.SkipOnlyRangeDraw && directPsSkipHandledPartIds.Contains(part.PartId))
+                {
+                    continue;
+                }
                 var skipKey = $"{drawHash}:{range.FirstIndex}:{range.IndexCount}";
                 if (realDrawRangeKeys.Contains(skipKey)) continue;
 
@@ -325,11 +484,9 @@ internal static class V4DrawEmitter
                     ? LoweredDrawOpPrinter.PrintOps(dp.Operations).TrimEnd()
                     : null;
 
-                if (string.IsNullOrWhiteSpace(conditionalSkipBody))
-                {
-                    bodySb.AppendLine("handling = skip");
-                }
-                else if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
+                if (!string.IsNullOrWhiteSpace(conditionalSkipBody)
+                    && part.MatchViaVb != true
+                    && (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0))
                 {
                     bodySb.AppendLine("$pb_active = 1");
                 }
@@ -356,9 +513,25 @@ internal static class V4DrawEmitter
                         if (skipFlags.Add(vn)) bodySb.AppendLine(fl);
                     }
                 }
-                if (!string.IsNullOrWhiteSpace(conditionalSkipBody))
+
+                var effectiveRangeSkipBody = string.IsNullOrWhiteSpace(conditionalSkipBody)
+                    ? "handling = skip"
+                    : conditionalSkipBody;
+                if (partPsFilterByPartId.TryGetValue(part.PartId, out var rangePsFi))
                 {
-                    bodySb.AppendLine(conditionalSkipBody);
+                    bodySb.AppendLine($"if ps == {rangePsFi}");
+                    foreach (var rawLine in effectiveRangeSkipBody.Replace("\r\n", "\n").Split('\n'))
+                    {
+                        if (!string.IsNullOrWhiteSpace(rawLine))
+                        {
+                            bodySb.AppendLine($"    {rawLine}");
+                        }
+                    }
+                    bodySb.AppendLine("endif");
+                }
+                else
+                {
+                    bodySb.AppendLine(effectiveRangeSkipBody);
                 }
                 bodySb.AppendLine();
                 continue;
@@ -507,7 +680,7 @@ internal static class V4DrawEmitter
         // both conditionally skipping FaceShadow) are merged into one section instead of dropping the 2nd override.
         var ptIdx = 0;
         foreach (var skipGroup in plan.PureTexPlans
-                     .Where(p => p.Override.IsSkipOnly)
+                     .Where(p => p.Override.IsSkipOnly && !directPsSkipHandledPartIds.Contains(p.TargetPart.PartId))
                      .GroupBy(p => $"{GetDrawMatchHash(p.TargetPart).ToLowerInvariant()}|{p.TargetPart.PartId.ToLowerInvariant()}", StringComparer.OrdinalIgnoreCase))
         {
             ptIdx++;
@@ -535,6 +708,21 @@ internal static class V4DrawEmitter
                 ? "handling = skip"
                 : string.Join(Environment.NewLine, skipBodies);
 
+            if (partPsFilterByPartId.TryGetValue(firstPt.TargetPart.PartId, out var partPsFi))
+            {
+                var wrappedSb = new StringBuilder();
+                wrappedSb.AppendLine($"if ps == {partPsFi}");
+                foreach (var rawLine in skipBody.Replace("\r\n", "\n").Split('\n'))
+                {
+                    if (!string.IsNullOrWhiteSpace(rawLine))
+                    {
+                        wrappedSb.AppendLine($"    {rawLine}");
+                    }
+                }
+                wrappedSb.Append("endif");
+                skipBody = wrappedSb.ToString();
+            }
+
             var skipRanges = firstPt.TargetPart.Ranges
                 .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
                 .ToList();
@@ -553,7 +741,8 @@ internal static class V4DrawEmitter
                     var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
                     bodySb.AppendLine($"[TextureOverride_{firstPt.TargetPart.PartId}_Skip_{ptIdx}{rangeSuffix}]");
                     EmitDrawMatchHeaders(bodySb, firstPt.TargetPart, rng);
-                    if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
+                    if (firstPt.TargetPart.MatchViaVb != true
+                        && (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0))
                     {
                         bodySb.AppendLine("$pb_active = 1");
                     }
@@ -565,7 +754,8 @@ internal static class V4DrawEmitter
             {
                 bodySb.AppendLine($"[TextureOverride_{firstPt.TargetPart.PartId}_Skip_{ptIdx}]");
                 EmitDrawMatchHeaders(bodySb, firstPt.TargetPart);
-                if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
+                if (firstPt.TargetPart.MatchViaVb != true
+                    && (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0))
                 {
                     bodySb.AppendLine("$pb_active = 1");
                 }
@@ -622,11 +812,21 @@ internal static class V4DrawEmitter
             var combinedOps = new List<LoweredDrawOp>();
             var allowDup = false;
             var needsSkinActiveGuard = false;
+            V4SalvagedPsEpiloguePlan? epiloguePlan = null;
 
             foreach (var pt in partGroup)
             {
                 if (pt.AllowDuplicateHash) allowDup = true;
                 if (pt.NeedsSkinActiveGuard) needsSkinActiveGuard = true;
+                if (epiloguePlan is null)
+                {
+                    var secLookup = pt.SourceSection?.Name ?? pt.Override.SectionName;
+                    if (!string.IsNullOrWhiteSpace(secLookup)
+                        && plan.Graph.SalvagedPsEpilogueByOverrideSection.TryGetValue(secLookup, out var foundEpilogue))
+                    {
+                        epiloguePlan = foundEpilogue;
+                    }
+                }
                 if (pt.Operations is not { Count: > 0 }) continue;
                 var slotKey = pt.TargetSlot ?? $"raw:{pt.Override.SectionName}";
                 if (!string.IsNullOrWhiteSpace(pt.TargetSlot) && !seenSlotKeys.Add(slotKey)) continue;
@@ -658,11 +858,13 @@ internal static class V4DrawEmitter
                 }
             }
 
-            if (combinedOps.Count == 0) continue;
+            if (combinedOps.Count == 0 && epiloguePlan is null) continue;
 
-            var boundPtOps = BindOps(combinedOps, null, null, null, null, matCapSet, false);
-            var ptText = LoweredDrawOpPrinter.PrintOps(boundPtOps);
-            if (string.IsNullOrWhiteSpace(ptText)) continue;
+            var boundPtOps = combinedOps.Count > 0
+                ? BindOps(combinedOps, null, null, null, null, matCapSet, false)
+                : [];
+            var ptText = boundPtOps.Count > 0 ? LoweredDrawOpPrinter.PrintOps(boundPtOps) : string.Empty;
+            if (string.IsNullOrWhiteSpace(ptText) && epiloguePlan is null) continue;
 
             var hasConditionalSkip = ContainsHandlingSkip(boundPtOps);
             var hasSetTextures = ptText.Contains(Dx12ModService.SharedSetTexturesCommandListName, StringComparison.OrdinalIgnoreCase);
@@ -751,7 +953,7 @@ internal static class V4DrawEmitter
                     if (allowDup) bodySb.AppendLine("allow_duplicate_hash = true");
 
                     string? callerDrawCsName = null;
-                    if (!hasConditionalSkip && dedicatedPtFilterIndex is not null)
+                    if (!hasConditionalSkip && (dedicatedPtFilterIndex is not null || epiloguePlan is not null))
                     {
                         callerDrawStubIdx++;
                         var safeSubStub = Regex.Replace(rng.SubpartName ?? $"R{rng.FirstIndex}", @"[^A-Za-z0-9_]", "_");
@@ -766,12 +968,29 @@ internal static class V4DrawEmitter
                         inlinedFlagDrawHashes.Add(drawHash);
                         foreach (var fl in extraPtFlags) execSb.AppendLine(fl);
                     }
-                    EmitPureTexBody(execSb);
+                    if (epiloguePlan is not null)
+                    {
+                        foreach (var preLine in epiloguePlan.PreDrawCommonLines)
+                        {
+                            execSb.AppendLine(preLine);
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(ptText))
+                    {
+                        EmitPureTexBody(execSb);
+                    }
                     if (!hasConditionalSkip)
                     {
                         if (callerDrawCsName is not null)
                         {
                             execSb.AppendLine($"run = {callerDrawCsName}");
+                            if (epiloguePlan is not null)
+                            {
+                                foreach (var postLine in epiloguePlan.PostDrawResetLines)
+                                {
+                                    execSb.AppendLine(postLine);
+                                }
+                            }
                         }
                         else
                         {
@@ -798,6 +1017,10 @@ internal static class V4DrawEmitter
                     {
                         bodySb.AppendLine($"[{callerDrawCsName}]");
                         bodySb.AppendLine("scope = caller");
+                        if (epiloguePlan is not null)
+                        {
+                            bodySb.AppendLine($"ps_epilogue = {epiloguePlan.EpilogueRelativePath}");
+                        }
                         bodySb.AppendLine($"drawindexed = {rng.IndexCount}, {rng.FirstIndex}, 0");
                         bodySb.AppendLine();
                     }
@@ -1450,7 +1673,20 @@ internal static class V4DrawEmitter
                     {
                         mapped = newVb;
                     }
-                    var prep = bind.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase) && isConditionalGeom && conditionalPrependedOps is not null
+                    var isCondIbBind = bind.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase)
+                        && isConditionalGeom
+                        && conditionalPrependedOps is not null;
+                    if (isCondIbBind
+                        && result.Count > 0
+                        && result[^1] is ResourceBindOp { TargetSlot: var prevSlot, ResourceRef: var prevVb1 }
+                        && prevSlot.Equals("vb1", StringComparison.OrdinalIgnoreCase)
+                        && conditionalPrependedOps!.Any(p =>
+                            p is RawPassthroughOp raw
+                            && raw.Text.Trim().Equals($"vb1 = {prevVb1}", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        result.RemoveAt(result.Count - 1);
+                    }
+                    var prep = isCondIbBind
                         ? conditionalPrependedOps
                         : (bind.PrependedOps is not null
                             ? BindOps(bind.PrependedOps, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1, borrowedByIndex, runTargetRenameMap)
@@ -1629,6 +1865,11 @@ internal static class V4DrawEmitter
         foreach (var cs in plan.StandaloneCbvPatchSections) set.Add(cs.Name);
         foreach (var cs in plan.StandaloneMorphSections) set.Add(cs.Name);
         foreach (var sk in plan.MultiPartSkeletonPlans) set.Add(sk.BarrierCommandListName);
+        if (plan.ZzmiMergedSkeletonPlan is { } ms)
+        {
+            set.Add(ms.AssembleSectionName);
+            foreach (var d in ms.Donors) set.Add(d.GatherSectionName);
+        }
         foreach (var ob in plan.OffscreenBakePlans) set.Add(ob.Source.TriggerCommandListName);
         foreach (var cb in plan.ComputeBakePlans) set.Add(cb.Source.HoistedCommandListName);
         return set;

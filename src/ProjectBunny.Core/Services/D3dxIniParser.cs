@@ -36,7 +36,7 @@ public static partial class D3dxIniParser
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex FileRefRegex = new(
-        @"^[ \t]*(include(?:_recursive)?|filename|[vphdgcs]s)[ \t]*=[ \t]*([^;\r\n]+)",
+        @"^[ \t]*(include(?:_recursive)?|filename|[vphdgcs]s|ps_epilogue)[ \t]*=[ \t]*([^;\r\n]+)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex OverrideSectionRegex = new(
@@ -1023,6 +1023,153 @@ public static partial class D3dxIniParser
                         return before + newLine;
                     }
                     return before + newLine + newLine + after;
+                }
+
+                return string.Concat(iniText.AsSpan(0, start), cleanedBlock, iniText.AsSpan(end));
+            }
+        }
+
+        return iniText;
+    }
+
+    public static IReadOnlyList<string> GetExtraLibraries(string iniText)
+    {
+        var raw = ReadGlobalSectionKey(iniText, "System", "extra_libraries", allowSemicolonList: true);
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return [];
+        }
+
+        var items = new List<string>();
+        var sb = new StringBuilder();
+        var inQuotes = false;
+        foreach (var ch in raw)
+        {
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (!inQuotes && ch == ';')
+            {
+                var token = sb.ToString().Trim();
+                if (!string.IsNullOrEmpty(token))
+                {
+                    items.Add(token);
+                }
+                sb.Clear();
+                continue;
+            }
+
+            sb.Append(ch);
+        }
+
+        var tail = sb.ToString().Trim();
+        if (!string.IsNullOrEmpty(tail))
+        {
+            items.Add(tail);
+        }
+
+        return items;
+    }
+
+    public static string SetExtraLibraries(
+        string iniText,
+        IReadOnlyList<string> dllPaths,
+        bool allowExtraSwapChainHooks = true,
+        bool bypassForeignPrivateDevices = true)
+    {
+        var newLine = iniText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var cleanedPaths = dllPaths
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p => p.Trim().Trim('"'))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (cleanedPaths.Count == 0)
+        {
+            iniText = RemoveSectionKey(iniText, "System", "extra_libraries", newLine);
+            iniText = RemoveSectionKey(iniText, "System", "allow_extra_swapchain_hooks", newLine);
+            iniText = RemoveSectionKey(iniText, "System", "bypass_foreign_private_devices", newLine);
+            return iniText;
+        }
+
+        var formatted = string.Join("; ", cleanedPaths.Select(p => $"\"{p}\""));
+        iniText = UpsertSectionKey(iniText, "System", "extra_libraries", formatted, newLine);
+        iniText = UpsertSectionKey(iniText, "System", "allow_extra_swapchain_hooks", allowExtraSwapChainHooks ? "1" : "0", newLine);
+        iniText = UpsertSectionKey(iniText, "System", "bypass_foreign_private_devices", bypassForeignPrivateDevices ? "1" : "0", newLine);
+        return iniText;
+    }
+
+    private static string? ReadGlobalSectionKey(string iniText, string sectionName, string key, bool allowSemicolonList = false)
+    {
+        var headers = SectionRegex.Matches(iniText);
+        var keyRegex = new Regex($@"^[ \t]*{Regex.Escape(key)}[ \t]*=[ \t]*([^\r\n]*)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        string? lastVal = null;
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (!headers[i].Groups[1].Value.Trim().Equals(sectionName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var start = headers[i].Index + headers[i].Length;
+            var end = i + 1 < headers.Count ? headers[i + 1].Index : iniText.Length;
+            var block = iniText[start..end];
+            foreach (Match m in keyRegex.Matches(block))
+            {
+                var rawVal = m.Groups[1].Value;
+                lastVal = allowSemicolonList ? rawVal.Trim() : StripUnquotedIniComment(rawVal).Trim();
+            }
+        }
+
+        return lastVal;
+    }
+
+    private static string StripUnquotedIniComment(string lineValue)
+    {
+        var inQuotes = false;
+        for (var i = 0; i < lineValue.Length; i++)
+        {
+            if (lineValue[i] == '"')
+            {
+                inQuotes = !inQuotes;
+            }
+            else if (!inQuotes && lineValue[i] == ';')
+            {
+                // Note: inside extra_libraries, unquoted ';' separates items unless preceded by comment;
+                // only treat ';' as inline comment for non-list keys, so keep full line for extra_libraries.
+                break;
+            }
+        }
+        return lineValue;
+    }
+
+    private static string RemoveSectionKey(string iniText, string sectionName, string key, string newLine)
+    {
+        var headers = SectionRegex.Matches(iniText);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (headers[i].Groups[1].Value.Trim().Equals(sectionName, StringComparison.OrdinalIgnoreCase))
+            {
+                var headerStart = headers[i].Index;
+                var start = headers[i].Index + headers[i].Length;
+                var end = i + 1 < headers.Count ? headers[i + 1].Index : iniText.Length;
+                var block = iniText[start..end];
+                var cleanedBlock = Regex.Replace(
+                    block,
+                    $@"^[ \t]*{Regex.Escape(key)}[ \t]*=[ \t]*[^\r\n]*(?:\r?\n|$)",
+                    string.Empty,
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+                if (string.IsNullOrWhiteSpace(cleanedBlock))
+                {
+                    var before = iniText[..headerStart].TrimEnd('\r', '\n');
+                    var after = iniText[end..].TrimStart('\r', '\n');
+                    return string.IsNullOrEmpty(after)
+                        ? before + newLine
+                        : before + newLine + newLine + after;
                 }
 
                 return string.Concat(iniText.AsSpan(0, start), cleanedBlock, iniText.AsSpan(end));

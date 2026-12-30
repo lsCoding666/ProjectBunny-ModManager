@@ -85,7 +85,7 @@ public sealed class Dx12ModService
     {
         ".ini", ".buf", ".bin", ".ib", ".vb", ".vb0", ".vb1", ".vb2", ".vb3", ".fmt", ".raw", ".dat",
         ".assets", ".asset", ".bytes", ".res",
-        ".dds", ".hlsl", ".hlsli", ".cso", ".dxil", ".dxbc", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp",
+        ".dds", ".hlsl", ".hlsli", ".cso", ".dxil", ".dxilp", ".dxbc", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp",
         ".md", ".txt", ".json", ".tsv", ".csv"
     };
 

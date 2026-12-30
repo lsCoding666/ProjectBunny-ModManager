@@ -109,6 +109,38 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        // Attach standalone vanilla-topology PreSkin-only VB overrides (e.g. `[TextureOverrideAugEldHornsBlend]`
+        // replacing `vb0` + `vb2` under `DRAW_TYPE == 1` while intentionally keeping the game's vanilla IB and UV `vb1`).
+        var drawClaimedPartIbs = plan.DrawPlans
+            .Select(d => d.TargetPart.Dx12IbHash)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var usedVbGroups = plan.DrawPlans
+            .Where(d => d.VbGroup is not null)
+            .Select(d => d.VbGroup!)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var vg in semantics.Frontend.VbGroups)
+        {
+            if (usedVbGroups.Contains(vg) || !string.IsNullOrEmpty(vg.TexcoordResource))
+            {
+                continue;
+            }
+            var hasPosAndBlend = vg.Variants.Count > 0
+                || (!string.IsNullOrEmpty(vg.PositionResource) && !string.IsNullOrEmpty(vg.BlendResource));
+            if (!hasPosAndBlend)
+            {
+                continue;
+            }
+            var deformPart = plan.SelectedSkin.Parts.FirstOrDefault(p =>
+                p.PreSkin is not null
+                && !drawClaimedPartIbs.Contains(p.Dx12IbHash)
+                && !preSkinAddedParts.Contains(p.Dx12IbHash)
+                && GetEffectiveDx11VbHashes(p).Contains(vg.Dx11Hash));
+            if (deformPart is not null && preSkinAddedParts.Add(deformPart.Dx12IbHash))
+            {
+                plan.PreSkinPlans.Add(new CompiledPreSkinPlan(deformPart, vg, ResolveVbSource(vg)));
+            }
+        }
+
         foreach (var (ov, part, targetSlot) in matchedIr.MatchedPureTextures)
         {
             IniSectionNode? srcSec = null;
@@ -364,8 +396,11 @@ internal static class Dx11ProfileMatcher
                     if (part is null && pt.IsSkipOnly)
                     {
                         part = skin.Parts.FirstOrDefault(p =>
-                            p.KnownDx11VbHashes is not null
-                            && p.KnownDx11VbHashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
+                            (p.KnownDx11VbHashes is not null
+                             && p.KnownDx11VbHashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))
+                            || (p.KnownDx11TextureHashes is not null
+                                && p.KnownDx11TextureHashes.Values.Any(hashes =>
+                                    hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)))));
                     }
 
                     if (part is null && !pt.IsSkipOnly && !pt.IsFlagOnly)
@@ -1130,11 +1165,22 @@ internal static class Dx11ProfileMatcher
             warnings.Add(extWarning);
         }
 
-        var unmatchedCount = ibDraws.Count - bestMatches.Count;
+        var unmatchedDraws = ibDraws
+            .Where(d => !bestMatches.Any(m => ReferenceEquals(m.Draw, d)
+                                              || (m.Draw.SourceIni.Equals(d.SourceIni, StringComparison.OrdinalIgnoreCase)
+                                                  && m.Draw.SectionName.Equals(d.SectionName, StringComparison.OrdinalIgnoreCase))))
+            .ToList();
+        var unmatchedPureSkipDraws = unmatchedDraws
+            .Where(IsPureConditionalOrDirectSkipIbOverride)
+            .ToList();
+        var realUnmatchedDraws = unmatchedDraws
+            .Except(unmatchedPureSkipDraws)
+            .ToList();
+
+        var unmatchedCount = realUnmatchedDraws.Count;
         if (unmatchedCount > 0)
         {
-            var unmatchedNames = ibDraws
-                .Where(d => !bestMatches.Any(m => ReferenceEquals(m.Draw, d) || (m.Draw.SourceIni.Equals(d.SourceIni, StringComparison.OrdinalIgnoreCase) && m.Draw.SectionName.Equals(d.SectionName, StringComparison.OrdinalIgnoreCase))))
+            var unmatchedNames = realUnmatchedDraws
                 .Select(d => $"{d.SectionName}({d.Dx11Hash})")
                 .Take(6);
             warnings.Add($"有 {unmatchedCount} 个附加网格未在当前皮肤指纹中登记，转换时将跳过：{string.Join(", ", unmatchedNames)}（如该部位已抓帧为 Part3/Part4，可在「抓帧建档」用「隐藏看部位」确认并改名为对应部位名如 Tail/Wings 后覆盖入库）");
@@ -1146,13 +1192,13 @@ internal static class Dx11ProfileMatcher
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unmatchedSkipOverrides = pureTexOverrides
             .Where(p => p.IsSkipOnly && !matchedSkipHashes.Contains(p.Dx11Hash))
+            .Select(p => $"{p.SectionName}({p.Dx11Hash})")
+            .Concat(unmatchedPureSkipDraws.Select(d => $"{d.SectionName}({d.Dx11Hash})"))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (unmatchedSkipOverrides.Count > 0)
         {
-            var unmatchedSkipLabels = unmatchedSkipOverrides
-                .Select(p => $"{p.SectionName}({p.Dx11Hash})")
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(6);
+            var unmatchedSkipLabels = unmatchedSkipOverrides.Take(6);
             warnings.Add($"有 {unmatchedSkipOverrides.Count} 个原版部件隐藏段（handling = skip）未在当前皮肤指纹中命中，转换时已略过：{string.Join(", ", unmatchedSkipLabels)}（若进游戏有原版衣饰重叠，请在对应角色站场时用 skin-probe 补齐缺失部位指纹）");
         }
 
@@ -1220,6 +1266,13 @@ internal static class Dx11ProfileMatcher
             frontend.IbWrapperHasDrawAutoHashes,
             frontend.IbWrapperHasUnconditionalSkipHashes);
     }
+
+    private static bool IsPureConditionalOrDirectSkipIbOverride(IbDrawInfo d) =>
+        !d.IsNullIb
+        && string.IsNullOrEmpty(d.IndexResource)
+        && !Regex.IsMatch(d.Body, @"^[ \t]*(?:ib[ \t]*=|drawindexed\b)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+        && !Dx11IniSyntax.ContainsTextureBinding(d.Body)
+        && Regex.IsMatch(d.Body, @"^[ \t]*handling[ \t]*=[ \t]*skip\b", RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
     private static readonly Regex VbLikeSectionNameRegex = new(
         @"(?:^|[^a-z0-9])vb\d*(?:$|[^a-z0-9])|(?:position|blend|texcoord|drawvb|vertexlimit)",
@@ -1495,7 +1548,8 @@ internal static class Dx11ProfileMatcher
             var hashHit = part.KnownDx11Hashes is not null
                 && part.KnownDx11Hashes.Any(h => h.Equals(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
             var effectiveVbs = GetEffectiveDx11VbHashes(part);
-            var vbHashHit = candidateVbHashes is { Count: > 0 } && effectiveVbs.Overlaps(candidateVbHashes);
+            var vbHashHit = (candidateVbHashes is { Count: > 0 } && effectiveVbs.Overlaps(candidateVbHashes))
+                || effectiveVbs.Contains(draw.Dx11Hash);
             var anyExactHashHit = hashHit || vbHashHit;
 
             var allNonZeroSiblingsMatch = nonZeroSiblings.Count > 0

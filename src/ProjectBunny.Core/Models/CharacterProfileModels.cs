@@ -46,7 +46,9 @@ public sealed record CharacterPartProfile(
     string? Dx12Vb1Hash = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasCensorSlotOffset = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, TextureSlotLayout>? Dx12SlotLayouts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PureTextureFilterIndex = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PureTextureFilterIndex = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? MatchViaVb = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Dx12PsHash = null);
 
 public static class Dx11HashCalculator
 {

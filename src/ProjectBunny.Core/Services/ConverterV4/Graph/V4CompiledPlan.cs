@@ -57,6 +57,7 @@ internal sealed class V4CompiledPlan
 
     // 5b. Phase 4 assembled PreSkin, skeleton, bake, and helper closure state.
     public List<AssembledMultiPartSkeletonPlan> MultiPartSkeletonPlans { get; } = [];
+    public AssembledZzmiMergedSkeletonPlan? ZzmiMergedSkeletonPlan { get; internal set; }
     public List<AssembledOffscreenBakePlan> OffscreenBakePlans { get; } = [];
     public List<AssembledComputeBakePlan> ComputeBakePlans { get; } = [];
     public List<IniSectionNode> StandaloneCbvPatchSections { get; } = [];
@@ -247,7 +248,8 @@ internal sealed record AssembledPreSkinPlan(
     List<string>? SkeletonCaptureInjections = null,
     string? SkeletonSkinGuardExpr = null,
     bool SuppressDirectSkinRun = false,
-    List<string>? ExtraPreSkinRunLines = null);
+    List<string>? ExtraPreSkinRunLines = null,
+    string? MergedSkeletonAssembleSectionName = null);
 
 internal sealed record AssembledSkeletonSourceSpec(
     V4SkeletonCaptureSource Source,
@@ -274,6 +276,30 @@ internal sealed record AssembledMultiPartSkeletonPlan(
     int ToDx12DispatchX,
     IReadOnlyList<AssembledSkeletonSourceSpec> Sources,
     IReadOnlyList<string> TargetSkinRunNames);
+
+internal sealed record AssembledZzmiMergedSkeletonDonorSpec(
+    V4ZzmiMergedSkeletonDonor Donor,
+    int Index,
+    CharacterPartProfile TargetPart,
+    string LivePaletteResName,
+    string DonorRingResourceName,
+    int DonorRingArraySize,
+    string GatherSectionName,
+    int GatherDispatchX,
+    string LatchVarName,
+    bool IsDonorOnlyWithoutMeshReplace,
+    string? DonorOnlyCommandListName,
+    string? DonorOnlyTextureOverrideName,
+    string? DonorOnlyStubSkinnedOutName);
+
+internal sealed record AssembledZzmiMergedSkeletonPlan(
+    string StoreResourceName,
+    string PrevResourceName,
+    int PrevArraySize,
+    string AssembleSectionName,
+    int TotalSlots,
+    IReadOnlyList<AssembledZzmiMergedSkeletonDonorSpec> Donors,
+    string AllReadyConditionExpr);
 
 internal sealed record AssembledOffscreenBakePlan(
     V4OffscreenGraphicsBakePlan Source,

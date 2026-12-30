@@ -39,6 +39,7 @@ internal static class PreSkinPlanAssemblyPass
         var frontend = plan.Semantics.Frontend;
 
         plan.MultiPartSkeletonPlans.Clear();
+        plan.ZzmiMergedSkeletonPlan = null;
         plan.OffscreenBakePlans.Clear();
         plan.ComputeBakePlans.Clear();
         plan.StandaloneCbvPatchSections.Clear();
@@ -84,7 +85,40 @@ internal static class PreSkinPlanAssemblyPass
                 StringComparer.OrdinalIgnoreCase);
 
         // 3. Build base PreSkin plans ordered Body -> Legs -> Hair -> others, deduplicated by T0PositionHash.
+        var drawPreSkinPartIbs = plan.DrawPlans
+            .Where(dp => dp.VbGroup is not null && !dp.SourceDraw.IsNullIb)
+            .Select(dp => dp.TargetPart.Dx12IbHash)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var standalonePreSkinCandidates = plan.PreSkinPlans
+            .Where(psp => psp.TargetPart.PreSkin is not null
+                          && psp.VbGroup is not null
+                          && !drawPreSkinPartIbs.Contains(psp.TargetPart.Dx12IbHash))
+            .Select(psp =>
+            {
+                var vgRef = psp.VbGroup!;
+                var rng = psp.TargetPart.Ranges.FirstOrDefault() ?? new PartDrawRange(psp.TargetPart.PartId + "A", 0, 0, 1);
+                var synthDraw = new IbDrawInfo(
+                    vgRef.SourceIni,
+                    vgRef.SectionName,
+                    string.Empty,
+                    psp.TargetPart.Dx12IbHash,
+                    rng.FirstIndex,
+                    rng.IndexCount,
+                    null,
+                    null,
+                    IsSkipOnlyPreSkinProducer: true);
+                return new CompiledDrawPlan
+                {
+                    SourceSections = psp.SourceVbSection is not null ? [psp.SourceVbSection] : [],
+                    TargetPart = psp.TargetPart,
+                    TargetRange = rng,
+                    VbGroup = vgRef,
+                    SourceDraw = synthDraw
+                };
+            });
+
         var orderedCandidates = plan.DrawPlans
+            .Concat(standalonePreSkinCandidates)
             .OrderBy(dp => dp.TargetPart.PartId.Equals("Body", StringComparison.OrdinalIgnoreCase) ? 0
                 : dp.TargetPart.PartId.Equals("Legs", StringComparison.OrdinalIgnoreCase) ? 1
                 : dp.TargetPart.PartId.Equals("Hair", StringComparison.OrdinalIgnoreCase) ? 2 : 3)
@@ -697,18 +731,32 @@ internal static class PreSkinPlanAssemblyPass
 
             if (meg.VbStreamPreSkinChainsByVbHash.TryGetValue(vg.Dx11Hash, out var vsChain))
             {
-                var streamShaderFile = is1Bone ? "generic_1bone_skin_raw40_dx12.cso" : "generic_lbs_skin_raw40_dx12.cso";
+                string streamShaderFile;
+                if (vsChain.IsAlreadyCustomSkinned)
+                {
+                    streamShaderFile = vsChain.UsesFloat32WorkBuffer
+                        ? "generic_f32_to_vb40_dx12.cso"
+                        : "generic_u32_to_vb40_dx12.cso";
+                }
+                else
+                {
+                    streamShaderFile = is1Bone
+                        ? "generic_1bone_skin_raw40_dx12.cso"
+                        : (vsChain.UsesFloat32WorkBuffer ? "generic_lbs_skin_f32_dx12.cso" : "generic_lbs_skin_raw40_dx12.cso");
+                }
                 plan.RequiredGenericShaders.Add(streamShaderFile);
 
                 var streamSkinSecName = $"{primaryVar.SkinShaderSectionName}_Stream";
-                var posOutName = $"v4_{vsChain.SafeStem}_vb0_u32.buf";
+                var posOutName = vsChain.UsesFloat32WorkBuffer
+                    ? $"v4_{vsChain.SafeStem}_vb0_f32.buf"
+                    : $"v4_{vsChain.SafeStem}_vb0_u32.buf";
                 var blendOutName = $"v4_{vsChain.SafeStem}_vb2_u32.buf";
                 var dispatch64 = (vsChain.VertexCount + 63) / 64;
                 string streamBlendInputRes = primaryVar.BlendResName;
                 string? blendStructRes = null;
                 string? u32ToBlendCsName = null;
 
-                if (vsChain.ModifiesVb2)
+                if (vsChain.ModifiesVb2 && !vsChain.IsAlreadyCustomSkinned)
                 {
                     plan.RequiredGenericShaders.Add("generic_u32_to_blend32_dx12.cso");
                     blendStructRes = $"ResourceV4_{vsChain.SafeStem}_BlendStruct";
@@ -722,6 +770,13 @@ internal static class PreSkinPlanAssemblyPass
                             && a.RightRawValue.Contains("generic_copy_u32_dx12.cso", StringComparison.OrdinalIgnoreCase))))
                 {
                     plan.RequiredGenericShaders.Add("generic_copy_u32_dx12.cso");
+                }
+                if (vsChain.EmittedShaderSections.Any(s =>
+                        s.Statements.OfType<IniAssignmentStmt>().Any(a =>
+                            a.LeftTarget.Trim().Equals("cs", StringComparison.OrdinalIgnoreCase)
+                            && a.RightRawValue.Contains("generic_copy_f32_dx12.cso", StringComparison.OrdinalIgnoreCase))))
+                {
+                    plan.RequiredGenericShaders.Add("generic_copy_f32_dx12.cso");
                 }
 
                 foreach (var csSec in vsChain.EmittedShaderSections)
@@ -814,6 +869,7 @@ internal static class PreSkinPlanAssemblyPass
 
         // 5. Assemble Multi-Part Skeleton Assembly chains directly onto PreSkin plans (no regex rewiring!).
         AssembleMultiPartSkeletonPlans(plan, extraCallables, extraResources, AddGlobalIfMissing);
+        AssembleZzmiMergedSkeletonPlan(plan, extraCallables, extraResources, AddGlobalIfMissing);
 
         // 6. Assemble hoisted graphics/compute bakes + standalone CBV-patch & morph CS sections.
         AssembleHoistedBakesAndStandaloneShaders(plan, extraCallables, extraResources);
@@ -911,6 +967,193 @@ internal static class PreSkinPlanAssemblyPass
                     plan.MergedBoneCeilingsByDx12IbHash[mp.Dx12IbHash] = totalBones;
                 }
             }
+        }
+    }
+
+    private static void AssembleZzmiMergedSkeletonPlan(
+        V4CompiledPlan plan,
+        HashSet<string> extraCallables,
+        HashSet<string> extraResources,
+        Action<string, string> addGlobal)
+    {
+        var meg = plan.Graph;
+        if (meg.ZzmiMergedSkeletonDonors.Count == 0 || meg.ZzmiMergedSkeletonTotalSlots <= 0)
+        {
+            return;
+        }
+
+        var donorSpecs = new List<AssembledZzmiMergedSkeletonDonorSpec>();
+        var usedPartIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < meg.ZzmiMergedSkeletonDonors.Count; i++)
+        {
+            var donor = meg.ZzmiMergedSkeletonDonors[i];
+            CharacterPartProfile? matchedPart = plan.DrawPlans
+                .FirstOrDefault(d => d.VbGroup is not null
+                                     && d.TargetPart.PreSkin is not null
+                                     && d.VbGroup.Dx11Hash.Equals(donor.VbDx11Hash, StringComparison.OrdinalIgnoreCase))
+                ?.TargetPart;
+
+            matchedPart ??= plan.SelectedSkin.Parts.FirstOrDefault(p =>
+                p.PreSkin is not null
+                && p.KnownDx11VbHashes?.Contains(donor.VbDx11Hash, StringComparer.OrdinalIgnoreCase) == true);
+
+            if (matchedPart?.PreSkin is null || !usedPartIds.Add(matchedPart.PartId))
+            {
+                continue;
+            }
+
+            var existingIdx = plan.PreSkinPlans.FindIndex(p =>
+                p.Assembly is not null
+                && p.TargetPart.PartId.Equals(matchedPart.PartId, StringComparison.OrdinalIgnoreCase));
+
+            var latchVar = $"$v4_ms_cap_{donorSpecs.Count}";
+            var donorRingRes = $"Resource_V4_MergedSkeleton_Donor_{matchedPart.PartId}";
+            var donorRingArray = Math.Max(17, 8 * donor.Count + 9);
+            var gatherSec = $"CustomShader_V4_MergedSkeleton_Gather_{matchedPart.PartId}";
+            const int gatherDispatch = 1;
+
+            if (existingIdx >= 0)
+            {
+                var asm = plan.PreSkinPlans[existingIdx].Assembly!;
+                var injections = asm.SkeletonCaptureInjections?.ToList() ?? [];
+                injections.Add($"run = {gatherSec}");
+                injections.Add($"{latchVar} = 1");
+                plan.PreSkinPlans[existingIdx] = plan.PreSkinPlans[existingIdx] with
+                {
+                    Assembly = asm with { SkeletonCaptureInjections = injections }
+                };
+
+                donorSpecs.Add(new AssembledZzmiMergedSkeletonDonorSpec(
+                    donor,
+                    donorSpecs.Count,
+                    matchedPart,
+                    asm.LivePaletteResName,
+                    donorRingRes,
+                    donorRingArray,
+                    gatherSec,
+                    gatherDispatch,
+                    latchVar,
+                    IsDonorOnlyWithoutMeshReplace: false,
+                    DonorOnlyCommandListName: null,
+                    DonorOnlyTextureOverrideName: null,
+                    DonorOnlyStubSkinnedOutName: null));
+            }
+            else
+            {
+                var livePal = $"Resource_Palette_{matchedPart.PartId}";
+                var cmdName = $"CommandList_PreSkin_{matchedPart.PartId}";
+                var ovName = $"TextureOverride_PreSkin_{matchedPart.PartId}";
+                var stubOut = $"Resource_SkinnedOut_{matchedPart.PartId}_DonorStub";
+
+                donorSpecs.Add(new AssembledZzmiMergedSkeletonDonorSpec(
+                    donor,
+                    donorSpecs.Count,
+                    matchedPart,
+                    livePal,
+                    donorRingRes,
+                    donorRingArray,
+                    gatherSec,
+                    gatherDispatch,
+                    latchVar,
+                    IsDonorOnlyWithoutMeshReplace: true,
+                    DonorOnlyCommandListName: cmdName,
+                    DonorOnlyTextureOverrideName: ovName,
+                    DonorOnlyStubSkinnedOutName: stubOut));
+                extraResources.Add(stubOut);
+            }
+            extraResources.Add(donorRingRes);
+        }
+
+        if (donorSpecs.Count == 0)
+        {
+            return;
+        }
+
+        const string prevResName = "Resource_V4_MergedSkeleton_Prev";
+        const string assembleSecName = "CustomShader_V4_MergedSkeleton_Assemble";
+        var prevArraySize = Math.Max(3, 2 * meg.ZzmiMergedSkeletonTotalSlots + 1);
+
+        plan.RequiredGenericShaders.Add("generic_dx12_palette_to_merged_skeleton_dx12.cso");
+        plan.RequiredGenericShaders.Add("generic_merged_skeleton_assemble_dx12.cso");
+        extraResources.Add(ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName);
+        extraResources.Add(prevResName);
+        extraCallables.Add(assembleSecName);
+
+        foreach (var d in donorSpecs)
+        {
+            addGlobal(d.LatchVarName, "0");
+            extraCallables.Add(d.GatherSectionName);
+            if (d.DonorOnlyCommandListName is not null) extraCallables.Add(d.DonorOnlyCommandListName);
+        }
+
+        var allReadyExpr = string.Join(" && ", donorSpecs.Select(d => $"{d.LatchVarName} == 1"));
+        plan.ZzmiMergedSkeletonPlan = new AssembledZzmiMergedSkeletonPlan(
+            ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName,
+            prevResName,
+            prevArraySize,
+            assembleSecName,
+            meg.ZzmiMergedSkeletonTotalSlots,
+            donorSpecs,
+            allReadyExpr);
+
+        // Gate every PreSkin plan consuming `Resource_V4_MergedSkeleton_Store` on `allReadyExpr`,
+        // and mirror top-level `$var = frame_number` active latches from its 3D Draw section into PreSkin
+        // so sibling conditional-skip parts (`if $last_fleur == frame_number`) never suffer GBuffer draw-order races.
+        for (var i = 0; i < plan.PreSkinPlans.Count; i++)
+        {
+            var asm = plan.PreSkinPlans[i].Assembly;
+            if (asm is null) continue;
+
+            var consumesMergedStore = asm.VbStream?.Chain.RequiredExtraResources.Contains(
+                    ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName, StringComparer.OrdinalIgnoreCase) == true
+                || asm.PreSkinMorph?.Chain.RequiredExtraResources.Contains(
+                    ZzmiExternalFrameworkPass.MergedSkeletonStoreResourceName, StringComparer.OrdinalIgnoreCase) == true;
+            if (!consumesMergedStore) continue;
+
+            var activeFlags = asm.ActiveFlagAssignments.ToList();
+            foreach (var dp in plan.DrawPlans.Where(d =>
+                         !d.SourceDraw.IsNullIb
+                         && d.TargetPart.PartId.Equals(asm.PartId, StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var srcSec in dp.SourceSections)
+                {
+                    foreach (var st in srcSec.Statements.OfType<IniAssignmentStmt>())
+                    {
+                        var lhs = st.LeftTarget.Trim();
+                        var rhs = (st.CleanTargetExpr ?? st.RightRawValue).Trim();
+                        if (lhs.StartsWith("$", StringComparison.Ordinal)
+                            && !lhs.StartsWith("$\\", StringComparison.Ordinal)
+                            && rhs.Equals("frame_number", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var line = $"{lhs} = frame_number";
+                            if (!activeFlags.Contains(line, StringComparer.OrdinalIgnoreCase))
+                            {
+                                activeFlags.Add(line);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var totalMerged = Math.Max(meg.ZzmiMergedSkeletonTotalSlots, donorSpecs.Sum(d => d.Donor.Count));
+            var targetIbHash = plan.PreSkinPlans[i].TargetPart.Dx12IbHash;
+            if (!string.IsNullOrEmpty(targetIbHash)
+                && (!plan.MergedBoneCeilingsByDx12IbHash.TryGetValue(targetIbHash, out var prev) || totalMerged > prev))
+            {
+                plan.MergedBoneCeilingsByDx12IbHash[targetIbHash] = totalMerged;
+            }
+
+            plan.PreSkinPlans[i] = plan.PreSkinPlans[i] with
+            {
+                Assembly = asm with
+                {
+                    SkeletonSkinGuardExpr = allReadyExpr,
+                    ActiveFlagAssignments = activeFlags,
+                    UseCommandListScope = false,
+                    MergedSkeletonAssembleSectionName = assembleSecName
+                }
+            };
         }
     }
 
@@ -1206,6 +1449,19 @@ internal static class PreSkinPlanAssemblyPass
             EnsurePresentPostReset(plan, "$pb_skin_active");
         }
 
+        var hasDynamicPsSkipPart = plan.DrawPlans.Any(dp =>
+                dp.TargetPart.MatchViaVb == true
+                && !string.IsNullOrWhiteSpace(dp.TargetPart.Dx12PsHash)
+                && (dp.GeometryMerge?.DrawKind ?? CompiledDrawKind.StandardGeometry) is CompiledDrawKind.SkipOnlyRangeDraw or CompiledDrawKind.NullIbSkip)
+            || plan.PureTexPlans.Any(p =>
+                p.Override.IsSkipOnly
+                && p.TargetPart.MatchViaVb == true
+                && !string.IsNullOrWhiteSpace(p.TargetPart.Dx12PsHash));
+        if (hasDynamicPsSkipPart)
+        {
+            plan.PbActiveSynthesized = true;
+        }
+
         var needsPbActive = plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0;
         if (needsPbActive)
         {
@@ -1310,6 +1566,15 @@ internal static class PreSkinPlanAssemblyPass
             }
         }
         foreach (var sk in plan.MultiPartSkeletonPlans) definedByAssembly.Add(sk.BarrierCommandListName);
+        if (plan.ZzmiMergedSkeletonPlan is { } msPlan)
+        {
+            foreach (var d in msPlan.Donors)
+            {
+                definedByAssembly.Add(d.GatherSectionName);
+                if (d.DonorOnlyCommandListName is not null) definedByAssembly.Add(d.DonorOnlyCommandListName);
+                if (d.DonorOnlyTextureOverrideName is not null) definedByAssembly.Add(d.DonorOnlyTextureOverrideName);
+            }
+        }
         foreach (var ob in plan.OffscreenBakePlans) definedByAssembly.Add(ob.Source.TriggerCommandListName);
         foreach (var cb in plan.ComputeBakePlans) definedByAssembly.Add(cb.Source.HoistedCommandListName);
         foreach (var cs in plan.StandaloneCbvPatchSections) definedByAssembly.Add(cs.Name);

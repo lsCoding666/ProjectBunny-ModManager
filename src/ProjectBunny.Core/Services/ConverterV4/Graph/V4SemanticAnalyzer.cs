@@ -313,9 +313,17 @@ internal static class V4SemanticAnalyzer
                     continue;
                 }
 
-                if (hasVb02
-                    && string.IsNullOrEmpty(ibRes)
-                    && (!isNullIb || (!kv.ContainsKey("match_first_index") && !kv.ContainsKey("match_index_count") && !Dx11IniSyntax.DrawIndexedRegex.IsMatch(body))))
+                var isCombinedPreSkinAndIbDraw =
+                    !string.IsNullOrEmpty(vb0)
+                    && !string.IsNullOrEmpty(vb2)
+                    && !string.IsNullOrEmpty(ibRes)
+                    && !isNullIb
+                    && Regex.IsMatch(effectiveVbBody, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase);
+
+                if ((hasVb02
+                     && string.IsNullOrEmpty(ibRes)
+                     && (!isNullIb || (!kv.ContainsKey("match_first_index") && !kv.ContainsKey("match_index_count") && !Dx11IniSyntax.DrawIndexedRegex.IsMatch(body))))
+                    || isCombinedPreSkinAndIbDraw)
                 {
                     pendingSkinTexIbHashes.Clear();
                     pendingSkinTexGroupConsumed = false;
@@ -326,7 +334,10 @@ internal static class V4SemanticAnalyzer
                     var vg = new VbGroupInfo(iniPath, sec.Name, effectiveVbBody, hash, vb0, vb2, vb1, null, vbFlags, variants, null, vbExtraTextures, so0Aliases);
                     vbGroups.Add(vg);
                     vbGroupSources[vg] = sec;
-                    continue;
+                    if (!isCombinedPreSkinAndIbDraw)
+                    {
+                        continue;
+                    }
                 }
 
                 if (customLbsSkinShaders.Count > 0 && string.IsNullOrEmpty(ibRes) && !isNullIb)
@@ -447,7 +458,8 @@ internal static class V4SemanticAnalyzer
                     ibDraws.Add(draw);
                     ibDrawSources[draw] = [sec];
                 }
-                else if (Dx11IniSyntax.ContainsTextureBinding(effectiveBody))
+                else if (Dx11IniSyntax.ContainsTextureBinding(effectiveBody)
+                         || meg.SalvagedPsEpilogueByOverrideSection.ContainsKey(sec.Name))
                 {
                     IReadOnlyList<string>? assocIbs = null;
                     if (pendingSkinTexIbHashes.Count > 0

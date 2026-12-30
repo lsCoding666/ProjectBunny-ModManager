@@ -1,0 +1,500 @@
+<UserControl
+    x:Class="ProjectBunny.App.Views.ExtensionsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <Grid Margin="22,16,22,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid Grid.Row="0" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel>
+                <TextBlock Text="{DynamicResource Loc_ExtensionsHeader}" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                <TextBlock FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,3,0,0">
+                    <Run Text="{DynamicResource Loc_ExtensionsIsolatedDirPrefix}" /><Run Text="{Binding ExtensionsRootPath, Mode=OneWay}" />
+                </TextBlock>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <ui:Button
+                    Content="{DynamicResource Loc_HealthCheckBtn}"
+                    Icon="{ui:SymbolIcon ShieldCheckmark24}"
+                    Command="{Binding RunHealthCheckCommand}"
+                    IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBool}}"
+                    Margin="0,0,8,0" />
+                <ui:Button
+                    Content="{DynamicResource Loc_ExportDiagBtn}"
+                    Icon="{ui:SymbolIcon Archive24}"
+                    Command="{Binding ExportDiagnosticsCommand}"
+                    IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBool}}"
+                    Margin="0,0,8,0" />
+                <ui:Button
+                    Content="{DynamicResource Loc_ThirdPartyNoticesBtn}"
+                    Icon="{ui:SymbolIcon DocumentText24}"
+                    Command="{Binding ShowThirdPartyNoticesCommand}"
+                    Margin="0,0,8,0" />
+                <ui:Button
+                    ToolTip="{DynamicResource Loc_OpenFolderSimple}"
+                    Icon="{ui:SymbolIcon FolderOpen24}"
+                    Command="{Binding OpenExtensionsDirectoryCommand}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Body -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,6,20">
+
+                <!-- Risk & Isolation Notice Banner -->
+                <Border
+                    Margin="0,0,0,14"
+                    Padding="14,10"
+                    CornerRadius="8"
+                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                    BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                    BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock
+                            Text="{DynamicResource Loc_ExtensionsRiskTitle}"
+                            FontSize="13"
+                            FontWeight="SemiBold"
+                            Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        <TextBlock
+                            Text="{DynamicResource Loc_ExtensionsRiskDesc}"
+                            FontSize="12"
+                            TextWrapping="Wrap"
+                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                            Margin="0,3,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- HERO CARD 1: 1-Click Foolproof DLSS 5 Setup & Activation (NVIDIA & AMD) -->
+                <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,16">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Margin="0,0,16,0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="{DynamicResource Loc_Dlss5OrchestratorHeader}" FontSize="16.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <Border Style="{StaticResource PillBadgeStyle}" Margin="10,0,0,0">
+                                        <TextBlock Text="{Binding ActiveRouteBadgeText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding GpuHeadlineText}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
+                                <TextBlock Text="{Binding SelectedRouteSummary}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                <TextBlock Text="{Binding SelectedRouteHotkeyText}" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,3,0,0" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:Button
+                                    Content="{DynamicResource Loc_OneClickDlss5Btn}"
+                                    Appearance="Primary"
+                                    Icon="{ui:SymbolIcon Sparkle24}"
+                                    Padding="16,10"
+                                    FontWeight="SemiBold"
+                                    Command="{Binding OneClickSetupAndActivateCommand}"
+                                    IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBool}}"
+                                    Margin="0,0,8,0" />
+                                <ui:Button
+                                    Content="{DynamicResource Loc_DeactivateRouteBtn}"
+                                    Icon="{ui:SymbolIcon Dismiss24}"
+                                    Padding="12,10"
+                                    Command="{Binding DeactivateActiveRouteCommand}"
+                                    Visibility="{Binding HasActiveRoute, Converter={StaticResource BoolToVis}}"
+                                    IsEnabled="{Binding IsBusy, Converter={StaticResource InvertBool}}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Quick Localization, Multi-Frame Gen & CNB Download Acceleration Bar -->
+                        <Border
+                            Margin="0,12,0,0"
+                            Padding="12,10"
+                            CornerRadius="6"
+                            Background="{DynamicResource ControlFillColorDefaultBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                            <StackPanel>
+                                <!-- Row 1: Foolproof 1-Click Multi-Frame Generation Selector -->
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock
+                                        Grid.Column="0"
+                                        Text="{DynamicResource Loc_MfgModeLabel}"
+                                        FontSize="12.5"
+                                        FontWeight="SemiBold"
+                                        VerticalAlignment="Center"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Margin="0,0,10,0" />
+
+                                    <ComboBox
+                                        Grid.Column="1"
+                                        ItemsSource="{Binding MultiFrameGenOptions}"
+                                        SelectedItem="{Binding SelectedMultiFrameGen}"
+                                        ToolTip="{DynamicResource Loc_MfgModeTooltip}"
+                                        MaxWidth="460"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center" />
+                                </Grid>
+
+                                <!-- Row 2: Chinese Localization Toggle + CNB Download Source -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="24" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:ToggleSwitch
+                                            IsChecked="{Binding EnableOverlayChinese}"
+                                            OffContent="{DynamicResource Loc_OverlayChineseToggle}"
+                                            OnContent="{DynamicResource Loc_OverlayChineseToggle}"
+                                            ToolTip="{DynamicResource Loc_OverlayChineseTooltip}" />
+                                    </StackPanel>
+
+                                    <TextBlock
+                                        Grid.Column="2"
+                                        Text="{DynamicResource Loc_ExtDownloadSourceLabel}"
+                                        FontSize="12"
+                                        FontWeight="SemiBold"
+                                        VerticalAlignment="Center"
+                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                        Margin="0,0,8,0" />
+
+                                    <ComboBox
+                                        Grid.Column="3"
+                                        ItemsSource="{Binding DownloadSourceOptions}"
+                                        SelectedItem="{Binding SelectedDownloadSource}"
+                                        MaxWidth="340"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Live 1-Click Progress / Result Banner -->
+                        <Border
+                            Margin="0,10,0,0"
+                            Padding="12,8"
+                            CornerRadius="6"
+                            Background="{DynamicResource SystemFillColorAttentionBackgroundBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            Visibility="{Binding HasOneClickProgress, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <ProgressBar IsIndeterminate="True" Height="3" Margin="0,0,0,6" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
+                                <TextBlock Text="{Binding OneClickProgressText}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Collapsible Advanced Route & Component Controls -->
+                        <Expander Header="{DynamicResource Loc_Dlss5AdvancedExpander}" Margin="0,12,0,0" IsExpanded="False">
+                            <StackPanel Margin="0,10,0,0">
+                                <TextBlock Text="{DynamicResource Loc_SelectRouteLabel}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,6" />
+                                <ComboBox
+                                    ItemsSource="{Binding AvailableRoutes}"
+                                    SelectedItem="{Binding SelectedRoute}"
+                                    HorizontalAlignment="Stretch"
+                                    Margin="0,0,0,12" />
+
+                                <TextBlock Text="{DynamicResource Loc_RequiredOpenPackagesLabel}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" Margin="0,0,0,6" />
+                                <ItemsControl ItemsSource="{Binding RequiredPackages}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border
+                                                Padding="10,8"
+                                                Margin="0,0,0,6"
+                                                CornerRadius="6"
+                                                BorderThickness="1"
+                                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Margin="0,0,12,0">
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                            <Border Style="{StaticResource PillBadgeStyle}" Margin="8,0,0,0">
+                                                                <TextBlock Text="{Binding StatusBadge}" FontSize="11" FontWeight="SemiBold" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <TextBlock Text="{Binding AuthorAndLicense}" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" Margin="0,2,0,0" />
+                                                    </StackPanel>
+
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <ui:Button
+                                                            Content="{DynamicResource Loc_DownloadUpstreamBtn}"
+                                                            Icon="{ui:SymbolIcon ArrowDownload24}"
+                                                            Command="{Binding DownloadCommand}"
+                                                            Visibility="{Binding CanAutoDownload, Converter={StaticResource BoolToVis}}"
+                                                            Padding="10,5"
+                                                            Margin="0,0,6,0" />
+                                                        <ui:Button
+                                                            Content="{DynamicResource Loc_ImportLocalPkgBtn}"
+                                                            Icon="{ui:SymbolIcon FolderOpen24}"
+                                                            Command="{Binding ImportLocalCommand}"
+                                                            Padding="10,5"
+                                                            Margin="0,0,6,0" />
+                                                        <ui:Button
+                                                            ToolTip="{DynamicResource Loc_ModDetailsOpenUrlTooltip}"
+                                                            Icon="{ui:SymbolIcon Open24}"
+                                                            Command="{Binding OpenRepoCommand}"
+                                                            Padding="8,5" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <StackPanel Visibility="{Binding HasRequiredProprietaryFiles, Converter={StaticResource BoolToVis}}" Margin="0,6,0,0">
+                                    <TextBlock Text="{DynamicResource Loc_UserSuppliedBinariesLabel}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" Margin="0,0,0,6" />
+                                    <ItemsControl ItemsSource="{Binding RequiredProprietaryFiles}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border
+                                                    Padding="10,8"
+                                                    Margin="0,0,0,6"
+                                                    CornerRadius="6"
+                                                    BorderThickness="1"
+                                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Margin="0,0,12,0">
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding FileName}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                                <Border Style="{StaticResource PillBadgeStyle}" Margin="8,0,0,0">
+                                                                    <TextBlock Text="{Binding StatusBadge}" FontSize="11" FontWeight="SemiBold" />
+                                                                </Border>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding ResolvedSourceText}" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <ui:Button
+                                                                Content="{DynamicResource Loc_AutoScanLocalDllBtn}"
+                                                                Icon="{ui:SymbolIcon Search24}"
+                                                                Command="{Binding AutoScanCommand}"
+                                                                Padding="10,5"
+                                                                Margin="0,0,6,0" />
+                                                            <ui:Button
+                                                                Content="{DynamicResource Loc_ImportLocalDllBtn}"
+                                                                Icon="{ui:SymbolIcon DocumentAdd24}"
+                                                                Command="{Binding ImportFileCommand}"
+                                                                Padding="10,5" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Border>
+
+                <!-- Card 2: XXMI-Style Extra DLL Injection Queue -->
+                <Border Style="{StaticResource SectionCardStyle}" Margin="0,0,0,16">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Loc_ExtraDllQueueHeader}" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{DynamicResource Loc_ExtraDllQueueDesc}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:ToggleSwitch
+                                    IsChecked="{Binding EnableExtraDllInjection}"
+                                    OnContent="{DynamicResource Loc_ExtraDllMasterOn}"
+                                    OffContent="{DynamicResource Loc_ExtraDllMasterOff}"
+                                    Margin="0,0,12,0" />
+                                <ui:Button
+                                    Content="{DynamicResource Loc_AddExtraDllBtn}"
+                                    Appearance="Primary"
+                                    Icon="{ui:SymbolIcon Add24}"
+                                    Command="{Binding AddExtraDllCommand}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border
+                            Padding="18"
+                            CornerRadius="6"
+                            BorderThickness="1"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            Visibility="{Binding HasNoDllEntries, Converter={StaticResource BoolToVis}}">
+                            <TextBlock
+                                Text="{DynamicResource Loc_ExtraDllEmptyHint}"
+                                FontSize="12.5"
+                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                HorizontalAlignment="Center"
+                                TextAlignment="Center"
+                                TextWrapping="Wrap" />
+                        </Border>
+
+                        <ItemsControl ItemsSource="{Binding DllEntries}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border
+                                        Padding="12,10"
+                                        Margin="0,0,0,8"
+                                        CornerRadius="7"
+                                        BorderThickness="1"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <CheckBox
+                                                Grid.Column="0"
+                                                IsChecked="{Binding Enabled}"
+                                                VerticalAlignment="Center"
+                                                Margin="0,0,10,0" />
+
+                                            <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayName}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                    <Border Style="{StaticResource PillBadgeStyle}" Margin="8,0,0,0">
+                                                        <TextBlock Text="{Binding ValidationBadge}" FontSize="11" FontWeight="SemiBold" />
+                                                    </Border>
+                                                    <Border Style="{StaticResource PillBadgeStyle}" Margin="6,0,0,0">
+                                                        <TextBlock Text="{Binding ModeBadge}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding DllPath}" FontSize="11" Foreground="{DynamicResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
+                                                <TextBlock Text="{Binding NotesText}" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <ui:Button
+                                                    Content="{DynamicResource Loc_SwitchInjectModeBtn}"
+                                                    ToolTip="{DynamicResource Loc_SwitchInjectModeTooltip}"
+                                                    Command="{Binding CycleModeCommand}"
+                                                    Padding="9,5"
+                                                    Margin="0,0,6,0" />
+                                                <ui:Button
+                                                    Icon="{ui:SymbolIcon ArrowUp24}"
+                                                    Command="{Binding MoveUpCommand}"
+                                                    Padding="7,5"
+                                                    Margin="0,0,4,0" />
+                                                <ui:Button
+                                                    Icon="{ui:SymbolIcon ArrowDown24}"
+                                                    Command="{Binding MoveDownCommand}"
+                                                    Padding="7,5"
+                                                    Margin="0,0,4,0" />
+                                                <ui:Button
+                                                    ToolTip="{DynamicResource Loc_OpenFolderSimple}"
+                                                    Icon="{ui:SymbolIcon FolderOpen24}"
+                                                    Command="{Binding OpenFolderCommand}"
+                                                    Padding="7,5"
+                                                    Margin="0,0,4,0" />
+                                                <ui:Button
+                                                    Icon="{ui:SymbolIcon Delete24}"
+                                                    Appearance="Danger"
+                                                    Command="{Binding RemoveCommand}"
+                                                    Padding="7,5" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- Card 3: Environment Health Check -->
+                <Border Style="{StaticResource SectionCardStyle}">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Loc_GpuAndHealthHeader}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="{Binding RuntimeLiveStatusText}" FontSize="11.5" Foreground="{DynamicResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                                <ui:Button
+                                    Content="{DynamicResource Loc_ArchiveWildFilesBtn}"
+                                    Appearance="Caution"
+                                    Icon="{ui:SymbolIcon Broom24}"
+                                    Command="{Binding ArchiveWildFilesCommand}"
+                                    Visibility="{Binding HasWildFilesToClean, Converter={StaticResource BoolToVis}}"
+                                    Margin="0,0,8,0" />
+                                <ui:Button
+                                    Content="{DynamicResource Loc_RestoreWildFilesBtn}"
+                                    Icon="{ui:SymbolIcon ArrowUndo24}"
+                                    Command="{Binding RestoreWildFilesCommand}"
+                                    Visibility="{Binding HasArchivedWildBackup, Converter={StaticResource BoolToVis}}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <ItemsControl ItemsSource="{Binding GpuAdvisories}" Visibility="{Binding HasGpuAdvisories, Converter={StaticResource BoolToVis}}" Margin="0,0,0,8">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,2" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <ItemsControl ItemsSource="{Binding HealthItems}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border
+                                        Padding="10,7"
+                                        Margin="0,4,0,0"
+                                        CornerRadius="6"
+                                        BorderThickness="1"
+                                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="64" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Style="{StaticResource PillBadgeStyle}" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                                <TextBlock Text="{Binding SeverityBadge}" FontSize="11" FontWeight="SemiBold" />
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                                <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

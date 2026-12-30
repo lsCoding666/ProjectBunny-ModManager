@@ -55,7 +55,10 @@ internal sealed record DrawLoweringContext(
     IReadOnlyDictionary<string, int>? SavedRawPsSlotResources = null,
     int? SingleIbIndexCount = null,
     string? SingleIbResourceName = null,
-    List<Emit.V4DiagnosticEntry>? Diagnostics = null);
+    List<Emit.V4DiagnosticEntry>? Diagnostics = null,
+    int? VanillaVb0ByteSize = null,
+    IReadOnlySet<int>? StrippedSkipFilterIndices = null,
+    IReadOnlySet<string>? FoldedActiveFrameLatchVars = null);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -239,6 +242,8 @@ internal static class DrawLoweringPass
         var referencedResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var referencedCustomShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var inlinedPureTexPlans = new HashSet<CompiledPureTexPlan>(ReferenceEqualityComparer.Instance);
+        var strippedSkipFilterIndices = CollectStrippedSourceFilterIndices(meg, plan.SelectedSkin);
+        var activeFrameLatchVars = CollectActiveFrameLatchVariables(plan);
 
         // 1. Lower every matched Draw plan.
         foreach (var dp in plan.DrawPlans)
@@ -252,6 +257,9 @@ internal static class DrawLoweringPass
                 && !HasTopLevelHandlingSkip(effStmts)
                 && effStmts.Any(s => s is IniIfChainStmt))
             {
+                var foldLatchVars = part.MatchViaVb == true && !string.IsNullOrWhiteSpace(part.Dx12PsHash) && activeFrameLatchVars.Count > 0
+                    ? activeFrameLatchVars
+                    : null;
                 var skipCtx = CreateSubContext(
                     DrawLoweringMode.PureTexture,
                     part.TextureSlotMap,
@@ -266,7 +274,12 @@ internal static class DrawLoweringPass
                     referencedCustomShaders,
                     part.HasCensorSlotOffset,
                     definedCallables: definedCallables,
-                    droppedUndefinedCallables: droppedUndefinedCallables);
+                    droppedUndefinedCallables: droppedUndefinedCallables) with
+                {
+                    VanillaVb0ByteSize = part.PreSkin?.OriginalVertexCount is int skipOrigV && skipOrigV > 0 ? skipOrigV * 40 : null,
+                    StrippedSkipFilterIndices = strippedSkipFilterIndices.Count > 0 ? strippedSkipFilterIndices : null,
+                    FoldedActiveFrameLatchVars = foldLatchVars
+                };
                 dp.Operations = LowerSection(effStmts, skipCtx).ToList();
                 continue;
             }
@@ -709,7 +722,8 @@ internal static class DrawLoweringPass
                 SavedRawPsSlotResources: savedRawPsSlotResources,
                 SingleIbIndexCount: singleIbIndexCount,
                 SingleIbResourceName: singleIbResourceName,
-                Diagnostics: plan.VerificationDiagnostics);
+                Diagnostics: plan.VerificationDiagnostics,
+                VanillaVb0ByteSize: part.PreSkin?.OriginalVertexCount is int origVerts && origVerts > 0 ? origVerts * 40 : null);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -829,7 +843,17 @@ internal static class DrawLoweringPass
                 referencedCustomShaders,
                 ptPlan.TargetPart.HasCensorSlotOffset,
                 definedCallables: definedCallables,
-                droppedUndefinedCallables: droppedUndefinedCallables);
+                droppedUndefinedCallables: droppedUndefinedCallables) with
+            {
+                VanillaVb0ByteSize = ptPlan.TargetPart.PreSkin?.OriginalVertexCount is int ptOrigV && ptOrigV > 0 ? ptOrigV * 40 : null,
+                StrippedSkipFilterIndices = ptPlan.Override.IsSkipOnly && strippedSkipFilterIndices.Count > 0 ? strippedSkipFilterIndices : null,
+                FoldedActiveFrameLatchVars = ptPlan.Override.IsSkipOnly
+                                             && ptPlan.TargetPart.MatchViaVb == true
+                                             && !string.IsNullOrWhiteSpace(ptPlan.TargetPart.Dx12PsHash)
+                                             && activeFrameLatchVars.Count > 0
+                    ? activeFrameLatchVars
+                    : null
+            };
             var loweredPt = LowerSection(ptStmts, ptCtx).ToList();
             if (useSharedCoreForPt && ContainsPbTextureSlotOp(loweredPt))
             {
@@ -1007,7 +1031,10 @@ internal static class DrawLoweringPass
     /// Rewrites surviving DX11-only draw condition predicates (<c>@ps-tN</c>, <c>DRAW_TYPE</c>)
     /// directly on <see cref="IniExprNode"/> trees and folds boolean constants (<c>x &amp;&amp; 1 → x</c>, etc.).
     /// </summary>
-    internal static IniExprNode RewriteDx11Predicates(IniExprNode expr)
+    internal static IniExprNode RewriteDx11Predicates(
+        IniExprNode expr,
+        IReadOnlySet<int>? strippedSkipFilterIndices = null,
+        IReadOnlySet<string>? foldedActiveFrameLatchVars = null)
     {
         switch (expr)
         {
@@ -1019,10 +1046,10 @@ internal static class DrawLoweringPass
                         new IniResourcePropExpr(id.Identifier, "width"),
                         new IniNumberLiteralExpr(0, "0"));
                 }
-                return u with { Operand = RewriteDx11Predicates(u.Operand) };
+                return u with { Operand = RewriteDx11Predicates(u.Operand, strippedSkipFilterIndices, foldedActiveFrameLatchVars) };
 
             case IniUnaryExpr u:
-                return u with { Operand = RewriteDx11Predicates(u.Operand) };
+                return u with { Operand = RewriteDx11Predicates(u.Operand, strippedSkipFilterIndices, foldedActiveFrameLatchVars) };
 
             case IniBinaryExpr b:
             {
@@ -1032,8 +1059,20 @@ internal static class DrawLoweringPass
                     return foldedDrawType;
                 }
 
-                var left = RewriteDx11Predicates(b.Left);
-                var right = RewriteDx11Predicates(b.Right);
+                if (strippedSkipFilterIndices is { Count: > 0 }
+                    && TryRewriteStrippedFilterComparison(b, strippedSkipFilterIndices, out var foldedFilter))
+                {
+                    return foldedFilter;
+                }
+
+                if (foldedActiveFrameLatchVars is { Count: > 0 }
+                    && TryRewriteActiveFrameLatchOrIndexCountComparison(b, foldedActiveFrameLatchVars, out var foldedLatch))
+                {
+                    return foldedLatch;
+                }
+
+                var left = RewriteDx11Predicates(b.Left, strippedSkipFilterIndices, foldedActiveFrameLatchVars);
+                var right = RewriteDx11Predicates(b.Right, strippedSkipFilterIndices, foldedActiveFrameLatchVars);
 
                 if (b.Operator == "&&")
                 {
@@ -1060,6 +1099,124 @@ internal static class DrawLoweringPass
             default:
                 return expr;
         }
+    }
+
+    private static HashSet<int> CollectStrippedSourceFilterIndices(ModExecutionGraph meg, CharacterSkinProfile skin)
+    {
+        var activeFilters = new HashSet<int> { 1, 2, 3, 4 };
+        if (skin.ShaderFilters is not null)
+        {
+            foreach (var sf in skin.ShaderFilters) activeFilters.Add(sf.FilterIndex);
+        }
+
+        var result = new HashSet<int>();
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind is not (IniSectionKind.ShaderOverride or IniSectionKind.TextureOverride)) continue;
+                foreach (var st in sec.Statements.OfType<IniAssignmentStmt>())
+                {
+                    if (!st.LeftTarget.Trim().Equals("filter_index", StringComparison.OrdinalIgnoreCase)) continue;
+                    var raw = (st.CleanTargetExpr ?? st.RightRawValue).Trim();
+                    if (int.TryParse(raw, out var fi) && fi > 4 && !activeFilters.Contains(fi))
+                    {
+                        result.Add(fi);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static readonly Regex StageOrSlotFilterIdentRegex = new(
+        @"^(?:ps|vs|cs|gs|hs|ds|(?:ps|vs|cs)-t\d+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static bool TryRewriteStrippedFilterComparison(
+        IniBinaryExpr b,
+        IReadOnlySet<int> strippedSkipFilterIndices,
+        out IniExprNode folded)
+    {
+        folded = b;
+        if (b.Operator is not ("==" or "!=" or "===" or "!==")) return false;
+
+        int? filterVal = null;
+        if (b.Left is IniIdentifierExpr lid && StageOrSlotFilterIdentRegex.IsMatch(lid.Identifier)
+            && b.Right is IniNumberLiteralExpr rnum && int.TryParse(rnum.RawText, out var rInt))
+        {
+            filterVal = rInt;
+        }
+        else if (b.Right is IniIdentifierExpr rid && StageOrSlotFilterIdentRegex.IsMatch(rid.Identifier)
+                 && b.Left is IniNumberLiteralExpr lnum && int.TryParse(lnum.RawText, out var lInt))
+        {
+            filterVal = lInt;
+        }
+
+        if (filterVal is not int fv || !strippedSkipFilterIndices.Contains(fv))
+        {
+            return false;
+        }
+
+        var isEq = b.Operator is "==" or "===";
+        folded = isEq ? new IniNumberLiteralExpr(1, "1") : new IniNumberLiteralExpr(0, "0");
+        return true;
+    }
+
+    private static HashSet<string> CollectActiveFrameLatchVariables(V4CompiledPlan plan)
+    {
+        var vars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dp in plan.DrawPlans)
+        {
+            if (dp.SourceDraw.IsNullIb) continue;
+            var kind = dp.GeometryMerge?.DrawKind ?? CompiledDrawKind.StandardGeometry;
+            if (kind is CompiledDrawKind.NullIbSkip or CompiledDrawKind.SkipOnlyRangeDraw or CompiledDrawKind.SkipOnlyPreSkinProducer) continue;
+            foreach (var sec in dp.SourceSections)
+            {
+                foreach (var st in sec.Statements.OfType<IniAssignmentStmt>())
+                {
+                    var lhs = st.LeftTarget.Trim();
+                    var rhs = (st.CleanTargetExpr ?? st.RightRawValue).Trim();
+                    if (lhs.StartsWith("$", StringComparison.Ordinal)
+                        && !lhs.StartsWith("$\\", StringComparison.Ordinal)
+                        && rhs.Equals("frame_number", StringComparison.OrdinalIgnoreCase))
+                    {
+                        vars.Add(lhs);
+                    }
+                }
+            }
+        }
+        return vars;
+    }
+
+    private static bool TryRewriteActiveFrameLatchOrIndexCountComparison(
+        IniBinaryExpr b,
+        IReadOnlySet<string> foldedActiveFrameLatchVars,
+        out IniExprNode folded)
+    {
+        folded = b;
+        if (b.Operator is not ("==" or "!=" or "===" or "!==")) return false;
+
+        var matchesLatch =
+            (b.Left is IniIdentifierExpr lv && foldedActiveFrameLatchVars.Contains(lv.Identifier)
+             && b.Right is IniIdentifierExpr rid && rid.Identifier.Equals("frame_number", StringComparison.OrdinalIgnoreCase))
+            || (b.Right is IniIdentifierExpr rv && foldedActiveFrameLatchVars.Contains(rv.Identifier)
+                && b.Left is IniIdentifierExpr lid && lid.Identifier.Equals("frame_number", StringComparison.OrdinalIgnoreCase));
+
+        var matchesIndexCount =
+            (b.Left is IniIdentifierExpr lid2 && lid2.Identifier.Equals("INDEX_COUNT", StringComparison.OrdinalIgnoreCase)
+             && b.Right is IniNumberLiteralExpr)
+            || (b.Right is IniIdentifierExpr rid2 && rid2.Identifier.Equals("INDEX_COUNT", StringComparison.OrdinalIgnoreCase)
+                && b.Left is IniNumberLiteralExpr);
+
+        if (!matchesLatch && !matchesIndexCount)
+        {
+            return false;
+        }
+
+        var isEq = b.Operator is "==" or "===";
+        folded = isEq ? new IniNumberLiteralExpr(1, "1") : new IniNumberLiteralExpr(0, "0");
+        return true;
     }
 
     private static List<LoweredDrawOp> LowerBlock(
@@ -1156,6 +1313,7 @@ internal static class DrawLoweringPass
         var anyBranchConsumedMask = false;
         var anyBranchStagedPbSlots = false;
         var loweredBranches = new List<LoweredIfBranch>(ic.Branches.Count);
+        var unwrappedLeadingTrueBranch = false;
 
         foreach (var br in ic.Branches)
         {
@@ -1165,10 +1323,17 @@ internal static class DrawLoweringPass
             var origCondRaw = br.ConditionRaw;
             var condAst = br.ConditionAst;
             var condRaw = origCondRaw;
+            var hadDrawTypeInCond = origCondRaw is not null
+                && origCondRaw.Contains("DRAW_TYPE", StringComparison.OrdinalIgnoreCase);
 
             if (condRaw is not null)
             {
                 condRaw = ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(condRaw);
+                if (ctx.VanillaVb0ByteSize is int expectedVb0Bytes && condRaw.Contains("vb0->", StringComparison.OrdinalIgnoreCase))
+                {
+                    condRaw = Regex.Replace(condRaw, @"\bvb0->Stride\s*==\s*40\b", "1", RegexOptions.IgnoreCase);
+                    condRaw = Regex.Replace(condRaw, $@"\bvb0->Size\s*==\s*{expectedVb0Bytes}\b", "1", RegexOptions.IgnoreCase);
+                }
                 AddResourceRefs(condRaw, ctx.ReferencedResources);
             }
 
@@ -1189,7 +1354,11 @@ internal static class DrawLoweringPass
                     && condAst is IniBinaryExpr { Operator: "||" }
                     && condRaw.TrimStart().StartsWith('(')
                     && condRaw.TrimEnd().EndsWith(')');
-                condAst = RewriteDx11Predicates(condAst);
+                condAst = RewriteDx11Predicates(condAst, ctx.StrippedSkipFilterIndices, ctx.FoldedActiveFrameLatchVars);
+                if (hadDrawTypeInCond && IsConstZero(condAst))
+                {
+                    continue;
+                }
                 condRaw = IniExprPrinter.Print(condAst);
                 if (origWasWrappedOr
                     && condAst is IniBinaryExpr { Operator: "||" }
@@ -1213,6 +1382,25 @@ internal static class DrawLoweringPass
                 EmitDrawOrRfx(ctx, brOps, null);
             }
 
+            if (ctx.ConditionalIbPrependedOps is not null
+                && HasDirectHandlingSkip(br.Body)
+                && !HasTopLevelHandlingSkipOrIbBind(brOps))
+            {
+                brOps.Insert(0, new AssignOp(LoweredDrawPhase.Normal, "handling", "skip"));
+            }
+
+            if (hadDrawTypeInCond && condAst is not null && IsConstOne(condAst))
+            {
+                if (loweredBranches.Count == 0)
+                {
+                    ops.AddRange(brOps);
+                    unwrappedLeadingTrueBranch = true;
+                    break;
+                }
+                loweredBranches.Add(new LoweredIfBranch(null, null, brOps));
+                break;
+            }
+
             if (entrySnapshot.TtlMaskEmittedForCurrentDraw && !state.TtlMaskEmittedForCurrentDraw)
             {
                 anyBranchConsumedMask = true;
@@ -1225,6 +1413,11 @@ internal static class DrawLoweringPass
             loweredBranches.Add(new LoweredIfBranch(condRaw, condAst, brOps));
         }
 
+        if (unwrappedLeadingTrueBranch)
+        {
+            return;
+        }
+
         state.RestoreBranchSnapshot(entrySnapshot);
         if (anyBranchStagedPbSlots)
         {
@@ -1235,8 +1428,24 @@ internal static class DrawLoweringPass
             state.TtlMaskEmittedForCurrentDraw = false;
         }
 
-        ops.Add(new IfChainOp(loweredBranches));
+        if (loweredBranches.Count > 0)
+        {
+            ops.Add(new IfChainOp(loweredBranches));
+        }
     }
+
+    private static bool HasDirectHandlingSkip(IReadOnlyList<IniStmtNode> stmts) =>
+        stmts.Any(s => s is IniAssignmentStmt a
+            && a.LeftTarget.Trim().Equals("handling", StringComparison.OrdinalIgnoreCase)
+            && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("skip", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasTopLevelHandlingSkipOrIbBind(IReadOnlyList<LoweredDrawOp> ops) =>
+        ops.Any(o =>
+            (o is AssignOp a
+             && a.Target.Equals("handling", StringComparison.OrdinalIgnoreCase)
+             && a.ValueExpr.Equals("skip", StringComparison.OrdinalIgnoreCase))
+            || (o is ResourceBindOp b
+                && b.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase)));
 
     private static void LowerRunStmt(
         IniRunStmt run,

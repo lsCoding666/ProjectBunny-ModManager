@@ -73,6 +73,7 @@
   - [08-Wave12热路径与PreSkin-VB0防串模复盘-20261220.md](performance/DX12-Perf-KB/08-Wave12热路径与PreSkin-VB0防串模复盘-20261220.md)
   - [09-战斗切人卡顿与V4重型Mod独立缓存攻坚复盘-20261227.md](performance/DX12-Perf-KB/09-战斗切人卡顿与V4重型Mod独立缓存攻坚复盘-20261227.md)
   - [10-PR1-9负优化审查与战斗双分辨率RT乒乓根治复盘-20261229.md](performance/DX12-Perf-KB/10-PR1-9负优化审查与战斗双分辨率RT乒乓根治复盘-20261229.md)
+  - [11-附加DLL隔离注入与跨显卡DLSS5共存全链路复盘-20261230.md](performance/DX12-Perf-KB/11-附加DLL隔离注入与跨显卡DLSS5共存全链路复盘-20261230.md)
   - `scripts/` — `audit_active_mods.py`、`build_audit_deploy.ps1`、`capture_etw.ps1`、`pb_pipe_diag.py` 与 `scripts/etw/*.cpp`（不含本地编译产物 `etl_prof.exe` 与 `__pycache__`）
 
 ---

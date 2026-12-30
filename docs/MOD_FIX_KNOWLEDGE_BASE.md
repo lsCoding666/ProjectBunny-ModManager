@@ -87,6 +87,10 @@
 | **KB-076** | 艾尔妲旗帜等 `GameCbCoupled` 自定义 PS 剥离连带丢失静态图案（STIGMATA/AUGUSTA/FAN ART），或展示界面正常但大世界/战斗图案失效 | `UnsupportedEffectPruner` 整段删除 `GameCbCoupled` PS 未抢救静态 `ps-t*` 替换；`eldreda.json` 需用 `pureTextureFilterIndex: 91` 隔离星层 PS（展示 `43dc43d74fb09647` + 大世界/战斗 `6032a03abac0d034`）并用 `scope = caller` 重放 | 已根治 | `艾尔妲_(韩).zip`（`a2a95c` / `8d25fb`） |
 | **KB-077** | 次级部位（如双角/配饰）仅换 IB 剔除原版三角面，进游戏后左肩/胸口炸出碎裂灰色多边形且原版双角消失 | `Dx11ProfileMatcher.ResolveVbGroup` Step 4 兜底（同 INI 仅 1 个 VB 组）未核验归属，将属于 `Body` 的唯一 VB 错绑给仅换 IB 的 `Part3` | 已根治 | `f1966f`（`lindverne_christmas_dress_v10_726c1.zip`） |
 | **KB-078** | 铃旧版 Mod 预检报错「`Part7` 有 60183/82744 顶点主权重超出 1 根骨骼上限（最大骨骼 66）」并整段跳过 | `profiles/belle.json` 在 `caf82ca` 回填时误将 1.x 合并 IB 哈希 `bea4a483`（82,744 顶点 / `max_bone=66`）写入 1-bone `Part7`（默认皮）与 `Part5`（夏日晴空） | 指纹污染已清除（1.x 旧合并包另属边界外） | `efb0f2`（`daisymeow_belle_bunny_pajama_simple_toggle.zip`） |
+| **KB-079** | 依赖 ZZMI `Character` + `MergedSkeleton` + `Game\UsePalette` + 自定义双四元数 `RWBuffer<float>` 蒙皮链的 Mod 无法转换；初步接入后双臂/头发僵直闪烁且胸口残留原版紫色核心光芒 | ① V4 原先不支持 `Character`/`MergedSkeleton` 外部框架与内联 `R32_FLOAT` 自定义蒙皮流；② 高帧率下跨部位共享 `MergedSkeleton` 存在 `Present()` 帧号跨越与 1 帧相位差触发 `3.16 mm` 校验回退胸口；③ 动态粒子环形缓冲 `CoreFlare` 扩容变 `vb0`/`ib` 哈希需直接用 `ShaderOverride` PS 门控跳过 | 已根治 | `6d6183`（佩洛伊斯 `Pyrois_CHRONOPATTERN`） |
+| **KB-080** | 3Dmigoto 狩猎导出型 `GameCbCoupled` 自定义像素着色器（如艾尔妲旗帜布面/星徽实时染色）静态图案生效但动态染色（`BANNER COLOR`）不生效；描述符表型 `IniParams` 在百万槽位无绑定堆上触发 `end > 2048` 退回原版，且局内战斗 `BeginRenderPass` 绑定 `Texture1D IniParams` 易触发 GPU TDR；韩文目录名在中文系统下致 DXC 报 `error reading '...'` | ① 局内战斗在 D3D12 `RenderPass` 内创建 `CUSTOM(UPLOAD) + TEXTURE1D` 返回 `E_INVALIDARG`，且 `shaderFixRoot.Bind()` 失败未回退原版 PSO；② V4 原先整段剥离耦合 `cb0`/`cb1` 的狩猎导出 PS，而运行时若以描述符表注入 `IniParams` 会撞上 Unity 百万槽位 `CBV_SRV_UAV` 堆 `end > 2048` 拷贝上限并屏蔽 `ModDrawSrvLegacy`；③ `IDxcCompiler3::Compile` 将非 CP936 韩文虚拟路径转为 `?` 通配符触发磁盘寻址失败 | 已根治 | `艾尔妲_(韩).zip`（`a2a95c`，`Eldreda_Weapon_Color.ini`） |
+| **KB-081** | 3Dmigoto 狩猎导出 PS 尾声染色接通后，全幅图案（如艾尔妲旗帜 `AUGUSTA` / `FAN ART`）仅在旗头挤出一个小图标且残留原版蓝色矩形底框、无法整面旗布变色与全幅铺开 | 狩猎导出星层 PS 除末尾 `SV_Target0` 染色外，还在中段通过 `IniParams[76]` 覆写 `_ST` UV 缩放平移（全幅铺开贴图）、通过 `IniParams[55].z > 1.5` 将 `icb` 矩形遮罩强置为 `1.0`（取消小矩形裁切使整面覆盖），并在尾声直接引用 `t0.Sample` 原始 RGBA（金边混色与 `o0.w = t0.a`）；此外零售版 `@FireFragment` 为多基本块 CFG，中段/尾声分块注入存在 SSA 跨分支不支配风险及 DXC `-O3` 预乘 Alpha 结合律折叠（`mask * (mask * rgb)`） | 已根治 | `艾尔妲_(韩).zip`（`a2a95c`，`eld_star_ps.hlsl` / `eld_star_field_ps.hlsl`） |
+| **KB-082** | 多发型切换 Mod（如艾尔妲 Augusta / Eldreda 双发型）出现原版双角陷进新头发顶、发影未替换，且默认发型下头后与肩部拖出大片银色拉伸爆裂三角面 | ① 合一型 `DRAW_TYPE == 1` + `2\|4` 段（`TextureOverrideAugHairShadowBlend`）未被识别为 `PreSkin` + `IbDraw` 双角色段且残留死 `elif 0 / draw = 2037, 0`；② 无自定义 `ib` 的纯原版拓扑顶点变形段（`TextureOverrideAugEldHornsBlend`）漏生成 1-bone `PreSkin_角`；③ `ConditionalGeometryDraw` 中不含 `ib =` 的纯隐藏分支（`TextureOverrideAugHairB` 的 `if $hsrc == 0 -> handling = skip` 与 `TextureOverrideAugEldHairClip` 的 `else -> handling = skip`）在 `DrawLoweringPass` 剥离表头 `handling` 后退化为空分支，导致原版 `HairB`（`7,044` 索引）跨拓扑索引新发 `30,861` 顶点缓冲 | 已根治 | `艾尔妲_(韩).zip`（`a2a95c`，`Eldreda_Formal_Dress_Hair.ini`） |
 
 ---
 
@@ -1388,6 +1392,101 @@
   - `profiles/belle.json`（已同步 `%LocalAppData%\DX12ModManager\profiles-remote\belle.json`）：移除 `default/Part7` 与 `夏日晴空/Part5` 中误填的 `bea4a483`。
   - 清理后 `pbmm convert check` 不再触发假 `Part7` 越界报错；`efb0f2` 本身仍为 1.x 合并骨架老包（需手工拆分重构旧骨架/跨 IB 迁移），属自动转换边界外。
 - **适用边界**：消除 `bea4a483` 与铃 1-bone 配件（`9019b547`）的误碰撞；绝区零 1.x 将 `Hair`（骨 `30..66`）+ `Legs`（骨 `0..24`）合并于同一 IB 的老包不在免 AI 自动转换范围内。
+
+---
+
+### KB-079：ZZMI `Character` + `MergedSkeleton` 自定义双四元数蒙皮生态兼容、200+ FPS 主从 8 槽相干环防闪烁与动态粒子光效 `ShaderOverride` 直接跳过
+
+- **实机症状**：
+  - 佩洛伊斯 `Pyrois_CHRONOPATTERN`（门户报告 `6d6183`）原包在 V4 下无法转换（整包 187,393 顶点合并到 `Body`，`Blend.buf` 全为恒等单骨占位，跨 `Body` 62 骨 + `Hair`/右臂 74 骨 + `Part3`/左臂 35 骨采集 179 根骨骼至 `Resource\MergedSkeleton\.Store` 驱动 `FleurAlign.hlsl` / `FleurElbow.hlsl` / `WaistSurface.hlsl`）。
+  - 初步消解外部框架后，实机出现：① 双臂与头发僵直无动作或在高帧率（200+ FPS）冲刺/待机时偶发单帧跳回胸口姿态闪烁；② 胸口残留原版紫色星芒光效。
+- **取证与排查过程**：
+  1. **跨部位相位差与 `Present()` 帧号跨越**：`FleurAlign.hlsl` 的 `aligned(k)` 对 `k >= 64`（`Hair`/右臂与 `Part3`/左臂）执行 `dot(error, error) < 0.00001`（`3.16 mm`）严格几何一致性校验，一旦判假即将全部头发与手臂骨骼回退锁死到 `chest`。Unity 每帧按组件顺序先派发 `Body` 再派发 `Hair`/`Part3`，且在高帧率下 Unity 工作线程录制 PreSkin 会跨越 `Present()`（`GetPresentCount()` / `frame_number` 递增边界），导致基于 CPU `frame_number` 的双槽缓冲约每 0.8 秒混入相邻帧骨骼并触发单帧回退闪烁。
+  2. **动态粒子环形缓冲扩容变哈希**：两次实机 `skin-probe` 对比发现，佩洛伊斯胸口紫色核心光效（`indexCount = 246`, `PS = 1f2ef003b641d6a3`）不仅使用每帧变化的动态环形 `IB`，其动态粒子 `vb0` 也会随粒子池扩容从 `3090bdac`（`2,359,296 B`）变为 `a59f6f59`（`2,424,832 B`），且非 `match_indexed_draw = 1` 的 `TextureOverride` 在无 `checktextureoverride` 时不会触发。
+- **根本原因**：
+  1. V4 前端此前未内置 ZZMI `Character` / `MergedSkeleton` / `Game\UsePalette` 契约消解、DX11 `so0` 延迟重放剥离及 `DRAW_TYPE == 1` 内联 `R32_FLOAT` 自定义蒙皮链提升；
+  2. 多部位异步 PreSkin 供骨若依赖全局 `IniParams` 或 CPU `frame_number`，在多线程录制 + 多帧在途 GPU 执行下会产生跨线程覆盖与 `Present()` 边界帧号错位；
+  3. 共享动态粒子环形缓冲特效不存在静态 `ib`/`vb0` 哈希，必须在像素着色器 `[ShaderOverride]` 层直接按 `$pb_active == 1 && index_count == N` 拦截跳过。
+- **通用修复方案**：
+  - **通用零售签名 SM6 着色器**（`bundled-skills/port-dx12-mods/shaders/`）：新增 `generic_dx12_palette_to_merged_skeleton_dx12.{hlsl,cso}`（主部位自增纯 GPU 序列号 `seq`、从部位只读跟随主部位序列头并经 `AllMemoryBarrierWithGroupSync()` 写入各自独立的 8 槽不可变环 `Resource_V4_MergedSkeleton_Donor_<Part>`）、`generic_merged_skeleton_assemble_dx12.{hlsl,cso}`（在消费端命令列表内检索全部供骨部位均已提交的最高公共 `seq` 组装至 `compute_scope = command_list` 的 `Resource_V4_MergedSkeleton_Store`）、`generic_vb40_to_f32_dx12.{hlsl,cso}` 与 `generic_f32_to_vb40_dx12.{hlsl,cso}`。
+  - **V4 图编译器通道**：新增 `ZzmiExternalFrameworkPass.cs`，并扩展 `NamespaceResolver.cs`、`HlslSemanticClassifier.cs`、`UnsupportedEffectPruner.cs`、`PreSkinChainBuilder.cs`、`PreSkinPlanAssemblyPass.cs`、`V4PreSkinEmitter.cs`、`DrawLoweringPass.cs`、`V4DrawEmitter.cs`、`Dx11ProfileMatcher.cs` 与 `CharacterProfileModels.cs`（支持 `matchViaVb` + `dx12PsHash` 直接发射 `[ShaderOverride_V4_PartPs_<Part>]` `if $pb_active == 1 && index_count == N / handling = skip`，并自动折叠已剥离局部 `filter_index` 与 `$latch == frame_number`）。
+  - **角色指纹与回归单测**：在 `profiles/pyrois.json` 补入 `CoreFlare`（`dx12PsHash = 1f2ef003b641d6a3`, `indexCount = 246`, DX11 `49aa9392` / `ps-t0 = 3dec6f25`）；新增 `V4ZzmiMergedSkeletonTests.cs`（全量 `471/471` 单测通过，200+ FPS 实机验收零闪烁且紫色光芒彻底消除）。
+- **适用边界**：所有使用 ZZMI `Character` + `MergedSkeleton` + `Game\UsePalette` 跨部位合骨自定义计算着色器蒙皮（含双四元数、`RWBuffer<float>` 原地顶点流、虚拟 FK/物理）的 DX11 角色 Mod，以及需隐藏原版动态粒子环形缓冲常驻光效的角色。
+
+---
+
+### KB-080：3Dmigoto 狩猎导出 PS `SV_Target0` 动态染色尾声自动切片嫁接、局内 `RenderPass` `IniParams` 防崩溃与韩文虚拟路径 DXC 通配符修复
+
+- **实机症状**：
+  - 艾尔妲 `艾尔妲_(韩).zip`（门户报告 `a2a95c`，`Eldreda_Weapon_Color.ini`）补齐局内旗帜星层 PS 指纹（`6032a03abac0d034`, `filterIndex: 91`）后，`BANNER ART`（旗帜图案替换）在角色界面与局内战斗均正常生效，但 **`BANNER COLOR`（6 档预设与 2D 滑块动态旗帜染色）在布面与星徽上均不生效**。
+  - 若在局内战斗（D3D12 `BeginRenderPass` 区间）触发 `Texture1D<float4> IniParams : register(t120)` 派生根签名绑定，原先运行时还会因资源创建失败且未回退原版 PSO 而引发 GPU `DXGI_ERROR_DEVICE_HUNG`（TDR）。
+- **取证与排查过程**：
+  1. 审计 `Shaders/eld_flag_ps.hlsl`、`eld_flag_field_ps.hlsl`、`eld_star_ps.hlsl` 与 `eld_star_field_ps.hlsl`：4 份文件均为 3Dmigoto 狩猎导出的 DX11 原版引擎像素着色器（前 99% 代码原样引用 `cb0[174]`、`cb1[70]`、`icb[]`），仅在末尾 `o0.xyz = r0.xyz * r1.xxx;` 之前插入了仅依赖 `r0.xyz` 与 `IniParams[54..55]` 的纯数学色相/饱和度/明度变换 `EldFlagColor(...)`（星层额外包含 `if (eldD.y > 1.5)` 对彩色图案跳过染色）。
+  2. 排查 `D:\ProjectBunny-Source` 运行时发现：① `DX12DerivedRootSignature.cpp` 在 `state.inRenderPass == true` 时调用 `GetCustomHeapProperties(0, UPLOAD) + CreateCommittedResource(TEXTURE1D) + Map(0)`，在独显驱动上直接返回 `E_INVALIDARG`，且 7 处 `shaderFixRoot.emplace().Bind(...)` 调用点未检查 `false` 返回值导致残缺派生 PSO 悬空执行；② `SetPipelineState` 走轻量 `boundGamePipeline` 快路径时 `state->pipelineState` 为空，需统一读取 `state->GamePipeline()` 才能正确派生 `scope = caller` 图形管线。
+  3. 对真实韩文压缩包实测时进一步发现：`IDxcCompiler3::Compile` 内部会将位置参数 `sourceVfsPath`（如 `엘드레다 무기+쉐이더 컬러 Ver 1.28/Shaders/eld_star_ps.hlsl`）按系统 ANSI 代码页（中文 Windows 为 CP936）窄化，无法表示的韩文字符被替换为 `?`，触发 Clang 通配符展开错误 `error reading '...'`。
+- **根本原因**：
+  1. 3Dmigoto 狩猎导出的 DX11 PS 因耦合 DX11 专属 `cb0`/`cb1` 常量缓冲布局无法整份移植到 DX12，而 Converter V4 原先仅抢救其中的静态 `ps-t*` 贴图，未切片提取其末尾可移植的 `SV_Target0` 后处理染色逻辑；
+  2. DX12 运行时缺少在 `scope = caller` 派生管线上将预编译 SSA 尾声补丁动态嫁接至任意当前引擎 PS（兼容 SM 6.0..6.6+ 与预乘 Alpha 还原）的能力，且 `RenderPass` 内 `Texture1D IniParams` 分配路径不合法；
+  3. `DxcCompilerInterop.InvokeDxcOnce` 未对仅作诊断标签的虚拟路径做纯 ASCII 净化。
+- **通用修复方案**：
+  - **DX12 运行时（`D:\ProjectBunny-Source`）**：
+    - 在 `DX12DerivedRootSignature.{h,cpp}` 中以内容寻址 `D3D12_HEAP_TYPE_DEFAULT` `Texture1D` 缓存 + 提交前队列拷贝（`DX12FlushPendingIniParamsUploads`）替代 `CUSTOM(UPLOAD) + TEXTURE1D`，新增 `DX12ShaderFixRootOrFallbackScope` 守卫全部 7 处 `Bind()` 失败自动回退 `GamePipeline()`，并修复 `DX12IaReplacement.h` / `DX12DerivedRootSignature.cpp` 的 `state->GamePipeline()` 取值；
+    - 新增 `DX12DxilPsEpilogue.{h,cpp}` 并在 `DX12ShaderOverrideRuntime.cpp` / `DX12DerivedRootSignature.{h,cpp}` / `DX12IaReplacement.h` 接入 `CustomShader` `scope = caller` + `ps_epilogue = <path.dxilp>`：运行时自动将 `.dxilp` 中的 `IniParams` 读取降级为**零切堆 Root CBV `cbuffer PbIniParamsCbv : register(b0, space120)`（`@dx.op.cbufferLoadLegacy.f32`，`SetGraphicsRootConstantBufferView` 256 字节对齐上传）**——同时兼容 SM 6.0..6.5 `@dx.op.createHandle(i32 57, i8 2, ...)` 与 SM 6.6+ `@dx.op.createHandleFromBinding(..., i8 2)` + `@dx.op.annotateHandle(..., { i32 13, i32 8192 })`，彻底绕开《绝区零》1,000,000 槽位无绑定堆在描述符表切堆时 `end > 2048` 的限制，并与 `ModDrawSrvLegacy`（`descriptor_mirror` `ps-t3` 自定义贴图替换）在同一 `BeginRenderPass` 绘制内零冲突协同；同时修复 `DX12ShaderRegexMatch.cpp::InsertDxilDeclarations` 按 `@函数符号名` 去重（避免零售版 `#0` 属性组与 `.dxilp` `nounwind readnone` 重定义同一 `@dx.op.*` 原型）并保留 `D:\ProjectBunny-preskin-pr` 的 `ILDN` 调试名段兼容，在 `@dx.op.storeOutput.f32` 前自动解预乘 Alpha、执行染色尾声、重预乘并重装零售签名 DXIL 缓存 PSO（通过实机提取的 3 份《绝区零》零售版旗帜/星徽 DXIL 实测校验及 D3D12 实卡单测 `H7-37` `2a-RP` / `2a-EP` / `2a-EP-Bindless` / `2a-EP-RetailIldn` 与 `H6d`）。
+  - **Converter V4 与校验器（`D:\ProjectBunny-Test\ModManager`）**：
+    - 在 `DxcCompilerInterop.cs` 新增 `IDxcCompiler3::Disassemble` 互操作与 `SanitizeDxcVirtualSourceName` 纯 ASCII 虚拟路径净化；
+    - 新增 `PsOutputEpilogueExtractor.cs`（对 `main` 末尾 `SV_Target0` 赋值做纯数学 AST 反向切片，将条件链折叠为单基本块向量 `select` 后经 DXC `ps_6_0 -O3` 编译反汇编产出确定性 `PB_DXIL_EPILOGUE_V1` `.dxilp`，并由 SSA `bufferLoad` + `extractvalue` 精确提取存活 `IniParams` 分量）；
+    - 升级 `UnsupportedEffectPruner.cs`、`V4SemanticAnalyzer.cs`、`PresentAndControlFlowPass.cs`、`V4DrawEmitter.cs`、`D3dxIniParser.cs` 与 `Dx12ModService.cs`，跨同 IB 多 Pass 自动优选超集尾声，将公共染色参数置于 `if ps == <fi>` 之外、图案模式参数保留在 `if ps == <fi>` 之内，并在 `run = CustomShader_V4_PureTexCallerDraw_*` 后自动复位 `IniParams`（新增单测 `GameCbCoupled3DmigotoDumpPs_ExtractsDxilPsEpilogue_PreservesIniParamsAndStaticTextures` 与 `GameCbCoupled3DmigotoDumpPs_EpilogueOnlyAndNonDumpReject_GuardsConstantEnableAndPrunesFresnel`，全量 `473/473` 单测通过）。
+- **适用边界**：所有基于 3Dmigoto 狩猎导出 DX11 原版 PS 并在输出 `SV_Target0` 前追加 `IniParams` 驱动的色相/饱和度/明度/发光染色尾声（无论是否附带静态贴图替换、无论角色档案是否收录全部子层 PS 哈希、无论位于角色展示界面还是大世界/战斗 `RenderPass`）的 Mod；若特效本身依赖引擎 `cb0`/`v1..vN` 世界法线/视角向量（如菲涅尔边缘光），切片器会自动识别并安全回退剥离。
+
+---
+
+### KB-081：3Dmigoto 狩猎导出 PS 中段 `_ST` UV 缩放平移、`icb` 矩形遮罩覆盖、`t<K>.Sample` 通道别名与多基本块 CFG 支配安全 DXIL 原位嫁接
+
+- **实机症状**：
+  - 在 **KB-080** 打通 `SV_Target0` 尾声染色后，艾尔妲 `艾尔妲_(韩).zip`（`a2a95c`）在切换为全幅旗帜图案（`AUGUSTA` / `FAN ART`）时，图案没有铺满整面旗布，而是缩在旗头原版徽章小框内，且旗头周围残留明显**蓝色矩形底框**，整面旗布也未按预期统一变色。
+- **取证与排查过程**：
+  1. 逐行对比 `eld_star_ps.hlsl` / `eld_star_field_ps.hlsl` 与原版引擎 `@FireFragment`（`43dc43d74fb09647` / `6032a03abac0d034`）反汇编 IR：
+     - 作者不仅在末尾改写了 `o0.xyz / o0.w`，还在中段 `t0.Sample` 之前插入了 `IniParams[76]`（`x76..w76`）控制 `_ST` UV `fma`（全幅模式传 `(0.26, -0.5, 0.03, 1.0)` 将贴图铺满整面旗布）；
+     - 在 `icb` 通道遮罩 `dot` 之后插入了 `if (eldD.y > 1.5) r0.w = 1.0;`（`z55 == 2` 全幅模式时强置遮罩 `mask = 1.0`，消除原版徽章蓝色矩形窗口限制）；
+     - 在尾声中直接引用了不可变的 `t0.Sample` 原始纹素 `r3.xyz / r3.w`（金边高光混合与 `o0.w = r3.w`，避免乘算原版局部矩形遮罩）。
+  2. 检查零售版 `@FireFragment` DXIL CFG 发现：函数包含 `discard` 等多分支基本块，`t0.Sample` 位于条件分支块内并不一定支配全部 `storeOutput` 返回块；同时 DXC `-O3` 将 `o0.xyz = rgb * (mask * tex0_a)` 与 `o0.w = mask * tex0_a` 中的 `mask * mask` 结合折叠为 `fmul(fmul(mask, rgb), mask)`，使单层预乘反解残留一层原版矩形 `mask`。
+- **根本原因**：
+  1. 首版 `PsOutputEpilogueExtractor` 仅反向切片末尾 `o0` 纯数学表达式，将引用 `t0.Sample` 中间寄存器（`r3`）的星层着色器拒绝回退到仅含布面 HSV 的 `eld_flag_ps`，连带导致 `PresentAndControlFlowPass` 把 `x76..w76` 当作死参数剪枝；
+  2. 运行时 `DX12DxilPsEpilogue` 缺少对引擎原版 DXIL 中段 UV `mad`、单通道 `icb` 遮罩 `dot4` 的 SSA 锚点匹配与原位 `select` 改写，且未做 CFG 支配树校验与入口块共享 Root CBV 句柄提升。
+- **通用修复方案**：
+  - **Converter V4（`PsOutputEpilogueExtractor.cs`）**：
+    - 自动识别不可变 `t<K>.Sample(...)` 寄存器并映射为合成输入语义 `${texK_r/g/b/a}`（`TEXCOORD1..`），在 `PB_DXIL_EPILOGUE_V1` 头记录 `; tex_inputs = 0`；
+    - 自动识别 `uv * cb + cb` 后的 `IniParams[idx]` 条件 `_ST` 覆写及 `dot(cb, icb[...])` 后的 `IniParams[idx].comp > threshold` 遮罩强置，编码为结构化元数据 `; tex_uv_st_override = ...` 与 `; tex_mask_override = ...`，并将关联 `IniParams` 索引并入 `ReferencedIniParamIndices` 防止被死代码剪枝。
+  - **DX12 运行时（`DX12DxilPsEpilogue.{h,cpp}`，双仓库同步 `D:\ProjectBunny-preskin-pr` & `D:\ProjectBunny-Source`）**：
+    - 在函数首个基本块统一提升单个共享 Root CBV 句柄 `%pb_ep_inih_entry`（消除跨基本块句柄支配隐患）；
+    - 构建精确 CFG 支配树（`ComputeCfgDominators`）：当 `@dx.op.sample.f32(t<K>)` 支配目标 `storeOutput` 时直接复用 `%ssa`，否则沿支配边界自动在入口申请 `alloca float`（0.0 初始化、采样处 `store`、`storeOutput` 前 `load`）保证 100% LLVM SSA 支配合法；
+    - 原位锚定唯一 `t<K>` 采样坐标 `fmul+fadd` 注入 UV `_ST` `fcmp + select`，原位锚定唯一 `icb` 通道遮罩 `dot4` 注入 `mask = select(..., 1.0, origMask)`，并在解预乘时递归展开 DXC `-O3` 结合律 `factor = fmul(subScale, inA)`；
+    - 新增 WARP GPU 像素回读与零售版 `@FireFragment` 容器校验单测（`parity_tests_h7.cpp`），全量 8 套 C++ 运行时审计全绿。
+- **适用边界**：所有在 3Dmigoto 狩猎导出 DX11 原版 PS 中组合使用 `IniParams` 控制贴图 `_ST` UV 重映射、单通道遮罩旁路、原始贴图采样通道混色及 `SV_Target0` 尾声调色的 Mod。
+
+---
+
+### KB-082：多发型/配件切换 Mod 合一型 `DRAW_TYPE` 段漏建 PreSkin、纯原版拓扑顶点变形段漏建 PreSkin 与条件几何纯隐藏分支退化为空分支致头发跨拓扑拉丝
+
+- **实机症状**：
+  - 艾尔妲 `艾尔妲_(韩).zip`（`a2a95c`，`Eldreda_Formal_Dress_Hair.ini`）启用默认 Augusta 发型（`$hsrc == 0`）时：① 原版双角位置偏低陷进新发型头顶，且缺少 Augusta 发影；② 修复双角与发影 PreSkin 后，头后与肩部仍拖出大片**银白色拉伸爆裂三角面**（而 `Shift + ↑` 切到 Eldreda 发型 `$hsrc >= 1` 时无拉丝）。
+- **取证与排查过程**：
+  1. 审计 `Eldreda_Formal_Dress_Hair.ini` 全部段结构发现两类非常规 PreSkin 声明：
+     - `[TextureOverrideAugHairShadowBlend]`（`97180b56` -> `Part4` `8d245267`）未拆独立的 IB 段，而是在同一个段内用 `if DRAW_TYPE == 2 || DRAW_TYPE == 4 { vb1=...; vb2=...; ib=...; drawindexed=11517,0,0 } elif DRAW_TYPE == 1 { vb0=...; vb2=...; draw=2037,0 }` 同时完成蒙皮生产与索引绘制；
+     - `[TextureOverrideAugEldHornsBlend]`（`4397cbe0` -> `角` `be6e500b`）仅有 `DRAW_TYPE == 1` 替换 `1,663` 顶点（将双角整体抬高适配新发型高度），完全不替换 `ib`（直接复用游戏原版 `4,908` 索引拓扑）。
+  2. 进一步检查重转后的 `port_v2.ini` 全部 `if / elif / else` 分支，精准抓获仅有的 2 处空分支：
+     - `[TextureOverride_Legs_LegsB_5Draw]`（`baf88643`, `first_index = 33363, count = 7044`）中 `if $ns_EldredaFormalDressHair_hsrc == 0` 分支体为空；
+     - `[TextureOverride_HairDecorX_HairDecorXA_6Draw]`（`962edc10`）中 `else` 分支体为空。
+  3. 还原拉丝机理：`$hsrc == 0` 时 `[CommandList_PreSkin_Legs]` 已将 `Resource_Legs_SkinnedOut` 写为 Augusta 头发的 `30,861` 顶点拓扑，但第二子网格 `LegsB_5Draw` 命中空的 `if $hsrc == 0` 分支未执行 `handling = skip`，导致引擎用**原版 Eldreda `HairB` 的 `7,044` 个旧索引**去连接 **Augusta 头发的 `30,861` 顶点缓冲**并复用刚刷入的银发材质，直接拉出跨头肩巨型银色三角面。
+- **根本原因**：
+  1. `V4SemanticAnalyzer` 对含 `ib =` + `drawindexed` 的段直接 `continue` 归入 `ibDraws`，漏提取同段 `DRAW_TYPE == 1` 的 PreSkin 角色，且 `DrawLoweringPass.LowerIfChain` 未剪枝折叠为 `0` 的 `DRAW_TYPE == 1` 分支；
+  2. `Dx11ProfileMatcher` / `PreSkinPlanAssemblyPass` 原先仅从已匹配 `DrawPlans` 驱动建立 `PreSkin`，忽略了无替换 `ib`、仅变形原版拓扑的独立 `VbOverride`；
+  3. `ConditionalGeometryDraw` 为保留未覆盖分支的原版回退语义而省略了顶层 `handling = skip`（改为在 `ResourceBindOp("ib")` 上前置注入 `handling = skip`），但 `DrawLoweringPass.HeaderDropKeyRegex` 无条件剥离了所有层级的 `handling = skip`，导致不含 `ib =` 绑定的**纯条件隐藏分支**被抽空为无操作分支。
+- **通用修复方案**：
+  - **合一型 VB+IB 与独立原版拓扑 PreSkin**（`V4SemanticAnalyzer.cs`、`Dx11ModFrontend.cs`、`Dx11ProfileMatcher.cs`、`PreSkinPlanAssemblyPass.cs`）：允许含 `DRAW_TYPE == 1` + `vb0` + `vb2` 的段同时注册 `vbOverrides` 与 `ibDraws`；在 `PreSkinPlanAssemblyPass` 自动为无自定义 `ib` 但匹配到角色部位 `KnownDx11VbHashes` 且顶点数吻合 `OriginalVertexCount` 的独立 `VbOverride` 生成单次 PreSkin（自动选择 4B 1-bone 或 32B 4-bone CS 并保留外层条件守卫）；在 `DrawLoweringPass.LowerIfChain` 自动剪枝 `DRAW_TYPE` 折叠为常假 `0` 的死分支并展开首条常真 `1` 分支。
+  - **条件几何纯隐藏分支保留与前置 `vb1` 去重**（`DrawLoweringPass.cs`、`V4DrawEmitter.cs`）：在 `ConditionalGeometryDraw`（`ctx.ConditionalIbPrependedOps != null`）的 `LowerIfChain` 中，凡源分支直接声明了 `handling = skip` 且降低后顶层不含 `ib` 绑定（或已有 `handling = skip`）时，自动在分支首部补回 `handling = skip`；同时在 `V4DrawEmitter.BindOps` 消除条件 `ib` 前置块与同行内联 `vb1` 的重复绑定。
+  - **回归单测**：在 `ConverterV4GraphCompilerTests.cs` 新增 `CombinedDrawTypeVbIbAndStandalonePreSkin_EmitsPreSkinForBothAndPrunesDeadDrawType1Branch` 与 `ConditionalGeometryDraw_PreservesPureHideHandlingSkipBranchesWithoutEmptyIfOrElse`（`136/136` 通过，`port_v2.ini` 全文空分支归零，在线热重载实机验收完美）。
+- **适用边界**：所有将 `DRAW_TYPE == 1` 与 `DRAW_TYPE == 2|4` 合写在同一 `TextureOverride` 段、对原版配件仅做 `DRAW_TYPE == 1` 顶点位移/缩放而不换 `ib`、或在多分支 `IbDraw` 段中部分分支换 `ib` 绘制而另一部分分支仅 `handling = skip` 隐藏子网格的 DX11 角色 Mod。
 
 ---
 

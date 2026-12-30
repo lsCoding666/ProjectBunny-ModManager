@@ -26,6 +26,11 @@ on:
         type: boolean
         required: false
         default: false
+      trigger_extensions_sync:
+        description: "Also trigger CNB graphics extensions open-source mirror sync"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: sync-cnb
@@ -189,4 +194,30 @@ jobs:
               echo "ERROR: CNB build ${SN} finished, but ${CHECK_URL} still does not serve ${TARGET_TAG}. Logs: ${LOG_URL}" >&2
               exit 1
             fi
+          fi
+
+      - name: Trigger CNB graphics extensions mirror sync
+        if: >-
+          steps.check.outputs.enabled == 'true' &&
+          github.event_name == 'workflow_dispatch' &&
+          inputs.trigger_extensions_sync == true
+        run: |
+          set -euo pipefail
+          PAYLOAD="$(jq -n \
+            --arg branch "main" \
+            --arg event "api_trigger_sync_extensions_mirror" \
+            --arg title "Sync Graphics Extensions Open-Source Mirror" \
+            '{branch: $branch, event: $event, title: $title, sync: "false"}')"
+
+          RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" -X POST \
+            -H "Authorization: Bearer ${CNB_TOKEN}" \
+            -H "Accept: application/vnd.cnb.api+json" \
+            -H "Content-Type: application/json" \
+            "https://api.cnb.cool/lsCoding666/ProjectBunny-ModManager/-/build/start" \
+            -d "${PAYLOAD}")"
+          CODE="$(printf '%s' "${RESP}" | tail -n1)"
+          echo "${RESP}"
+          if [ "${CODE}" -lt 200 ] || [ "${CODE}" -ge 300 ]; then
+            echo "ERROR: Failed to trigger CNB extensions mirror sync (HTTP ${CODE})" >&2
+            exit 1
           fi

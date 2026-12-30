@@ -445,9 +445,63 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                             isError: false);
                     }
                 }
+
+                // Sync [System] extra_libraries to d3dx.ini prior to game launch.
+                var preLaunchPlan = _state.DllInjection.BuildInjectionPlan(_state.Settings, dir);
+                var chainPaths = preLaunchPlan.MasterEnabled
+                    ? preLaunchPlan.RuntimeChainEntries.Select(e => e.DllPath).ToList()
+                    : [];
+                var syncRes = await _state.Elevation.ExecuteAsync(new WorkerRequest
+                {
+                    Action = "sync-extra-dlls",
+                    GameDirectory = dir,
+                    ExtraLibraryChainPaths = chainPaths
+                });
+                if (!syncRes.Success)
+                {
+                    _state.Notify(
+                        Loc.Pick("同步附加 DLL 配置提示", "Extra DLL Sync Notice"),
+                        syncRes.Message,
+                        isError: true);
+                }
             }
 
             var result = await Task.Run(() => _state.Launcher.LaunchGame(dir, args, admin, forceD3d12));
+            if (result.Success && !result.AlreadyRunning)
+            {
+                var extPlan = _state.DllInjection.BuildInjectionPlan(_state.Settings, dir);
+                if (extPlan.MasterEnabled && extPlan.ExternalEntries.Count > 0)
+                {
+                    await Task.Delay(350);
+                    var targetPid = result.ProcessId
+                        ?? await Task.Run(() => _state.Launcher.GetRunningGamePids().FirstOrDefault());
+
+                    if (targetPid > 0)
+                    {
+                        var extRes = await _state.DllInjection.InjectExternalEntriesAsync(targetPid, extPlan.ExternalEntries);
+                        if (extRes.AccessDeniedNeedsElevation)
+                        {
+                            var elevRes = await _state.Elevation.ExecuteAsync(new WorkerRequest
+                            {
+                                Action = "inject-extra-dlls",
+                                GameDirectory = dir,
+                                TargetPid = targetPid,
+                                ExternalDllEntries = extPlan.ExternalEntries.ToList(),
+                                ForceElevation = true
+                            });
+                            if (!elevRes.Success)
+                            {
+                                _state.Notify(Loc.Pick("外部 DLL 注入失败", "External DLL Injection Failed"), elevRes.Message, isError: true);
+                            }
+                        }
+                        else if (!extRes.Success)
+                        {
+                            _state.Notify(Loc.Pick("外部 DLL 注入部分失败", "External DLL Injection Warning"), extRes.Message, isError: true);
+                        }
+                    }
+                }
+            }
+
             if (result.Success && !result.AlreadyRunning && _state.Settings.AutoRestoreVanillaOnExit)
             {
                 _autoRestoreGameDir = dir;

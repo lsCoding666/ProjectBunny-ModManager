@@ -41,6 +41,36 @@ public sealed class ProjectBunnyRuntimeService
     private static readonly byte[] MarkerNativePaletteAscii = Encoding.ASCII.GetBytes("descriptor_native_palette_views");
     private static readonly byte[] MarkerNativePaletteUtf16 = Encoding.Unicode.GetBytes("descriptor_native_palette_views");
     private static readonly byte[] MarkerPreSkinUtf16 = Encoding.Unicode.GetBytes("cs_preskin_command_list");
+    private static readonly byte[] MarkerExtraLibsUtf16 = Encoding.Unicode.GetBytes("allow_extra_swapchain_hooks");
+    private static readonly byte[] MarkerExtraLibsAscii = Encoding.ASCII.GetBytes("allow_extra_swapchain_hooks");
+
+    public static bool SupportsExtraLibrariesCoexistence(byte[] bytes)
+    {
+        if (IdentifyDllBytes(bytes) != RuntimeDllKind.ProjectBunnyV3)
+        {
+            return false;
+        }
+
+        var span = bytes.AsSpan();
+        return span.IndexOf(MarkerExtraLibsUtf16) >= 0 || span.IndexOf(MarkerExtraLibsAscii) >= 0;
+    }
+
+    public static bool SupportsExtraLibrariesCoexistenceFile(string dllPath)
+    {
+        if (string.IsNullOrWhiteSpace(dllPath) || !File.Exists(dllPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            return SupportsExtraLibrariesCoexistence(File.ReadAllBytes(dllPath));
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static RuntimeDllKind IdentifyDllBytes(byte[] bytes)
     {

@@ -1464,6 +1464,15 @@ internal static class PresentAndControlFlowPass
             if (pt.Operations is not null) ScanOps(pt.Operations);
         }
         foreach (var helperOps in plan.LoweredHelperCommandLists.Values) ScanOps(helperOps);
+        if (plan.Graph.SalvagedPsEpilogueByOverrideSection.Count > 0)
+        {
+            var emptyLocals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ep in plan.Graph.SalvagedPsEpilogueByOverrideSection.Values)
+            {
+                foreach (var preLine in ep.PreDrawCommonLines) ScanText(preLine, emptyLocals);
+                foreach (var postLine in ep.PostDrawResetLines) ScanText(postLine, emptyLocals);
+            }
+        }
 
         if (usesPbActive)
         {

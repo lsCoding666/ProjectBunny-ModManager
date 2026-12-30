@@ -136,6 +136,16 @@ internal static class IrVerificationPass
             set.Add(sk.BarrierCommandListName);
             foreach (var s in sk.Sources) set.Add(s.Dx12ToDx11SectionName);
         }
+        if (plan.ZzmiMergedSkeletonPlan is { } msPlan)
+        {
+            set.Add(msPlan.AssembleSectionName);
+            foreach (var d in msPlan.Donors)
+            {
+                set.Add(d.GatherSectionName);
+                if (d.DonorOnlyCommandListName is not null) set.Add(d.DonorOnlyCommandListName);
+                if (d.DonorOnlyTextureOverrideName is not null) set.Add(d.DonorOnlyTextureOverrideName);
+            }
+        }
         foreach (var ob in plan.OffscreenBakePlans)
         {
             set.Add(ob.Source.TriggerCommandListName);
@@ -224,6 +234,17 @@ internal static class IrVerificationPass
             {
                 set.Add(s.Dx11BonesResName);
                 set.Add(s.ScratchResName);
+            }
+        }
+        if (plan.ZzmiMergedSkeletonPlan is { } msPlanRes)
+        {
+            set.Add(msPlanRes.StoreResourceName);
+            set.Add(msPlanRes.PrevResourceName);
+            foreach (var d in msPlanRes.Donors)
+            {
+                set.Add(d.LivePaletteResName);
+                set.Add(d.DonorRingResourceName);
+                if (d.DonorOnlyStubSkinnedOutName is not null) set.Add(d.DonorOnlyStubSkinnedOutName);
             }
         }
         foreach (var cb in plan.ComputeBakePlans)
@@ -471,6 +492,16 @@ internal static class IrVerificationPass
             CheckUnique(sk.AssembleSectionName, "MultiPartSkeleton Assemble CS");
             CheckUnique(sk.ToDx12SectionName, "MultiPartSkeleton ToDx12 CS");
             CheckUnique(sk.BarrierCommandListName, "MultiPartSkeleton Barrier");
+        }
+        if (plan.ZzmiMergedSkeletonPlan is { } msPlanDup)
+        {
+            CheckUnique(msPlanDup.AssembleSectionName, "ZzmiMergedSkeleton Assemble CS");
+            foreach (var d in msPlanDup.Donors)
+            {
+                CheckUnique(d.GatherSectionName, "ZzmiMergedSkeleton Gather CS");
+                if (d.DonorOnlyCommandListName is not null) CheckUnique(d.DonorOnlyCommandListName, "ZzmiMergedSkeleton Donor PreSkin CommandList");
+                if (d.DonorOnlyTextureOverrideName is not null) CheckUnique(d.DonorOnlyTextureOverrideName, "ZzmiMergedSkeleton Donor PreSkin TextureOverride");
+            }
         }
         foreach (var ob in plan.OffscreenBakePlans)
         {

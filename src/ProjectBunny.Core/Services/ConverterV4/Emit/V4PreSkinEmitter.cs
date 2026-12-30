@@ -31,6 +31,7 @@ internal static class V4PreSkinEmitter
         }
 
         EmitMultiPartSkeletonChains(plan, sb);
+        EmitZzmiMergedSkeletonPlan(plan, sb);
         EmitHoistedOffscreenBakes(plan, sb);
         EmitHoistedComputeBakes(plan, sb);
         EmitStandaloneShaderSections(plan.StandaloneCbvPatchSections, sb);
@@ -304,6 +305,11 @@ internal static class V4PreSkinEmitter
 
     private static void EmitPreSkinDriverSchedule(AssembledPreSkinPlan asm, StringBuilder sb)
     {
+        if (!string.IsNullOrWhiteSpace(asm.MergedSkeletonAssembleSectionName))
+        {
+            sb.AppendLine($"run = {asm.MergedSkeletonAssembleSectionName}");
+        }
+
         if (asm.VbStream is { } vs)
         {
             foreach (var line in vs.ExpandedDriverLines)
@@ -700,10 +706,11 @@ internal static class V4PreSkinEmitter
         StringBuilder sb)
     {
         var primaryVar = asm.Variants[0];
+        var vb0BaseFmt = vs.Chain.UsesFloat32WorkBuffer ? "R32_FLOAT" : "R32_UINT";
 
         sb.AppendLine($"[{vs.Chain.Vb0U32BaseResourceName}]");
         sb.AppendLine("type = Buffer");
-        sb.AppendLine("format = R32_UINT");
+        sb.AppendLine($"format = {vb0BaseFmt}");
         sb.AppendLine($"filename = PortMeshes\\{vs.PosOutFileName}");
         sb.AppendLine();
 
@@ -757,8 +764,11 @@ internal static class V4PreSkinEmitter
         sb.AppendLine($"[{vs.StreamSkinSectionName}]");
         sb.AppendLine($"cs = shaders\\{vs.StreamShaderFile}");
         sb.AppendLine($"cs-t0 = {vs.Chain.Vb0CurAliasName}");
-        sb.AppendLine($"cs-t1 = {vs.StreamBlendInputResName}");
-        sb.AppendLine($"cs-t2 = {activePaletteRes}");
+        if (!vs.Chain.IsAlreadyCustomSkinned)
+        {
+            sb.AppendLine($"cs-t1 = {vs.StreamBlendInputResName}");
+            sb.AppendLine($"cs-t2 = {activePaletteRes}");
+        }
         sb.AppendLine($"cs-u0 = {effectiveSkinOutRes}");
         sb.AppendLine($"dispatch = {primaryVar.GroupsX}, 1, 1");
         sb.AppendLine();
@@ -837,6 +847,117 @@ internal static class V4PreSkinEmitter
             sb.AppendLine("endif");
             sb.AppendLine();
         }
+    }
+
+    private static void EmitZzmiMergedSkeletonPlan(V4CompiledPlan plan, StringBuilder sb)
+    {
+        if (plan.ZzmiMergedSkeletonPlan is not { } msPlan || msPlan.Donors.Count == 0)
+        {
+            return;
+        }
+
+        var masterCount = msPlan.Donors[0].Donor.Count;
+        foreach (var d in msPlan.Donors)
+        {
+            var isMaster = d.Index == 0;
+            var masterSrvRes = isMaster
+                ? msPlan.PrevResourceName
+                : msPlan.Donors[0].DonorRingResourceName;
+
+            sb.AppendLine($"[{d.DonorRingResourceName}]");
+            sb.AppendLine("type = RWStructuredBuffer");
+            sb.AppendLine("stride = 48");
+            sb.AppendLine($"array = {d.DonorRingArraySize}");
+            sb.AppendLine();
+
+            sb.AppendLine($"[{d.GatherSectionName}]");
+            sb.AppendLine("compute_ini_params = local");
+            sb.AppendLine($"y88 = {d.Donor.Count}");
+            sb.AppendLine($"z88 = {(isMaster ? 1 : 0)}");
+            sb.AppendLine($"w88 = {masterCount}");
+            sb.AppendLine(@"cs = shaders\generic_dx12_palette_to_merged_skeleton_dx12.cso");
+            sb.AppendLine($"cs-t0 = {d.LivePaletteResName}");
+            sb.AppendLine($"cs-t1 = {masterSrvRes}");
+            sb.AppendLine($"cs-u0 = {d.DonorRingResourceName}");
+            sb.AppendLine($"dispatch = {d.GatherDispatchX}, 1, 1");
+            sb.AppendLine("cs-u0 = null");
+            sb.AppendLine("cs-t1 = null");
+            sb.AppendLine("cs-t0 = null");
+            sb.AppendLine();
+
+            if (d.IsDonorOnlyWithoutMeshReplace
+                && d.DonorOnlyStubSkinnedOutName is not null
+                && d.DonorOnlyCommandListName is not null
+                && d.DonorOnlyTextureOverrideName is not null)
+            {
+                var preSkin = d.TargetPart.PreSkin!;
+                var effectiveCsHash = GlobalShaderCatalogService.Default.ResolveLatestSkinningCsHash(preSkin.CsHash);
+
+                sb.AppendLine($"[{d.DonorOnlyStubSkinnedOutName}]");
+                sb.AppendLine("type = RWStructuredBuffer");
+                sb.AppendLine("stride = 40");
+                sb.AppendLine("array = 1");
+                sb.AppendLine();
+
+                sb.AppendLine($"[{d.DonorOnlyCommandListName}]");
+                sb.AppendLine($"run = {d.GatherSectionName}");
+                sb.AppendLine($"{d.LatchVarName} = 1");
+                sb.AppendLine();
+
+                sb.AppendLine($"[{d.DonorOnlyTextureOverrideName}]");
+                sb.AppendLine($"hash = {preSkin.T0PositionHash}");
+                sb.AppendLine($"cs_hash = {effectiveCsHash}");
+                sb.AppendLine($"match_cs_t0_hash = {preSkin.T0PositionHash}");
+                if (!string.IsNullOrWhiteSpace(preSkin.T1BlendHash))
+                {
+                    sb.AppendLine($"match_cs_t1_hash = {preSkin.T1BlendHash}");
+                }
+                if (preSkin.BoneCount is > 0)
+                {
+                    sb.AppendLine($"match_cs_bone_count = {preSkin.BoneCount.Value}");
+                }
+                sb.AppendLine($"cs_palette_srv_slot = {preSkin.PaletteSrvSlot}");
+                sb.AppendLine($"cs_preskin_palette_resource = {d.LivePaletteResName}");
+                sb.AppendLine($"cs_preskin_output_resource = {d.DonorOnlyStubSkinnedOutName}");
+                sb.AppendLine($"cs_preskin_command_list = {d.DonorOnlyCommandListName}");
+                sb.AppendLine();
+            }
+        }
+
+        sb.AppendLine($"[{msPlan.PrevResourceName}]");
+        sb.AppendLine("type = RWStructuredBuffer");
+        sb.AppendLine("stride = 48");
+        sb.AppendLine($"array = {msPlan.PrevArraySize}");
+        sb.AppendLine();
+
+        var cappedDonors = Math.Min(8, msPlan.Donors.Count);
+        sb.AppendLine($"[{msPlan.AssembleSectionName}]");
+        sb.AppendLine("compute_ini_params = local");
+        sb.AppendLine($"x87 = {cappedDonors}");
+        sb.AppendLine($"y87 = {msPlan.TotalSlots}");
+        for (var k = 0; k < cappedDonors; k++)
+        {
+            sb.AppendLine($"x{88 + k} = {msPlan.Donors[k].Donor.Offset}");
+            sb.AppendLine($"y{88 + k} = {msPlan.Donors[k].Donor.Count}");
+        }
+        sb.AppendLine(@"cs = shaders\generic_merged_skeleton_assemble_dx12.cso");
+        for (var k = 0; k < 8; k++)
+        {
+            var ringName = k < cappedDonors
+                ? msPlan.Donors[k].DonorRingResourceName
+                : msPlan.Donors[0].DonorRingResourceName;
+            sb.AppendLine($"cs-t{k} = {ringName}");
+        }
+        sb.AppendLine($"cs-u0 = {msPlan.StoreResourceName}");
+        sb.AppendLine($"cs-u1 = {msPlan.PrevResourceName}");
+        sb.AppendLine("dispatch = 1, 1, 1");
+        sb.AppendLine("cs-u1 = null");
+        sb.AppendLine("cs-u0 = null");
+        for (var k = 7; k >= 0; k--)
+        {
+            sb.AppendLine($"cs-t{k} = null");
+        }
+        sb.AppendLine();
     }
 
     private static void EmitHoistedOffscreenBakes(V4CompiledPlan plan, StringBuilder sb)

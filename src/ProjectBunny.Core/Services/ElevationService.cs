@@ -32,6 +32,10 @@ public sealed class WorkerRequest
     public string? UserProfilesDirectory { get; set; }
     public string? RemoteProfilesDirectory { get; set; }
     public List<string>? ProbeSkipHashes { get; set; }
+    public List<string>? ExtraLibraryChainPaths { get; set; }
+    public List<ExtraDllEntry>? ExternalDllEntries { get; set; }
+    public int? TargetPid { get; set; }
+    public bool ForceElevation { get; set; }
 }
 
 public sealed class ElevationService
@@ -63,7 +67,8 @@ public sealed class ElevationService
             request.RemoteProfilesDirectory ??= Path.Combine(localAppData, Dx12ModService.StoreFolder, "profiles-remote");
         }
 
-        var needsElev = _modService.NeedsElevation(request.GameDirectory)
+        var needsElev = request.ForceElevation
+            || _modService.NeedsElevation(request.GameDirectory)
             || (!string.IsNullOrWhiteSpace(request.InstalledModsDirectory)
                 && Dx12ModService.NeedsElevationForDirectory(request.InstalledModsDirectory))
             || (request.Action.Equals("migrate-mods", StringComparison.OrdinalIgnoreCase)
@@ -135,6 +140,13 @@ public sealed class ElevationService
                     request.GameDirectory,
                     request.ProbeSkipHashes ?? [],
                     request.TriggerHotReload),
+                "sync-extra-dlls" => DllInjectionService.SyncExtraLibrariesToIniFile(
+                    Path.Combine(Path.GetFullPath(request.GameDirectory.Trim()), "d3dx.ini"),
+                    request.ExtraLibraryChainPaths ?? []),
+                "inject-extra-dlls" => ToOperationResult(new DllInjectionService()
+                    .InjectExternalEntriesAsync(request.TargetPid ?? 0, request.ExternalDllEntries ?? [])
+                    .GetAwaiter()
+                    .GetResult()),
                 "migrate-mods" => ToOperationResult(service.MigrateInstalledMods(
                     request.GameDirectory,
                     request.SourceModsDirectory ?? string.Empty,
@@ -157,6 +169,9 @@ public sealed class ElevationService
 
     private static ModOperationResult ToOperationResult(InstalledModShaderMigrationResult result) =>
         new(result.Success, result.Message);
+
+    private static ModOperationResult ToOperationResult(ProcessInjectionResult result) =>
+        new(result.Success, result.Message, Warnings: result.Details);
 
     private static GlobalShaderCatalogService? BuildCatalogServiceForRequest(WorkerRequest request)
     {

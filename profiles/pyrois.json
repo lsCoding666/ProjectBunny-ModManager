@@ -734,6 +734,38 @@
           "knownDx12T1Hashes": [
             "92db6de4"
           ]
+        },
+        {
+          "partId": "CoreFlare",
+          "displayName": "\u80F8\u53E3\u6838\u5FC3\u5149\u6548 (CoreFlare)",
+          "dx12IbHash": "3090bdac",
+          "ranges": [
+            {
+              "subpartName": "CoreFlareA",
+              "firstIndex": 0,
+              "indexCount": 246,
+              "instances": 1,
+              "notes": "Dynamic particle VB0 match gated by CoreFlare PS 1f2ef003b641d6a3"
+            }
+          ],
+          "preSkin": null,
+          "knownDx11Hashes": [
+            "49aa9392"
+          ],
+          "knownDx11VbHashes": null,
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": {
+            "ps-t0": [
+              "3dec6f25"
+            ]
+          },
+          "knownDx12IbHashes": [
+            "3090bdac"
+          ],
+          "knownDx12T0Hashes": null,
+          "knownDx12T1Hashes": null,
+          "matchViaVb": true,
+          "dx12PsHash": "1f2ef003b641d6a3"
         }
       ],
       "shaderFilters": null

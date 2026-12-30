@@ -1780,7 +1780,10 @@ public sealed class CharacterProfileService
             KnownDx12T1Hashes = dx12T1s.Count > 0 ? dx12T1s : null,
             Dx12Vb1Hash = !string.IsNullOrWhiteSpace(updated.Dx12Vb1Hash) ? updated.Dx12Vb1Hash : existing.Dx12Vb1Hash,
             HasCensorSlotOffset = updated.HasCensorSlotOffset ?? existing.HasCensorSlotOffset,
-            Dx12SlotLayouts = updated.Dx12SlotLayouts is { Count: > 0 } ? updated.Dx12SlotLayouts : existing.Dx12SlotLayouts
+            Dx12SlotLayouts = updated.Dx12SlotLayouts is { Count: > 0 } ? updated.Dx12SlotLayouts : existing.Dx12SlotLayouts,
+            PureTextureFilterIndex = updated.PureTextureFilterIndex ?? existing.PureTextureFilterIndex,
+            MatchViaVb = updated.MatchViaVb ?? existing.MatchViaVb,
+            Dx12PsHash = !string.IsNullOrWhiteSpace(updated.Dx12PsHash) ? updated.Dx12PsHash : existing.Dx12PsHash
         };
     }
 

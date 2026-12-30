@@ -106,6 +106,16 @@
                             Click="NavSkills_Click" />
 
                         <ui:Button
+                            x:Name="NavExtensionsBtn"
+                            Content="{DynamicResource Loc_NavExtensions}"
+                            Icon="{ui:SymbolIcon PlugConnected24}"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Padding="12,10"
+                            Margin="0,0,0,6"
+                            Click="NavExtensions_Click" />
+
+                        <ui:Button
                             x:Name="NavSettingsBtn"
                             Content="{DynamicResource Loc_NavSettings}"
                             Icon="{ui:SymbolIcon Settings24}"
@@ -234,6 +244,7 @@
                     <views:StagingQueueView x:Name="StagingView" Visibility="Collapsed" />
                     <views:ProfilesView x:Name="ProfilesView" Visibility="Collapsed" />
                     <views:SkillsView x:Name="SkillsView" Visibility="Collapsed" />
+                    <views:ExtensionsView x:Name="ExtensionsView" Visibility="Collapsed" />
                     <views:SettingsView x:Name="SettingsView" Visibility="Collapsed" />
 
                     <!-- Lightweight GPU-composited Toast Overlay (zero DropShadowEffect / zero layout churn) -->

@@ -37,7 +37,10 @@ public static class NamespaceResolver
         "TexFx",
         "Healthbar",
         "zHealthbar",
-        "Shapekeys"
+        "Shapekeys",
+        "Character",
+        "MergedSkeleton",
+        "Game"
     ];
 
     private static readonly string[] ExternalModManagerNamespaces =

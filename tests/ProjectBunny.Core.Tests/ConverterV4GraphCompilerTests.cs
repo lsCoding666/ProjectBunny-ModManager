@@ -8422,6 +8422,803 @@ public sealed class ConverterV4GraphCompilerTests
             Assert.Contains("drawindexed = 3840, 0, 0", portIni, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("[CustomShaderBannerStar]", portIni, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("ResourceSavedT3", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ps_epilogue", portIni, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GameCbCoupled3DmigotoDumpPs_ExtractsDxilPsEpilogue_PreservesIniParamsAndStaticTextures()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_ps_epilogue_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "src");
+        var fakeShaders = Path.Combine(tempRoot, "shaders");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(fakeShaders);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_raw40_dx12.cso"), new byte[] { 0x44, 0x58, 0x42, 0x43 });
+            File.WriteAllBytes(Path.Combine(modDir, "BannerAlt1.dds"), new byte[] { 0x44, 0x44, 0x53, 0x20, 0x7C, 0, 0, 0 });
+            File.WriteAllBytes(Path.Combine(modDir, "BannerAlt2.dds"), new byte[] { 0x44, 0x44, 0x53, 0x20, 0x7C, 0, 0, 0 });
+
+            const string clothDumpPs = """
+                Texture2D<float4> t3 : register(t3);
+                Texture1D<float4> IniParams : register(t120);
+                SamplerState s3_s : register(s3);
+                cbuffer cb1 : register(b1) { float4 cb1[70]; }
+                cbuffer cb0 : register(b0) { float4 cb0[174]; }
+
+                float3 EldHueRgb(float h) {
+                  float3 p = abs(frac(h + float3(1.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);
+                  return saturate(p - 1.0);
+                }
+                float3 EldFlagColor(float3 c, float4 p) {
+                  float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
+                  float peak = max(c.r, max(c.g, c.b));
+                  float3 base = lerp(float3(1.0, 1.0, 1.0), EldHueRgb(p.x), p.y) * (p.z * peak);
+                  return max(base + p.w * lum, 0.0);
+                }
+
+                void main(
+                  float4 v0 : SV_Position0,
+                  float4 v3 : TEXCOORD2,
+                  out float4 o0 : SV_Target0)
+                {
+                  float4 r0, r1;
+                  r0.xyzw = t3.Sample(s3_s, v3.xy).xyzw * cb0[0].xyzw;
+                  r1.x = saturate(cb1[65].z * r0.w);
+                  float4 eldOn = IniParams.Load(int2(55, 0));
+                  if (eldOn.x > 0.5) r0.xyz = EldFlagColor(r0.xyz, IniParams.Load(int2(54, 0)));
+                  o0.xyz = r0.xyz * r1.xxx;
+                  o0.w = r1.x;
+                  return;
+                }
+                """;
+
+            const string starDumpPs = """
+                Texture2D<float4> t3 : register(t3);
+                Texture1D<float4> IniParams : register(t120);
+                SamplerState s3_s : register(s3);
+                cbuffer cb1 : register(b1) { float4 cb1[70]; }
+                cbuffer cb0 : register(b0) { float4 cb0[174]; }
+
+                float3 EldHueRgb(float h) {
+                  float3 p = abs(frac(h + float3(1.0, 2.0/3.0, 1.0/3.0)) * 6.0 - 3.0);
+                  return saturate(p - 1.0);
+                }
+                float3 EldFlagColor(float3 c, float4 p) {
+                  float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
+                  float peak = max(c.r, max(c.g, c.b));
+                  float3 base = lerp(float3(1.0, 1.0, 1.0), EldHueRgb(p.x), p.y) * (p.z * peak);
+                  return max(base + p.w * lum, 0.0);
+                }
+
+                void main(
+                  float4 v0 : SV_Position0,
+                  float4 v3 : TEXCOORD2,
+                  out float4 o0 : SV_Target0)
+                {
+                  const float4 icb[] = { { 1.0, 0, 0, 0 } };
+                  float4 r0, r1, r3;
+                  float4 eldD = IniParams.Load(int2(55, 0));
+                  float4 eldUV = eldD.y > 1.5 ? IniParams.Load(int2(76, 0)) : cb1[11];
+                  r3.xyzw = t3.Sample(s3_s, v3.xy * eldUV.xy + eldUV.zw).xyzw;
+                  float4 eldArt = r3;
+                  r0.x = dot(r3.xyzw, icb[0].xyzw);
+                  if (eldD.y > 1.5) r0.x = eldArt.w;
+                  r0.yzw = r3.xyz * cb0[1].xyz;
+                  r1.x = saturate(cb1[65].z * r0.x);
+                  r0.xyz = r0.yzw;
+                  float4 eldOn = IniParams.Load(int2(55, 0));
+                  if (eldD.y > 1.5) r0.xyz = eldArt.xyz * eldD.z;
+                  else if (eldOn.x > 0.5) r0.xyz = EldFlagColor(r0.xyz, IniParams.Load(int2(54, 0)));
+                  o0.xyz = r0.xyz * r1.xxx;
+                  o0.w = r1.x;
+                  return;
+                }
+                """;
+
+            File.WriteAllText(Path.Combine(modDir, "cloth_ps.hlsl"), clothDumpPs, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(modDir, "star_ps.hlsl"), starDumpPs, Encoding.UTF8);
+            // Regression guard: Korean Hangul + '+' in zip folder names must not fail DXC CLI CP936 ANSI conversion (`?` wildcard bug).
+            var koreanPathEp = PsOutputEpilogueExtractor.TryExtract(
+                starDumpPs,
+                "엘드레다 무기+쉐이더 컬러 Ver 1.28/Shaders/eld_star_ps.hlsl",
+                out var koreanReject);
+            Assert.True(koreanPathEp is not null, $"Korean VFS path TryExtract failed: {koreanReject}");
+
+            const string modIni = """
+                [Constants]
+                global $probe_flag = 0
+                global $dress_active = 1
+                global $fd_on = 0
+                global persist $design = 1
+                global persist $f_h = 0.08
+                global persist $f_s = 0.92
+                global persist $f_v = 1.0
+                global persist $f_d = 0.15
+                global $f_on = 1
+                global $fd_gain = 1.1
+                global $fa_sx = 1.04
+
+                [TextureOverrideBannerProbe]
+                hash = deadbeef
+                $probe_flag = 1
+
+                [ShaderOverrideBannerCloth]
+                hash = e1ade218510a5636
+                $probe_flag = 0
+                checktextureoverride = ib
+                if $probe_flag == 1 && $f_on == 1
+                    run = CustomShaderBannerCloth
+                    handling = skip
+                endif
+                $probe_flag = 0
+
+                [ShaderOverrideBannerStar]
+                hash = 9048b1913a9b1adc
+                $probe_flag = 0
+                checktextureoverride = ib
+                $fd_on = 0
+                $fd_on = $dress_active
+                if $probe_flag == 1 && ($f_on == 1 || ($fd_on == 1 && $design > 0))
+                    run = CustomShaderBannerStar
+                    handling = skip
+                endif
+                $probe_flag = 0
+
+                [CustomShaderBannerCloth]
+                ps = cloth_ps.hlsl
+                x54 = $f_h
+                y54 = $f_s
+                z54 = $f_v
+                w54 = $f_d
+                x55 = 1
+                draw = from_caller
+                x55 = 0
+
+                [CustomShaderBannerStar]
+                ps = star_ps.hlsl
+                x54 = $f_h
+                y54 = $f_s
+                z54 = $f_v
+                w54 = $f_d
+                x55 = $f_on
+                if $fd_on == 1 && $design > 0
+                    ResourceSavedT3 = ref ps-t3
+                    if $design == 1
+                        y55 = 1
+                        ps-t3 = ResourceBannerAlt1
+                    elif $design == 2
+                        y55 = 2
+                        ps-t3 = ResourceBannerAlt2
+                        x76 = $fa_sx
+                    endif
+                    z55 = $fd_gain
+                endif
+                draw = from_caller
+                if $fd_on == 1 && $design > 0
+                    ps-t3 = ref ResourceSavedT3
+                endif
+                x55 = 0
+                y55 = 0
+                z55 = 0
+
+                [ResourceSavedT3]
+                [ResourceBannerAlt1]
+                filename = BannerAlt1.dds
+                [ResourceBannerAlt2]
+                filename = BannerAlt2.dds
+                """;
+            File.WriteAllText(Path.Combine(modDir, "mod.ini"), modIni, Encoding.UTF8);
+
+            var syntheticProfile = new CharacterProfile(
+                "synth-banner-ep",
+                "SynthBannerEp",
+                ["SynthBannerEp"],
+                [
+                    new CharacterSkinProfile(
+                        "default",
+                        "Default",
+                        ["default"],
+                        "3.4.0",
+                        [
+                            new CharacterPartProfile(
+                                "Banner",
+                                "Banner",
+                                "12345678",
+                                [new PartDrawRange("BannerA", 0, 3840, 1)],
+                                KnownDx11Hashes: ["deadbeef"],
+                                KnownDx12IbHashes: ["12345678"],
+                                PureTextureFilterIndex: 91)
+                        ],
+                        ShaderFilters:
+                        [
+                            new CharacterShaderFilterProfile("ShaderOverride_PS_BannerStar", "43dc43d74fb09647", 91, "Banner star pass")
+                        ])
+                ]);
+
+            var profileDir = Path.Combine(tempRoot, "profiles");
+            Directory.CreateDirectory(profileDir);
+            File.WriteAllText(
+                Path.Combine(profileDir, "synth-banner-ep.json"),
+                System.Text.Json.JsonSerializer.Serialize(syntheticProfile, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+                    WriteIndented = true
+                }),
+                Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profileDir]);
+            var converter = new V4ConverterService(profileSvc, fakeShaders);
+            var result = converter.ConvertToDx12Zip(
+                modDir,
+                outZip,
+                new AutoConvertOptions(CharacterOverride: "synth-banner-ep", SkinOverride: "default"));
+
+            Assert.True(result.Success, result.Message);
+            Assert.DoesNotContain(result.Preflight!.Warnings, w => w.Contains("引擎寄存器耦合降级", StringComparison.Ordinal));
+            Assert.DoesNotContain(result.Warnings ?? [], w => w.Contains("引擎寄存器耦合降级", StringComparison.Ordinal));
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Common tint IniParams must appear BEFORE `if ps == 91` so both cloth (`ps != 91`) and star (`ps == 91`) passes receive them.
+            var idxX54 = portIni.IndexOf("x54 = $f_h", StringComparison.OrdinalIgnoreCase);
+            var idxX55 = portIni.IndexOf("x55 = $f_on", StringComparison.OrdinalIgnoreCase);
+            var idxIfPs91 = portIni.IndexOf("if ps == 91", StringComparison.OrdinalIgnoreCase);
+            var idxRunCaller = portIni.IndexOf("run = CustomShader_V4_PureTexCallerDraw_", StringComparison.OrdinalIgnoreCase);
+            var idxResetX55 = portIni.IndexOf("x55 = 0", Math.Max(0, idxRunCaller), StringComparison.OrdinalIgnoreCase);
+            var idxResetY55 = portIni.IndexOf("y55 = 0", Math.Max(0, idxRunCaller), StringComparison.OrdinalIgnoreCase);
+
+            Assert.True(idxX54 > 0 && idxX55 > idxX54, $"Expected x54..w54 and x55 = $f_on in port_v2.ini:\n{portIni}");
+            Assert.True(idxIfPs91 > idxX55, $"Expected x54..x55 before `if ps == 91`:\n{portIni}");
+            Assert.Contains("y55 = 1", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("y55 = 2", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("x76 = $fa_sx", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("z55 = $fd_gain", portIni, StringComparison.OrdinalIgnoreCase);
+            var idxResetZ55 = portIni.IndexOf("z55 = 0", Math.Max(0, idxRunCaller), StringComparison.OrdinalIgnoreCase);
+            Assert.True(idxRunCaller > idxIfPs91 && idxResetX55 > idxRunCaller && idxResetY55 > idxRunCaller && idxResetZ55 > idxRunCaller,
+                $"Expected post-draw x55/y55/z55 resets after caller run:\n{portIni}");
+
+            var epMatch = System.Text.RegularExpressions.Regex.Match(
+                portIni,
+                @"^[ \t]*ps_epilogue[ \t]*=[ \t]*(?<path>shaders/pb_epilogue_[0-9a-f]{8}\.dxilp)\s*$",
+                System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            Assert.True(epMatch.Success, $"Expected ps_epilogue = shaders/pb_epilogue_*.dxilp in port_v2.ini:\n{portIni}");
+
+            var dxilpFullPath = Path.Combine(extractDir, epMatch.Groups["path"].Value.Replace('/', Path.DirectorySeparatorChar));
+            Assert.True(File.Exists(dxilpFullPath), $"Expected materialized .dxilp file at {dxilpFullPath}");
+            var dxilpText = File.ReadAllText(dxilpFullPath, Encoding.UTF8);
+            Assert.StartsWith("; PB_DXIL_EPILOGUE_V1", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("uses_iniparams_buffer = 1", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("space = auto_unpremultiply", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("tex_sample_slot = 3", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("tex_uv_st_override = slot=3, cond_slot=55, cond_comp=1, cond_op=ogt", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("uv_slot=76", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("tex_mask_override = slot=3, cond_slot=55, cond_comp=1, cond_op=ogt", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("src_comp=3", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("${tex3_r}", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("${tex3_g}", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("${tex3_b}", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("declare = declare ", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("${iniparams_handle}", dxilpText, StringComparison.Ordinal);
+            Assert.Contains("[Body]", dxilpText, StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.Empty(findings);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GameCbCoupled3DmigotoDumpPs_EpilogueOnlyAndNonDumpReject_GuardsConstantEnableAndPrunesFresnel()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_ps_ep_only_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "src");
+        var fakeShaders = Path.Combine(tempRoot, "shaders");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(fakeShaders);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_raw40_dx12.cso"), new byte[] { 0x44, 0x58, 0x42, 0x43 });
+
+            // 1. Pure tint-only 3Dmigoto dump PS (zero static textures).
+            File.WriteAllText(Path.Combine(modDir, "tint_only_ps.hlsl"), """
+                Texture1D<float4> IniParams : register(t120);
+                cbuffer cb0 : register(b0) { float4 cb0[32]; }
+                void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0)
+                {
+                  float4 r0 = cb0[0];
+                  float4 p = IniParams.Load(int2(54, 0));
+                  float4 on = IniParams.Load(int2(55, 0));
+                  if (on.x > 0.5) r0.xyz = r0.xyz * p.xyz;
+                  o0.xyz = r0.xyz;
+                  o0.w = r0.w;
+                  return;
+                }
+                """, Encoding.UTF8);
+
+            // 2. Non-dump cb0/v1-coupled Fresnel PS whose output mutation directly reads `cb0[2]` and `v1` -> must NOT produce `.dxilp`.
+            File.WriteAllText(Path.Combine(modDir, "fresnel_ps.hlsl"), """
+                cbuffer cb0 : register(b0) { float4 cb0[32]; }
+                void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, out float4 o0 : SV_Target0)
+                {
+                  float4 r0 = cb0[0];
+                  r0.xyz = lerp(r0.xyz, cb0[2].xyz, saturate(dot(v1.xyz, cb0[3].xyz)));
+                  o0.xyz = r0.xyz;
+                  o0.w = 1.0;
+                  return;
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(modDir, "mod.ini"), """
+                [Constants]
+                global $tint_probe = 0
+                global $fresnel_probe = 0
+                global persist $tint_on = 1
+                global persist $tr = 1.0
+                global persist $tg = 0.5
+                global persist $tb = 0.2
+
+                [TextureOverrideTintProbe]
+                hash = deadbeef
+                $tint_probe = 1
+
+                [TextureOverrideFresnelProbe]
+                hash = cafebabe
+                $fresnel_probe = 1
+
+                [ShaderOverrideTint]
+                hash = e1ade218510a5636
+                checktextureoverride = ib
+                if $tint_probe == 1 && $tint_on == 1
+                    run = CustomShaderTintOnly
+                    handling = skip
+                endif
+
+                [ShaderOverrideFresnel]
+                hash = 1122334455667788
+                checktextureoverride = ib
+                if $fresnel_probe == 1
+                    run = CustomShaderFresnelCoupled
+                    handling = skip
+                endif
+
+                [CustomShaderTintOnly]
+                ps = tint_only_ps.hlsl
+                x54 = $tr
+                y54 = $tg
+                z54 = $tb
+                x55 = 1
+                draw = from_caller
+                x55 = 0
+
+                [CustomShaderFresnelCoupled]
+                ps = fresnel_ps.hlsl
+                draw = from_caller
+                """, Encoding.UTF8);
+
+            var syntheticProfile = new CharacterProfile(
+                "synth-tint-only",
+                "SynthTintOnly",
+                ["SynthTintOnly"],
+                [
+                    new CharacterSkinProfile(
+                        "default",
+                        "Default",
+                        ["default"],
+                        "3.4.0",
+                        [
+                            new CharacterPartProfile(
+                                "Effect",
+                                "Effect",
+                                "12345678",
+                                [new PartDrawRange("EffectA", 0, 600, 1)],
+                                KnownDx11Hashes: ["deadbeef"],
+                                KnownDx12IbHashes: ["12345678"]),
+                            new CharacterPartProfile(
+                                "Body",
+                                "Body",
+                                "87654321",
+                                [new PartDrawRange("BodyA", 0, 1200, 1)],
+                                KnownDx11Hashes: ["cafebabe"],
+                                KnownDx12IbHashes: ["87654321"])
+                        ])
+                ]);
+
+            var profileDir = Path.Combine(tempRoot, "profiles");
+            Directory.CreateDirectory(profileDir);
+            File.WriteAllText(
+                Path.Combine(profileDir, "synth-tint-only.json"),
+                System.Text.Json.JsonSerializer.Serialize(syntheticProfile, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+                    WriteIndented = true
+                }),
+                Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profileDir]);
+            var converter = new V4ConverterService(profileSvc, fakeShaders);
+            var result = converter.ConvertToDx12Zip(
+                modDir,
+                outZip,
+                new AutoConvertOptions(CharacterOverride: "synth-tint-only", SkinOverride: "default"));
+
+            Assert.True(result.Success, result.Message);
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Tint-only dump PS must emit caller CustomShader with `ps_epilogue`, `space = direct`, and guarded `if $tint_on == 1 / x55 = 1 / endif`.
+            Assert.Contains("if $tint_on == 1", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("x55 = 1", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps_epilogue = shaders/pb_epilogue_", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("TextureOverride_Body_BodyA", portIni, StringComparison.OrdinalIgnoreCase); // Fresnel probe was NOT promoted to PureTex caller draw.
+            Assert.Contains(result.Preflight!.Warnings, w => w.Contains("CustomShaderFresnelCoupled", StringComparison.Ordinal));
+            Assert.DoesNotContain(result.Preflight!.Warnings, w => w.Contains("CustomShaderTintOnly", StringComparison.Ordinal));
+
+            var dxilpFiles = Directory.GetFiles(Path.Combine(extractDir, "shaders"), "pb_epilogue_*.dxilp");
+            Assert.Single(dxilpFiles);
+            var dxilpText = File.ReadAllText(dxilpFiles[0], Encoding.UTF8);
+            Assert.Contains("space = direct", dxilpText, StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.Empty(findings);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CombinedDrawTypeVbIbAndStandalonePreSkin_EmitsPreSkinForBothAndPrunesDeadDrawType1Branch()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_combined_vb_ib_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "src");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        Directory.CreateDirectory(modDir);
+
+        try
+        {
+            // 4 vertices * 40B = 160B for HairShadow; 3 vertices * 40B = 120B for Horn
+            File.WriteAllBytes(Path.Combine(modDir, "HairShadow_Position.buf"), new byte[160]);
+            File.WriteAllBytes(Path.Combine(modDir, "HairShadow_Blend.buf"), new byte[128]);
+            File.WriteAllBytes(Path.Combine(modDir, "HairShadow_Texcoord.buf"), new byte[96]);
+            File.WriteAllBytes(Path.Combine(modDir, "HairShadow.ib"), new byte[] { 0, 0, 1, 0, 2, 0 });
+            File.WriteAllBytes(Path.Combine(modDir, "Horn_Position.buf"), new byte[120]);
+            File.WriteAllBytes(Path.Combine(modDir, "Horn_Blend.buf"), new byte[12]);
+
+            const string modIni = """
+                namespace = TestCombinedHair
+                [Constants]
+                global $hsrc = 0
+                global $horn = 1
+
+                [TextureOverrideHairShadowVertexLimitRaise]
+                hash = 9619ded9
+                override_byte_stride = 40
+                override_vertex_count = 4
+
+                [TextureOverrideHairShadowBlend]
+                hash = 97180b56
+                if $hsrc == 0
+                  handling = skip
+                  if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                    vb1 = ResourceHairShadowTexcoord
+                    vb2 = ResourceHairShadowBlend
+                    ib = ResourceHairShadowIB
+                    drawindexed = 3, 0, 0
+                  elif DRAW_TYPE == 1
+                    vb0 = ResourceHairShadowPosition
+                    vb2 = ResourceHairShadowBlend
+                    draw = 4, 0
+                  endif
+                endif
+
+                [TextureOverrideHorns]
+                hash = 4b55e749
+                if $horn == 0
+                  handling = skip
+                endif
+
+                [TextureOverrideHornsBlend]
+                hash = 4397cbe0
+                if $hsrc == 0
+                  if DRAW_TYPE == 1
+                    handling = skip
+                    vb0 = ResourceHornPosition
+                    vb2 = ResourceHornBlend
+                    draw = 3, 0
+                  endif
+                endif
+
+                [ResourceHairShadowPosition]
+                type = Buffer
+                stride = 40
+                filename = HairShadow_Position.buf
+                [ResourceHairShadowBlend]
+                type = Buffer
+                stride = 32
+                filename = HairShadow_Blend.buf
+                [ResourceHairShadowTexcoord]
+                type = Buffer
+                stride = 24
+                filename = HairShadow_Texcoord.buf
+                [ResourceHairShadowIB]
+                type = Buffer
+                format = DXGI_FORMAT_R16_UINT
+                filename = HairShadow.ib
+                [ResourceHornPosition]
+                type = Buffer
+                stride = 40
+                filename = Horn_Position.buf
+                [ResourceHornBlend]
+                type = Buffer
+                stride = 4
+                filename = Horn_Blend.buf
+                """;
+            File.WriteAllText(Path.Combine(modDir, "mod.ini"), modIni, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var converter = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var result = converter.ConvertToDx12Zip(
+                modDir,
+                outZip,
+                new AutoConvertOptions(CharacterOverride: "eldreda", SkinOverride: "default"));
+
+            Assert.True(result.Success, result.Message);
+            Assert.DoesNotContain(result.Preflight!.Warnings, w => w.Contains("未关联到新的 Position/Blend", StringComparison.Ordinal));
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // 1. Combined VB+IB section must emit PreSkin_Part4 AND clean Draw without dead `elif 0 / draw = 4, 0`.
+            Assert.Contains("[TextureOverride_PreSkin_Part4]", portIni, StringComparison.Ordinal);
+            Assert.Contains("vb1 = Resource_Part4_Texcoord", portIni, StringComparison.Ordinal);
+            Assert.Contains("vb2 = Resource_Part4_Blend", portIni, StringComparison.Ordinal);
+            Assert.DoesNotContain("elif 0", portIni, StringComparison.Ordinal);
+            Assert.DoesNotContain("draw = 4, 0", portIni, StringComparison.Ordinal);
+
+            // 2. Standalone vanilla-topology Horn PreSkin deform must emit PreSkin_角 AND preserve conditional horn skip.
+            Assert.Contains("[TextureOverride_PreSkin_角]", portIni, StringComparison.Ordinal);
+            Assert.Contains("generic_1bone_skin_dx12.cso", portIni, StringComparison.Ordinal);
+            Assert.Contains("[TextureOverride_角_Skip_", portIni, StringComparison.Ordinal);
+            Assert.DoesNotContain("vb1 = Resource_Part4_Texcoord\n    handling = skip", portIni.Replace("\r\n", "\n"), StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.Empty(findings);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConditionalGeometryDraw_PreservesPureHideHandlingSkipBranchesWithoutEmptyIfOrElse()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-cond-hide-branch-" + Guid.NewGuid().ToString("N"));
+        var modDir = Path.Combine(tempRoot, "src");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(modDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(modDir, "Hair_Position.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(modDir, "Hair_Blend.buf"), new byte[4 * 32]);
+            File.WriteAllBytes(Path.Combine(modDir, "Hair_Texcoord.buf"), new byte[4 * 20]);
+            File.WriteAllBytes(Path.Combine(modDir, "VoidHair_Position.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(modDir, "VoidHair_Blend.buf"), new byte[4 * 32]);
+            File.WriteAllBytes(Path.Combine(modDir, "VoidHair_Texcoord.buf"), new byte[4 * 20]);
+            File.WriteAllBytes(Path.Combine(modDir, "HairA.ib"), new byte[3 * 2]);
+            File.WriteAllBytes(Path.Combine(modDir, "VoidHairA.ib"), new byte[3 * 2]);
+            File.WriteAllBytes(Path.Combine(modDir, "VoidHairB.ib"), new byte[3 * 2]);
+            File.WriteAllBytes(Path.Combine(modDir, "Ornament_Position.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(modDir, "Ornament_Blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(modDir, "Ornament_Texcoord.buf"), new byte[3 * 20]);
+            File.WriteAllBytes(Path.Combine(modDir, "Ornament.ib"), new byte[3 * 2]);
+
+            var modIni = """
+                [Constants]
+                global persist $hsrc = 0
+
+                [TextureOverrideHairVertexLimitRaise]
+                hash = 11fbb629
+                override_byte_stride = 40
+                override_vertex_count = 4
+
+                [TextureOverrideHairTexcoord]
+                hash = ef3b8813
+                if $hsrc == 0
+                  vb1 = ResourceHairTexcoord
+                elif $hsrc >= 1
+                  vb1 = ResourceVoidHairTexcoord
+                endif
+
+                [TextureOverrideHairBlend]
+                hash = 5efba8f8
+                if $hsrc == 0
+                  handling = skip
+                  if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                    vb1 = ResourceHairTexcoord
+                    vb2 = ResourceHairBlend
+                    checktextureoverride = ib
+                  elif DRAW_TYPE == 1
+                    vb0 = ResourceHairPosition
+                    vb2 = ResourceHairBlend
+                    draw = 4, 0
+                  endif
+                elif $hsrc >= 1
+                  handling = skip
+                  if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                    vb1 = ResourceVoidHairTexcoord
+                    vb2 = ResourceVoidHairBlend
+                    checktextureoverride = ib
+                  elif DRAW_TYPE == 1
+                    vb0 = ResourceVoidHairPosition
+                    vb2 = ResourceVoidHairBlend
+                    draw = 4, 0
+                  endif
+                endif
+
+                [TextureOverrideHairA]
+                hash = e12e13f8
+                match_first_index = 0
+                match_index_count = 33363
+                if $hsrc >= 1
+                  handling = skip
+                  ib = ResourceVoidHairAIB
+                  drawindexed = 3, 0, 0
+                endif
+                if $hsrc == 0
+                  handling = skip
+                  ib = ResourceHairAIB
+                  drawindexed = 3, 0, 0
+                endif
+
+                [TextureOverrideHairB]
+                hash = e12e13f8
+                match_first_index = 33363
+                match_index_count = 7044
+                if $hsrc == 0
+                  handling = skip
+                elif $hsrc >= 1
+                  handling = skip
+                  ib = ResourceVoidHairBIB
+                  drawindexed = 3, 0, 0
+                endif
+
+                [TextureOverrideOrnamentVertexLimitRaise]
+                hash = 9925c5ac
+                override_byte_stride = 40
+                override_vertex_count = 3
+
+                [TextureOverrideOrnamentTexcoord]
+                hash = 949cf282
+                if $hsrc >= 1
+                  vb1 = ResourceOrnamentTexcoord
+                endif
+
+                [TextureOverrideOrnamentBlend]
+                hash = 260dbf32
+                if $hsrc >= 1
+                  handling = skip
+                  if DRAW_TYPE == 2 || DRAW_TYPE == 4
+                    vb1 = ResourceOrnamentTexcoord
+                    vb2 = ResourceOrnamentBlend
+                    checktextureoverride = ib
+                  elif DRAW_TYPE == 1
+                    vb0 = ResourceOrnamentPosition
+                    vb2 = ResourceOrnamentBlend
+                    draw = 3, 0
+                  endif
+                endif
+
+                [TextureOverrideHairClip]
+                hash = f22a9f08
+                match_first_index = 0
+                match_index_count = 858
+                if $hsrc >= 1
+                  handling = skip
+                  ib = ResourceOrnamentIB
+                  drawindexed = 3, 0, 0
+                else
+                  handling = skip
+                endif
+
+                [ResourceHairPosition]
+                type = Buffer
+                stride = 40
+                filename = Hair_Position.buf
+                [ResourceHairBlend]
+                type = Buffer
+                stride = 32
+                filename = Hair_Blend.buf
+                [ResourceHairTexcoord]
+                type = Buffer
+                stride = 20
+                filename = Hair_Texcoord.buf
+                [ResourceVoidHairPosition]
+                type = Buffer
+                stride = 40
+                filename = VoidHair_Position.buf
+                [ResourceVoidHairBlend]
+                type = Buffer
+                stride = 32
+                filename = VoidHair_Blend.buf
+                [ResourceVoidHairTexcoord]
+                type = Buffer
+                stride = 20
+                filename = VoidHair_Texcoord.buf
+                [ResourceHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R16_UINT
+                filename = HairA.ib
+                [ResourceVoidHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R16_UINT
+                filename = VoidHairA.ib
+                [ResourceVoidHairBIB]
+                type = Buffer
+                format = DXGI_FORMAT_R16_UINT
+                filename = VoidHairB.ib
+                [ResourceOrnamentPosition]
+                type = Buffer
+                stride = 40
+                filename = Ornament_Position.buf
+                [ResourceOrnamentBlend]
+                type = Buffer
+                stride = 32
+                filename = Ornament_Blend.buf
+                [ResourceOrnamentTexcoord]
+                type = Buffer
+                stride = 20
+                filename = Ornament_Texcoord.buf
+                [ResourceOrnamentIB]
+                type = Buffer
+                format = DXGI_FORMAT_R16_UINT
+                filename = Ornament.ib
+                """;
+            File.WriteAllText(Path.Combine(modDir, "mod.ini"), modIni, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var converter = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var result = converter.ConvertToDx12Zip(
+                modDir,
+                outZip,
+                new AutoConvertOptions(CharacterOverride: "eldreda", SkinOverride: "default"));
+
+            Assert.True(result.Success, result.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8).Replace("\r\n", "\n");
+
+            // Pure hide branches (`if $hsrc == 0` in HairB and `else` in HairClip) must preserve `handling = skip`
+            // instead of becoming empty no-op branches that leak vanilla IB draws over replaced PreSkin VB0.
+            Assert.Contains("if $hsrc == 0\n    handling = skip\nelif $hsrc >= 1", portIni, StringComparison.Ordinal);
+            Assert.Contains("else\n    handling = skip\nendif", portIni, StringComparison.Ordinal);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.Empty(findings);
         }
         finally
         {

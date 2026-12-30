@@ -154,6 +154,7 @@ internal static class UnsupportedEffectPruner
 
         // Identify CustomShaders that are directly non-portable.
         var prunedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var deferredGameCbPrunedShaders = new List<(string SectionName, ClassifiedCustomShaderInfo Info)>();
         foreach (var (secName, info) in meg.ClassifiedShaders)
         {
             switch (info.Category)
@@ -180,12 +181,7 @@ internal static class UnsupportedEffectPruner
 
                 case HlslSemanticCategory.GameCbCoupledEffect:
                     prunedShaders.Add(secName);
-                    meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedGameCbCoupled", false, info.Reason);
-                    meg.Diagnostics.AddWarning(
-                        "V4_SHADER_GAMECB_PRUNED",
-                        nameof(UnsupportedEffectPruner),
-                        secName,
-                        $"[V4 引擎寄存器耦合降级] 已安全剥离耦合 DX11 引擎常量缓冲/寄存器的特效段 [{secName}]（{info.Reason}）。");
+                    deferredGameCbPrunedShaders.Add((secName, info));
                     break;
 
                 case HlslSemanticCategory.DynamicIbOrTopologyCompute:
@@ -292,6 +288,7 @@ internal static class UnsupportedEffectPruner
         {
             externalSeedResources.UnionWith(meg.FlowContext.CbCapturedResources);
         }
+        externalSeedResources.UnionWith(meg.ExternalSeedResourceNames);
 
         var prunedWrittenResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var prunedName in prunedShaders)
@@ -426,8 +423,30 @@ internal static class UnsupportedEffectPruner
             LowerCutoutDiscardCommandListsToTtl(meg, cutoutMaskInfoBySlot, splitParamAlphaCompByBufferSlot);
         }
 
-        // --- Phase C2: Salvage portable static-file ps-tN texture overrides from pruned GameCbCoupledEffect CustomShaders ---
-        SalvagePrunedGameCbShaderTextureOverrides(meg, prunedShaders);
+        // --- Phase C2: Salvage portable static-file ps-tN texture overrides & SV_Target0 DXIL epilogues from pruned GameCbCoupledEffect CustomShaders ---
+        SalvagePrunedGameCbShaderTextureOverrides(meg, prunedShaders, out var epilogueSalvagedShaders);
+
+        foreach (var (secName, info) in deferredGameCbPrunedShaders)
+        {
+            if (epilogueSalvagedShaders.Contains(secName))
+            {
+                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "SalvagedDxilPsOutputEpilogue", true, info.Reason);
+                meg.Diagnostics.AddInfo(
+                    "V4_SHADER_GAMECB_EPILOGUE_SALVAGED",
+                    nameof(UnsupportedEffectPruner),
+                    secName,
+                    $"已从 DX11 引擎耦合像素着色器 [{secName}] 中自动切片提取 SV_Target0 后处理染色尾声并编译为通用 DXIL 补丁。");
+            }
+            else
+            {
+                meg.Diagnostics.RecordShaderDecision(secName, info.Category, "PrunedGameCbCoupled", false, info.Reason);
+                meg.Diagnostics.AddWarning(
+                    "V4_SHADER_GAMECB_PRUNED",
+                    nameof(UnsupportedEffectPruner),
+                    secName,
+                    $"[V4 引擎寄存器耦合降级] 已安全剥离耦合 DX11 引擎常量缓冲/寄存器的特效段 [{secName}]（{info.Reason}）。");
+            }
+        }
 
         // Remove pruned CustomShader sections from AST.
         meg.RemoveSectionsWhere(sec =>
@@ -455,8 +474,11 @@ internal static class UnsupportedEffectPruner
                 var manipulatesRtSlot = EnumerateAllAssignments(sec.Statements).Any(a =>
                     RtSlotRegex.IsMatch(a.LeftTarget.Trim())
                     || RtSlotRegex.IsMatch((a.CleanTargetExpr ?? a.RightRawValue).Trim()));
+                var guardsOnEngineCbSize = EnumerateIfChainsRecursive(sec.Statements).Any(ic =>
+                    ic.Branches.Any(b => b.ConditionRaw is not null
+                                         && Regex.IsMatch(b.ConditionRaw, @"\b(?:vs|ps)-cb\d+->Size\b", RegexOptions.IgnoreCase)));
 
-                if (invokesPrunedShader && !invokesSurvivingTarget && manipulatesRtSlot)
+                if (invokesPrunedShader && (!invokesSurvivingTarget && manipulatesRtSlot || guardsOnEngineCbSize && runTargets.All(t => prunedShaders.Contains(t) || !t.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase))))
                 {
                     meg.PrunedSectionNames.Add(sec.Name);
                 }
@@ -1493,7 +1515,8 @@ internal static class UnsupportedEffectPruner
             }
         }
 
-        // Collect CommandLists called inside `DRAW_TYPE == 1` branches OR top-level static `vb2`-patch helpers of VB sections.
+        // Collect CommandLists AND inline DRAW_TYPE == 1 branches of VB sections.
+        var candidateWorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var vbSec in vbSections)
         {
             var dt1Cmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1504,6 +1527,17 @@ internal static class UnsupportedEffectPruner
                     if (br.ConditionRaw is not null && Regex.IsMatch(br.ConditionRaw, @"\bDRAW_TYPE\s*==\s*1\b", RegexOptions.IgnoreCase))
                     {
                         CollectTransitiveCalledCommandLists(meg, br.Body, dt1Cmds);
+                        foreach (var a in EnumerateAllAssignments(br.Body))
+                        {
+                            var lhs = a.LeftTarget.Trim();
+                            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                            if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                                && (a.Modifier == IniBindModifier.Copy || a.Modifier == IniBindModifier.Ref)
+                                && (rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase) || rhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                candidateWorkRes.Add(lhs);
+                            }
+                        }
                     }
                 }
             }
@@ -1531,13 +1565,12 @@ internal static class UnsupportedEffectPruner
             }
         }
 
-        if (eligibleCmdLists.Count == 0)
+        if (eligibleCmdLists.Count == 0 && candidateWorkRes.Count == 0)
         {
             return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
         // Collect all `ResourceX = copy vb0/vb2` targets inside eligible CommandLists.
-        var candidateWorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var writersByRes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var cmdName in eligibleCmdLists)
         {
@@ -1581,13 +1614,55 @@ internal static class UnsupportedEffectPruner
                 meg.ClassifiedShaders.TryGetValue(w, out var info)
                 && info.Category == HlslSemanticCategory.VertexMorphCompute
                 && info.Sm6CompileSucceeded
-                && HasOnlyStaticFileBackedSrvInputs(meg, w));
+                && HasOnlyPortablePreSkinSrvInputs(meg, w, writersByRes, new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
             if (allPortable)
             {
                 eligibleWork.Add(res);
             }
         }
         return eligibleWork;
+    }
+
+    private static bool HasOnlyPortablePreSkinSrvInputs(
+        ModExecutionGraph meg,
+        string shaderName,
+        Dictionary<string, HashSet<string>> writersByRes,
+        HashSet<string> visitingShaders)
+    {
+        if (!visitingShaders.Add(shaderName)) return true;
+        if (HasOnlyStaticFileBackedSrvInputs(meg, shaderName)) return true;
+
+        var found = meg.FindSection(shaderName);
+        if (found is null) return false;
+
+        foreach (var st in found.Value.Section.Statements)
+        {
+            if (st is IniDrawStmt ds && ds.DrawCommand.Trim().StartsWith("dispatch", StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+            if (st is not IniAssignmentStmt a) continue;
+            var lhs = a.LeftTarget.Trim();
+            if (!lhs.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase)) continue;
+            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (rhs.Equals("null", StringComparison.OrdinalIgnoreCase)) continue;
+            if (meg.ExternalSeedResourceNames.Contains(rhs)) continue;
+            if (meg.Resources.TryGetValue(rhs, out var rNode) && rNode.ResolvedVfsPath is not null) continue;
+
+            if (writersByRes.TryGetValue(rhs, out var upstreamWriters) && upstreamWriters.Count > 0)
+            {
+                var upstreamOk = upstreamWriters.All(uw =>
+                    meg.ClassifiedShaders.TryGetValue(uw, out var uInfo)
+                    && uInfo.Category == HlslSemanticCategory.VertexMorphCompute
+                    && uInfo.Sm6CompileSucceeded
+                    && HasOnlyPortablePreSkinSrvInputs(meg, uw, writersByRes, visitingShaders));
+                if (upstreamOk) continue;
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     private static bool AssignsVbStreamCopy(IReadOnlyList<IniStmtNode> stmts, string vbReg)
@@ -2252,25 +2327,45 @@ internal static class UnsupportedEffectPruner
         @"^[0-9a-fA-F]{8}$",
         RegexOptions.Compiled);
 
+    private static readonly Regex IniParamKeyRegex = new(
+        @"^(?<comp>[xyzw])(?<slot>\d+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private sealed record SalvagedGameCbShaderCandidate(
+        string ShaderName,
+        List<IniStmtNode> StaticTexStmts,
+        ExtractedPsOutputEpilogue? Epilogue,
+        List<(string Key, string ValueExpr)> TopPreDrawIniParams,
+        List<(string Key, string ValueExpr)> PostDrawResetIniParams);
+
+    private sealed record SalvagedOverrideInvocation(
+        string ShaderName,
+        SalvagedGameCbShaderCandidate Candidate,
+        string ProbeFlagVar,
+        string? RemainingGuardExpr,
+        Dictionary<string, List<IniAssignmentStmt>> PreludeAssignsByVar);
+
     /// <summary>
-    /// Salvages portable static-file <c>ps-t0..15 = Resource*</c> texture overrides out of pruned
-    /// <see cref="HlslSemanticCategory.GameCbCoupledEffect"/> <c>CustomShader</c> sections (with <c>draw = from_caller</c>)
-    /// when invoked via the classic DX11 pattern:
+    /// Salvages portable static-file <c>ps-t0..15 = Resource*</c> texture overrides and pure <c>SV_Target0</c>
+    /// DXIL post-tint epilogues (<c>.dxilp</c>) out of pruned <see cref="HlslSemanticCategory.GameCbCoupledEffect"/>
+    /// <c>CustomShader</c> sections (with <c>draw = from_caller</c>) when invoked via the classic DX11 pattern:
     /// <c>[TextureOverride(ibHash)] $flag = 1</c> -&gt; <c>[ShaderOverride] checktextureoverride = ib; if $flag ... run = CustomShader</c>.
-    /// Strips the non-portable HLSL PS, IniParams constants, and save/restore scratch aliases while preserving
-    /// conditional branches and referenced static textures on the target <c>[TextureOverride]</c>.
     /// </summary>
     private static void SalvagePrunedGameCbShaderTextureOverrides(
         ModExecutionGraph meg,
-        HashSet<string> prunedShaders)
+        HashSet<string> prunedShaders,
+        out HashSet<string> epilogueSalvagedShaders)
     {
+        epilogueSalvagedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (prunedShaders.Count == 0)
         {
             return;
         }
 
-        // 1. Extract salvageable static texture binding trees from pruned GameCbCoupledEffect CustomShaders.
-        var salvagedByShader = new Dictionary<string, List<IniStmtNode>>(StringComparer.OrdinalIgnoreCase);
+        // 1. Extract salvageable static texture binding trees & DXIL output epilogues from pruned GameCbCoupledEffect CustomShaders.
+        var salvagedByShader = new Dictionary<string, SalvagedGameCbShaderCandidate>(StringComparer.OrdinalIgnoreCase);
+        var epilogueCacheByVfsPath = new Dictionary<string, ExtractedPsOutputEpilogue?>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var doc in meg.Documents)
         {
             foreach (var sec in doc.Sections)
@@ -2283,20 +2378,69 @@ internal static class UnsupportedEffectPruner
                     continue;
                 }
 
-                var hasFromCallerDraw = EnumerateAllStmtsRecursive(sec.Statements).Any(s =>
-                    (s is IniDrawStmt d && d.ArgumentsRaw.Trim().Equals("from_caller", StringComparison.OrdinalIgnoreCase))
-                    || (s is IniAssignmentStmt a
-                        && a.LeftTarget.Trim().Equals("draw", StringComparison.OrdinalIgnoreCase)
-                        && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("from_caller", StringComparison.OrdinalIgnoreCase)));
-                if (!hasFromCallerDraw)
+                if (!TrySplitAroundFromCallerDraw(sec.Statements, out var preDrawStmts, out var postDrawStmts))
                 {
                     continue;
                 }
 
-                var extracted = ExtractPortableStaticPsTextureStmts(sec.Statements, meg);
-                if (extracted.Count > 0)
+                ExtractedPsOutputEpilogue? epilogue = null;
+                var psAssign = sec.Statements
+                    .OfType<IniAssignmentStmt>()
+                    .FirstOrDefault(a => a.LeftTarget.Trim().Equals("ps", StringComparison.OrdinalIgnoreCase));
+                if (psAssign is not null)
                 {
-                    salvagedByShader[sec.Name] = extracted;
+                    var rawPsPath = (psAssign.CleanTargetExpr ?? psAssign.RightRawValue).Trim();
+                    var resolvedPsPath = meg.Vfs.ResolvePath(doc.BaseDirPosix, rawPsPath);
+                    if (!string.IsNullOrEmpty(resolvedPsPath) && meg.Vfs.HasBytes(resolvedPsPath))
+                    {
+                        if (!epilogueCacheByVfsPath.TryGetValue(resolvedPsPath, out epilogue))
+                        {
+                            var hlslText = D3dxIniParser.DecodeUtf8(meg.Vfs.ReadBytes(resolvedPsPath));
+                            epilogue = PsOutputEpilogueExtractor.TryExtract(hlslText, resolvedPsPath);
+                            epilogueCacheByVfsPath[resolvedPsPath] = epilogue;
+                        }
+                    }
+                }
+
+                var extractedTexStmts = ExtractPortableStaticPsTextureStmts(
+                    preDrawStmts,
+                    meg,
+                    epilogue?.ReferencedIniParamKeys);
+
+                var topPreIniParams = new List<(string Key, string ValueExpr)>();
+                var postResetIniParams = new List<(string Key, string ValueExpr)>();
+                if (epilogue is not null)
+                {
+                    foreach (var st in preDrawStmts)
+                    {
+                        if (st is IniAssignmentStmt a)
+                        {
+                            var key = a.LeftTarget.Trim().ToLowerInvariant();
+                            if (IniParamKeyRegex.IsMatch(key) && epilogue.ReferencedIniParamKeys.Contains(key))
+                            {
+                                topPreIniParams.Add((key, a.RightRawValue.Trim()));
+                            }
+                        }
+                    }
+
+                    foreach (var a in EnumerateAllAssignments(postDrawStmts))
+                    {
+                        var key = a.LeftTarget.Trim().ToLowerInvariant();
+                        if (IniParamKeyRegex.IsMatch(key) && epilogue.ReferencedIniParamKeys.Contains(key))
+                        {
+                            postResetIniParams.Add((key, a.RightRawValue.Trim()));
+                        }
+                    }
+                }
+
+                if (extractedTexStmts.Count > 0 || epilogue is not null)
+                {
+                    salvagedByShader[sec.Name] = new SalvagedGameCbShaderCandidate(
+                        sec.Name,
+                        extractedTexStmts,
+                        epilogue,
+                        topPreIniParams,
+                        postResetIniParams);
                 }
             }
         }
@@ -2378,8 +2522,7 @@ internal static class UnsupportedEffectPruner
         }
 
         // 3. Trace ShaderOverrides (`checktextureoverride = ib` + `if $flag ... run = CustomShader`) back to probe TextureOverrides.
-        var appendedStmtsByOverrideName = new Dictionary<string, List<IniStmtNode>>(StringComparer.OrdinalIgnoreCase);
-        var salvagedShaderSourcesByOverride = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var invocationsByOverrideName = new Dictionary<string, List<SalvagedOverrideInvocation>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var doc in meg.Documents)
         {
@@ -2443,39 +2586,28 @@ internal static class UnsupportedEffectPruner
                                     continue;
                                 }
 
+                                var remainingGuard = StripProbeFlagFromCondition(br.ConditionRaw, cv);
+                                var preludeCopy = preludeAssignsByVar.ToDictionary(
+                                    kv => kv.Key,
+                                    kv => kv.Value.ToList(),
+                                    StringComparer.OrdinalIgnoreCase);
+
                                 foreach (var shaderName in invokedSalvaged)
                                 {
-                                    var salvagedStmts = salvagedByShader[shaderName];
-                                    var neededVars = CollectReferencedVars(salvagedStmts);
-
+                                    var candidate = salvagedByShader[shaderName];
                                     foreach (var targetOv in targetOverrides)
                                     {
-                                        // Deduplicate across Agent/Field ShaderOverrides targeting the same probe TextureOverride.
-                                        if (appendedStmtsByOverrideName.ContainsKey(targetOv.Name))
+                                        if (!invocationsByOverrideName.TryGetValue(targetOv.Name, out var invList))
                                         {
-                                            salvagedShaderSourcesByOverride[targetOv.Name].Add(shaderName);
-                                            continue;
+                                            invList = [];
+                                            invocationsByOverrideName[targetOv.Name] = invList;
                                         }
-
-                                        var toAppend = new List<IniStmtNode>();
-                                        foreach (var nv in neededVars)
-                                        {
-                                            if (preludeAssignsByVar.TryGetValue(nv, out var assigns))
-                                            {
-                                                // Prefer the last meaningful (non-zero or non-constant) prelude assignment,
-                                                // or all prelude assignments in order so `$fd_on = 0; $fd_on = $other_active` works identically.
-                                                foreach (var pa in assigns)
-                                                {
-                                                    if (!pa.LeftTarget.Trim().Equals(cv, StringComparison.OrdinalIgnoreCase))
-                                                    {
-                                                        toAppend.Add(pa);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        toAppend.AddRange(salvagedStmts);
-                                        appendedStmtsByOverrideName[targetOv.Name] = toAppend;
-                                        salvagedShaderSourcesByOverride[targetOv.Name] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { shaderName };
+                                        invList.Add(new SalvagedOverrideInvocation(
+                                            shaderName,
+                                            candidate,
+                                            cv,
+                                            remainingGuard,
+                                            preludeCopy));
                                     }
                                 }
                             }
@@ -2485,53 +2617,355 @@ internal static class UnsupportedEffectPruner
             }
         }
 
-        if (appendedStmtsByOverrideName.Count == 0)
+        if (invocationsByOverrideName.Count == 0)
         {
             return;
         }
 
-        // 4. Commit salvaged statements onto target TextureOverride sections.
+        // 4. Merge static texture bindings and superset DXIL PS epilogue plans per target TextureOverride.
+        var appendedStmtsByOverrideName = new Dictionary<string, List<IniStmtNode>>(StringComparer.OrdinalIgnoreCase);
+        var salvagedTexShaderNamesByOverride = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (overrideName, invList) in invocationsByOverrideName)
+        {
+            // 4a. Static texture binding tree (prefer the first invocation carrying static texture bindings).
+            var texInv = invList.FirstOrDefault(x => x.Candidate.StaticTexStmts.Count > 0);
+            if (texInv is not null)
+            {
+                var neededVars = CollectReferencedVars(texInv.Candidate.StaticTexStmts);
+                var toAppend = new List<IniStmtNode>();
+                foreach (var nv in neededVars)
+                {
+                    if (texInv.PreludeAssignsByVar.TryGetValue(nv, out var assigns))
+                    {
+                        foreach (var pa in assigns)
+                        {
+                            if (!pa.LeftTarget.Trim().Equals(texInv.ProbeFlagVar, StringComparison.OrdinalIgnoreCase))
+                            {
+                                toAppend.Add(pa);
+                            }
+                        }
+                    }
+                }
+                toAppend.AddRange(texInv.Candidate.StaticTexStmts);
+                appendedStmtsByOverrideName[overrideName] = toAppend;
+                salvagedTexShaderNamesByOverride[overrideName] = invList
+                    .Where(x => x.Candidate.StaticTexStmts.Count > 0)
+                    .Select(x => x.ShaderName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            // 4b. DXIL SV_Target0 output epilogue plan (select superset epilogue across sibling passes sharing this IB).
+            var epInvocations = invList.Where(x => x.Candidate.Epilogue is not null).ToList();
+            if (epInvocations.Count > 0)
+            {
+                foreach (var epInv in epInvocations)
+                {
+                    epilogueSalvagedShaders.Add(epInv.ShaderName);
+                }
+
+                var bestEpInv = epInvocations
+                    .OrderByDescending(x => x.Candidate.Epilogue!.GuardedUntintedBranchCount)
+                    .ThenByDescending(x => x.Candidate.Epilogue!.ReferencedIniParamKeys.Count)
+                    .ThenByDescending(x => x.Candidate.StaticTexStmts.Count)
+                    .First();
+                var bestEpilogue = bestEpInv.Candidate.Epilogue!;
+
+                meg.RegisterPrecompiledArtifact(
+                    bestEpilogue.RelativePackagePath,
+                    bestEpilogue.DxilpUtf8Bytes,
+                    signed: false);
+
+                // Resolve common pre-draw IniParams lines, preferring dynamic `$var` expressions over constant literals
+                // across sibling passes (e.g. `x55 = $f_on` over `x55 = 1`), or guarding constant literals with the
+                // ShaderOverride's non-probe condition when no dynamic expression exists.
+                var dynamicExprByKey = new Dictionary<string, (string Expr, SalvagedOverrideInvocation SourceInv)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var epInv in epInvocations)
+                {
+                    foreach (var (k, vExpr) in epInv.Candidate.TopPreDrawIniParams)
+                    {
+                        if (bestEpilogue.ReferencedIniParamKeys.Contains(k)
+                            && vExpr.Contains('$')
+                            && !dynamicExprByKey.ContainsKey(k))
+                        {
+                            dynamicExprByKey[k] = (vExpr, epInv);
+                        }
+                    }
+                }
+
+                var preLines = new List<string>();
+                var guardedConstLines = new List<string>();
+                var resetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var preReferencedVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var (k, rawExpr) in bestEpInv.Candidate.TopPreDrawIniParams)
+                {
+                    if (!bestEpilogue.ReferencedIniParamKeys.Contains(k))
+                    {
+                        continue;
+                    }
+
+                    if (dynamicExprByKey.TryGetValue(k, out var dyn))
+                    {
+                        foreach (Match vm in VarRefInExprRegex.Matches(dyn.Expr))
+                        {
+                            preReferencedVars.Add(vm.Value);
+                        }
+                        preLines.Add($"{k} = {dyn.Expr}");
+                    }
+                    else if (!rawExpr.Contains('$')
+                             && !string.IsNullOrWhiteSpace(bestEpInv.RemainingGuardExpr)
+                             && double.TryParse(rawExpr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var constNum)
+                             && constNum != 0.0)
+                    {
+                        foreach (Match vm in VarRefInExprRegex.Matches(bestEpInv.RemainingGuardExpr))
+                        {
+                            preReferencedVars.Add(vm.Value);
+                        }
+                        preLines.Add($"{k} = 0");
+                        guardedConstLines.Add($"    {k} = {rawExpr}");
+                        resetKeys.Add(k);
+                    }
+                    else
+                    {
+                        foreach (Match vm in VarRefInExprRegex.Matches(rawExpr))
+                        {
+                            preReferencedVars.Add(vm.Value);
+                        }
+                        preLines.Add($"{k} = {rawExpr}");
+                    }
+                }
+
+                if (guardedConstLines.Count > 0 && !string.IsNullOrWhiteSpace(bestEpInv.RemainingGuardExpr))
+                {
+                    preLines.Add($"if {bestEpInv.RemainingGuardExpr}");
+                    preLines.AddRange(guardedConstLines);
+                    preLines.Add("endif");
+                }
+
+                var preludeLines = new List<string>();
+                foreach (var pv in preReferencedVars)
+                {
+                    if (bestEpInv.PreludeAssignsByVar.TryGetValue(pv, out var pAssigns))
+                    {
+                        foreach (var pa in pAssigns)
+                        {
+                            if (!pa.LeftTarget.Trim().Equals(bestEpInv.ProbeFlagVar, StringComparison.OrdinalIgnoreCase))
+                            {
+                                preludeLines.Add($"{pa.LeftTarget.Trim()} = {pa.RightRawValue.Trim()}");
+                            }
+                        }
+                    }
+                }
+                if (preludeLines.Count > 0)
+                {
+                    preludeLines.AddRange(preLines);
+                    preLines = preludeLines;
+                }
+
+                var postResetLines = new List<string>();
+                var emittedResetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var epInv in epInvocations)
+                {
+                    foreach (var (rk, rv) in epInv.Candidate.PostDrawResetIniParams)
+                    {
+                        if (bestEpilogue.ReferencedIniParamKeys.Contains(rk) && emittedResetKeys.Add(rk))
+                        {
+                            postResetLines.Add($"{rk} = {rv}");
+                        }
+                    }
+                }
+                foreach (var rk in resetKeys)
+                {
+                    if (emittedResetKeys.Add(rk))
+                    {
+                        postResetLines.Add($"{rk} = 0");
+                    }
+                }
+
+                meg.SalvagedPsEpilogueByOverrideSection[overrideName] = new V4SalvagedPsEpiloguePlan(
+                    bestEpilogue.RelativePackagePath,
+                    preLines,
+                    postResetLines,
+                    bestEpilogue.ReferencedIniParamSlots);
+            }
+        }
+
+        if (appendedStmtsByOverrideName.Count == 0 && meg.SalvagedPsEpilogueByOverrideSection.Count == 0)
+        {
+            return;
+        }
+
+        // 5. Commit salvaged statements onto target TextureOverride sections.
         var updatedDocs = new List<IniDocumentNode>(meg.Documents.Count);
         foreach (var doc in meg.Documents)
         {
             var updatedSecs = new List<IniSectionNode>(doc.Sections.Count);
             foreach (var sec in doc.Sections)
             {
-                if (sec.Kind == IniSectionKind.TextureOverride
-                    && appendedStmtsByOverrideName.TryGetValue(sec.Name, out var extra))
+                if (sec.Kind == IniSectionKind.TextureOverride)
                 {
-                    var merged = new List<IniStmtNode>(sec.Statements.Count + extra.Count);
-                    merged.AddRange(sec.Statements);
-                    merged.AddRange(extra);
-                    updatedSecs.Add(sec with { Statements = merged });
+                    if (appendedStmtsByOverrideName.TryGetValue(sec.Name, out var extra))
+                    {
+                        var merged = new List<IniStmtNode>(sec.Statements.Count + extra.Count);
+                        merged.AddRange(sec.Statements);
+                        merged.AddRange(extra);
+                        updatedSecs.Add(sec with { Statements = merged });
 
-                    var srcNames = string.Join(", ", salvagedShaderSourcesByOverride[sec.Name]);
-                    meg.Diagnostics.AddInfo(
-                        "V4_GAMECB_TEX_SALVAGED",
-                        nameof(UnsupportedEffectPruner),
-                        sec.Name,
-                        $"已从被剥离的 DX11 自定义着色器 [{srcNames}] 中自动抢救可移植静态贴图替换逻辑，并挂载到目标部件 [{sec.Name}]。");
+                        var srcNames = string.Join(", ", salvagedTexShaderNamesByOverride[sec.Name]);
+                        meg.Diagnostics.AddInfo(
+                            "V4_GAMECB_TEX_SALVAGED",
+                            nameof(UnsupportedEffectPruner),
+                            sec.Name,
+                            $"已从被剥离的 DX11 自定义着色器 [{srcNames}] 中自动抢救可移植静态贴图替换逻辑，并挂载到目标部件 [{sec.Name}]。");
+                        continue;
+                    }
                 }
-                else
-                {
-                    updatedSecs.Add(sec);
-                }
+                updatedSecs.Add(sec);
             }
             updatedDocs.Add(doc with { Sections = updatedSecs });
         }
         meg.UpdateDocuments(updatedDocs);
     }
 
-    private static List<IniStmtNode> ExtractPortableStaticPsTextureStmts(
+    private static bool TrySplitAroundFromCallerDraw(
+        IReadOnlyList<IniStmtNode> stmts,
+        out List<IniStmtNode> preDrawStmts,
+        out List<IniStmtNode> postDrawStmts)
+    {
+        preDrawStmts = [];
+        postDrawStmts = [];
+        var seenDraw = false;
+        foreach (var st in stmts)
+        {
+            var isFromCaller =
+                (st is IniDrawStmt d && d.ArgumentsRaw.Trim().Equals("from_caller", StringComparison.OrdinalIgnoreCase))
+                || (st is IniAssignmentStmt a
+                    && a.LeftTarget.Trim().Equals("draw", StringComparison.OrdinalIgnoreCase)
+                    && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("from_caller", StringComparison.OrdinalIgnoreCase));
+            if (!seenDraw && isFromCaller)
+            {
+                seenDraw = true;
+                continue;
+            }
+
+            if (!seenDraw)
+            {
+                preDrawStmts.Add(st);
+            }
+            else
+            {
+                postDrawStmts.Add(st);
+            }
+        }
+
+        if (seenDraw)
+        {
+            return true;
+        }
+
+        // Fallback when `draw = from_caller` is nested inside an `if` block.
+        var hasNested = EnumerateAllStmtsRecursive(stmts).Any(s =>
+            (s is IniDrawStmt d && d.ArgumentsRaw.Trim().Equals("from_caller", StringComparison.OrdinalIgnoreCase))
+            || (s is IniAssignmentStmt a
+                && a.LeftTarget.Trim().Equals("draw", StringComparison.OrdinalIgnoreCase)
+                && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("from_caller", StringComparison.OrdinalIgnoreCase)));
+        if (!hasNested)
+        {
+            return false;
+        }
+
+        preDrawStmts = stmts.ToList();
+        postDrawStmts = [];
+        return true;
+    }
+
+    private static string? StripProbeFlagFromCondition(string conditionRaw, string probeFlagVar)
+    {
+        var esc = Regex.Escape(probeFlagVar);
+        var stripped = Regex.Replace(
+            conditionRaw.Trim(),
+            $@"(?:^|&&)\s*(?:\(\s*)?(?:{esc}\s*(?:==\s*1|!=\s*0|>\s*0)|1\s*==\s*{esc})(?:\s*\))?\s*(?:&&|$)",
+            m => m.Value.TrimStart().StartsWith("&&", StringComparison.Ordinal)
+                 && m.Value.TrimEnd().EndsWith("&&", StringComparison.Ordinal)
+                ? " && "
+                : string.Empty,
+            RegexOptions.IgnoreCase).Trim();
+
+        if (string.IsNullOrWhiteSpace(stripped)
+            || stripped.Equals(probeFlagVar, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (stripped.StartsWith('(') && stripped.EndsWith(')'))
+        {
+            var depth = 0;
+            var balancedOuter = true;
+            for (var i = 0; i < stripped.Length; i++)
+            {
+                if (stripped[i] == '(') depth++;
+                else if (stripped[i] == ')') depth--;
+                if (depth == 0 && i < stripped.Length - 1)
+                {
+                    balancedOuter = false;
+                    break;
+                }
+            }
+            if (balancedOuter)
+            {
+                stripped = stripped[1..^1].Trim();
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(stripped) ? null : stripped;
+    }
+
+    private static bool ContainsPortableStaticPsTextureBinding(
         IReadOnlyList<IniStmtNode> stmts,
         ModExecutionGraph meg)
+    {
+        foreach (var a in EnumerateAllAssignments(stmts))
+        {
+            var slotM = HighPsSrvSlotRegex.Match(a.LeftTarget.Trim());
+            if (!slotM.Success || !int.TryParse(slotM.Groups["slot"].Value, out var slot) || slot > 15)
+            {
+                continue;
+            }
+            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                && meg.Resources.TryGetValue(rhs, out var resNode)
+                && (resNode.ResolvedVfsPath is not null || resNode.Properties.ContainsKey("filename")))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<IniStmtNode> ExtractPortableStaticPsTextureStmts(
+        IReadOnlyList<IniStmtNode> stmts,
+        ModExecutionGraph meg,
+        IReadOnlySet<string>? allowedEpilogueIniParamKeys = null,
+        bool insideTextureBranch = false)
     {
         var result = new List<IniStmtNode>();
         foreach (var st in stmts)
         {
             if (st is IniAssignmentStmt a)
             {
-                var slotM = HighPsSrvSlotRegex.Match(a.LeftTarget.Trim());
+                var lhs = a.LeftTarget.Trim();
+                if (insideTextureBranch
+                    && allowedEpilogueIniParamKeys is not null
+                    && IniParamKeyRegex.IsMatch(lhs)
+                    && allowedEpilogueIniParamKeys.Contains(lhs))
+                {
+                    result.Add(a);
+                    continue;
+                }
+
+                var slotM = HighPsSrvSlotRegex.Match(lhs);
                 if (!slotM.Success || !int.TryParse(slotM.Groups["slot"].Value, out var slot) || slot > 15)
                 {
                     continue;
@@ -2550,7 +2984,16 @@ internal static class UnsupportedEffectPruner
                 var survivingBranches = new List<IniIfBranch>();
                 foreach (var br in ic.Branches)
                 {
-                    var inner = ExtractPortableStaticPsTextureStmts(br.Body, meg);
+                    var branchHasTex = ContainsPortableStaticPsTextureBinding(br.Body, meg);
+                    if (!branchHasTex)
+                    {
+                        continue;
+                    }
+                    var inner = ExtractPortableStaticPsTextureStmts(
+                        br.Body,
+                        meg,
+                        allowedEpilogueIniParamKeys,
+                        insideTextureBranch: true);
                     if (inner.Count > 0)
                     {
                         survivingBranches.Add(br with { Body = inner });

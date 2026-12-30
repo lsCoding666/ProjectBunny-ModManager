@@ -29,6 +29,7 @@ public partial class MainWindow : FluentWindow
     private readonly StagingQueueViewModel _stagingVm;
     private readonly ProfilesViewModel _profilesVm;
     private readonly SkillsViewModel _skillsVm;
+    private readonly ExtensionsViewModel _extensionsVm;
     private readonly SettingsViewModel _settingsVm;
     private readonly DispatcherTimer _toastTimer;
     private int _toastSeq;
@@ -54,6 +55,7 @@ public partial class MainWindow : FluentWindow
         _stagingVm = new StagingQueueViewModel(state);
         _profilesVm = new ProfilesViewModel(state);
         _skillsVm = new SkillsViewModel(state);
+        _extensionsVm = new ExtensionsViewModel(state);
         _settingsVm = new SettingsViewModel(state);
 
         DataContext = _mainVm;
@@ -62,6 +64,7 @@ public partial class MainWindow : FluentWindow
         StagingView.DataContext = _stagingVm;
         ProfilesView.DataContext = _profilesVm;
         SkillsView.DataContext = _skillsVm;
+        ExtensionsView.DataContext = _extensionsVm;
         SettingsView.DataContext = _settingsVm;
 
         _toastTimer = new DispatcherTimer();
@@ -352,6 +355,7 @@ public partial class MainWindow : FluentWindow
         ProfilesView.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
         SkillsView.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
         SettingsView.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+        ExtensionsView.Visibility = index == 6 ? Visibility.Visible : Visibility.Collapsed;
 
         _installedVm.SetViewActive(index == 0);
         _stagingVm.SetViewActive(index == 2, refreshIfDirty: false);
@@ -362,6 +366,7 @@ public partial class MainWindow : FluentWindow
         NavProfilesBtn.Appearance = index == 3 ? ControlAppearance.Secondary : ControlAppearance.Transparent;
         NavSkillsBtn.Appearance = index == 4 ? ControlAppearance.Secondary : ControlAppearance.Transparent;
         NavSettingsBtn.Appearance = index == 5 ? ControlAppearance.Secondary : ControlAppearance.Transparent;
+        NavExtensionsBtn.Appearance = index == 6 ? ControlAppearance.Secondary : ControlAppearance.Transparent;
 
         if (index == 1)
         {
@@ -383,6 +388,10 @@ public partial class MainWindow : FluentWindow
         {
             _settingsVm.LoadFromSettings();
         }
+        else if (index == 6)
+        {
+            _extensionsVm.LoadFromState();
+        }
     }
 
     private void NavInstalled_Click(object sender, RoutedEventArgs e) => SelectTab(0);
@@ -391,6 +400,7 @@ public partial class MainWindow : FluentWindow
     private void NavProfiles_Click(object sender, RoutedEventArgs e) => SelectTab(3);
     private void NavSkills_Click(object sender, RoutedEventArgs e) => SelectTab(4);
     private void NavSettings_Click(object sender, RoutedEventArgs e) => SelectTab(5);
+    private void NavExtensions_Click(object sender, RoutedEventArgs e) => SelectTab(6);
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
@@ -401,7 +411,10 @@ public partial class MainWindow : FluentWindow
                 Directory.Exists(f)
                 || f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                 || f.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)
-                || f.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)))
+                || f.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)
+                || f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                || f.EndsWith(".asi", StringComparison.OrdinalIgnoreCase)
+                || f.EndsWith(".addon64", StringComparison.OrdinalIgnoreCase)))
             {
                 e.Effects = DragDropEffects.Copy;
                 e.Handled = true;
@@ -417,6 +430,17 @@ public partial class MainWindow : FluentWindow
         if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
         var files = (string[]?)e.Data.GetData(DataFormats.FileDrop);
         if (files is null) return;
+
+        var dllPlugins = files.Where(f => File.Exists(f) && (
+            f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+            || f.EndsWith(".asi", StringComparison.OrdinalIgnoreCase)
+            || f.EndsWith(".addon64", StringComparison.OrdinalIgnoreCase))).ToList();
+        if (dllPlugins.Count > 0)
+        {
+            SelectTab(6);
+            await _extensionsVm.ImportDroppedDllFilesAsync(dllPlugins);
+            return;
+        }
 
         var archives = files.Where(f => Directory.Exists(f) || (File.Exists(f) && (
             f.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)

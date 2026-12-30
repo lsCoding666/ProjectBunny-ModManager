@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using ProjectBunny.Core.Services.Converter;
 using ProjectBunny.Core.Services.ConverterV4.Ast;
 using ProjectBunny.Core.Services.ConverterV4.Reflection;
 
@@ -2197,9 +2198,37 @@ internal static class PreSkinChainBuilder
                 EnsureResourceExplicitStride(meg, basePosRes, 40);
                 EnsureResourceExplicitStride(meg, baseBlendRes, 32);
 
-                // Classify which working buffers are vb0 (stride=40) vs vb2 (stride=32).
+                // Collect all UAV resources written by activeMorphNames so read-only incoming game `vb0` snapshots
+                // (e.g. `ResourceCur = copy vb0` in LiveMorphRetargetPipeline) are never misclassified as VbStream work UAVs.
+                var writtenByActiveMorphs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var csName in activeMorphNames)
+                {
+                    var foundCs = meg.FindSection(csName);
+                    if (foundCs is null) continue;
+                    foreach (var a in EnumeratePreDispatchAssignments(foundCs.Value.Section.Statements))
+                    {
+                        var lhs = a.LeftTarget.Trim();
+                        var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                        if (lhs.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(rhs) && !rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        {
+                            writtenByActiveMorphs.Add(rhs);
+                        }
+                    }
+                }
+
+                // Classify which working buffers are vb0 (stride=40) vs vb2 (stride=32) across inline DT1 statements and helper CommandLists.
                 var vb0WorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var vb2WorkRes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var a in EnumerateAllAssignments(preDt1Stmts.Concat(dt1Branch.Body).ToList()))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && a.Modifier == IniBindModifier.Copy && writtenByActiveMorphs.Contains(lhs))
+                    {
+                        if (rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase)) vb0WorkRes.Add(lhs);
+                        else if (rhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)) vb2WorkRes.Add(lhs);
+                    }
+                }
                 foreach (var cmdName in allCmdNames)
                 {
                     var foundCmd = meg.FindSection(cmdName);
@@ -2208,7 +2237,7 @@ internal static class PreSkinChainBuilder
                     {
                         var lhs = a.LeftTarget.Trim();
                         var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
-                        if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && a.Modifier == IniBindModifier.Copy)
+                        if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && a.Modifier == IniBindModifier.Copy && writtenByActiveMorphs.Contains(lhs))
                         {
                             if (rhs.Equals("vb0", StringComparison.OrdinalIgnoreCase)) vb0WorkRes.Add(lhs);
                             else if (rhs.Equals("vb2", StringComparison.OrdinalIgnoreCase)) vb2WorkRes.Add(lhs);
@@ -2216,6 +2245,60 @@ internal static class PreSkinChainBuilder
                     }
                 }
                 if (vb0WorkRes.Count == 0 && vb2WorkRes.Count == 0) continue;
+
+                // Determine whether vb0 work buffers use R32_FLOAT (RWBuffer<float>) and whether vertices are already custom-skinned.
+                var usesFloat32WorkBuf = vb0WorkRes.Any(wr =>
+                    meg.Resources.TryGetValue(wr, out var wrNode)
+                    && wrNode.Properties.TryGetValue("format", out var fmtVal)
+                    && fmtVal.Contains("FLOAT", StringComparison.OrdinalIgnoreCase));
+
+                if (!usesFloat32WorkBuf && vb0WorkRes.Count > 0)
+                {
+                    foreach (var csName in activeMorphNames)
+                    {
+                        var foundCs = meg.FindSection(csName);
+                        if (foundCs is null || !survivingMorphShaders.TryGetValue(csName, out var csInfo)) continue;
+                        var csRefl = csInfo.StageReflections.FirstOrDefault(r => r.Stage == HlslStageKind.Compute);
+                        if (csRefl is null) continue;
+                        foreach (var a in EnumeratePreDispatchAssignments(foundCs.Value.Section.Statements))
+                        {
+                            var lhs = a.LeftTarget.Trim().ToLowerInvariant();
+                            var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                            if (rhs is null || !vb0WorkRes.Contains(rhs)) continue;
+                            if (lhs.StartsWith("cs-u", StringComparison.Ordinal) && uint.TryParse(lhs[4..], out var uSlot))
+                            {
+                                if (csRefl.BoundResources.Any(b => b.BindPoint == uSlot && b.Kind == HlslResourceKind.UavRwTyped && b.ReturnType == 5))
+                                {
+                                    usesFloat32WorkBuf = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (usesFloat32WorkBuf) break;
+                    }
+                }
+
+                var isAlreadyCustomSkinned = meg.CustomPreSkinPaletteBypassVbHashes.Contains(dx11Hash)
+                    || (vb0WorkRes.Count > 0
+                        && vb2WorkRes.Count == 0
+                        && IsIdentityBone0PlaceholderBlendBuffer(meg.Vfs, blendNode.ResolvedVfsPath));
+
+                // Collect all UAV resources dynamically written inside this PreSkin pipeline so downstream consumers never enable cache_on_iniparams.
+                var dynamicChainUavResources = new HashSet<string>(meg.ExternalSeedResourceNames, StringComparer.OrdinalIgnoreCase);
+                foreach (var csName in activeMorphNames)
+                {
+                    var foundCs = meg.FindSection(csName);
+                    if (foundCs is null) continue;
+                    foreach (var a in EnumeratePreDispatchAssignments(foundCs.Value.Section.Statements))
+                    {
+                        var lhs = a.LeftTarget.Trim();
+                        var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue);
+                        if (lhs.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(rhs) && !rhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        {
+                            dynamicChainUavResources.Add(rhs);
+                        }
+                    }
+                }
 
                 // Precompile and sanitize every participating VertexMorphCompute shader.
                 var emittedShaders = new List<IniSectionNode>();
@@ -2246,6 +2329,7 @@ internal static class PreSkinChainBuilder
                     }
 
                     var localBackups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var readsDynamicInput = isAlreadyCustomSkinned;
                     foreach (var a in EnumerateAllAssignments(csSec.Statements))
                     {
                         var lhs = a.LeftTarget.Trim();
@@ -2255,20 +2339,31 @@ internal static class PreSkinChainBuilder
                             localBackups.Add(lhs);
                             shaderBackupAliases.Add(lhs);
                         }
+                        if (lhs.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var cleanSrv = CleanResourceToken(rhs);
+                            if (!string.IsNullOrEmpty(cleanSrv) && dynamicChainUavResources.Contains(cleanSrv))
+                            {
+                                readsDynamicInput = true;
+                            }
+                        }
                     }
 
                     var sanStmts = new List<IniStmtNode>
                     {
-                        new IniAssignmentStmt(csSec.StartLine, IniStmtPhase.Normal, "cs", compiledRel, CleanTargetExpr: compiledRel),
-                        new IniAssignmentStmt(csSec.StartLine, IniStmtPhase.Normal, "cache_on_iniparams", "auto", CleanTargetExpr: "auto")
+                        new IniAssignmentStmt(csSec.StartLine, IniStmtPhase.Normal, "cs", compiledRel, CleanTargetExpr: compiledRel)
                     };
+                    if (!readsDynamicInput)
+                    {
+                        sanStmts.Add(new IniAssignmentStmt(csSec.StartLine, IniStmtPhase.Normal, "cache_on_iniparams", "auto", CleanTargetExpr: "auto"));
+                    }
                     var hitDispatch = false;
                     foreach (var st in csSec.Statements)
                     {
                         if (st is IniAssignmentStmt a)
                         {
                             var lhs = a.LeftTarget.Trim();
-                            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                            var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
                             if (lhs.Equals("cs", StringComparison.OrdinalIgnoreCase)) continue;
                             if (localBackups.Contains(lhs) || localBackups.Contains(rhs)) continue;
 
@@ -2351,12 +2446,13 @@ internal static class PreSkinChainBuilder
                 var emittedWorkBuffers = new List<IniSectionNode>();
                 var allWorkRes = new HashSet<string>(vb0WorkRes, StringComparer.OrdinalIgnoreCase);
                 allWorkRes.UnionWith(vb2WorkRes);
+                var vb0WorkFormat = usesFloat32WorkBuf ? "R32_FLOAT" : "R32_UINT";
                 foreach (var wr in vb0WorkRes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
                 {
                     var stmts = new List<IniStmtNode>
                     {
                         new IniAssignmentStmt(0, IniStmtPhase.Normal, "type", "RWBuffer", CleanTargetExpr: "RWBuffer"),
-                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "format", "R32_UINT", CleanTargetExpr: "R32_UINT"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "format", vb0WorkFormat, CleanTargetExpr: vb0WorkFormat),
                         new IniAssignmentStmt(0, IniStmtPhase.Normal, "array", (vertexCount * 10).ToString(), CleanTargetExpr: (vertexCount * 10).ToString())
                     };
                     if (!dirtyCachedWorkRes.Contains(wr))
@@ -2396,15 +2492,20 @@ internal static class PreSkinChainBuilder
                     var key = $"{srcRes}->{dstRes}";
                     if (copyShaderCache.TryGetValue(key, out var existing)) return existing;
                     var copyIdx = copyShaderCache.Count + 1;
-                    var csName = $"CustomShader_V4_CopyU32_{safeStem}_{streamIdx}_{copyIdx}";
-                    var elemCount = vb0WorkRes.Contains(dstRes) ? vertexCount * 10 : vertexCount * 8;
-                    var groups256 = Math.Max(1, (elemCount + 255) / 256);
+                    var isF32Copy = usesFloat32WorkBuf && vb0WorkRes.Contains(dstRes);
+                    var csName = isF32Copy
+                        ? $"CustomShader_V4_CopyF32_{safeStem}_{streamIdx}_{copyIdx}"
+                        : $"CustomShader_V4_CopyU32_{safeStem}_{streamIdx}_{copyIdx}";
+                    var copyCso = isF32Copy ? @"shaders\generic_copy_f32_dx12.cso" : @"shaders\generic_copy_u32_dx12.cso";
+                    var groups = isF32Copy
+                        ? Math.Max(1, (vertexCount + 63) / 64)
+                        : Math.Max(1, ((vb0WorkRes.Contains(dstRes) ? vertexCount * 10 : vertexCount * 8) + 255) / 256);
                     var csStmts = new List<IniStmtNode>
                     {
-                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs", @"shaders\generic_copy_u32_dx12.cso", CleanTargetExpr: @"shaders\generic_copy_u32_dx12.cso"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs", copyCso, CleanTargetExpr: copyCso),
                         new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-t0", srcRes, CleanTargetExpr: srcRes),
                         new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-u0", dstRes, CleanTargetExpr: dstRes),
-                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "dispatch", $"{groups256}, 1, 1", CleanTargetExpr: $"{groups256}, 1, 1"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "dispatch", $"{groups}, 1, 1", CleanTargetExpr: $"{groups}, 1, 1"),
                         new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-u0", "null", CleanTargetExpr: "null"),
                         new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-t0", "null", CleanTargetExpr: "null")
                     };
@@ -2520,8 +2621,18 @@ internal static class PreSkinChainBuilder
                 }
                 foreach (var cmdName in allCmdNames)
                 {
-                    meg.PrunedSectionNames.Add(cmdName);
-                    consumedSections.Add(cmdName);
+                    var stillReferencedOutsideVb = meg.Documents
+                        .SelectMany(d => d.Sections)
+                        .Any(s => !s.Name.Equals(sec.Name, StringComparison.OrdinalIgnoreCase)
+                                  && !allCmdNames.Contains(s.Name)
+                                  && !meg.PrunedSectionNames.Contains(s.Name)
+                                  && !consumedSections.Contains(s.Name)
+                                  && EnumerateRunStmtsRecursive(s.Statements).Any(r => r.TargetSection.Trim().Equals(cmdName, StringComparison.OrdinalIgnoreCase)));
+                    if (!stillReferencedOutsideVb)
+                    {
+                        meg.PrunedSectionNames.Add(cmdName);
+                        consumedSections.Add(cmdName);
+                    }
                 }
 
                 // Resolve optional texcoord resource (`vb1`) if referenced inside sibling branches.
@@ -2558,7 +2669,9 @@ internal static class PreSkinChainBuilder
                     EmittedShaderSections: emittedShaders,
                     EmittedHelperCommandLists: emittedHelpers,
                     PreSkinDriverStatements: preSkinDriver,
-                    RequiredExtraResources: requiredExtras.ToList());
+                    RequiredExtraResources: requiredExtras.ToList(),
+                    IsAlreadyCustomSkinned: isAlreadyCustomSkinned,
+                    UsesFloat32WorkBuffer: usesFloat32WorkBuf);
 
                 meg.Diagnostics.AddInfo(
                     "V4_VB_STREAM_PRESKIN_HOISTED",
@@ -2689,6 +2802,12 @@ internal static class PreSkinChainBuilder
                     var lhs = a.LeftTarget.Trim();
                     var rawRhs = a.RightRawValue.Trim();
 
+                    // Never emit DX11 `handling = skip` inside `cs_preskin_command_list` compute schedules.
+                    if (lhs.Equals("handling", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
                     // Drop `ResourceWork = null` right before `copy` so DX12 reuses persistent RWBuffer UAVs.
                     if (workResources.Contains(lhs) && rawRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
                     {
@@ -2758,6 +2877,10 @@ internal static class PreSkinChainBuilder
                         var newCond = br.ConditionRaw is null
                             ? null
                             : RewriteVbTokensInExpr(br.ConditionRaw, basePosRes, baseBlendRes, vb0U32Base, vb2U32Base, vb0CurAlias, vb2CurAlias, workResources, posBytes, blendBytes);
+                        if (newCond is not null && Regex.IsMatch(newCond.Trim(), @"^(?:0|\(0\))(?:\s*\|\|\s*(?:0|\(0\)))*$", RegexOptions.IgnoreCase))
+                        {
+                            continue;
+                        }
                         var newBody = RewriteVbStreamStatements(
                             br.Body,
                             basePosRes,
@@ -2790,7 +2913,10 @@ internal static class PreSkinChainBuilder
                         }
                         newBranches.Add(br with { ConditionRaw = newCond, Body = newBody });
                     }
-                    output.Add(ic with { Branches = newBranches });
+                    if (newBranches.Count > 0)
+                    {
+                        output.Add(ic with { Branches = newBranches });
+                    }
                     break;
                 }
 
@@ -2818,9 +2944,13 @@ internal static class PreSkinChainBuilder
         // Neutralize DX11-only buffer metadata guards against exact known static byte sizes/strides/zero-offset.
         s = Regex.Replace(s, @"\b(?:vb0|vb2)->Offset\s*==\s*0\b", "1", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"\b(?:vb0|Resource[A-Za-z0-9_\\]+)->Stride\s*==\s*40\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\b(?:vb0|Resource[A-Za-z0-9_\\]+)->Stride\s*!=\s*40\b", "0", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"\b(?:vb2|Resource[A-Za-z0-9_\\]+)->Stride\s*==\s*32\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\b(?:vb2|Resource[A-Za-z0-9_\\]+)->Stride\s*!=\s*32\b", "0", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, $@"\b(?:vb0|Resource[A-Za-z0-9_\\]+)->Size\s*==\s*{posBytes}\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, $@"\b(?:vb0|Resource[A-Za-z0-9_\\]+)->Size\s*!=\s*{posBytes}\b", "0", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, $@"\b(?:vb2|Resource[A-Za-z0-9_\\]+)->Size\s*==\s*{blendBytes}\b", "1", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, $@"\b(?:vb2|Resource[A-Za-z0-9_\\]+)->Size\s*!=\s*{blendBytes}\b", "0", RegexOptions.IgnoreCase);
 
         // Replace `@ResourceWork` presence checks (our persistent RWBuffer work buffers are always allocated).
         foreach (var wr in workResources)
@@ -2836,6 +2966,28 @@ internal static class PreSkinChainBuilder
         s = Regex.Replace(s, @"\bvb0\b", vb0CurAlias, RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"\bvb2\b", vb2CurAlias, RegexOptions.IgnoreCase);
         return s;
+    }
+
+    private static bool IsIdentityBone0PlaceholderBlendBuffer(ModSourceVfs vfs, string blendVfsPath)
+    {
+        if (!vfs.HasBytes(blendVfsPath)) return false;
+        var bytes = vfs.ReadBytes(blendVfsPath);
+        if (bytes.Length < 32 || bytes.Length % 32 != 0) return false;
+        var sawNonZeroWeight = false;
+        for (var off = 0; off + 32 <= bytes.Length; off += 32)
+        {
+            for (var k = 0; k < 4; k++)
+            {
+                var w = BitConverter.ToSingle(bytes, off + k * 4);
+                var b = BitConverter.ToUInt32(bytes, off + 16 + k * 4);
+                if (w > 1e-6f)
+                {
+                    sawNonZeroWeight = true;
+                    if (b != 0u) return false;
+                }
+            }
+        }
+        return sawNonZeroWeight;
     }
 
     private static void DiscoverAndHoistMultiPartSkeletonAssemblyChains(ModExecutionGraph meg)

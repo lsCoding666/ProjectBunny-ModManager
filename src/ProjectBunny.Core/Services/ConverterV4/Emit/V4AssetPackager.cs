@@ -746,6 +746,18 @@ internal static class V4AssetPackager
                 alreadyEmittedRes.Add(s.ScratchResName);
             }
         }
+        if (plan.ZzmiMergedSkeletonPlan is { } msPlan)
+        {
+            alreadyEmittedRes.Add(msPlan.PrevResourceName);
+            foreach (var d in msPlan.Donors)
+            {
+                alreadyEmittedRes.Add(d.DonorRingResourceName);
+                if (d.DonorOnlyStubSkinnedOutName is not null)
+                {
+                    alreadyEmittedRes.Add(d.DonorOnlyStubSkinnedOutName);
+                }
+            }
+        }
         foreach (var cb in plan.ComputeBakePlans)
         {
             if (!string.IsNullOrWhiteSpace(cb.Source.ShadowResourceName)) alreadyEmittedRes.Add(cb.Source.ShadowResourceName);

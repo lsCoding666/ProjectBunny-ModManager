@@ -18,6 +18,7 @@ internal static class DxcCompilerInterop
     private const uint DXC_CP_UTF8 = 65001u;
     private const int DXC_OUT_OBJECT = 1;
     private const int DXC_OUT_ERRORS = 2;
+    private const int DXC_OUT_DISASSEMBLY = 5;
     private const int E_NOINTERFACE = unchecked((int)0x80004002);
     private const int E_FILENOTFOUND = unchecked((int)0x80070002);
 
@@ -65,6 +66,14 @@ internal static class DxcCompilerInterop
         IntPtr pArguments,
         uint argCount,
         IntPtr pIncludeHandler,
+        ref Guid riid,
+        out IntPtr ppResult);
+
+    // IDxcCompiler3 slot 4: Disassemble(const DxcBuffer* pObject, REFIID riid, LPVOID* ppResult)
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int Compiler3DisassembleDelegate(
+        IntPtr self,
+        ref DxcBuffer pObject,
         ref Guid riid,
         out IntPtr ppResult);
 
@@ -251,6 +260,108 @@ internal static class DxcCompilerInterop
         };
     }
 
+    public static bool TryDisassembleDxil(
+        byte[] dxilBytecode,
+        out string listing,
+        out string? diagnostics)
+    {
+        listing = string.Empty;
+        diagnostics = null;
+        if (dxilBytecode is not { Length: > 0 } || !EnsureLoaded() || _createInstance is null)
+        {
+            diagnostics = "DXIL bytecode empty or dxcompiler.dll unavailable";
+            return false;
+        }
+
+        var clsidCompiler = CLSID_DxcCompiler;
+        var iidCompiler3 = IID_IDxcCompiler3;
+        IntPtr compilerPtr = IntPtr.Zero;
+        IntPtr resultPtr = IntPtr.Zero;
+        IntPtr errBlobPtr = IntPtr.Zero;
+        IntPtr disasmBlobPtr = IntPtr.Zero;
+        var pinnedObj = GCHandle.Alloc(dxilBytecode, GCHandleType.Pinned);
+
+        try
+        {
+            var hrC = _createInstance(ref clsidCompiler, ref iidCompiler3, out compilerPtr);
+            if (hrC < 0 || compilerPtr == IntPtr.Zero)
+            {
+                diagnostics = $"DxcCreateInstance(IDxcCompiler3) failed: 0x{hrC:X8}";
+                return false;
+            }
+
+            var objBuf = new DxcBuffer
+            {
+                Ptr = pinnedObj.AddrOfPinnedObject(),
+                Size = (nuint)dxilBytecode.Length,
+                Encoding = 0u
+            };
+
+            var compilerVtbl = Marshal.ReadIntPtr(compilerPtr);
+            var disasmFn = GetVtblDelegate<Compiler3DisassembleDelegate>(compilerVtbl, 4);
+            var iidResult = IID_IDxcResult;
+            var hrDisasm = disasmFn(compilerPtr, ref objBuf, ref iidResult, out resultPtr);
+            if (hrDisasm < 0 || resultPtr == IntPtr.Zero)
+            {
+                diagnostics = $"IDxcCompiler3::Disassemble failed: 0x{hrDisasm:X8}";
+                return false;
+            }
+
+            var resVtbl = Marshal.ReadIntPtr(resultPtr);
+            var getStatusFn = GetVtblDelegate<ResultGetStatusDelegate>(resVtbl, 3);
+            var hasOutputFn = GetVtblDelegate<ResultHasOutputDelegate>(resVtbl, 6);
+            var getOutputFn = GetVtblDelegate<ResultGetOutputDelegate>(resVtbl, 7);
+
+            if (hasOutputFn(resultPtr, DXC_OUT_ERRORS))
+            {
+                var iidUtf8Err = IID_IDxcBlobUtf8;
+                if (getOutputFn(resultPtr, DXC_OUT_ERRORS, ref iidUtf8Err, out errBlobPtr, IntPtr.Zero) >= 0
+                    && errBlobPtr != IntPtr.Zero)
+                {
+                    diagnostics = ReadDxcBlobUtf8(errBlobPtr)?.Trim();
+                }
+            }
+
+            if (getStatusFn(resultPtr, out var statusHr) < 0 || statusHr < 0)
+            {
+                diagnostics ??= $"Disassemble status 0x{statusHr:X8}";
+                return false;
+            }
+
+            if (!hasOutputFn(resultPtr, DXC_OUT_DISASSEMBLY))
+            {
+                diagnostics ??= "Disassemble produced no DXC_OUT_DISASSEMBLY blob";
+                return false;
+            }
+
+            var iidUtf8 = IID_IDxcBlobUtf8;
+            if (getOutputFn(resultPtr, DXC_OUT_DISASSEMBLY, ref iidUtf8, out disasmBlobPtr, IntPtr.Zero) < 0
+                || disasmBlobPtr == IntPtr.Zero)
+            {
+                diagnostics ??= "GetOutput(DXC_OUT_DISASSEMBLY) failed";
+                return false;
+            }
+
+            var text = ReadDxcBlobUtf8(disasmBlobPtr);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                diagnostics ??= "Disassembled DXIL listing is empty";
+                return false;
+            }
+
+            listing = text;
+            return true;
+        }
+        finally
+        {
+            pinnedObj.Free();
+            ReleaseCom(ref disasmBlobPtr);
+            ReleaseCom(ref errBlobPtr);
+            ReleaseCom(ref resultPtr);
+            ReleaseCom(ref compilerPtr);
+        }
+    }
+
     public static string NormalizeSm5SourceForDxc(string hlslText, HlslStageKind stage)
     {
         return HlslDx12Shim.NormalizeHlslForDx12Dxc(hlslText, isComputeShader: stage == HlslStageKind.Compute);
@@ -433,7 +544,7 @@ internal static class DxcCompilerInterop
 
             var args = new List<string>
             {
-                sourceVfsPath,
+                SanitizeDxcVirtualSourceName(sourceVfsPath),
                 "-E", entryPoint,
                 "-T", profile,
                 "-O3",
@@ -564,6 +675,36 @@ internal static class DxcCompilerInterop
             GC.KeepAlive(relDel);
             GC.KeepAlive(loadSrcDel);
         }
+    }
+
+    private static string SanitizeDxcVirtualSourceName(string? sourceVfsPath)
+    {
+        if (string.IsNullOrWhiteSpace(sourceVfsPath))
+        {
+            return "shader.hlsl";
+        }
+
+        // IDxcCompiler3::Compile converts positional CLI args via system ANSI codepage (e.g. CP936),
+        // turning unrepresentable Unicode (such as Korean Hangul on Chinese Windows) into '?' which
+        // triggers Clang wildcard expansion failure (`error reading '...'`). Keep virtual names pure ASCII.
+        var sb = new StringBuilder(sourceVfsPath.Length);
+        foreach (var ch in sourceVfsPath)
+        {
+            if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-' or '.' or '/')
+            {
+                sb.Append(ch);
+            }
+            else if (ch == '\\')
+            {
+                sb.Append('/');
+            }
+            else
+            {
+                sb.Append('_');
+            }
+        }
+        var res = sb.ToString().Trim('_');
+        return string.IsNullOrEmpty(res) ? "shader.hlsl" : res;
     }
 
     private static byte[] StripUtf8Bom(byte[] bytes)

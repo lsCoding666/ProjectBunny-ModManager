@@ -17,6 +17,11 @@ public sealed class AppSettings
     public const string FallbackProfileIndexUrl =
         "https://raw.githubusercontent.com/lsCoding666/ProjectBunny-ModManager/main/profiles/index.json";
 
+    public const string DefaultExtensionsCnbManifestUrl =
+        "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/download/extensions-mirror/extensions-manifest.json";
+    public const string ExtensionDownloadSourceCnbFirst = "CnbFirst";
+    public const string ExtensionDownloadSourceOfficialDirect = "OfficialDirect";
+
     public const string DefaultCrashReportEndpoint = "https://projectbunny.comitchat.xyz/v1/report";
 
     public const string EngineModeV4 = "V4";
@@ -51,6 +56,33 @@ public sealed class AppSettings
     public int ItemsPerPage { get; set; } = 18;
     public bool AutoCheckV3Gate { get; set; } = true;
     public string ConverterEngineMode { get; set; } = DefaultConverterEngineMode; // V4 | Auto | V3
+    public bool EnableExtraDllInjection { get; set; } = false;
+    public List<ExtraDllEntry> ExtraDllEntries { get; set; } = [];
+    public string ActiveGraphicsRouteId { get; set; } = string.Empty;
+    public bool EnableExtensionOverlayChinese { get; set; } = true;
+    public MultiFrameGenMode MultiFrameGen { get; set; } = MultiFrameGenMode.GameDefault;
+    public string ExtensionDownloadSource { get; set; } = ExtensionDownloadSourceCnbFirst; // CnbFirst | OfficialDirect
+    public string ExtensionsCnbManifestUrl { get; set; } = DefaultExtensionsCnbManifestUrl;
+
+    [JsonIgnore]
+    public string ResolvedExtensionDownloadSource => NormalizeExtensionDownloadSource(ExtensionDownloadSource);
+
+    [JsonIgnore]
+    public string ResolvedExtensionsCnbManifestUrl =>
+        string.IsNullOrWhiteSpace(ExtensionsCnbManifestUrl) ? DefaultExtensionsCnbManifestUrl : ExtensionsCnbManifestUrl.Trim();
+
+    public static string NormalizeExtensionDownloadSource(string? raw)
+    {
+        var trimmed = raw?.Trim();
+        if (string.Equals(trimmed, ExtensionDownloadSourceOfficialDirect, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "GitHub", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "Direct", StringComparison.OrdinalIgnoreCase))
+        {
+            return ExtensionDownloadSourceOfficialDirect;
+        }
+
+        return ExtensionDownloadSourceCnbFirst;
+    }
 
     [JsonIgnore]
     public string ResolvedConverterEngineMode => NormalizeConverterEngineMode(ConverterEngineMode);

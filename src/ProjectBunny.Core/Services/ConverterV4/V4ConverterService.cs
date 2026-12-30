@@ -391,6 +391,7 @@ public sealed class V4ConverterService
 
         // Execute V4 ModExecutionGraph passes in deterministic compiler order:
         SaveRestoreEliminationPass.Apply(meg);
+        ZzmiExternalFrameworkPass.Apply(meg);
         PrintTextOverlayPass.Apply(meg);
         UnsupportedEffectPruner.Apply(meg);
         PreSkinChainBuilder.Apply(meg);

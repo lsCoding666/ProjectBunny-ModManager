@@ -992,8 +992,12 @@ internal static class HlslSemanticClassifier
                         && preBoundBySlot.Any(kv =>
                             kv.Key.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase)
                             && flowContext.IbConsumedResources.Contains(kv.Value));
+                    var readsMergedSkeleton = effectiveBoundBySlot.Values
+                        .SelectMany(vals => vals)
+                        .Any(v => v.Contains(@"MergedSkeleton\", StringComparison.OrdinalIgnoreCase)
+                                  || v.Equals("Resource_V4_MergedSkeleton_Store", StringComparison.OrdinalIgnoreCase));
 
-                    if (writesIbBuffer || hasCounterUav || (uavs.Count >= 2 && !allUavsAreVertexStride))
+                    if (writesIbBuffer || hasCounterUav || (!readsMergedSkeleton && uavs.Count >= 2 && !allUavsAreVertexStride))
                     {
                         category = HlslSemanticCategory.DynamicIbOrTopologyCompute;
                         reason = writesIbBuffer

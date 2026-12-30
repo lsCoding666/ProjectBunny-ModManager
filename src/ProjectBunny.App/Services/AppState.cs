@@ -61,6 +61,21 @@ public sealed class AppState : IDisposable
                     Path.GetDirectoryName(SettingsService.Profile.SettingsPath)!,
                     "crash-report-history.json")
                 : null);
+        var isolatedRoot = SettingsService.Profile.IsIsolated
+            ? Path.GetDirectoryName(SettingsService.Profile.SettingsPath)!
+            : null;
+        DllInjection = new DllInjectionService();
+        GpuCapability = new GpuCapabilityService();
+        ExtensionCatalog = new GraphicsExtensionCatalogService(
+            isolatedRoot is not null ? Path.Combine(isolatedRoot, "extensions") : null);
+        Dlss5Orchestrator = new Dlss5OrchestratorService(ExtensionCatalog, DllInjection);
+        GraphicsHealthCheck = new GraphicsHealthCheckService(
+            GpuCapability,
+            ExtensionCatalog,
+            Dlss5Orchestrator,
+            DllInjection,
+            Runtime,
+            isolatedRoot is not null ? Path.Combine(isolatedRoot, "legacy-cleanups") : null);
         _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
     }
 
@@ -78,6 +93,11 @@ public sealed class AppState : IDisposable
     public AppUpdateService AppUpdate { get; }
     public CrashReportService CrashReports { get; }
     public CrashReportHistoryService CrashReportHistory { get; }
+    public DllInjectionService DllInjection { get; }
+    public GpuCapabilityService GpuCapability { get; }
+    public GraphicsExtensionCatalogService ExtensionCatalog { get; }
+    public Dlss5OrchestratorService Dlss5Orchestrator { get; }
+    public GraphicsHealthCheckService GraphicsHealthCheck { get; }
     public GameBananaApiClient ApiClient => _apiClient;
 
     public event Action<string, string, bool>? NotificationRequested;

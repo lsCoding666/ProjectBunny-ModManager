@@ -20,6 +20,12 @@ internal sealed record V4PrecompiledShaderArtifact(
     byte[] Bytecode,
     bool IsSignedDxil);
 
+internal sealed record V4SalvagedPsEpiloguePlan(
+    string EpilogueRelativePath, // e.g. `shaders/pb_epilogue_a1b2c3d4.dxilp`
+    IReadOnlyList<string> PreDrawCommonLines,
+    IReadOnlyList<string> PostDrawResetLines,
+    IReadOnlySet<int> ReferencedIniParamSlots);
+
 internal sealed record V4CopyBackMorphTarget(
     string OutPosResource,
     string BasePosResource,
@@ -116,6 +122,12 @@ internal sealed record V4HoistedComputeTextureBakePlan(
     string? ShadowedPbSlotResource = null,
     string? ShadowResourceName = null);
 
+internal sealed record V4ZzmiMergedSkeletonDonor(
+    string VbSectionName,
+    string VbDx11Hash,
+    int Offset,
+    int Count);
+
 internal sealed record V4VbStreamPreSkinChain(
     string VbSectionName,
     string VbDx11Hash,
@@ -137,7 +149,9 @@ internal sealed record V4VbStreamPreSkinChain(
     IReadOnlyList<IniSectionNode> EmittedShaderSections,
     IReadOnlyList<IniSectionNode> EmittedHelperCommandLists,
     IReadOnlyList<IniStmtNode> PreSkinDriverStatements,
-    IReadOnlyList<string> RequiredExtraResources);
+    IReadOnlyList<string> RequiredExtraResources,
+    bool IsAlreadyCustomSkinned = false,
+    bool UsesFloat32WorkBuffer = false);
 
 /// <summary>
 /// Unified Mod Execution Graph (MEG) for Converter V4.
@@ -164,6 +178,10 @@ internal sealed class ModExecutionGraph
     public HashSet<string> PrunedDynamicIbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> PrunedRuntimeVbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> RetainedExtraResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> ExternalSeedResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<V4ZzmiMergedSkeletonDonor> ZzmiMergedSkeletonDonors { get; } = [];
+    public int ZzmiMergedSkeletonTotalSlots { get; set; }
+    public HashSet<string> CustomPreSkinPaletteBypassVbHashes { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> PreservedCbPatchAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> MatCapArrayResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4PrecompiledShaderArtifact> PrecompiledShaders { get; } = [];
@@ -179,6 +197,7 @@ internal sealed class ModExecutionGraph
     public List<IniSectionNode> EmittedStandaloneMorphShaderSections { get; } = [];
     public List<IniSectionNode> EmittedUiOverlayShaderSections { get; } = [];
     public Dictionary<string, (string FileName, byte[] Bytes)> SynthesizedTextureResources { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, V4SalvagedPsEpiloguePlan> SalvagedPsEpilogueByOverrideSection { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public bool RequiresCharColorFilterIndex1 { get; set; }
     public bool SuppressEmptyGlowMapOnPsT7 { get; set; }
@@ -477,7 +496,7 @@ internal sealed class ModExecutionGraph
         return relOut;
     }
 
-    private void RegisterPrecompiledArtifact(string relPath, byte[] bytes, bool signed)
+    public void RegisterPrecompiledArtifact(string relPath, byte[] bytes, bool signed)
     {
         if (PrecompiledShaders.Any(x => x.RelativePackagePath.Equals(relPath, StringComparison.OrdinalIgnoreCase)))
         {

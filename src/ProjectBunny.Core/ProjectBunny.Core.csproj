@@ -9,6 +9,9 @@
     <InternalsVisibleTo Include="ProjectBunny.Core.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Resources\extensions-i18n-zh-CN.json" LogicalName="ProjectBunny.Core.Resources.extensions-i18n-zh-CN.json" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="SharpCompress" Version="0.50.12" />
   </ItemGroup>
 </Project>

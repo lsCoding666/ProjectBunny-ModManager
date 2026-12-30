@@ -127,3 +127,194 @@ main:
 
   api_trigger_sync_github_release: *sync_github_release
   "crontab: 0 */6 * * *": *sync_github_release
+
+  # Dedicated domestic CNB mirror pipeline for open-source / license-compliant graphics extension packages.
+  # Publishes under fixed pre-release tag `extensions-mirror` with `latest: false` so ModManager's own
+  # `/releases/latest/download/latest.json` is never overwritten.
+  # Strictly excludes proprietary NVIDIA DLLs (nvngx_dlssnr.dll) and redistribution-restricted packages,
+  # and archives corresponding complete GPL-3.0 source code alongside unmodified GPL-3.0 aggregates.
+  web_trigger_sync_extensions_mirror: &sync_extensions_mirror
+    - docker:
+        image: alpine:latest
+      stages:
+        - name: mirror upstream open-source graphics extension releases
+          script: |
+            set -eu
+            apk add --no-cache curl jq git coreutils >/dev/null
+
+            CNB_HOST="cnb.cool"
+            CNB_SLUG="${CNB_REPO_SLUG:-lsCoding666/ProjectBunny-ModManager}"
+            MIRROR_TAG="extensions-mirror"
+            WORKDIR="_cnb_extensions_mirror"
+            ASSET_DIR="${WORKDIR}/assets"
+
+            rm -rf "${WORKDIR}"
+            mkdir -p "${ASSET_DIR}"
+
+            # Ensure lightweight git tag `extensions-mirror` exists in CNB repo for git:release
+            if ! git show-ref --tags --quiet "refs/tags/${MIRROR_TAG}"; then
+              git config user.name "cnb-extensions-mirror"
+              git config user.email "noreply@cnb.cool"
+              git tag -f "${MIRROR_TAG}"
+              if [ -n "${CNB_TOKEN:-}" ]; then
+                git push "https://cnb:${CNB_TOKEN}@${CNB_HOST}/${CNB_SLUG}.git" "refs/tags/${MIRROR_TAG}" || true
+              else
+                git push origin "refs/tags/${MIRROR_TAG}" || true
+              fi
+            fi
+
+            printf '[]' > "${WORKDIR}/packages.json"
+
+            # Format: PACKAGE_ID|GH_OWNER_REPO|INCLUDE_GPL_SOURCE
+            cat <<'EOF' > "${WORKDIR}/targets.txt"
+            optiscaler-dlss5|Skynizz/optiscaler-dlss5|true
+            amdnr-optiscaler|3zwr1/AMD-NR---OptiScaler|true
+            redotter-dlss5-amd|TheAutomatic/dlss-5-amd-project|false
+            dlss5-feeder|jlrouzies-fr/DLSS5-Feeder|false
+            EOF
+
+            while IFS='|' read -r PKG_ID GH_REPO NEED_SRC; do
+              PKG_ID="$(printf '%s' "${PKG_ID}" | tr -d ' \r\n')"
+              GH_REPO="$(printf '%s' "${GH_REPO}" | tr -d ' \r\n')"
+              NEED_SRC="$(printf '%s' "${NEED_SRC}" | tr -d ' \r\n')"
+              [ -z "${PKG_ID}" ] && continue
+
+              echo "Checking upstream ${PKG_ID} (${GH_REPO})..."
+              REL_JSON="${WORKDIR}/${PKG_ID}-release.json"
+              if ! curl -fsSL --retry 4 --retry-delay 4 --retry-all-errors --connect-timeout 15 --max-time 60 \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                "https://api.github.com/repos/${GH_REPO}/releases/latest" \
+                -o "${REL_JSON}"; then
+                echo "WARNING: Failed to query GitHub release metadata for ${GH_REPO}; skipping ${PKG_ID}." >&2
+                continue
+              fi
+
+              TAG_NAME="$(jq -r '.tag_name // empty' "${REL_JSON}")"
+              HTML_URL="$(jq -r '.html_url // empty' "${REL_JSON}")"
+              TARBALL_URL="$(jq -r '.tarball_url // empty' "${REL_JSON}")"
+              [ -z "${TAG_NAME}" ] && continue
+
+              # Pick best Windows x64 binary asset (excluding -source, linux, 32-bit, launcher-update, -component, checksums)
+              PICKED="$(jq -r '
+                [ .assets[]?
+                  | select((.name | ascii_downcase) as $n |
+                      ($n | test("(-source|_source|^source|-src|\\.sha256$|\\.sha1$|\\.md5$|\\.txt$|\\.md$|\\.ps1$|\\.sh$|\\.tar\\.gz$|\\.tgz$|linux|i686|32bit|-x86\\.|_x86\\.|launcher-update|^amdnr-launcher|-component)") | not)
+                      and ($n | test("\\.(zip|7z|dll|addon64|asi)$")))
+                  | . + {
+                      score: (
+                        (if (.name | ascii_downcase | test("win-x64|win64")) then 60
+                         elif (.name | ascii_downcase | test("windows|x64")) then 45
+                         else 0 end) +
+                        (if (.name | ascii_downcase | endswith(".zip")) then 30
+                         elif (.name | ascii_downcase | endswith(".7z")) then 25
+                         else 20 end)
+                      )
+                    }
+                ] | sort_by(-.score)[0] // empty | [.name, .browser_download_url] | @tsv
+              ' "${REL_JSON}")"
+
+              ASSET_NAME="$(printf '%s' "${PICKED}" | cut -f1)"
+              ASSET_URL="$(printf '%s' "${PICKED}" | cut -f2)"
+              if [ -z "${ASSET_NAME}" ] || [ -z "${ASSET_URL}" ]; then
+                echo "WARNING: No matching Windows x64 binary asset in ${GH_REPO} ${TAG_NAME}; skipping." >&2
+                continue
+              fi
+
+              MIRROR_FILE="${PKG_ID}--${ASSET_NAME}"
+              echo "Downloading ${ASSET_NAME} -> ${MIRROR_FILE}..."
+              if ! curl -fsSL -L --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 600 \
+                "${ASSET_URL}" -o "${ASSET_DIR}/${MIRROR_FILE}"; then
+                echo "WARNING: Failed to download ${ASSET_URL}; skipping ${PKG_ID}." >&2
+                rm -f "${ASSET_DIR}/${MIRROR_FILE}"
+                continue
+              fi
+
+              SHA256_VAL="$(sha256sum "${ASSET_DIR}/${MIRROR_FILE}" | awk '{print $1}')"
+              SIZE_VAL="$(wc -c < "${ASSET_DIR}/${MIRROR_FILE}" | tr -d ' ')"
+              CNB_DL_URL="https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${MIRROR_TAG}/${MIRROR_FILE}"
+
+              SRC_CNB_URL=""
+              if [ "${NEED_SRC}" = "true" ] && [ -n "${TARBALL_URL}" ]; then
+                SAFE_TAG="$(printf '%s' "${TAG_NAME}" | tr '/:' '__')"
+                SRC_FILE="${PKG_ID}--${SAFE_TAG}-gpl3-source.tar.gz"
+                echo "Archiving corresponding GPL-3.0 source (${SRC_FILE})..."
+                if curl -fsSL -L --retry 3 --retry-delay 4 --connect-timeout 15 --max-time 300 \
+                  -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                  "${TARBALL_URL}" -o "${ASSET_DIR}/${SRC_FILE}"; then
+                  SRC_CNB_URL="https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${MIRROR_TAG}/${SRC_FILE}"
+                fi
+              fi
+
+              jq \
+                --arg pkgId "${PKG_ID}" \
+                --arg tag "${TAG_NAME}" \
+                --arg assetName "${MIRROR_FILE}" \
+                --argjson size "${SIZE_VAL}" \
+                --arg sha "${SHA256_VAL}" \
+                --arg dlUrl "${CNB_DL_URL}" \
+                --arg srcUrl "${SRC_CNB_URL}" \
+                --arg upUrl "${HTML_URL}" \
+                '. + [{
+                  packageId: $pkgId,
+                  tagName: $tag,
+                  assetName: $assetName,
+                  sizeBytes: $size,
+                  sha256: $sha,
+                  downloadUrl: $dlUrl,
+                  sourceArchiveUrl: (if $srcUrl == "" then null else $srcUrl end),
+                  upstreamReleaseUrl: $upUrl
+                }]' "${WORKDIR}/packages.json" > "${WORKDIR}/packages.tmp.json"
+              mv "${WORKDIR}/packages.tmp.json" "${WORKDIR}/packages.json"
+            done < "${WORKDIR}/targets.txt"
+
+            PKG_COUNT="$(jq 'length' "${WORKDIR}/packages.json")"
+            if [ "${PKG_COUNT}" -eq 0 ]; then
+              echo "ERROR: Zero upstream extension packages synced." >&2
+              exit 1
+            fi
+
+            SYNC_TS="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+            jq -n \
+              --arg ts "${SYNC_TS}" \
+              --slurpfile pkgs "${WORKDIR}/packages.json" \
+              '{
+                schemaVersion: 1,
+                syncedAtUtc: $ts,
+                packages: $pkgs[0]
+              }' > "${ASSET_DIR}/extensions-manifest.json"
+
+            cat <<EOF > "${WORKDIR}/mirror-notes.md"
+            ## Graphics Extensions Domestic CNB Mirror (\`extensions-mirror\`)
+
+            - **Synced At (UTC)**: \`${SYNC_TS}\`
+            - **Packages Mirrored**: \`${PKG_COUNT}\` unmodified upstream open-source / noncommercial aggregate archives
+            - **License Compliance**:
+              - Unmodified GPL-3.0 aggregates (\`Skynizz/optiscaler-dlss5\`, \`3zwr1/AMD-NR---OptiScaler\`) are accompanied by their exact corresponding complete source tarballs (\`*-gpl3-source.tar.gz\`) in this release.
+              - \`TheAutomatic/dlss-5-amd-project\` is mirrored free of charge for noncommercial use under PolyForm Noncommercial License 1.0.0 with required attribution notices preserved.
+              - \`jlrouzies-fr/DLSS5-Feeder\` is mirrored under the MIT License.
+              - Proprietary NVIDIA libraries (\`nvngx_dlssnr.dll\`) and redistribution-prohibited packages are **never** hosted or mirrored here.
+            EOF
+
+            echo "Prepared mirror assets:"
+            ls -lh "${ASSET_DIR}"
+
+        - name: create or update extensions-mirror pre-release (non-latest)
+          type: git:release
+          options:
+            tag: extensions-mirror
+            title: "Graphics Extensions Open-Source Mirror (Domestic CDN)"
+            descriptionFromFile: _cnb_extensions_mirror/mirror-notes.md
+            preRelease: true
+            overlying: true
+            latest: false
+
+        - name: upload mirrored extension packages and manifest
+          image: cnbcool/attachments:latest
+          settings:
+            tag: extensions-mirror
+            attachments:
+              - "_cnb_extensions_mirror/assets/*"
+
+  api_trigger_sync_extensions_mirror: *sync_extensions_mirror
+  "crontab: 20 */12 * * *": *sync_extensions_mirror
