@@ -151,7 +151,10 @@ public sealed class Dlss5OrchestratorService
         var zhFontPath = settings.EnableExtensionOverlayChinese ? ResolveSystemChineseFontPath() : null;
         var effectiveTier = ResolveEffectiveGpuTier(detectedGpuTier, route);
 
-        if (route.UsesNativeGameHooks)
+        var isReShadeEntry = route.EntryDllRelativePath.Equals("ReShade64.dll", StringComparison.OrdinalIgnoreCase)
+            || route.EntryDllRelativePath.Equals("ReShade64.asi", StringComparison.OrdinalIgnoreCase);
+
+        if (!isReShadeEntry)
         {
             var optiIni = Path.Combine(activeDir, "OptiScaler.ini");
             var existingText = File.Exists(optiIni) ? File.ReadAllText(optiIni, Encoding.UTF8) : string.Empty;
@@ -195,7 +198,7 @@ public sealed class Dlss5OrchestratorService
         // it defaults base_path to the game exe folder and returns FALSE (ERROR_DLL_INIT_FAILED 1114) if no
         // ReShade.ini exists beside the game exe. Loading it as "ReShade64.asi" sets base_path to our isolated
         // active-route directory so ReShade.ini, ReShade.log, and *.addon64 stay 100% isolated from the game root.
-        if (!route.UsesNativeGameHooks
+        if (isReShadeEntry
             && route.EntryDllRelativePath.Equals("ReShade64.dll", StringComparison.OrdinalIgnoreCase))
         {
             var asiPath = Path.Combine(activeDir, "ReShade64.asi");

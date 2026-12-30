@@ -167,6 +167,7 @@ main:
 
             # Format: PACKAGE_ID|GH_OWNER_REPO|INCLUDE_GPL_SOURCE
             cat <<'EOF' > "${WORKDIR}/targets.txt"
+            optiscaler-f5-dlssnr|janblade/OptiScaler-F5-DLSSNR-Multipass|true
             optiscaler-dlss5|Skynizz/optiscaler-dlss5|true
             amdnr-optiscaler|3zwr1/AMD-NR---OptiScaler|true
             redotter-dlss5-amd|TheAutomatic/dlss-5-amd-project|false
@@ -195,11 +196,11 @@ main:
               TARBALL_URL="$(jq -r '.tarball_url // empty' "${REL_JSON}")"
               [ -z "${TAG_NAME}" ] && continue
 
-              # Pick best Windows x64 binary asset (excluding -source, linux, 32-bit, launcher-update, -component, checksums)
+              # Pick best Windows x64 binary asset (excluding -source, linux, 32-bit, launcher-update, -component, optional-*, checksums)
               PICKED="$(jq -r '
                 [ .assets[]?
                   | select((.name | ascii_downcase) as $n |
-                      ($n | test("(-source|_source|^source|-src|\\.sha256$|\\.sha1$|\\.md5$|\\.txt$|\\.md$|\\.ps1$|\\.sh$|\\.tar\\.gz$|\\.tgz$|linux|i686|32bit|-x86\\.|_x86\\.|launcher-update|^amdnr-launcher|-component)") | not)
+                      ($n | test("(-source|_source|^source|-src|\\.sha256$|\\.sha1$|\\.md5$|\\.txt$|\\.md$|\\.ps1$|\\.sh$|\\.tar\\.gz$|\\.tgz$|linux|i686|32bit|-x86\\.|_x86\\.|launcher-update|^amdnr-launcher|-component|^optional[-_])") | not)
                       and ($n | test("\\.(zip|7z|dll|addon64|asi)$")))
                   | . + {
                       score: (
@@ -268,6 +269,55 @@ main:
               mv "${WORKDIR}/packages.tmp.json" "${WORKDIR}/packages.json"
             done < "${WORKDIR}/targets.txt"
 
+            # Mirror official unmodified ReShade 64-bit Add-on Support installer (BSD-3-Clause, https://reshade.me)
+            echo "Checking upstream reshade-addon-64 (https://reshade.me)..."
+            if curl -fsSL --retry 4 --retry-delay 4 --retry-all-errors --connect-timeout 15 --max-time 60 \
+              -H "User-Agent: pbmm-cnb-extensions-mirror" \
+              "https://reshade.me" -o "${WORKDIR}/reshade.html"; then
+              RS_PATH="$(grep -oE '/downloads/ReShade_Setup_[A-Za-z0-9._-]+_Addon\.exe' "${WORKDIR}/reshade.html" | head -n 1 || true)"
+              if [ -n "${RS_PATH}" ]; then
+                RS_ASSET="$(basename "${RS_PATH}")"
+                RS_VER="$(printf '%s' "${RS_ASSET}" | sed -E 's/^ReShade_Setup_([^_]+)_Addon\.exe$/\1/')"
+                RS_TAG="v${RS_VER}"
+                RS_MIRROR_FILE="reshade-addon-64--${RS_ASSET}"
+                RS_URL="https://reshade.me${RS_PATH}"
+                echo "Downloading ${RS_ASSET} -> ${RS_MIRROR_FILE}..."
+                if curl -fsSL -L --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 300 \
+                  -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                  "${RS_URL}" -o "${ASSET_DIR}/${RS_MIRROR_FILE}"; then
+                  RS_SHA256="$(sha256sum "${ASSET_DIR}/${RS_MIRROR_FILE}" | awk '{print $1}')"
+                  RS_SIZE="$(wc -c < "${ASSET_DIR}/${RS_MIRROR_FILE}" | tr -d ' ')"
+                  RS_CNB_URL="https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${MIRROR_TAG}/${RS_MIRROR_FILE}"
+                  jq \
+                    --arg pkgId "reshade-addon-64" \
+                    --arg tag "${RS_TAG}" \
+                    --arg assetName "${RS_MIRROR_FILE}" \
+                    --argjson size "${RS_SIZE}" \
+                    --arg sha "${RS_SHA256}" \
+                    --arg dlUrl "${RS_CNB_URL}" \
+                    --arg upUrl "https://reshade.me" \
+                    '. + [{
+                      packageId: $pkgId,
+                      tagName: $tag,
+                      assetName: $assetName,
+                      sizeBytes: $size,
+                      sha256: $sha,
+                      downloadUrl: $dlUrl,
+                      sourceArchiveUrl: null,
+                      upstreamReleaseUrl: $upUrl
+                    }]' "${WORKDIR}/packages.json" > "${WORKDIR}/packages.tmp.json"
+                  mv "${WORKDIR}/packages.tmp.json" "${WORKDIR}/packages.json"
+                else
+                  echo "WARNING: Failed to download ${RS_URL}; skipping reshade-addon-64." >&2
+                  rm -f "${ASSET_DIR}/${RS_MIRROR_FILE}"
+                fi
+              else
+                echo "WARNING: Could not parse ReShade Add-on installer link from reshade.me; skipping." >&2
+              fi
+            else
+              echo "WARNING: Failed to fetch https://reshade.me; skipping reshade-addon-64." >&2
+            fi
+
             PKG_COUNT="$(jq 'length' "${WORKDIR}/packages.json")"
             if [ "${PKG_COUNT}" -eq 0 ]; then
               echo "ERROR: Zero upstream extension packages synced." >&2
@@ -290,7 +340,8 @@ main:
             - **Synced At (UTC)**: \`${SYNC_TS}\`
             - **Packages Mirrored**: \`${PKG_COUNT}\` unmodified upstream open-source / noncommercial aggregate archives
             - **License Compliance**:
-              - Unmodified GPL-3.0 aggregates (\`Skynizz/optiscaler-dlss5\`, \`3zwr1/AMD-NR---OptiScaler\`) are accompanied by their exact corresponding complete source tarballs (\`*-gpl3-source.tar.gz\`) in this release.
+              - Unmodified GPL-3.0 aggregates (\`janblade/OptiScaler-F5-DLSSNR-Multipass\`, \`Skynizz/optiscaler-dlss5\`, \`3zwr1/AMD-NR---OptiScaler\`) are accompanied by their exact corresponding complete source tarballs (\`*-gpl3-source.tar.gz\`) in this release.
+              - \`crosire/reshade\` (official unmodified Add-on Support installer from \`reshade.me\`) is mirrored under the BSD-3-Clause License.
               - \`TheAutomatic/dlss-5-amd-project\` is mirrored free of charge for noncommercial use under PolyForm Noncommercial License 1.0.0 with required attribution notices preserved.
               - \`jlrouzies-fr/DLSS5-Feeder\` is mirrored under the MIT License.
               - Proprietary NVIDIA libraries (\`nvngx_dlssnr.dll\`) and redistribution-prohibited packages are **never** hosted or mirrored here.

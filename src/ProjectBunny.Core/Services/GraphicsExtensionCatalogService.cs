@@ -149,6 +149,21 @@ public sealed class GraphicsExtensionCatalogService
             OverlayHotkeyHint: "Insert"),
 
         new(
+            GpuCapabilityService.RouteNvidiaRenoDxDlss5,
+            "NVIDIA · RenoDX DLSS 5 通用神经渲染路线 (MIT)",
+            "NVIDIA · RenoDX DLSS 5 Generic (ReShade Add-on)",
+            "基于开源 Yukikaze20170315/RenoDX-DLSS5-Generic + ReShade Add-on 直接挂接《绝区零》原生 DLSS 管线，内置简体中文界面与 RenoDX 色彩/色调微调。",
+            "Uses open-source Yukikaze20170315/RenoDX-DLSS5-Generic + ReShade Add-on directly hooking native DLSS with built-in Simplified Chinese UI and RenoDX tone controls.",
+            GpuVendor.Nvidia,
+            UsesNativeGameHooks: true,
+            RecommendedInjectionMode: DllInjectionMode.RuntimeChain,
+            RequiredPackageIds: [PkgReShade64, PkgRenoDxDlss5],
+            UserSuppliedFileNames: ["nvngx_dlssnr.dll"],
+            EntryDllPackageId: PkgReShade64,
+            EntryDllRelativePath: "ReShade64.dll",
+            OverlayHotkeyHint: "Insert"),
+
+        new(
             GpuCapabilityService.RouteNvidiaNativeOptiScaler,
             "NVIDIA · 原生 DX12 管线路线 (OptiScaler-DLSS5)",
             "NVIDIA · Native DX12 Pipeline (OptiScaler-DLSS5)",
@@ -569,8 +584,7 @@ public sealed class GraphicsExtensionCatalogService
             client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("ProjectBunnyModManager", "3.0"));
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
 
-            var preferCnb = settings.ResolvedExtensionDownloadSource == AppSettings.ExtensionDownloadSourceCnbFirst
-                && !spec.PackageId.Equals(PkgReShade64, StringComparison.OrdinalIgnoreCase);
+            var preferCnb = settings.ResolvedExtensionDownloadSource == AppSettings.ExtensionDownloadSourceCnbFirst;
 
             // Tier 1: Try CNB domestic high-speed mirror first (with automatic SHA-256 verification and seamless GitHub fallback)
             if (preferCnb)
