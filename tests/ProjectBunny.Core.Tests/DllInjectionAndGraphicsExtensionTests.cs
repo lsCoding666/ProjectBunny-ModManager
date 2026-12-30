@@ -651,17 +651,89 @@ public sealed class DllInjectionAndGraphicsExtensionTests : IDisposable
         Assert.Contains("FGInput=dlssg", rtx404x);
         Assert.Contains("FGOutput=xefg", rtx404x);
         Assert.Contains("InterpolationCount=3", rtx404x);
+        Assert.Contains("[MFGUnlock]", rtx404x);
+        Assert.Contains("XeFG=true", rtx404x);
+        Assert.Contains("RTX40=detect", rtx404x);
         Assert.Contains("Dxgi=true", rtx404x);
         Assert.Contains("SpoofedGPUName=NVIDIA GeForce RTX 5080", rtx404x);
         Assert.Contains("SpoofedDeviceId=0x2c02", rtx404x);
 
-        // 3. RTX 30 / AMD RDNA: AutoDynamic selects 3x sweet spot (InterpolationCount=2) via HUD-less XeFG + in-memory spoofing
+        // Nested OptiScaler/ subfolder (OptiScaler-F5 layout) must be used as OptiDllPath so libxess_fg.dll & libxell.dll load properly
+        var nestedWs = Path.Combine(_tempRoot, "NestedOptiWs");
+        var nestedOpti = Path.Combine(nestedWs, "OptiScaler");
+        Directory.CreateDirectory(nestedOpti);
+        var nestedIni = Dlss5OrchestratorService.PatchOrCreateOptiScalerIni(
+            string.Empty, nvRoute, nestedWs, multiFrameGen: MultiFrameGenMode.Mfg4x, gpuTier: GpuArchitectureTier.NvidiaAdaRtx40);
+        Assert.Contains($"OptiDllPath={nestedOpti}", nestedIni);
+        Assert.Contains($"NvngxFeaturePath={nestedWs}", nestedIni);
+
+        // 3. AMDNR native route disables MFG to avoid XeFG + RTX 5080 spoofing hangs and post-cleanup black screens
         var amdAuto = Dlss5OrchestratorService.PatchOrCreateOptiScalerIni(
             string.Empty, amdRoute, ws, multiFrameGen: MultiFrameGenMode.AutoDynamic, gpuTier: GpuArchitectureTier.AmdRdna3Rx7000);
-        Assert.Contains("FGInput=dlssg", amdAuto);
-        Assert.Contains("FGOutput=xefg", amdAuto);
-        Assert.Contains("InterpolationCount=2", amdAuto);
-        Assert.Contains("SpoofHAGS=true", amdAuto);
+        Assert.Contains("FGInput=auto", amdAuto);
+        Assert.Contains("FGOutput=auto", amdAuto);
+        Assert.Contains("StreamlineSpoofing=auto", amdAuto);
+        Assert.Contains("SpoofedGPUName=auto", amdAuto);
+        Assert.Contains("Dxgi=true", amdAuto);
+        Assert.Contains("Dx12Upscaler=fsr31", amdAuto);
+
+        // 4. RTX 30 / AMD RedOtter fallback: AutoDynamic selects 3x sweet spot (InterpolationCount=2) via HUD-less XeFG + in-memory spoofing
+        var rtx30Auto = Dlss5OrchestratorService.PatchOrCreateOptiScalerIni(
+            string.Empty, nvRoute, ws, multiFrameGen: MultiFrameGenMode.AutoDynamic, gpuTier: GpuArchitectureTier.NvidiaAmpereRtx30);
+        Assert.Contains("FGInput=dlssg", rtx30Auto);
+        Assert.Contains("FGOutput=xefg", rtx30Auto);
+        Assert.Contains("InterpolationCount=2", rtx30Auto);
+        Assert.Contains("SpoofHAGS=true", rtx30Auto);
+    }
+
+    [Fact]
+    public void BuildInjectionPlan_CoercesManagedOptiScalerAndAmdnrEntriesFromCbtHookToRuntimeChain()
+    {
+        var extRoot = Path.Combine(_tempRoot, "AmdnrLockExt");
+        var wsDir = Path.Combine(extRoot, "active-route");
+        Directory.CreateDirectory(wsDir);
+        var optiPath = Path.Combine(wsDir, "OptiScaler.dll");
+        File.WriteAllBytes(optiPath, BuildMinimalPeBytes(DllInjectionService.ImageFileMachineAmd64, isDll: true));
+
+        var customPath = Path.Combine(_tempRoot, "CustomTool.dll");
+        File.WriteAllBytes(customPath, BuildMinimalPeBytes(DllInjectionService.ImageFileMachineAmd64, isDll: true));
+
+        var amdnrEntry = new ExtraDllEntry
+        {
+            Id = "managed-amdnr",
+            DisplayName = "AMDNR",
+            DllPath = optiPath,
+            Enabled = true,
+            Order = 0,
+            Mode = DllInjectionMode.ExternalCbtHook,
+            ManagedByExtensionId = GpuCapabilityService.RouteAmdNativeAmdnr
+        };
+        var customEntry = new ExtraDllEntry
+        {
+            Id = "custom-cbt",
+            DisplayName = "Custom",
+            DllPath = customPath,
+            Enabled = true,
+            Order = 1,
+            Mode = DllInjectionMode.ExternalCbtHook
+        };
+
+        Assert.True(Dlss5OrchestratorService.IsModeLockedToRuntimeChain(amdnrEntry));
+        Assert.False(Dlss5OrchestratorService.IsModeLockedToRuntimeChain(customEntry));
+
+        var settings = new AppSettings
+        {
+            EnableExtraDllInjection = true,
+            ExtraDllEntries = [amdnrEntry, customEntry]
+        };
+
+        var plan = new DllInjectionService().BuildInjectionPlan(settings);
+        Assert.Single(plan.RuntimeChainEntries);
+        Assert.Equal("managed-amdnr", plan.RuntimeChainEntries[0].Id);
+        Assert.Equal(DllInjectionMode.RuntimeChain, plan.RuntimeChainEntries[0].Mode);
+        Assert.Single(plan.ExternalEntries);
+        Assert.Equal("custom-cbt", plan.ExternalEntries[0].Id);
+        Assert.Contains(plan.Warnings, w => w.Contains("自动锁定为 d3d12 内链加载"));
     }
 
     [Fact]

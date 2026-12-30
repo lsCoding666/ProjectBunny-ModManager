@@ -183,6 +183,16 @@ public partial class ExtraDllItemViewModel : ObservableObject
     public string DllPath => Entry.DllPath;
     public bool IsValid => _validation.IsValid;
     public bool IsManaged => !string.IsNullOrWhiteSpace(Entry.ManagedByExtensionId);
+    public bool IsModeLockedToChain => Dlss5OrchestratorService.IsModeLockedToRuntimeChain(Entry);
+    public bool CanSwitchMode => !IsModeLockedToChain;
+
+    public string ModeSwitchTooltip => IsModeLockedToChain
+        ? Loc.Pick(
+            "OptiScaler / AMDNR 托管入口必须由 d3d12.dll 在创建设备前链式加载，已锁定并禁止切换为窗口钩子 (WH_CBT) 或晚注入，以免崩溃无响应。",
+            "OptiScaler / AMDNR managed entries must load early via d3d12.dll RuntimeChain. Switching to WH_CBT or late injection is disabled to prevent hangs/crashes.")
+        : Loc.Pick(
+            "切换注入模式：d3d12 链式加载 / 外部远程线程 / 窗口钩子 (WH_CBT)",
+            "Cycle injection mode: d3d12 Chain / External RemoteThread / Window Hook (WH_CBT)");
 
     public string ValidationBadge => _validation.IsValid
         ? "x64 DLL"
@@ -249,6 +259,9 @@ public partial class ExtensionsViewModel : ObservableObject
     [ObservableProperty] private bool _enableOverlayChinese = true;
     [ObservableProperty] private ExtensionDownloadSourceOptionViewModel? _selectedDownloadSource;
     [ObservableProperty] private MultiFrameGenOptionViewModel? _selectedMultiFrameGen;
+    [ObservableProperty] private bool _isMultiFrameGenEnabled = true;
+    [ObservableProperty] private string _multiFrameGenHintText = string.Empty;
+    [ObservableProperty] private bool _hasMultiFrameGenHint;
     [ObservableProperty] private string _gpuHeadlineText = string.Empty;
     [ObservableProperty] private string _runtimeLiveStatusText = string.Empty;
     [ObservableProperty] private string _oneClickProgressText = string.Empty;
@@ -477,6 +490,7 @@ public partial class ExtensionsViewModel : ObservableObject
     {
         RequiredPackages.Clear();
         RequiredProprietaryFiles.Clear();
+        UpdateMultiFrameGenAvailability(spec);
 
         if (spec is null)
         {
@@ -514,6 +528,40 @@ public partial class ExtensionsViewModel : ObservableObject
         HasRequiredProprietaryFiles = RequiredProprietaryFiles.Count > 0;
     }
 
+    private void UpdateMultiFrameGenAvailability(GraphicsRouteSpec? spec)
+    {
+        var isAmdnr = spec is not null
+            && spec.RouteId.Equals(GpuCapabilityService.RouteAmdNativeAmdnr, StringComparison.OrdinalIgnoreCase);
+
+        if (isAmdnr)
+        {
+            IsMultiFrameGenEnabled = false;
+            HasMultiFrameGenHint = true;
+            MultiFrameGenHintText = Loc.Pick(
+                "AMD · AMDNR 原生路线已默认禁用多倍帧生成 (MFG)：叠开 XeFG + RTX 5080 伪装易导致崩溃无响应及停用后原版黑屏。",
+                "Multi-Frame Gen (MFG) is disabled on AMDNR: combining XeFG + RTX 5080 spoofing causes hangs and post-cleanup black screens.");
+
+            if (_state.Settings.MultiFrameGen != MultiFrameGenMode.GameDefault)
+            {
+                _state.Settings.MultiFrameGen = MultiFrameGenMode.GameDefault;
+                _state.SettingsService.Save(_state.Settings);
+            }
+
+            if (MultiFrameGenOptions.Count > 0 && SelectedMultiFrameGen?.Mode != MultiFrameGenMode.GameDefault)
+            {
+                _suppressMasterToggleSave = true;
+                SelectedMultiFrameGen = MultiFrameGenOptions.FirstOrDefault(o => o.Mode == MultiFrameGenMode.GameDefault)
+                    ?? MultiFrameGenOptions[0];
+                _suppressMasterToggleSave = false;
+            }
+            return;
+        }
+
+        IsMultiFrameGenEnabled = true;
+        HasMultiFrameGenHint = false;
+        MultiFrameGenHintText = string.Empty;
+    }
+
     private void RebuildDllEntries()
     {
         DllEntries.Clear();
@@ -521,13 +569,25 @@ public partial class ExtensionsViewModel : ObservableObject
         var ordered = _state.Settings.ExtraDllEntries
             .OrderBy(e => e.Order)
             .ToList();
+        var coercedAny = false;
 
         for (var i = 0; i < ordered.Count; i++)
         {
             ordered[i].Order = i;
+            if (Dlss5OrchestratorService.IsModeLockedToRuntimeChain(ordered[i])
+                && ordered[i].Mode != DllInjectionMode.RuntimeChain)
+            {
+                ordered[i].Mode = DllInjectionMode.RuntimeChain;
+                coercedAny = true;
+            }
             var fullPath = DllInjectionService.ResolveEntryFullPath(ordered[i].DllPath, gameDir);
             var validation = DllInjectionService.ValidatePeFile(fullPath, gameDir);
             DllEntries.Add(new ExtraDllItemViewModel(this, ordered[i], validation));
+        }
+
+        if (coercedAny)
+        {
+            _state.SettingsService.Save(_state.Settings);
         }
 
         HasNoDllEntries = DllEntries.Count == 0;
@@ -953,6 +1013,12 @@ public partial class ExtensionsViewModel : ObservableObject
         try
         {
             var gameDir = _state.Settings.GameDirectory;
+            var prevRouteId = _state.Settings.ActiveGraphicsRouteId;
+            var prevRoute = GraphicsExtensionCatalogService.GetBuiltInRoutes()
+                .FirstOrDefault(r => r.RouteId.Equals(prevRouteId, StringComparison.OrdinalIgnoreCase));
+            var isAmdCleanup = _cachedGpu?.PrimaryAdapter?.Vendor == GpuVendor.Amd
+                || prevRoute?.TargetVendor == GpuVendor.Amd;
+
             var res = await Task.Run(() => _state.Dlss5Orchestrator.DeactivateActiveRoute(_state.Settings, gameDir));
             _state.SettingsService.Save(_state.Settings);
             await SyncIniWithElevationIfNeededAsync();
@@ -967,6 +1033,23 @@ public partial class ExtensionsViewModel : ObservableObject
             RefreshHealthReportCore();
 
             _state.Notify(Loc.Pick("已停用图形增强路线", "Graphics Route Deactivated"), res.Message);
+
+            if (isAmdCleanup && res.Success)
+            {
+                MessageBox.Show(
+                    Loc.Pick(
+                        "已停用并清理图形增强路线。\n\n"
+                        + "【AMD 显卡防黑屏提示】如果随后点击「原版启动」进入大世界出现 3D 画面黑屏但 2D UI 正常，请按以下 2 步快速恢复：\n"
+                        + "1. 在游戏内按 Esc → 设置 → 画面，将「抗锯齿 / 超采样」切回 TAA 或关闭，并关闭「光线追踪」与「帧生成」（或直接点画面设置里的「恢复默认」）；\n"
+                        + "2. 打开 AMD Software: Adrenalin Edition → 游戏 → 显卡 → 重置着色器缓存（或清空 %LOCALAPPDATA%\\AMD\\DxCache），然后重启游戏即可。",
+                        "Graphics enhancement route deactivated and cleaned up.\n\n"
+                        + "[AMD GPU Tip] If launching Vanilla shows a black 3D world with normal 2D UI:\n"
+                        + "1. Press Esc -> Settings -> Graphics in-game, switch Anti-Aliasing / Upscaling back to TAA or Off, and disable Ray Tracing & Frame Gen (or click Reset Defaults);\n"
+                        + "2. Open AMD Software: Adrenalin Edition -> Gaming -> Graphics -> Reset Shader Cache (or clear %LOCALAPPDATA%\\AMD\\DxCache), then restart the game."),
+                    Loc.Pick("AMD 显卡停用后恢复提示", "AMD Post-Cleanup Tip"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
         }
         finally
         {
@@ -1057,6 +1140,24 @@ public partial class ExtensionsViewModel : ObservableObject
 
     public async Task CycleEntryModeAsync(ExtraDllEntry entry)
     {
+        if (Dlss5OrchestratorService.IsModeLockedToRuntimeChain(entry))
+        {
+            var changed = entry.Mode != DllInjectionMode.RuntimeChain;
+            entry.Mode = DllInjectionMode.RuntimeChain;
+            if (changed)
+            {
+                await PersistAndSyncEntriesAsync();
+            }
+
+            _state.Notify(
+                Loc.Pick("已锁定链式加载模式", "Locked to d3d12 Chain Mode"),
+                Loc.Pick(
+                    "OptiScaler / AMDNR 托管入口必须由 d3d12.dll 提前链式加载，禁止切换为窗口钩子 (WH_CBT) 或晚注入，以免游戏崩溃无响应。",
+                    "OptiScaler / AMDNR managed entries must load early via d3d12.dll RuntimeChain and cannot switch to WH_CBT or late injection."),
+                isError: false);
+            return;
+        }
+
         entry.Mode = entry.Mode switch
         {
             DllInjectionMode.RuntimeChain => DllInjectionMode.ExternalRemoteThread,

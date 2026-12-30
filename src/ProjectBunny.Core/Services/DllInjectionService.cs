@@ -265,6 +265,13 @@ public sealed class DllInjectionService
             var normalized = entry.Clone();
             normalized.DllPath = fullPath;
 
+            if (Dlss5OrchestratorService.IsModeLockedToRuntimeChain(normalized)
+                && normalized.Mode != DllInjectionMode.RuntimeChain)
+            {
+                normalized.Mode = DllInjectionMode.RuntimeChain;
+                warnings.Add($"「{label}」为 OptiScaler / AMDNR 托管入口，已自动锁定为 d3d12 内链加载，防止晚注入导致游戏崩溃无响应。");
+            }
+
             if (normalized.Mode == DllInjectionMode.RuntimeChain)
             {
                 chainEntries.Add(normalized);

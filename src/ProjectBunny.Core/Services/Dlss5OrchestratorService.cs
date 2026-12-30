@@ -153,6 +153,9 @@ public sealed class Dlss5OrchestratorService
 
         var isReShadeEntry = route.EntryDllRelativePath.Equals("ReShade64.dll", StringComparison.OrdinalIgnoreCase)
             || route.EntryDllRelativePath.Equals("ReShade64.asi", StringComparison.OrdinalIgnoreCase);
+        var effectiveMode = (!isReShadeEntry && route.UsesNativeGameHooks)
+            ? DllInjectionMode.RuntimeChain
+            : (overrideMode ?? route.RecommendedInjectionMode);
 
         if (!isReShadeEntry)
         {
@@ -224,7 +227,7 @@ public sealed class Dlss5OrchestratorService
             DllPath = entryDllPath,
             Enabled = true,
             Order = maxOrder,
-            Mode = overrideMode ?? route.RecommendedInjectionMode,
+            Mode = effectiveMode,
             MutexGroup = NeuralRenderingMutexGroup,
             ManagedByExtensionId = route.RouteId,
             Notes = $"隔离目录托管 · 面板快捷键 {route.OverlayHotkeyHint}（避开 F10）"
@@ -366,9 +369,51 @@ public sealed class Dlss5OrchestratorService
             effectiveTier);
         File.WriteAllText(optiIni, configuredIni, new UTF8Encoding(false));
 
+        if (!SupportsMultiFrameGen(route))
+        {
+            return new ModOperationResult(
+                true,
+                settings.MultiFrameGen == MultiFrameGenMode.GameDefault
+                    ? "当前为 AMD · AMDNR 原生路线，已保持多倍帧生成关闭（跟随游戏内设置）。"
+                    : "注意：AMD · AMDNR 原生路线不支持叠开多倍帧生成（强行叠开 XeFG + RTX 5080 伪装会导致崩溃无响应及停用后黑屏），已自动保持关闭。");
+        }
+
         return new ModOperationResult(
             true,
             $"已将多倍帧生成更新为「{summary}」！请确保游戏画面设置内已开启「DLSS 帧生成」（如游戏正在运行，重启一次游戏生效）。");
+    }
+
+    public static bool SupportsMultiFrameGen(GraphicsRouteSpec? route)
+    {
+        if (route is null || !route.UsesNativeGameHooks)
+        {
+            return false;
+        }
+
+        if (route.RouteId.Equals(GpuCapabilityService.RouteAmdNativeAmdnr, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    public static bool IsModeLockedToRuntimeChain(ExtraDllEntry? entry)
+    {
+        if (entry is null || string.IsNullOrWhiteSpace(entry.ManagedByExtensionId))
+        {
+            return false;
+        }
+
+        var route = GraphicsExtensionCatalogService.GetBuiltInRoutes()
+            .FirstOrDefault(r => r.RouteId.Equals(entry.ManagedByExtensionId, StringComparison.OrdinalIgnoreCase));
+        if (route is not null)
+        {
+            return route.EntryDllRelativePath.Equals("OptiScaler.dll", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return Path.GetFileName(entry.DllPath)
+            .Equals("OptiScaler.dll", StringComparison.OrdinalIgnoreCase);
     }
 
     public static string DescribeMultiFrameGenStrategy(MultiFrameGenMode mode, GpuArchitectureTier tier)
@@ -530,6 +575,10 @@ public sealed class Dlss5OrchestratorService
             ["SpoofedGPUName"] = "auto"
         };
 
+        var effectiveMultiFrameGen = SupportsMultiFrameGen(route)
+            ? multiFrameGen
+            : MultiFrameGenMode.GameDefault;
+
         var frameGenMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["Enabled"] = "auto",
@@ -537,7 +586,7 @@ public sealed class Dlss5OrchestratorService
             ["FGOutput"] = "auto",
             ["AutoMultiplier"] = "auto",
             ["AutoMultiplierTarget"] = "auto",
-            ["Meter"] = multiFrameGen == MultiFrameGenMode.GameDefault ? "auto" : "true"
+            ["Meter"] = effectiveMultiFrameGen == MultiFrameGenMode.GameDefault ? "auto" : "true"
         };
 
         var dlssgMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -551,12 +600,19 @@ public sealed class Dlss5OrchestratorService
             ["InterpolationCount"] = "auto"
         };
 
-        if (multiFrameGen != MultiFrameGenMode.GameDefault)
+        var mfgUnlockMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["XeFG"] = "auto",
+            ["RTX40"] = "auto",
+            ["RTX2030"] = "auto"
+        };
+
+        if (effectiveMultiFrameGen != MultiFrameGenMode.GameDefault)
         {
             if (gpuTier == GpuArchitectureTier.NvidiaBlackwellRtx50 && !isAmd)
             {
                 // Native NVIDIA Blackwell Streamline 2.12 DLSS-G Multi-Frame Generation (2x..6x + Dynamic AutoMultiplier)
-                if (multiFrameGen == MultiFrameGenMode.AutoDynamic)
+                if (effectiveMultiFrameGen == MultiFrameGenMode.AutoDynamic)
                 {
                     frameGenMap["AutoMultiplier"] = "true";
                     frameGenMap["AutoMultiplierTarget"] = "0";
@@ -565,13 +621,13 @@ public sealed class Dlss5OrchestratorService
                 }
                 else
                 {
-                    var interpCount = Math.Clamp((int)multiFrameGen - 1, 1, 5); // 1=2x .. 5=6x
+                    var interpCount = Math.Clamp((int)effectiveMultiFrameGen - 1, 1, 5); // 1=2x .. 5=6x
                     frameGenMap["AutoMultiplier"] = "false";
                     dlssgMap["OverrideInterpolationCount"] = interpCount.ToString();
                     dlssgMap["OverrideForceDMFG"] = "false";
                 }
             }
-            else if (gpuTier == GpuArchitectureTier.NvidiaAdaRtx40 && multiFrameGen == MultiFrameGenMode.Mfg2x && !isAmd)
+            else if (gpuTier == GpuArchitectureTier.NvidiaAdaRtx40 && effectiveMultiFrameGen == MultiFrameGenMode.Mfg2x && !isAmd)
             {
                 // Native NVIDIA Ada RTX 40 2x DLSS-G
                 frameGenMap["AutoMultiplier"] = "false";
@@ -580,9 +636,9 @@ public sealed class Dlss5OrchestratorService
             }
             else
             {
-                // Universal Cross-Vendor HUD-less Multi-Frame Generation (RTX 40 >=3x, RTX 30/20, AMD RDNA 2/3/4, Intel):
+                // Universal Cross-Vendor HUD-less Multi-Frame Generation (RTX 40 >=3x, RTX 30/20, AMD RedOtter fallback, Intel):
                 // Uses ZZZ's built-in libxess_fg.dll + Streamline HUD-less dlssg input + in-memory DXGI RTX 5080 spoofing (zero HKLM registry changes!)
-                var xefgInterp = multiFrameGen switch
+                var xefgInterp = effectiveMultiFrameGen switch
                 {
                     MultiFrameGenMode.Mfg2x => 1,
                     MultiFrameGenMode.Mfg3x or MultiFrameGenMode.AutoDynamic => 2,
@@ -595,6 +651,12 @@ public sealed class Dlss5OrchestratorService
                 frameGenMap["AutoMultiplier"] = "false";
                 xefgMap["InterpolationCount"] = xefgInterp.ToString();
 
+                mfgUnlockMap["XeFG"] = "true";
+                mfgUnlockMap["RTX40"] = gpuTier == GpuArchitectureTier.NvidiaAdaRtx40 ? "detect" : "auto";
+                mfgUnlockMap["RTX2030"] = gpuTier is GpuArchitectureTier.NvidiaAmpereRtx30 or GpuArchitectureTier.NvidiaTuringRtx20
+                    ? "detect"
+                    : "auto";
+
                 spoofingMap["Dxgi"] = "true";
                 spoofingMap["StreamlineSpoofing"] = "true";
                 spoofingMap["SpoofHAGS"] = "true";
@@ -604,15 +666,19 @@ public sealed class Dlss5OrchestratorService
             }
         }
 
+        var nestedOptiDir = Path.Combine(activeWorkspaceDir, "OptiScaler");
+        var optiDllPath = Directory.Exists(nestedOptiDir) ? nestedOptiDir : activeWorkspaceDir;
+
         var overrides = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
         {
             ["Menu"] = menuMap,
             ["FrameGen"] = frameGenMap,
             ["DLSSG"] = dlssgMap,
             ["XeFG"] = xefgMap,
+            ["MFGUnlock"] = mfgUnlockMap,
             ["Libraries"] = new(StringComparer.OrdinalIgnoreCase)
             {
-                ["OptiDllPath"] = activeWorkspaceDir,
+                ["OptiDllPath"] = optiDllPath,
                 ["NvngxFeaturePath"] = activeWorkspaceDir
             },
             ["Spoofing"] = spoofingMap,

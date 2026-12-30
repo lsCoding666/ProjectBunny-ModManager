@@ -158,14 +158,24 @@
                                         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                         Margin="0,0,10,0" />
 
-                                    <ComboBox
-                                        Grid.Column="1"
-                                        ItemsSource="{Binding MultiFrameGenOptions}"
-                                        SelectedItem="{Binding SelectedMultiFrameGen}"
-                                        ToolTip="{DynamicResource Loc_MfgModeTooltip}"
-                                        MaxWidth="460"
-                                        HorizontalAlignment="Left"
-                                        VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" HorizontalAlignment="Left">
+                                        <ComboBox
+                                            ItemsSource="{Binding MultiFrameGenOptions}"
+                                            SelectedItem="{Binding SelectedMultiFrameGen}"
+                                            IsEnabled="{Binding IsMultiFrameGenEnabled}"
+                                            ToolTip="{DynamicResource Loc_MfgModeTooltip}"
+                                            MaxWidth="460"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Center" />
+                                        <TextBlock
+                                            Text="{Binding MultiFrameGenHintText}"
+                                            Visibility="{Binding HasMultiFrameGenHint, Converter={StaticResource BoolToVis}}"
+                                            FontSize="11.5"
+                                            Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                            TextWrapping="Wrap"
+                                            MaxWidth="520"
+                                            Margin="0,4,0,0" />
+                                    </StackPanel>
                                 </Grid>
 
                                 <!-- Row 2: Chinese Localization Toggle + CNB Download Source -->
@@ -412,8 +422,9 @@
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <ui:Button
                                                     Content="{DynamicResource Loc_SwitchInjectModeBtn}"
-                                                    ToolTip="{DynamicResource Loc_SwitchInjectModeTooltip}"
+                                                    ToolTip="{Binding ModeSwitchTooltip}"
                                                     Command="{Binding CycleModeCommand}"
+                                                    IsEnabled="{Binding CanSwitchMode}"
                                                     Padding="9,5"
                                                     Margin="0,0,6,0" />
                                                 <ui:Button
