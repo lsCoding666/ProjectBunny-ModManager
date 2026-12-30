@@ -547,8 +547,9 @@ internal static class V4DrawEmitter
                 bodySb.AppendLine("handling = skip");
             }
 
-            if (plan.PureTexSkinActiveGuarded)
+                        if (plan.PureTexSkinActiveGuarded)
             {
+                bodySb.AppendLine("$pb_skin_seen = 1");
                 bodySb.AppendLine("$pb_skin_active = 1");
             }
             if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
@@ -851,6 +852,7 @@ internal static class V4DrawEmitter
                         PbTextureSlotOp pb => $"{pb.PbSlotResource}={pb.TargetResourceRef ?? "null"}",
                         LegacyTextureSlotOp leg => $"ps-t{leg.PsSlotNumber}={leg.TargetResourceRef}",
                         RunOp r => $"run={r.TargetSection}",
+                                                IfChainOp ic => "if:" + LoweredDrawOpPrinter.PrintOps(new List<LoweredDrawOp> { ic }).Trim(),
                         _ => null
                     };
                     if (key is not null && !seenTopLines.Add(key)) continue;

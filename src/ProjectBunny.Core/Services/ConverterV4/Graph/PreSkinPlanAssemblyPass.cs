@@ -1443,10 +1443,11 @@ internal static class PreSkinPlanAssemblyPass
         V4CompiledPlan plan,
         Action<string, string> addGlobal)
     {
-        if (plan.PureTexSkinActiveGuarded)
+                if (plan.PureTexSkinActiveGuarded)
         {
             addGlobal("$pb_skin_active", "0");
-            EnsurePresentPostReset(plan, "$pb_skin_active");
+            addGlobal("$pb_skin_seen", "0");
+            PresentAndControlFlowPass.EnsureSkinActiveLatch(plan.PresentSections);
         }
 
         var hasDynamicPsSkipPart = plan.DrawPlans.Any(dp =>

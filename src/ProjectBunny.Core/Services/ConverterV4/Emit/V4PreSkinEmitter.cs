@@ -179,8 +179,9 @@ internal static class V4PreSkinEmitter
 
         // 7. `[CommandList_PreSkin_<Part>]` emitted ONCE in deterministic order.
         sb.AppendLine($"[{asm.CommandListSectionName}]");
-        if (plan.PureTexSkinActiveGuarded)
+                if (plan.PureTexSkinActiveGuarded)
         {
+            sb.AppendLine("$pb_skin_seen = 1");
             sb.AppendLine("$pb_skin_active = 1");
         }
         if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)

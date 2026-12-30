@@ -390,7 +390,15 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             Assert.True(plan.PureTexPlans[0].NeedsSkinActiveGuard);
             Assert.True(plan.PureTexPlans[0].AllowDuplicateHash);
             Assert.Contains("$pb_skin_active == 1", LoweredDrawOpPrinter.PrintOps(plan.PureTexPlans[0].Operations!));
-
+            var presentStmts = plan.PresentSections.SelectMany(s => s.Statements).ToList();
+            Assert.Contains(presentStmts, s => s is IniAssignmentStmt a
+                && a.Phase == IniStmtPhase.Normal
+                && a.LeftTarget.Trim() == "$pb_skin_active"
+                && a.RightRawValue.Trim() == "$pb_skin_seen");
+            Assert.Contains(presentStmts, s => s is IniAssignmentStmt { Phase: IniStmtPhase.Post } a
+                && a.LeftTarget.Trim() == "$pb_skin_seen");
+            Assert.DoesNotContain(presentStmts, s => s is IniAssignmentStmt { Phase: IniStmtPhase.Post } a
+                && a.LeftTarget.Trim() == "$pb_skin_active");
             var keyCond = plan.KeySections[0].Statements
                 .OfType<IniAssignmentStmt>()
                 .First(a => a.LeftTarget.Equals("condition", StringComparison.OrdinalIgnoreCase))
@@ -401,6 +409,7 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             var globals = plan.MergedConstantsStmts.OfType<IniVarDeclStmt>().Select(g => g.VariableName).ToHashSet(StringComparer.OrdinalIgnoreCase);
             Assert.Contains("$pb_active", globals);
             Assert.Contains("$pb_skin_active", globals);
+                        Assert.Contains("$pb_skin_seen", globals);
             Assert.Contains("$__pb_latch_hb", globals);
             Assert.Contains("$undecl_var", globals);
         }
