@@ -543,11 +543,8 @@ internal static class PreSkinPlanAssemblyPass
 
             var isMergedSkeletonPart = !string.IsNullOrEmpty(part.Dx12IbHash)
                 && plan.MergedBoneCeilingsByDx12IbHash.ContainsKey(part.Dx12IbHash);
-            var hasDualVbPostSkinMorph = meg.PostSkinMorphChainsByVbHash.TryGetValue(vg.Dx11Hash, out var pmcCheck)
-                && pmcCheck.PreserveUnmorphedSkinnedOut;
             var useCmdScope = !plan.PersistentSkinnedOutPreSkinKeys.Contains(preSkinKey)
                 && !isMergedSkeletonPart
-                && !hasDualVbPostSkinMorph
                 && (long)maxVertexCount * sharedPosStride <= 4L * 1024 * 1024;
 
             var flagVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -609,11 +606,7 @@ internal static class PreSkinPlanAssemblyPass
                 if (vCount > 0)
                 {
                     var dispatch64 = (vCount + 63) / 64;
-                    var preserveUnmorphed = postChain.PreserveUnmorphedSkinnedOut;
-                    var skinnedRawRes = preserveUnmorphed ? skinnedOutName : $"Resource_{part.PartId}_SkinnedRaw";
-                    var postMorphOutVbRes = preserveUnmorphed ? $"Resource_{part.PartId}_PostMorphOut" : null;
-                    var finalPostMorphVbRes = postMorphOutVbRes ?? skinnedOutName;
-
+                    var skinnedRawRes = $"Resource_{part.PartId}_SkinnedRaw";
                     var inputBridgeFormat = postChain.InputTypedFormatIsFloat ? "R32_FLOAT" : "R32_UINT";
                     var outputBridgeFormat = postChain.OutputTypedFormatIsFloat ? "R32_FLOAT" : "R32_UINT";
                     var inputBridgeShader = postChain.InputTypedFormatIsFloat
@@ -643,7 +636,7 @@ internal static class PreSkinPlanAssemblyPass
 
                     string? postMorphU32Res = null;
                     string? bridgeOutSec = null;
-                    string postMorphOutRes = finalPostMorphVbRes;
+                    string postMorphOutRes = skinnedOutName;
                     if (postChain.OutputNeedsU32ToVb40Bridge)
                     {
                         plan.RequiredGenericShaders.Add(outputBridgeShader);
@@ -671,7 +664,7 @@ internal static class PreSkinPlanAssemblyPass
                         postSteps.Add($"run = {bridgeOutSec}");
                     }
 
-                    var condRawSec = !preserveUnmorphed && !string.IsNullOrWhiteSpace(postChain.GuardConditionExpr)
+                    var condRawSec = !string.IsNullOrWhiteSpace(postChain.GuardConditionExpr)
                         ? $"{primaryVar.SkinShaderSectionName}_Raw"
                         : null;
 
@@ -688,7 +681,6 @@ internal static class PreSkinPlanAssemblyPass
                         dispatch64,
                         resolvedMorphText,
                         postSteps,
-                        PostMorphOutVbResName: postMorphOutVbRes,
                         InputBridgeFormat: inputBridgeFormat,
                         OutputBridgeFormat: outputBridgeFormat,
                         InputBridgeShaderFile: inputBridgeShader,

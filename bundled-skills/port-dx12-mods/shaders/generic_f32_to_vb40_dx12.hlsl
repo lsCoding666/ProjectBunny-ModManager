@@ -16,11 +16,11 @@ RWStructuredBuffer<Vertex40> OutputVertices : register(u0);
 
 [numthreads(64, 1, 1)]
 void main(uint3 thread : SV_DispatchThreadID) {
-    uint floatCount = 0;
-    InputFloats.GetDimensions(floatCount);
+    uint wordCount = 0;
+    InputFloats.GetDimensions(wordCount);
     uint outCount = 0, outStride = 0;
     OutputVertices.GetDimensions(outCount, outStride);
-    uint count = min(floatCount / 10u, outCount);
+    uint count = min(wordCount / 10u, outCount);
     uint i = thread.x;
     if (i >= count) return;
 

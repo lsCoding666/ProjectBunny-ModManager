@@ -63,7 +63,9 @@ internal sealed record V4PostSkinMorphChain(
     bool OutputNeedsU32ToVb40Bridge,
     string? GuardConditionExpr,
     IniSectionNode EmittedMorphShaderSection,
-    IReadOnlyList<string> RequiredExtraResources);
+    IReadOnlyList<string> RequiredExtraResources,
+    bool InputTypedFormatIsFloat = false,
+    bool OutputTypedFormatIsFloat = false);
 
 internal sealed record V4BonePaletteRewritePass(
     int StartVertex,

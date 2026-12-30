@@ -188,7 +188,11 @@ internal sealed record AssembledPostSkinMorphSpec(
     string? ConditionalSkinRawSectionName,
     int Dispatch64,
     string ResolvedMorphShaderSectionText,
-    IReadOnlyList<string> PostStepRunLines);
+    IReadOnlyList<string> PostStepRunLines,
+    string InputBridgeFormat = "R32_UINT",
+    string OutputBridgeFormat = "R32_UINT",
+    string InputBridgeShaderFile = "generic_vb40_to_u32_dx12.cso",
+    string OutputBridgeShaderFile = "generic_u32_to_vb40_dx12.cso");
 
 internal sealed record AssembledBoneRewritePassSpec(
     V4BonePaletteRewritePass Pass,

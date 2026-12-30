@@ -2145,6 +2145,207 @@ public sealed class ConverterV4GraphCompilerTests
     }
 
     [Fact]
+    public void V4Converter_HoistsCopyVb0CallerBoundPostSkinFloatCs_IntoPooledPreSkin()
+    {
+        var profilesDir = FindRepoProfilesDirectory();
+        var shadersDir = FindRepoBundledShadersDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-copyvb0-postskin-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "src");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(outDir);
+
+        try
+        {
+            // Minimal valid 4-vertex Ellen Hair mesh with caller-bound `copy vb0` -> `RWBuffer<float>` post-skin CS
+            // and selective `vb0 = ResourceTetherVB` / `vb0 = ref ResourceTetherOriginal` dual-VB draw swapping.
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairPosition.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairBlend.buf"), CreateValidBlendBuffer(4));
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairTexcoord.buf"), new byte[4 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "ellenhairA.ib"), new byte[6 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tension_mask.buf"), new byte[4 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "hairD.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "Tension.hlsl"), """
+                struct Vertex { float3 p; float3 n; float4 t; };
+                StructuredBuffer<Vertex> src : register(t0);
+                Buffer<float> mask : register(t1);
+                RWBuffer<float> dst : register(u0);
+
+                [numthreads(64, 1, 1)]
+                void main(uint id : SV_DispatchThreadID)
+                {
+                    if (id >= 4) return;
+                    Vertex v = src[id];
+                    float m = mask[id];
+                    v.p.y += m * 0.01f;
+                    uint j = id * 10;
+                    dst[j + 0] = v.p.x; dst[j + 1] = v.p.y; dst[j + 2] = v.p.z;
+                    dst[j + 3] = v.n.x; dst[j + 4] = v.n.y; dst[j + 5] = v.n.z;
+                    dst[j + 6] = v.t.x; dst[j + 7] = v.t.y; dst[j + 8] = v.t.z;
+                    dst[j + 9] = v.t.w;
+                }
+                """, Encoding.UTF8);
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global $active = 0
+
+                [TextureOverrideHairBlend]
+                hash = e91c93e0
+                handling = skip
+                vb2 = ResourceHairBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHairPosition
+                    draw = 4, 0
+                    $active = 1
+                endif
+
+                [TextureOverrideHairTexcoord]
+                hash = 3451092a
+                vb1 = ResourceHairTexcoord
+
+                [TextureOverrideHairVertexLimitRaise]
+                hash = c8137cc2
+                override_vertex_count = 4
+                override_byte_stride = 40
+
+                [TextureOverrideHairIB]
+                hash = e3720944
+                handling = skip
+
+                [TextureOverrideHairA]
+                hash = e3720944
+                match_first_index = 0
+                ib = ResourceHairAIB
+                Resource\ZZMI\Diffuse = ref ResourceHairDiffuse
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+                ResourceTetherOriginal = ref vb0
+                ResourceTetherInput = copy vb0
+                cs-t0 = ResourceTetherInput
+                cs-t1 = ResourceTetherMask
+                cs-u0 = ResourceTetherOutput
+                run = CustomShaderTether
+                ResourceTetherVB = copy ResourceTetherOutput
+                vb0 = ResourceTetherVB
+                drawindexed = 3, 3, 0
+                vb0 = ref ResourceTetherOriginal
+                drawindexed = 3, 0, 0
+
+                [ResourceHairPosition]
+                type = Buffer
+                stride = 40
+                filename = ellenhairPosition.buf
+
+                [ResourceHairBlend]
+                type = Buffer
+                stride = 32
+                filename = ellenhairBlend.buf
+
+                [ResourceHairTexcoord]
+                type = Buffer
+                stride = 24
+                filename = ellenhairTexcoord.buf
+
+                [ResourceHairAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ellenhairA.ib
+
+                [ResourceHairDiffuse]
+                filename = hairD.dds
+
+                [ResourceTetherOriginal]
+
+                [ResourceTetherInput]
+                type = StructuredBuffer
+                stride = 40
+
+                [ResourceTetherMask]
+                type = Buffer
+                format = R32_FLOAT
+                stride = 4
+                filename = tension_mask.buf
+
+                [ResourceTetherOutput]
+                type = RWBuffer
+                format = R32_FLOAT
+                stride = 4
+                array = 40
+                filename = ellenhairPosition.buf
+
+                [ResourceTetherVB]
+                type = Buffer
+                stride = 40
+                array = 4
+                filename = ellenhairPosition.buf
+
+                [CustomShaderTether]
+                cs = Tension.hlsl
+                dispatch = 1, 1, 1
+                post cs-u0 = null
+                post cs-t0 = null
+                post cs-t1 = null
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profilesDir]);
+            var v4 = new V4ConverterService(profileSvc, shadersDir);
+            var outZip = Path.Combine(tempRoot, "copyvb0_postskin_out.zip");
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(
+                    UseSharedCoreFallbackResources: true,
+                    EngineVersion: ConverterEngineVersion.V4,
+                    EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            Assert.NotNull(res.Diagnostics);
+            Assert.Equal(0, res.Diagnostics!.ErrorCount);
+
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var portIniPath = Path.Combine(outDir, "port_v2.ini");
+            var iniText = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            // Hoisted into unified pooled PreSkin pipeline (`SkinnedRaw -> Tether -> PostMorphF32 -> SkinnedOut`)
+            // so runtime preserves previous-frame `vb3` motion vectors (no TAA/DLSS ghosting) and command_list pooling.
+            Assert.Contains("[Resource_Hair_SkinnedRaw]", iniText);
+            Assert.Contains("[Resource_Hair_PostMorphF32]", iniText);
+            Assert.Contains("format = R32_FLOAT", iniText);
+            Assert.Contains("cs = shaders\\generic_f32_to_vb40_dx12.cso", iniText);
+            Assert.Contains("cs = shaders\\v4_cs_CustomShaderTether.cso", iniText);
+            Assert.Contains("cs-t0 = Resource_Hair_SkinnedRaw", iniText);
+            Assert.Contains("cs-t1 = ResourceTetherMask", iniText);
+            Assert.Contains("cs-u0 = Resource_Hair_PostMorphF32", iniText);
+            Assert.Contains("cs-u0 = Resource_Hair_SkinnedOut", iniText);
+            Assert.Contains("run = CustomShaderTether", iniText);
+            Assert.Contains("run = CustomShader_Hair_F32ToVb40", iniText);
+
+            // Draw section has no manual `vb0`/`vb3` overrides (preventing TAA ghosting) and no transient copy resources
+            Assert.DoesNotContain("vb3 =", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceTetherInput", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceTetherOutput", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceTetherVB", iniText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceTetherOriginal", iniText, StringComparison.OrdinalIgnoreCase);
+
+            Assert.True(File.Exists(Path.Combine(outDir, "shaders", "v4_cs_CustomShaderTether.cso")));
+            Assert.True(File.Exists(Path.Combine(outDir, "shaders", "generic_f32_to_vb40_dx12.cso")));
+            Assert.True(File.Exists(Path.Combine(outDir, "PortMeshes", "tension_mask.buf")));
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void V4Converter_SafelyStripsSlotFixCleanUp_AndRewritesSlotFixSetTextures()
     {
         var profilesDir = FindRepoProfilesDirectory();

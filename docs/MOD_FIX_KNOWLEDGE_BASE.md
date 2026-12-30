@@ -97,6 +97,7 @@
 | **KB-086** | 新版自包含 `ZZMS`（MergedSkeleton v2）角色 Mod（如知更鸟 `robin_honmei_knit_free_version.zip`）导入后整头与全身严重爆模拉伸炸裂三角面 | V4 原先仅识别旧版 `namespace = MergedSkeleton` 外部框架，未识别自包含 `ZZMS`（`ResourceZZMS_Components` + `CommandListZZMS_Skin_*` + `ResourceZZMS_SkinPosition/Blend/Params_*`），导致 `Hair` 内联蒙皮与 `Body` 合并骨架双双漏建 `PreSkin`，新 IB 跨拓扑读取原版 VB0 | 已根治 | `robin_honmei_knit_free_version.zip`（知更鸟自包含 `ZZMS`） |
 | **KB-087** | 经 `[System] extra_libraries` 同时挂载 ReShade + DLSS 5 NR / RenoDX 与 Project Bunny `d3d12.dll` 时出现三类症状：① `ReShade64.dll` 拒载（`err=1114`）；② 3D Mod 全部失效或启动崩溃；③ 登录进主城后在 `d3d12core.dll+0x232f36` / `nvwgf2umx.dll+0x85b557` 报 `0xc0000005` 并死锁卡死 | ① 非 `.asi` 名触发 ReShade 根目录 `ReShade.ini` 检查；② `D3D12ProxyRuntime::Initialize` 提前清零 `gDeferredInitPending` 致 `DXGIHooks::Install()` 与 `extra_libraries` 并发产生交叉 COM 包装层；③ `d3d12.dll` 缺标准 `IID_ReShadeUnwrappedObject` 且 `dlss5-nr` 从 `NVSDK_NGX_Parameter` 取出 `Output/Depth/MotionVectors`（含拷贝型深度图）时默认其已是原生 `ID3D12Resource*`，直接传入原生 `ResourceBarrier` / `CopyResource` | 已根治 | 实机验证（`d3d12.dll` `v1.3.54.2` @ `ace4ffd` + `ModManager` `v3.1.0`） |
 | **KB-088** | 自包含 `ZZMS`（MergedSkeleton v2）角色 Mod（如知更鸟 `robin_honmei_knit_free_version.zip`）站立正常但走路时帽子与腿部抽搐；另记 `compute_scope = recording` 跨 `CustomShader` 读 `cs-t2` 致 `nvlddmkm` 153 页错误 | ① `Resource_Body_SkinnedOut` 与 `Resource_V4_ZZMS_Palette_Body` 缺失 `compute_scope = command_list + compute_full_write = 1`，多帧并发写覆盖且破坏 `vb0/vb3` 双帧运动向量；② `generic_zzms_palette_assemble_dx12.hlsl` 原先按 `matchedSeq` 强迫主体回退 `N-1` 帧骨骼；③ `compute_scope = recording` 不向后续 `CustomShader` 发布（`publishToLaterDraws=false`），跨 CS 传递必须用 `command_list` | 已根治 | 实机验证（知更鸟 `robin_honmei_knit_free_version.zip` @ `64cd854`） |
+| **KB-089** | 含后蒙皮 `copy vb0` 顶点形变 CS（如吊带/丝袜张力 `Tension.hlsl`）的 Mod 转换失败报 `v3-draw-compute-dispatch`；若改用 Draw 段双 VB 显式切换 `vb0`/`vb3` 会导致走路严重 TAA/DLSS 残影且帧数明显下降 | ① `DiscoverAndHoistPostSkinMorphChains` 原先仅认 `so0` 生产者与 CS 内部绑定槽位，未支持 IB Draw 段 `copy vb0` 与调用方绑定 `cs-t*`/`cs-u*`；② Typed `RWBuffer<float>` 缺少 `R32_FLOAT` + `generic_f32_to_vb40_dx12.cso` 桥接；③ Draw 段手工写 `vb0`/`vb3` 会将当前帧写入上一帧 `vb3` 归零运动矢量并破坏 `IndependentDraw` 与 `command_list` 池化 | 已根治 | 实机验证（林德薇恩 `SunbringerMod(Lindverne)VK.zip`） |
 
 ---
 
@@ -1575,6 +1576,31 @@
   - **全链路启用 `compute_scope = command_list`**（`PreSkinPlanAssemblyPass.cs`、`V4PreSkinEmitter.cs`）：对自包含 `ZZMS` 目标设 `UseCommandListScope = true`、`SkeletonSkinGuardExpr = null`，并为 `Resource_V4_ZZMS_Palette_*` 输出 `compute_scope = command_list` + `compute_full_write = 1`；
   - **回归单测**：`V4ZzmiMergedSkeletonTests.SelfContainedZzms_MergedSkeletonV2_AssemblesAnchoredPaletteAndSkinsBodyAndHair` 新增 `compute_scope = command_list` 与 `compute_full_write = 1` 双段断言。
 - **适用边界**：所有自包含 `ZZMS`（MergedSkeleton v2）及同类多 `CustomShader` 串联写入并喂给 `cs_preskin_output_resource` 的 V4 蒙皮管线（跨 `CustomShader` 传递临时缓冲务必使用 `compute_scope = command_list`，严禁使用 `compute_scope = recording`）。
+
+### KB-089：IB Draw 段 `copy vb0` + 调用方绑定后蒙皮 `RWBuffer<float>` 形变 CS 提升与 TAA/DLSS 残影防踩坑
+- **实机症状**：
+  - 林德薇恩 `SunbringerMod(Lindverne)VK.zip` 在 Converter V4 转换校验阶段报 `v3-draw-compute-dispatch` 失败：`3D 绘制段 [TextureOverride_Body_BodyA_1Draw] 直接或间接调用了非瞬态计算着色器 [CustomShader_ns_ini0_1_Tether]`。
+  - 排查初期若在 Draw 段采用「双 VB 局部切换（保留 `SkinnedOut` + 独立 `PostMorphOut`，在 Draw 段显式切换 `vb0 = ...; vb3 = ...`）」，进游戏后角色走起路来会出现明显 TAA/DLSS 拖影残影且帧数偏低。
+- **取证与排查过程**：
+  1. 检查源包 `body/1.ini` 与 `body/Tension.hlsl`：
+     - `[TextureOverridebody1Blend]` 为标准 `DRAW_TYPE == 1` 多变体蒙皮（无 `so0`）；
+     - `[TextureOverridebody1A]` 中先 `ResourceTetherOriginal = ref vb0`、`ResourceTetherInput = copy vb0`，然后在调用方绑定 `cs-t0/t1/u0` 并 `run = CustomShaderTether`（`Tension.hlsl` 读 `StructuredBuffer<Vertex>` + `Buffer<float> mask`，写 `RWBuffer<float>`，对 `mask == 0` 顶点原样透传），再 `ResourceTetherVB = copy ResourceTetherOutput`，并在 `legs`/`strap` 绘制前后切换 `vb0`。
+  2. 核对 `Tension.buf` 全部 97,354 个顶点权重：2,791 个非零权重顶点 100% 仅落在 `legs`（2,145）与 `strap`（646），与其他全部子网格交集为 `0`。
+  3. 定位走路残影与掉帧根因：在 Draw 段显式发射 `vb0 = Resource_*; vb3 = Resource_*` 会将**当前帧**顶点缓冲硬绑到 `vb3`（上一帧位置 / Motion Vector 输入），导致走路时运动矢量归零触发 TAA/DLSS 严重拖影；同时使该 Draw 退化出 `IndependentDraw` 缓存快路径，并迫使两个 97,354 顶点缓冲退化为非池化持久缓冲。
+- **根本原因**：
+  1. `PreSkinChainBuilder.DiscoverAndHoistPostSkinMorphChains` 原先仅识别 `so0` 生产者及 `[CustomShader*]` 内部绑定槽位，漏掉了 IB Draw 段直接 `copy vb0` + 调用方绑定 `cs-t*`/`cs-u*` 的后蒙皮 CS。
+  2. `V4PostSkinMorphChain` 桥接层原先硬编码 `R32_UINT` + `generic_u32_to_vb40_dx12.cso`，未按 HLSL 反射 `ReturnType == D3D_RETURN_TYPE_FLOAT (5)` 区分 `RWBuffer<float>` / `Buffer<float>`。
+  3. 将后蒙皮 CS 拆成 Draw 段双 VB 显式切换会破坏运行时对 `cs_preskin_output_resource` 的原生双帧 `vb0`/`vb3` 历史管理与 `compute_scope = command_list` 池化复用。
+- **通用修复方案**：
+  1. **通用 `f32 ↔ vb40` 桥接着色器**：新增零售签名 SM6 着色器 [`generic_f32_to_vb40_dx12.{hlsl,cso}`](file:///d:/ProjectBunny-Test/ModManager/bundled-skills/port-dx12-mods/shaders/generic_f32_to_vb40_dx12.hlsl) 与 [`generic_vb40_to_f32_dx12.{hlsl,cso}`](file:///d:/ProjectBunny-Test/ModManager/bundled-skills/port-dx12-mods/shaders/generic_vb40_to_f32_dx12.hlsl)。
+  2. **扩展后蒙皮 CS 识别与槽位注入**（[`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs)）：
+     - 同时收集标准 `vb0` 生产者，在非 VB 段的 IB Draw 段支持 `copy vb0` 匹配（按 `dispatch * groupX == VertexCount`、同 INI 与名称前缀打分消歧），并加双护栏（非 VB 段 + 输出确实被 `vb0 =` 消费）防止误抢 `DRAW_TYPE == 1` 的两阶段 `LiveMorph`；
+     - 允许调用方绑定 `cs-t*`/`cs-u*` 的 `VertexMorphCompute` 候选进入提升，自动将槽位注入发射的 `[CustomShader*]` 并在 Draw 段精准剥离对应槽位赋值、`copy`/`ref vb0` 临时资源与 `vb0 =` 切换。
+  3. **Typed Float 桥接与统一单缓冲池化管线**（[`ModExecutionGraph.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/ModExecutionGraph.cs)、[`V4CompiledPlan.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4CompiledPlan.cs)、[`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs)、[`V4PreSkinEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4PreSkinEmitter.cs)）：
+     - 按反射 `ReturnType == 5` 自动选用 `R32_FLOAT` 与 `generic_f32_to_vb40_dx12.cso` / `generic_vb40_to_f32_dx12.cso`；
+     - 统一走 `SkinnedRaw` → `PostMorph CS` → `[F32/U32 Bridge]` → `SkinnedOut` 单缓冲池化 PreSkin 链（全部 `compute_scope = command_list` + `compute_full_write = 1`），Draw 段零 `vb0`/`vb3` 覆写，完整保留运行时双帧 `vb3` 运动矢量与满血帧率。
+  4. **回归测试**：在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增端到端用例 `V4Converter_HoistsCopyVb0CallerBoundPostSkinFloatCs_IntoPooledPreSkin`（全量 **495 / 495 通过**，0 warnings），实机验证帧率与走路画面完全正常无残影。
+- **适用边界**：所有在 IB Draw 段通过 `copy vb0` 读取蒙皮后顶点、以调用方或内部绑定执行自包含 `VertexMorphCompute`（含 `RWBuffer<float>`/`RWBuffer<uint>`/`RWStructuredBuffer` 输出，且未受影响顶点透传）的 DX11 角色 Mod。
 
 ---
 
