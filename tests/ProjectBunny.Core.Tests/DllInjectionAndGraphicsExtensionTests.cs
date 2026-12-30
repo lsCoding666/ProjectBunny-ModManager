@@ -826,4 +826,91 @@ public sealed class DllInjectionAndGraphicsExtensionTests : IDisposable
         Assert.True(res.Success, res.Message);
         Assert.True(File.Exists(Path.Combine(catalog.GetPackageDirectory(GraphicsExtensionCatalogService.PkgReShade64), "ReShade64.dll")));
     }
+
+    [Fact]
+    public void Dlss5Orchestrator_ActivatesAmdOpenNrReShadeRoute_AndStagesLocalAmdWeights()
+    {
+        var extRoot = Path.Combine(_tempRoot, "ext-opennr-reshade");
+        var gameDir = Path.Combine(_tempRoot, "game-opennr-reshade");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllText(Path.Combine(gameDir, "d3dx.ini"), "[System]\n");
+
+        var catalog = new GraphicsExtensionCatalogService(extRoot);
+        var rsDir = catalog.GetPackageDirectory(GraphicsExtensionCatalogService.PkgReShade64);
+        Directory.CreateDirectory(rsDir);
+        File.WriteAllBytes(Path.Combine(rsDir, "ReShade64.dll"), BuildMinimalPeBytes(0x8664, true));
+
+        var openNrDir = catalog.GetPackageDirectory(GraphicsExtensionCatalogService.PkgOpenNrReShade);
+        Directory.CreateDirectory(openNrDir);
+        File.WriteAllBytes(Path.Combine(openNrDir, "amd-nr.addon64"), BuildMinimalPeBytes(0x8664, true));
+        File.WriteAllBytes(Path.Combine(openNrDir, "amd-nr-host64.exe"), BuildMinimalPeBytes(0x8664, false));
+        File.WriteAllText(Path.Combine(openNrDir, "AMD_Neural_Feed.fx"), "// test fx");
+
+        // Pre-stage local AMD weights under user-supplied/amd-weights
+        var dlssnrWeightsDir = Path.Combine(catalog.AmdWeightsRoot, "dlssnr-amd");
+        Directory.CreateDirectory(dlssnrWeightsDir);
+        File.WriteAllBytes(Path.Combine(dlssnrWeightsDir, "CC_SILVER_AARDWOLD_OPTIMIZED_INT4.bin"), [1, 2, 3, 4]);
+        File.WriteAllBytes(Path.Combine(catalog.AmdWeightsRoot, "dlssnr_on_amd_weights.bin"), [5, 6, 7, 8]);
+
+        Assert.True(catalog.HasStagedAmdWeights());
+
+        var orchestrator = new Dlss5OrchestratorService(catalog);
+        var settings = new AppSettings { GameDirectory = gameDir };
+        var res = orchestrator.ActivateRoute(GpuCapabilityService.RouteAmdOpenNrReShade, settings, gameDir);
+
+        Assert.True(res.Success, res.Message);
+        Assert.Contains("已自动挂载本机 AMD 模型权重", res.Message);
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "ReShade64.asi")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "amd-nr.addon64")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "dlssnr_on_amd_weights.bin")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "dlssnr-amd", "CC_SILVER_AARDWOLD_OPTIMIZED_INT4.bin")));
+
+        var presetIni = File.ReadAllText(Path.Combine(catalog.ActiveWorkspaceRoot, "ReShadePreset.ini"));
+        Assert.Contains("AMD_Neural_Feed@AMD_Neural_Feed.fx", presetIni);
+    }
+
+    [Fact]
+    public void Dlss5Orchestrator_ActivatesAmdDlssnrReShadeAndDanielBlncRoutes()
+    {
+        var extRoot = Path.Combine(_tempRoot, "ext-amd-all");
+        var gameDir = Path.Combine(_tempRoot, "game-amd-all");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllText(Path.Combine(gameDir, "d3dx.ini"), "[System]\n");
+
+        var catalog = new GraphicsExtensionCatalogService(extRoot);
+        var rsDir = catalog.GetPackageDirectory(GraphicsExtensionCatalogService.PkgReShade64);
+        Directory.CreateDirectory(rsDir);
+        File.WriteAllBytes(Path.Combine(rsDir, "ReShade64.dll"), BuildMinimalPeBytes(0x8664, true));
+
+        var mochiDir = catalog.GetPackageDirectory(GraphicsExtensionCatalogService.PkgDlssnrAmdReShade);
+        Directory.CreateDirectory(mochiDir);
+        File.WriteAllBytes(Path.Combine(mochiDir, "dlssnr_amd.addon64"), BuildMinimalPeBytes(0x8664, true));
+
+        var openNrDir = catalog.GetPackageDirectory(GraphicsExtensionCatalogService.PkgOpenNrReShade);
+        Directory.CreateDirectory(openNrDir);
+        File.WriteAllBytes(Path.Combine(openNrDir, "amd-nr.addon64"), BuildMinimalPeBytes(0x8664, true));
+        File.WriteAllBytes(Path.Combine(openNrDir, "amd-nr-host64.exe"), BuildMinimalPeBytes(0x8664, false));
+        File.WriteAllText(Path.Combine(openNrDir, "AMD_Neural_Feed.fx"), "// fx");
+
+        // User-supplied danielblnc runtime + weights
+        Directory.CreateDirectory(catalog.UserSuppliedRoot);
+        File.WriteAllBytes(Path.Combine(catalog.UserSuppliedRoot, "dlssnr_amd_pass1.dll"), BuildMinimalPeBytes(0x8664, true));
+        Directory.CreateDirectory(catalog.AmdWeightsRoot);
+        File.WriteAllBytes(Path.Combine(catalog.AmdWeightsRoot, "dlssnr_on_amd_weights.bin"), [9, 8, 7, 6]);
+
+        var orchestrator = new Dlss5OrchestratorService(catalog);
+        var settings = new AppSettings { GameDirectory = gameDir };
+
+        var r1 = orchestrator.ActivateRoute(GpuCapabilityService.RouteAmdDlssnrReShade, settings, gameDir);
+        Assert.True(r1.Success, r1.Message);
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "ReShade64.asi")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "dlssnr_amd.addon64")));
+
+        var r2 = orchestrator.ActivateRoute(GpuCapabilityService.RouteAmdDanielBlnc, settings, gameDir);
+        Assert.True(r2.Success, r2.Message);
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "ReShade64.asi")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "amd-nr.addon64")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "dlssnr_amd_pass1.dll")));
+        Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "dlssnr_on_amd_weights.bin")));
+    }
 }

@@ -19,6 +19,9 @@ public sealed class GpuCapabilityService
     public const string RouteNvidiaReshadeFeeder = "nvidia-reshade-feeder-dlss5";
     public const string RouteAmdNativeAmdnr = "amd-native-amdnr-optiscaler";
     public const string RouteAmdReshadeOpenNr = "amd-reshade-opennr";
+    public const string RouteAmdOpenNrReShade = "amd-opennr-reshade";
+    public const string RouteAmdDlssnrReShade = "amd-dlssnr-reshade";
+    public const string RouteAmdDanielBlnc = "amd-danielblnc-hip";
 
     private const uint DxgiAdapterFlagSoftware = 2;
     private const int DxgiErrorNotFound = unchecked((int)0x887A0002);

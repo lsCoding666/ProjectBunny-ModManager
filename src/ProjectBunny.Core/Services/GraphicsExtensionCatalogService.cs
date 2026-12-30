@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -25,6 +26,8 @@ public sealed class GraphicsExtensionCatalogService
     public const string PkgOptiScalerDlss5 = "optiscaler-dlss5";
     public const string PkgOptiScalerF5 = "optiscaler-f5-dlssnr";
     public const string PkgAmdnrOptiScaler = "amdnr-optiscaler";
+    public const string PkgOpenNrReShade = "opennr-reshade";
+    public const string PkgDlssnrAmdReShade = "dlssnr-amd-reshade";
 
     private readonly string _extensionsRoot;
 
@@ -41,6 +44,7 @@ public sealed class GraphicsExtensionCatalogService
     public string ExtensionsRoot => _extensionsRoot;
     public string PackagesRoot => Path.Combine(_extensionsRoot, PackagesFolderName);
     public string UserSuppliedRoot => Path.Combine(_extensionsRoot, UserSuppliedFolderName);
+    public string AmdWeightsRoot => Path.Combine(UserSuppliedRoot, "amd-weights");
     public string ActiveWorkspaceRoot => Path.Combine(_extensionsRoot, ActiveWorkspaceFolderName);
     public string LicensesRoot => Path.Combine(_extensionsRoot, LicensesFolderName);
 
@@ -128,7 +132,31 @@ public sealed class GraphicsExtensionCatalogService
             "https://api.github.com/repos/TheAutomatic/dlss-5-amd-project/releases/latest",
             null,
             "Required Notice: Copyright (c) 2026 TheAutomatic (https://github.com/TheAutomatic/dlss-5-amd-project)\nRequired Notice: Free for noncommercial use under PolyForm Noncommercial License 1.0.0 (https://polyformproject.org/licenses/noncommercial/1.0.0). Upstream mochizuki0323/DLSSNR-AMD & OpenNeuralRendering/OpenRR under MIT License.",
-            ["OptiScaler.dll"])
+            ["OptiScaler.dll"]),
+
+        new(
+            PkgOpenNrReShade,
+            "OpenNR-ReShade (AMD Neural Rendering ReShade Add-on)",
+            "cLohan / zmodelerlover (OpenNR)",
+            "https://github.com/zmodelerlover/OpenNR-ReShade",
+            "MIT",
+            ExtensionLicenseCategory.PermissiveOpenSource,
+            "https://api.github.com/repos/zmodelerlover/OpenNR-ReShade/releases/latest",
+            null,
+            "Copyright (c) 2026 cLohan. Licensed under the MIT License (https://github.com/zmodelerlover/OpenNR-ReShade).",
+            ["amd-nr.addon64", "amd-nr-host64.exe", "AMD_Neural_Feed.fx"]),
+
+        new(
+            PkgDlssnrAmdReShade,
+            "DLSSNR-AMD (Mochi Vulkan/ReShade Add-on)",
+            "mochizuki0323",
+            "https://gitlab.com/mochizuki0323/DLSSNR-AMD",
+            "MIT",
+            ExtensionLicenseCategory.PermissiveOpenSource,
+            "https://gitlab.com/api/v4/projects/mochizuki0323%2FDLSSNR-AMD/releases",
+            null,
+            "Copyright (c) 2026 mochizuki0323. Licensed under the MIT License (https://gitlab.com/mochizuki0323/DLSSNR-AMD).",
+            ["dlssnr_amd.addon64"])
     ];
 
     public static IReadOnlyList<GraphicsRouteSpec> GetBuiltInRoutes() =>
@@ -221,6 +249,51 @@ public sealed class GraphicsExtensionCatalogService
             UserSuppliedFileNames: [],
             EntryDllPackageId: PkgRedOtterAmd,
             EntryDllRelativePath: "OptiScaler.dll",
+            OverlayHotkeyHint: "Insert"),
+
+        new(
+            GpuCapabilityService.RouteAmdOpenNrReShade,
+            "AMD · OpenNR-ReShade 兼容兜底路线 (MIT)",
+            "AMD · OpenNR-ReShade Compatibility Fallback (MIT)",
+            "基于开源 OpenNR-ReShade (MIT) + ReShade64 隔离注入，适合与原生 OptiScaler 冲突时的兜底方案；自动复用本机权重或从 nvngx_dlssnr.dll 本地提取。",
+            "Uses open-source OpenNR-ReShade (MIT) + ReShade64 isolated injection as a fallback when OptiScaler conflicts; auto-reuses local weights or extracts from nvngx_dlssnr.dll.",
+            GpuVendor.Amd,
+            UsesNativeGameHooks: false,
+            RecommendedInjectionMode: DllInjectionMode.RuntimeChain,
+            RequiredPackageIds: [PkgReShade64, PkgOpenNrReShade],
+            UserSuppliedFileNames: [],
+            EntryDllPackageId: PkgReShade64,
+            EntryDllRelativePath: "ReShade64.dll",
+            OverlayHotkeyHint: "Insert"),
+
+        new(
+            GpuCapabilityService.RouteAmdDlssnrReShade,
+            "AMD · DLSSNR-AMD (Mochi) ReShade 兜底路线 (MIT)",
+            "AMD · DLSSNR-AMD (Mochi) ReShade Fallback (MIT)",
+            "基于开源 mochizuki0323/DLSSNR-AMD (MIT) + ReShade64 隔离注入，支持 RX 9000/7000/6000（INT8 实验网络），自动挂载本机 AMD 权重。",
+            "Uses open-source mochizuki0323/DLSSNR-AMD (MIT) + ReShade64 isolated injection for RX 9000/7000/6000, auto-mounting local AMD weights.",
+            GpuVendor.Amd,
+            UsesNativeGameHooks: false,
+            RecommendedInjectionMode: DllInjectionMode.RuntimeChain,
+            RequiredPackageIds: [PkgReShade64, PkgDlssnrAmdReShade],
+            UserSuppliedFileNames: [],
+            EntryDllPackageId: PkgReShade64,
+            EntryDllRelativePath: "ReShade64.dll",
+            OverlayHotkeyHint: "Insert"),
+
+        new(
+            GpuCapabilityService.RouteAmdDanielBlnc,
+            "AMD · DanielBlnc HIP / NeuralHub 路线 (RX 6000/7000/9000)",
+            "AMD · DanielBlnc HIP / NeuralHub Route (RX 6000/7000/9000)",
+            "基于 OpenNR-ReShade 隔离注入 + 用户本机 Daniel Blanco 官方运行时（dlssnr_amd_pass1.dll + dlssnr_on_amd_weights.bin），支持 RX 6000/7000/9000；不重打包作者闭源库。",
+            "Uses OpenNR-ReShade isolated injection with the user's own official danielblnc runtime (dlssnr_amd_pass1.dll + dlssnr_on_amd_weights.bin) for RX 6000/7000/9000.",
+            GpuVendor.Amd,
+            UsesNativeGameHooks: false,
+            RecommendedInjectionMode: DllInjectionMode.RuntimeChain,
+            RequiredPackageIds: [PkgReShade64, PkgOpenNrReShade],
+            UserSuppliedFileNames: ["dlssnr_amd_pass1.dll"],
+            EntryDllPackageId: PkgReShade64,
+            EntryDllRelativePath: "ReShade64.dll",
             OverlayHotkeyHint: "Insert")
     ];
 
@@ -346,7 +419,21 @@ public sealed class GraphicsExtensionCatalogService
             }
         }
 
-        // 3. Read-only lookup in official NVIDIA NGX ProgramData & System32 DriverStore
+        // 3. Read-only lookup in local NeuralHub / AMDNR / OpenNR folders (e.g. danielblnc dlssnr_amd_pass1.dll)
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            foreach (var appFolder in new[] { "NeuralHub", "AMDNR", "OpenNR" })
+            {
+                var foundLocal = SafeFindFile(Path.Combine(localAppData, appFolder), fileName, maxDepth: 4);
+                if (!string.IsNullOrWhiteSpace(foundLocal))
+                {
+                    return foundLocal;
+                }
+            }
+        }
+
+        // 4. Read-only lookup in official NVIDIA NGX ProgramData & System32 DriverStore
         var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
         if (!string.IsNullOrWhiteSpace(programData))
         {
@@ -451,6 +538,212 @@ public sealed class GraphicsExtensionCatalogService
 
         var importRes = ImportUserSuppliedBinary(chosen, fileName);
         return importRes.Success ? Path.Combine(UserSuppliedRoot, fileName) : null;
+    }
+
+    public bool HasStagedAmdWeights() =>
+        HasAmdWeightFilesInDirectory(AmdWeightsRoot);
+
+    public static bool HasAmdWeightFilesInDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return false;
+        }
+
+        if (File.Exists(Path.Combine(directory, "LmxxfNrRuntime.pak"))
+            || File.Exists(Path.Combine(directory, "dlssnr_on_amd_weights.bin")))
+        {
+            return true;
+        }
+
+        var dlssnrDir = Path.Combine(directory, "dlssnr-amd");
+        if (Directory.Exists(dlssnrDir))
+        {
+            try
+            {
+                if (Directory.EnumerateFiles(dlssnrDir, "*.bin", SearchOption.AllDirectories).Any())
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                // Ignore restricted subfolders.
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// On-device-only discovery of AMD neural rendering weights (never bundled or downloaded from unofficial mirrors).
+    /// Checks staged user-supplied weights first, then common local AMDNR / OpenNR / NeuralHub / Downloads folders.
+    /// </summary>
+    public string? TryResolveLocalAmdWeightsDirectory(string? gameDirectory = null)
+    {
+        if (HasStagedAmdWeights())
+        {
+            return AmdWeightsRoot;
+        }
+
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var candidateRoots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            candidateRoots.Add(gameDirectory);
+        }
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            candidateRoots.Add(Path.Combine(localAppData, "AMDNR"));
+            candidateRoots.Add(Path.Combine(localAppData, "OpenNR"));
+            candidateRoots.Add(Path.Combine(localAppData, "NeuralHub"));
+        }
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            candidateRoots.Add(Path.Combine(userProfile, "Downloads"));
+            var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (!string.IsNullOrWhiteSpace(desktop))
+            {
+                candidateRoots.Add(desktop);
+            }
+        }
+
+        foreach (var root in candidateRoots.Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (HasAmdWeightFilesInDirectory(root))
+            {
+                return root;
+            }
+
+            var foundPak = SafeFindFile(root, "LmxxfNrRuntime.pak", maxDepth: 4);
+            if (!string.IsNullOrWhiteSpace(foundPak))
+            {
+                return Path.GetDirectoryName(foundPak);
+            }
+
+            var foundDaniel = SafeFindFile(root, "dlssnr_on_amd_weights.bin", maxDepth: 4);
+            if (!string.IsNullOrWhiteSpace(foundDaniel))
+            {
+                return Path.GetDirectoryName(foundDaniel);
+            }
+
+            var foundMochi = SafeFindFile(root, "CC_SILVER_AARDWOLD_OPTIMIZED_INT4.bin", maxDepth: 5);
+            if (!string.IsNullOrWhiteSpace(foundMochi))
+            {
+                var binParent = Path.GetDirectoryName(foundMochi);
+                if (!string.IsNullOrWhiteSpace(binParent)
+                    && Path.GetFileName(binParent).Equals("dlssnr-amd", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Path.GetDirectoryName(binParent);
+                }
+                return binParent;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Runs AMDNR's official local model extractor (model-tools/dlssnr_extract_model.exe) against the user's own
+    /// nvngx_dlssnr.dll to generate AMD weights strictly on-device under extensions/user-supplied/amd-weights/dlssnr-amd.
+    /// </summary>
+    public ModOperationResult TryExtractAmdWeightsFromNvngxDll(
+        string nvngxDlssnrPath,
+        string? extractorSearchRoot = null,
+        int timeoutMs = 120_000)
+    {
+        if (string.IsNullOrWhiteSpace(nvngxDlssnrPath) || !File.Exists(nvngxDlssnrPath))
+        {
+            return new ModOperationResult(false, "未找到用于本地提取 AMD 权重的 nvngx_dlssnr.dll。");
+        }
+
+        var extractorExe = FindAmdModelExtractorExe(extractorSearchRoot);
+        if (string.IsNullOrWhiteSpace(extractorExe))
+        {
+            return new ModOperationResult(false, "当前已安装组件中未找到 AMDNR 自带的 model-tools\\dlssnr_extract_model.exe。");
+        }
+
+        var outDir = Path.Combine(AmdWeightsRoot, "dlssnr-amd");
+        Directory.CreateDirectory(outDir);
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = extractorExe,
+                WorkingDirectory = Path.GetDirectoryName(extractorExe)!,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.ArgumentList.Add(nvngxDlssnrPath);
+            psi.ArgumentList.Add(outDir);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return new ModOperationResult(false, "无法启动 dlssnr_extract_model.exe。");
+            }
+
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(timeoutMs))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return new ModOperationResult(false, "本地提取 AMD 模型权重超时（>120 秒）。");
+            }
+
+            var stderr = stderrTask.GetAwaiter().GetResult().Trim();
+            _ = stdoutTask.GetAwaiter().GetResult();
+
+            var extractedBins = Directory.EnumerateFiles(outDir, "*.bin", SearchOption.AllDirectories).Count();
+            if (proc.ExitCode != 0 || extractedBins == 0)
+            {
+                var detail = string.IsNullOrWhiteSpace(stderr) ? $"退出码 {proc.ExitCode}" : stderr;
+                return new ModOperationResult(false, $"本地提取 AMD 权重未完成（{detail}）。");
+            }
+
+            return new ModOperationResult(true, $"已使用 AMDNR 内置工具从本机 nvngx_dlssnr.dll 提取 {extractedBins} 份 AMD 模型权重。");
+        }
+        catch (Exception ex)
+        {
+            return new ModOperationResult(false, $"调用 dlssnr_extract_model.exe 失败：{ex.Message}");
+        }
+    }
+
+    public string? FindAmdModelExtractorExe(string? extraSearchRoot = null)
+    {
+        var roots = new[]
+        {
+            extraSearchRoot,
+            GetPackageDirectory(PkgAmdnrOptiScaler),
+            ActiveWorkspaceRoot
+        };
+
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            {
+                continue;
+            }
+
+            var direct = Path.Combine(root, "model-tools", "dlssnr_extract_model.exe");
+            if (File.Exists(direct))
+            {
+                return direct;
+            }
+
+            var found = SafeFindFile(root, "dlssnr_extract_model.exe", maxDepth: 3);
+            if (!string.IsNullOrWhiteSpace(found))
+            {
+                return found;
+            }
+        }
+
+        return null;
     }
 
     public ModOperationResult ImportUserSuppliedBinary(string sourceFilePath, string? expectedFileName = null)
@@ -639,6 +932,19 @@ public sealed class GraphicsExtensionCatalogService
                             }
                         }
 
+                        // Multi-asset loose-file GitHub Releases (e.g. OpenNR-ReShade shipping amd-nr.addon64 + amd-nr-host64.exe + AMD_Neural_Feed.fx directly)
+                        var multiLooseMatches = MatchAllExpectedLooseAssets(spec, assetTuples);
+                        if (multiLooseMatches is not null)
+                        {
+                            return await DownloadLooseReleaseAssetsAsync(
+                                client,
+                                spec,
+                                multiLooseMatches,
+                                settings,
+                                statusProgress,
+                                ct).ConfigureAwait(false);
+                        }
+
                         (assetName, downloadUrl) = SelectBestReleaseAsset(assetTuples);
                     }
                 }
@@ -659,6 +965,49 @@ public sealed class GraphicsExtensionCatalogService
                     return new ModOperationResult(
                         false,
                         $"查询上游 GitHub Release 失败（HTTP {(int)metaResp.StatusCode}），请检查网络代理或使用「本地导入」。");
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(spec.OfficialReleaseApiOrDownloadUrl)
+                     && spec.OfficialReleaseApiOrDownloadUrl.StartsWith("https://gitlab.com/api/v4/", StringComparison.OrdinalIgnoreCase))
+            {
+                statusProgress?.Report($"正在查询 GitLab 最新构建版本：{spec.DisplayName}...");
+                using var metaResp = await client.GetAsync(spec.OfficialReleaseApiOrDownloadUrl, ct).ConfigureAwait(false);
+                if (!metaResp.IsSuccessStatusCode)
+                {
+                    return new ModOperationResult(
+                        false,
+                        $"查询上游 GitLab Release 失败（HTTP {(int)metaResp.StatusCode}），请切换至 CNB 国内加速源、检查代理或使用「本地导入」。");
+                }
+
+                var json = await metaResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
+                {
+                    var latest = doc.RootElement[0];
+                    if (latest.TryGetProperty("assets", out var assetsObj)
+                        && assetsObj.TryGetProperty("links", out var linksEl)
+                        && linksEl.ValueKind == JsonValueKind.Array)
+                    {
+                        var assetTuples = new List<(string Name, string Url)>();
+                        foreach (var link in linksEl.EnumerateArray())
+                        {
+                            var url = link.TryGetProperty("direct_asset_url", out var dEl) ? dEl.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(url))
+                            {
+                                url = link.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
+                            }
+                            var name = link.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                            if (!string.IsNullOrWhiteSpace(url))
+                            {
+                                var leaf = !string.IsNullOrWhiteSpace(name) && name.Contains('.')
+                                    ? name!
+                                    : Path.GetFileName(new Uri(url!).AbsolutePath);
+                                assetTuples.Add((leaf, url!));
+                            }
+                        }
+
+                        (assetName, downloadUrl) = SelectBestReleaseAsset(assetTuples);
+                    }
                 }
             }
 
@@ -1068,6 +1417,80 @@ public sealed class GraphicsExtensionCatalogService
                 }
             }
         }
+    }
+
+    private static IReadOnlyList<(string ExpectedRelativePath, string AssetName, string Url)>? MatchAllExpectedLooseAssets(
+        UpstreamPackageSpec spec,
+        IReadOnlyList<(string Name, string Url)> assets)
+    {
+        if (spec.ExpectedRelativeFiles.Count <= 1 || assets.Count == 0)
+        {
+            return null;
+        }
+
+        var matched = new List<(string ExpectedRelativePath, string AssetName, string Url)>();
+        foreach (var expected in spec.ExpectedRelativeFiles)
+        {
+            var expectedLeaf = Path.GetFileName(expected);
+            var hit = assets.FirstOrDefault(a =>
+                Path.GetFileName(a.Name).Equals(expectedLeaf, StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(hit.Url))
+            {
+                return null;
+            }
+            matched.Add((expected, hit.Name, hit.Url));
+        }
+
+        return matched;
+    }
+
+    private async Task<ModOperationResult> DownloadLooseReleaseAssetsAsync(
+        HttpClient client,
+        UpstreamPackageSpec spec,
+        IReadOnlyList<(string ExpectedRelativePath, string AssetName, string Url)> matchedAssets,
+        AppSettings settings,
+        IProgress<string>? statusProgress,
+        CancellationToken ct)
+    {
+        var pkgDir = GetPackageDirectory(spec.PackageId);
+        if (Directory.Exists(pkgDir))
+        {
+            try { Directory.Delete(pkgDir, recursive: true); } catch { }
+        }
+        Directory.CreateDirectory(pkgDir);
+
+        foreach (var (expectedRel, assetName, url) in matchedAssets)
+        {
+            var destPath = Path.Combine(pkgDir, expectedRel);
+            Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+            await DownloadWithProgressAsync(
+                client,
+                url,
+                destPath,
+                assetName,
+                sourceLabel: "GitHub / 官方源",
+                settings.ResolvedDownloadThreadCount,
+                statusProgress,
+                ct).ConfigureAwait(false);
+
+            var ext = Path.GetExtension(destPath).ToLowerInvariant();
+            if (ext is ".dll" or ".addon64" or ".asi")
+            {
+                var peCheck = DllInjectionService.ValidatePeFile(destPath);
+                if (!peCheck.IsValid)
+                {
+                    return new ModOperationResult(false, $"下载的组件校验未通过（{assetName}）：{peCheck.Message}");
+                }
+            }
+        }
+
+        WritePackageLicenseNotice(spec, pkgDir);
+        if (!IsPackageInstalled(spec.PackageId))
+        {
+            return new ModOperationResult(false, $"未能完整下载组件「{spec.DisplayName}」所需的全部文件。");
+        }
+
+        return new ModOperationResult(true, $"已在线下载并安装组件「{spec.DisplayName}」（共 {matchedAssets.Count} 个核心文件）。");
     }
 
     private static string? SafeFindFile(string rootDir, string fileName, int maxDepth)

@@ -674,6 +674,15 @@ public partial class ExtensionsViewModel : ObservableObject
 
             // Step 2: Auto-resolve or auto-discover required proprietary binaries (e.g. nvngx_dlssnr.dll) on user's PC
             var gpuTier = _cachedGpu?.PrimaryAdapter?.Tier ?? GpuArchitectureTier.Unknown;
+            if (route.TargetVendor == GpuVendor.Amd && route.UserSuppliedFileNames.Count == 0)
+            {
+                OneClickProgressText = Loc.Pick(
+                    "正在本机自动扫描 AMD 神经渲染权重或原版 nvngx_dlssnr.dll...",
+                    "Auto-scanning local PC for AMD neural weights or nvngx_dlssnr.dll...");
+                _ = await Task.Run(() =>
+                    _state.ExtensionCatalog.TryAutoDiscoverAndImportLocalProprietaryFile("nvngx_dlssnr.dll", gpuTier, gameDir));
+            }
+
             foreach (var propFile in route.UserSuppliedFileNames)
             {
                 OneClickProgressText = Loc.Pick(

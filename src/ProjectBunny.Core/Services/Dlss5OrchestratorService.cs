@@ -105,6 +105,7 @@ public sealed class Dlss5OrchestratorService
         var activeDir = _catalog.ActiveWorkspaceRoot;
         Directory.CreateDirectory(activeDir);
         var generatedFiles = new List<string>();
+        string? amdWeightsNote = null;
 
         try
         {
@@ -136,6 +137,34 @@ public sealed class Dlss5OrchestratorService
                 {
                     SafeCopyFile(gameDlss, destDlss);
                     generatedFiles.Add(destDlss);
+                }
+            }
+
+            if (route.TargetVendor == GpuVendor.Amd)
+            {
+                var weightsDir = _catalog.TryResolveLocalAmdWeightsDirectory(gameDirectory);
+                if (string.IsNullOrWhiteSpace(weightsDir))
+                {
+                    var localNvngx = _catalog.TryResolveProprietaryFile("nvngx_dlssnr.dll", gameDirectory);
+                    if (!string.IsNullOrWhiteSpace(localNvngx))
+                    {
+                        var extRes = _catalog.TryExtractAmdWeightsFromNvngxDll(localNvngx, activeDir);
+                        if (extRes.Success)
+                        {
+                            weightsDir = _catalog.AmdWeightsRoot;
+                            amdWeightsNote = $"（{extRes.Message}）";
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(weightsDir) && Directory.Exists(weightsDir))
+                {
+                    StageAmdWeightsIntoWorkspace(weightsDir, activeDir, generatedFiles);
+                    amdWeightsNote ??= "（已自动挂载本机 AMD 模型权重）";
+                }
+                else
+                {
+                    amdWeightsNote = "（提示：本机暂未检测到 AMD 模型权重；将官方 nvngx_dlssnr.dll 或已有权重包放到下载目录后重新启用，即可自动本地提取并挂载）";
                 }
             }
         }
@@ -253,7 +282,7 @@ public sealed class Dlss5OrchestratorService
 
         return new ModOperationResult(
             true,
-            $"已一键启用「{route.TitleZh}」！现在直接点击左侧「启动游戏」，进游戏后按 {route.OverlayHotkeyHint} 呼出面板即可查看效果。");
+            $"已一键启用「{route.TitleZh}」！现在直接点击左侧「启动游戏」，进游戏后按 {route.OverlayHotkeyHint} 呼出面板即可查看效果。{amdWeightsNote ?? string.Empty}");
     }
 
     public ModOperationResult DeactivateActiveRoute(AppSettings settings, string? gameDirectory = null)
@@ -887,15 +916,51 @@ public sealed class Dlss5OrchestratorService
             """;
     }
 
+    private static void StageAmdWeightsIntoWorkspace(string sourceWeightsRoot, string activeDir, List<string> generatedFiles)
+    {
+        foreach (var singleFile in new[] { "LmxxfNrRuntime.pak", "dlssnr_on_amd_weights.bin" })
+        {
+            var src = Path.Combine(sourceWeightsRoot, singleFile);
+            if (File.Exists(src))
+            {
+                var dest = Path.Combine(activeDir, singleFile);
+                if (!File.Exists(dest))
+                {
+                    SafeCopyFile(src, dest);
+                    generatedFiles.Add(dest);
+                }
+            }
+        }
+
+        var srcDlssnrDir = Path.Combine(sourceWeightsRoot, "dlssnr-amd");
+        if (Directory.Exists(srcDlssnrDir))
+        {
+            CopyDirectoryRecursive(srcDlssnrDir, Path.Combine(activeDir, "dlssnr-amd"), generatedFiles);
+        }
+    }
+
     private static string BuildDefaultReShadePresetIni(string activeDir)
     {
         var feedFx = Path.Combine(activeDir, "reshade-shaders", "Shaders", "DLSS5_Feed.fx");
-        return File.Exists(feedFx)
-            ? """
+        if (File.Exists(feedFx))
+        {
+            return """
               PreprocessorDefinitions=DLSS5_MV_PROVIDER=5
               Techniques=DLSS5_Feed@DLSS5_Feed.fx
               TechniqueSorting=DLSS5_Feed@DLSS5_Feed.fx
-              """
-            : string.Empty;
+              """;
+        }
+
+        var amdFeedFx = Path.Combine(activeDir, "AMD_Neural_Feed.fx");
+        var amdFeedInShaders = Path.Combine(activeDir, "reshade-shaders", "Shaders", "AMD_Neural_Feed.fx");
+        if (File.Exists(amdFeedFx) || File.Exists(amdFeedInShaders))
+        {
+            return """
+              Techniques=AMD_Neural_Feed@AMD_Neural_Feed.fx
+              TechniqueSorting=AMD_Neural_Feed@AMD_Neural_Feed.fx
+              """;
+        }
+
+        return string.Empty;
     }
 }
