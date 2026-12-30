@@ -95,6 +95,7 @@
 | **KB-084** | 含 2:1 长方形 UV 贴图的角色 Mod（如格莉丝 `BodyA` 原版 `2048×1024` / Mod `4096×2048`）在战斗/训练场状态下皮肤（肚皮）出现明显像素块与异常光照 | 战斗 8 槽位反虚化布局下，`pb_core.ini` 使用 `ps-t7->width == ps-t7->height` 判定 `$pb_censor = 1`，2:1 非正方形 `MaterialMap` 恒不满足导致 `$pb_censor` 误判为 `0`，`LightMap`/`MaterialMap` 整体错位一格 | 已根治 | `99786e`（格莉丝 `Grace_Comfortable_2.0.7z`） |
 | **KB-085** | 同角色双皮肤合一 Mod（如耀嘉音原皮+时装）仅原皮生效、时装全丢且连双皮共用 `Hair` 也丢失；跨角色多形态合集包（如挽昼艾尔妲+德蕾琪娜+林德薇恩 `3in1`）仅命中单一角色 | ① `Dx11ProfileMatcher` 单次仅选最高分单一 `(Profile, Skin)` 丢弃其余皮肤/角色；② 归属他皮的精确 IB（如 `02d8a2cb`）在主皮肤走模糊兜底误撞 `Hair` 触发越界保护连带跳过整个 `Hair` | 已根治 | `f2051f`（耀嘉音 `Astra_Yao_-_Luxurious_Seduction_(QD).7z`）与 `大中小挽昼 (3in1).zip` |
 | **KB-086** | 新版自包含 `ZZMS`（MergedSkeleton v2）角色 Mod（如知更鸟 `robin_honmei_knit_free_version.zip`）导入后整头与全身严重爆模拉伸炸裂三角面 | V4 原先仅识别旧版 `namespace = MergedSkeleton` 外部框架，未识别自包含 `ZZMS`（`ResourceZZMS_Components` + `CommandListZZMS_Skin_*` + `ResourceZZMS_SkinPosition/Blend/Params_*`），导致 `Hair` 内联蒙皮与 `Body` 合并骨架双双漏建 `PreSkin`，新 IB 跨拓扑读取原版 VB0 | 已根治 | `robin_honmei_knit_free_version.zip`（知更鸟自包含 `ZZMS`） |
+| **KB-087** | 经 `[System] extra_libraries` 同时挂载 ReShade + DLSS 5 NR / RenoDX 与 Project Bunny `d3d12.dll` 时出现三类症状：① `ReShade64.dll` 拒载（`err=1114`）；② 3D Mod 全部失效或启动崩溃；③ 登录进主城后在 `d3d12core.dll+0x232f36` / `nvwgf2umx.dll+0x85b557` 报 `0xc0000005` 并死锁卡死 | ① 非 `.asi` 名触发 ReShade 根目录 `ReShade.ini` 检查；② `D3D12ProxyRuntime::Initialize` 提前清零 `gDeferredInitPending` 致 `DXGIHooks::Install()` 与 `extra_libraries` 并发产生交叉 COM 包装层；③ `d3d12.dll` 缺标准 `IID_ReShadeUnwrappedObject` 且 `dlss5-nr` 从 `NVSDK_NGX_Parameter` 取出 `Output/Depth/MotionVectors`（含拷贝型深度图）时默认其已是原生 `ID3D12Resource*`，直接传入原生 `ResourceBarrier` / `CopyResource` | 已根治 | 实机验证（`d3d12.dll` `v1.3.54.2` @ `ace4ffd` + `ModManager` `v3.1.0`） |
 
 ---
 
@@ -1542,6 +1543,24 @@
   - **PreSkin 组装与发射**（`PreSkinPlanAssemblyPass.cs`、`V4PreSkinEmitter.cs`、`V4CompiledPlan.cs`、`Dx11ProfileMatcher.cs`）：透传合并骨骼上限防 187 骨越界拦截，通过 `PaletteResourceOverride` 将合并 `Bone64` 调色板直接喂给现成 `generic_lbs_skin_dx12.cso`；
   - **回归单测**：`V4ZzmiMergedSkeletonTests.SelfContainedZzms_MergedSkeletonV2_AssemblesAnchoredPaletteAndSkinsBodyAndHair` 及 `GenericBridgeShaders_ExistInBundledDirectory_AndHaveRetailSignedSm6Dxil`（全量 `492/492` 通过）。
 - **适用边界**：所有采用新一代自包含 `ZZMS`（`ResourceZZMS_Components` + `CommandListZZMS_Skin_*` + `Shaders/MergedSkeleton_*.hlsl`）合并骨架导出的 DX11 角色 Mod。
+
+### KB-087：ReShade + DLSS 5 NR / RenoDX 与 Project Bunny `d3d12.dll` 共存启动竞态、`0xc0000005` 与死锁
+- **实机症状**：
+  - 隔离目录加载 `ReShade64.dll` 报 `ERROR_DLL_INIT_FAILED (1114)`；
+  - 改名加载后出现交叉 COM 层导致全部 3D Mod 失效或创建 SwapChain 时崩溃；
+  - 修复启动竞态后，进城触发 DLSS 5 NR（`v16.0.0-beta.15`）在 `nr_step=game/guides_copy` 阶段先后于 `d3d12core.dll+0x232f36`（`ResourceBarrier`）与 `nvwgf2umx.dll+0x85b557`（`depth_adopted` 拷贝型深度图）触发 `0xc0000005`，SEH 捕获后未释放 `inside=1` 锁导致 `ResizeBuffers` 永久卡死。
+- **取证与排查过程**：
+  1. 查阅 ReShade `dll_main.cpp`：名为 `ReShade64.dll` 时 `default_base_to_target_executable_path=true`，游戏根目录无 `ReShade.ini` 直接返回 `FALSE`；改名为 `ReShade64.asi` 后 `is_asi=true`，基路径锁定为自身所在隔离目录。
+  2. 独立探针与 `d3d12_log.txt` 确认：`D3D12ProxyRuntime::Initialize()` 在 `DX12Runtime::Initialize()` 之前就执行 `gDeferredInitPending.store(false)`，使工作线程并发执行 `DXGIHooks::Install()`，导致 ReShade 挂在 `PB_FactoryWrapper` 外层而 `PB_DeviceWrapper` 在 ReShade 外层（X 形交叉层次）。
+  3. 对 `dlss5-nr.addon64` 反汇编 `0x1ee220` 与 `0xde5654` 发现：ReShade 生态通用解包 GUID 为 `IID_UnwrappedObject`（`{7F2C9A11-3B4E-4D6A-812F-5E9CD37A1B42}`），但因 ReShade 本身**从不包装 `ID3D12Resource`**，`dlss5-nr` 从 `NVSDK_NGX_Parameter` 读取 `Output` / `Depth` / `MotionVectors` 时不会调用 `QueryInterface(IID_UnwrappedObject)`，直接把 `PB::ResourceWrapper*` 送入原生 `ID3D12GraphicsCommandList::ResourceBarrier`；且《绝区零》传给 DLSS 的 `Depth` 为 `Flags=NONE` 的纯 GPU 拷贝深度图，仅放行 `RT|DS|UAV` 仍会漏网。
+- **根本原因**：① ReShade `.dll` vs `.asi` 基路径规则；② `D3D12Proxy` 延迟初始化标志过早清零引发的钩子顺序竞态；③ 外挂图形中间件（ReShade / DLSS 5 NR / RenoDX / OptiScaler）在 NGX/Streamline 钩子中默认所有 GPU `ID3D12Resource*` 均未包装，而 Project Bunny 原先无条件用 `ResourceWrapper` 包装了全部纹理。
+- **通用修复方案**（运行时 Commit `ace4ffd` + 管理器 Commit `82275ba`）：
+  - **隔离托管命名**（`Dlss5OrchestratorService.cs`）：将隔离区 ReShade 入口统一托管为 `ReShade64.asi`，并修复 `OpenZipOrSfxStream` 惰性校验与文件占用异常保护；
+  - **消除初始化竞态**（`D3D12Proxy.cpp`）：将 `gDeferredInitPending.store(false)` 后移至 `DX12Runtime::Initialize()` 完成后并在 `EnsureInitialized()` 增加完成态早退，保证 `extra_libraries` 先完成挂钩、`DXGIHooks::Install()` 在外层干净链式接管；
+  - **标准解包接口**（`DX12WrapperCore.h` 及 6 份核心包装头）：实现递归 `IID_ReShadeUnwrappedObject`（`{7F2C9A11-3B4E-4D6A-812F-5E9CD37A1B42}`），单跳穿透 ReShade 代理直达底层原生对象；
+  - **纯 GPU 纹理原生透传**（`DX12ExtraLibraries.h` / `DX12DeviceWrapper.h`）：新增无锁 `HasLoadedModules()`；当 `extra_libraries` 已加载外部中间件时，`TryWrapResource` 对 `DEFAULT` 堆纯 GPU 纹理（含 `RT/DS/UAV`、拷贝型深度图与 BackBuffer）直接返回原生 `ID3D12Resource*`，所有 Buffer 仍保持完整包装，Project Bunny 全部 `gResourceByPtr` / 静态与动态贴图替换 / F10 热重载链路无缝兼容；
+  - **回归测试**：`parity_tests_h8.cpp`（`H8-02`）新增 `IID_ReShadeUnwrappedObject` 与外挂中间件 GPU 纹理原生透传 WARP 测试（`PASS parity-h8-02-ssmt-overlay-language-reshade-swapchain`）。
+- **适用边界**：适用于所有通过 `[System] extra_libraries` 与 Project Bunny DX12 运行时共存的 ReShade（含 DLSS 5 NR / RenoDX Add-on）及 OptiScaler / Streamline 图形增强中间件。
 
 ---
 
