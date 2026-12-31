@@ -1054,7 +1054,10 @@ public sealed class GraphicsExtensionCatalogService
         }
         catch (Exception ex)
         {
-            return new ModOperationResult(false, $"在线拉取「{spec.DisplayName}」失败：{ex.Message}");
+            var detail = ex.InnerException is not null && !string.Equals(ex.InnerException.Message, ex.Message, StringComparison.Ordinal)
+                ? $"{ex.Message} ({ex.InnerException.Message})"
+                : ex.Message;
+            return new ModOperationResult(false, $"在线拉取「{spec.DisplayName}」失败：{detail}");
         }
         finally
         {

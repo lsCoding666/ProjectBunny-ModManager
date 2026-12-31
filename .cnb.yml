@@ -165,6 +165,102 @@ main:
 
             printf '[]' > "${WORKDIR}/packages.json"
 
+            # Load previous live manifest so transient upstream failures never wipe existing mirrored packages
+            PREV_MANIFEST="${WORKDIR}/prev-manifest.json"
+            if ! curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 10 --max-time 20 \
+              -H "Cache-Control: no-cache" \
+              "https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${MIRROR_TAG}/extensions-manifest.json" \
+              -o "${PREV_MANIFEST}"; then
+              printf '{"packages":[]}' > "${PREV_MANIFEST}"
+            fi
+
+            # Helper: fetch GitHub latest release metadata via REST API, with automatic HTML web fallback on 403/429 rate limits
+            fetch_github_release_json() {
+              _repo="$1"
+              _out="$2"
+              _tmp="${_out}.tmp"
+              _hdr="${_out}.hdr"
+              _html="${_out}.html"
+              _exp="${_out}.expanded.html"
+              _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+
+              if [ -n "${_gh_tok}" ]; then
+                if curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                  -H "Authorization: Bearer ${_gh_tok}" \
+                  "https://api.github.com/repos/${_repo}/releases/latest" \
+                  -o "${_tmp}" && jq -e '.tag_name and (.tag_name | length > 0)' "${_tmp}" >/dev/null 2>&1; then
+                  mv "${_tmp}" "${_out}"
+                  return 0
+                fi
+              else
+                if curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 45 \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                  "https://api.github.com/repos/${_repo}/releases/latest" \
+                  -o "${_tmp}" && jq -e '.tag_name and (.tag_name | length > 0)' "${_tmp}" >/dev/null 2>&1; then
+                  mv "${_tmp}" "${_out}"
+                  return 0
+                fi
+              fi
+
+              echo "GitHub REST API unavailable/rate-limited for ${_repo}; falling back to web release page..." >&2
+              _final_url="$(curl -fsSL -L --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 \
+                -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                -D "${_hdr}" \
+                -o "${_html}" \
+                -w '%{url_effective}' \
+                "https://github.com/${_repo}/releases/latest" || true)"
+
+              _tag=""
+              if [ -n "${_final_url}" ]; then
+                _tag="$(printf '%s' "${_final_url}" | sed -nE 's|.*/releases/tag/([^/?#]+).*|\1|p' | head -n 1)"
+              fi
+              if [ -z "${_tag}" ] && [ -s "${_html}" ]; then
+                _tag="$(grep -oE '/releases/tag/[^"/?#<>[:space:]]+' "${_html}" | head -n 1 | sed -E 's|^/releases/tag/||' || true)"
+              fi
+              if [ -z "${_tag}" ]; then
+                rm -f "${_tmp}" "${_hdr}" "${_html}" "${_exp}"
+                return 1
+              fi
+
+              if curl -fsSL -L --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 \
+                -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                "https://github.com/${_repo}/releases/expanded_assets/${_tag}" \
+                -o "${_exp}" 2>/dev/null; then
+                cat "${_exp}" >> "${_html}"
+              fi
+
+              _assets_json="$(grep -oE 'href=["'\''](/[^"'\'']+/releases/download/[^"'\'']+)["'\'']' "${_html}" \
+                | sed -E 's/^href=["'\'']([^"'\'']+)["'\'']$/\1/' \
+                | sed 's/&amp;/\&/g' \
+                | sort -u \
+                | jq -R -s '
+                    split("\n")
+                    | map(select(length > 0))
+                    | map({
+                        name: (split("/")[-1] | split("?")[0] | split("#")[0]),
+                        browser_download_url: ("https://github.com" + .)
+                      })
+                  ')"
+
+              jq -n \
+                --arg tag "${_tag}" \
+                --arg html "https://github.com/${_repo}/releases/tag/${_tag}" \
+                --arg tarball "https://github.com/${_repo}/archive/refs/tags/${_tag}.tar.gz" \
+                --argjson assets "${_assets_json}" \
+                '{
+                  tag_name: $tag,
+                  html_url: $html,
+                  tarball_url: $tarball,
+                  assets: $assets
+                }' > "${_out}"
+
+              rm -f "${_tmp}" "${_hdr}" "${_html}" "${_exp}"
+              jq -e '.tag_name and (.assets | length > 0)' "${_out}" >/dev/null 2>&1
+            }
+
             # Format: PACKAGE_ID|GH_OWNER_REPO|INCLUDE_GPL_SOURCE
             cat <<'EOF' > "${WORKDIR}/targets.txt"
             optiscaler-f5-dlssnr|janblade/OptiScaler-F5-DLSSNR-Multipass|true
@@ -182,11 +278,7 @@ main:
 
               echo "Checking upstream ${PKG_ID} (${GH_REPO})..."
               REL_JSON="${WORKDIR}/${PKG_ID}-release.json"
-              if ! curl -fsSL --retry 4 --retry-delay 4 --retry-all-errors --connect-timeout 15 --max-time 60 \
-                -H "Accept: application/vnd.github+json" \
-                -H "User-Agent: pbmm-cnb-extensions-mirror" \
-                "https://api.github.com/repos/${GH_REPO}/releases/latest" \
-                -o "${REL_JSON}"; then
+              if ! fetch_github_release_json "${GH_REPO}" "${REL_JSON}"; then
                 echo "WARNING: Failed to query GitHub release metadata for ${GH_REPO}; skipping ${PKG_ID}." >&2
                 continue
               fi
@@ -321,11 +413,7 @@ main:
             # Mirror OpenNR-ReShade (MIT, https://github.com/zmodelerlover/OpenNR-ReShade) loose x64 assets as a single verified ZIP
             echo "Checking upstream opennr-reshade (zmodelerlover/OpenNR-ReShade)..."
             ONR_REL_JSON="${WORKDIR}/opennr-reshade-release.json"
-            if curl -fsSL --retry 4 --retry-delay 4 --retry-all-errors --connect-timeout 15 --max-time 60 \
-              -H "Accept: application/vnd.github+json" \
-              -H "User-Agent: pbmm-cnb-extensions-mirror" \
-              "https://api.github.com/repos/zmodelerlover/OpenNR-ReShade/releases/latest" \
-              -o "${ONR_REL_JSON}"; then
+            if fetch_github_release_json "zmodelerlover/OpenNR-ReShade" "${ONR_REL_JSON}"; then
               ONR_TAG="$(jq -r '.tag_name // empty' "${ONR_REL_JSON}")"
               ONR_HTML_URL="$(jq -r '.html_url // empty' "${ONR_REL_JSON}")"
               if [ -n "${ONR_TAG}" ]; then
@@ -427,6 +515,15 @@ main:
             else
               echo "WARNING: Failed to query mochizuki0323/DLSSNR-AMD GitLab release; skipping dlssnr-amd-reshade." >&2
             fi
+
+            # Preserve any previously mirrored package entry whose upstream check/download failed transiently
+            jq -s '
+              (.[0] // []) as $cur |
+              (.[1].packages // []) as $prev |
+              ($cur | map(.packageId)) as $curIds |
+              $cur + ($prev | map(select((.packageId as $id | ($curIds | index($id))) == null)))
+            ' "${WORKDIR}/packages.json" "${PREV_MANIFEST}" > "${WORKDIR}/packages.merged.json"
+            mv "${WORKDIR}/packages.merged.json" "${WORKDIR}/packages.json"
 
             PKG_COUNT="$(jq 'length' "${WORKDIR}/packages.json")"
             if [ "${PKG_COUNT}" -eq 0 ]; then
