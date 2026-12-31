@@ -273,7 +273,12 @@ public partial class MainWindow : FluentWindow
         if (ask != System.Windows.MessageBoxResult.Yes) return;
 
         var sr = _state.SkillInstaller.InstallBundledSkill(SkillInstallerService.DefaultBundledSkillName, overwrite: true);
-        _state.Notify(Loc.Pick("配套组件同步完成", "Companion Sync Complete"), sr.Message);
+        _state.Notify(
+            sr.Success
+                ? Loc.Pick("配套组件同步完成", "Companion Sync Complete")
+                : Loc.Pick("配套组件同步失败", "Companion Sync Failed"),
+            sr.Message,
+            isError: !sr.Success);
         await _mainVm.RefreshStatusAsync();
     }
 
@@ -516,10 +521,13 @@ public partial class MainWindow : FluentWindow
                 var outZip = Path.Combine(
                     outDir,
                     Dx11AutoConverterService.BuildOutputZipFileName(Path.GetFileNameWithoutExtension(file), selectedEngine));
+                var texCompMode = _state.Settings.ResolvedTextureCompressionMode;
                 var conv = await Task.Run(() => converter.ConvertToDx12Zip(
                     file,
                     outZip,
-                    new AutoConvertOptions(EngineVersion: selectedEngine)));
+                    new AutoConvertOptions(
+                        EngineVersion: selectedEngine,
+                        TextureCompression: texCompMode)));
                 if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                 {
                     await _installedVm.InstallZipFileAsync(conv.OutputDx12ZipPath, overwriteExisting: true);

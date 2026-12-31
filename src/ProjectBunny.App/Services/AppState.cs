@@ -12,6 +12,12 @@ namespace ProjectBunny.App.Services;
 public sealed class AppState : IDisposable
 {
     private GameBananaApiClient _apiClient;
+    private FileSystemWatcher? _settingsWatcher;
+    private Timer? _settingsReloadDebounceTimer;
+    private readonly object _settingsWatcherGate = new();
+    private string? _lastObservedSettingsJson;
+    private DateTime _suppressExternalReloadUntilUtc = DateTime.MinValue;
+    private bool _disposed;
 
     public DiscoveredInstallation? PendingUpgradeTarget { get; private set; }
 
@@ -77,6 +83,9 @@ public sealed class AppState : IDisposable
             Runtime,
             isolatedRoot is not null ? Path.Combine(isolatedRoot, "legacy-cleanups") : null);
         _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
+        _lastObservedSettingsJson = TryReadFileText(SettingsService.SettingsPath);
+        SettingsService.Saved += OnLocalSettingsSaved;
+        StartSettingsWatcher();
     }
 
     public SettingsService SettingsService { get; }
@@ -102,6 +111,7 @@ public sealed class AppState : IDisposable
 
     public event Action<string, string, bool>? NotificationRequested;
     public event Action? SettingsChanged;
+    public event Action? ExternalSettingsReloaded;
     public event Action? InstalledModsChanged;
     public event Action? PendingModsChanged;
     public event Action? ProfilesChanged;
@@ -115,7 +125,9 @@ public sealed class AppState : IDisposable
     public void SaveSettings(AppSettings updated, bool rebuildNetworkClient = false)
     {
         Settings = updated;
+        _suppressExternalReloadUntilUtc = DateTime.UtcNow.AddMilliseconds(800);
         SettingsService.Save(Settings);
+        _lastObservedSettingsJson = TryReadFileText(SettingsService.SettingsPath);
         ModService = new Dx12ModService(
             PipeClient,
             Launcher,
@@ -131,6 +143,132 @@ public sealed class AppState : IDisposable
         }
 
         SettingsChanged?.Invoke();
+    }
+
+    public void ReloadSettingsFromDisk(bool notifyExternal = true)
+    {
+        if (_disposed) return;
+        var currentText = TryReadFileText(SettingsService.SettingsPath);
+        if (currentText is null) return;
+
+        var reloaded = SettingsService.Load();
+        var oldProxyMode = Settings.ResolvedProxyMode;
+        var oldHttpProxy = Settings.HttpProxy;
+
+        Settings = reloaded;
+        _lastObservedSettingsJson = currentText;
+        ModService = new Dx12ModService(
+            PipeClient,
+            Launcher,
+            Settings.CharacterCatalogPath,
+            installedModsDirectory: Settings.InstalledModsDirectory);
+        Elevation = new ElevationService(ModService);
+
+        if (!string.Equals(oldProxyMode, Settings.ResolvedProxyMode, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(oldHttpProxy, Settings.HttpProxy, StringComparison.Ordinal))
+        {
+            var old = _apiClient;
+            _apiClient = new GameBananaApiClient(Settings.HttpProxy, proxyMode: Settings.ResolvedProxyMode);
+            old.Dispose();
+        }
+
+        SettingsChanged?.Invoke();
+        if (notifyExternal)
+        {
+            ExternalSettingsReloaded?.Invoke();
+        }
+    }
+
+    private void OnLocalSettingsSaved(string savedJson)
+    {
+        _suppressExternalReloadUntilUtc = DateTime.UtcNow.AddMilliseconds(800);
+        _lastObservedSettingsJson = savedJson;
+    }
+
+    private void StartSettingsWatcher()
+    {
+        try
+        {
+            var settingsPath = SettingsService.SettingsPath;
+            var dir = Path.GetDirectoryName(settingsPath);
+            var fileName = Path.GetFileName(settingsPath);
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(fileName)) return;
+
+            Directory.CreateDirectory(dir);
+            _settingsReloadDebounceTimer = new Timer(OnSettingsReloadDebounceElapsed, null, Timeout.Infinite, Timeout.Infinite);
+            var watcher = new FileSystemWatcher(dir, fileName)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                IncludeSubdirectories = false,
+                EnableRaisingEvents = true
+            };
+            watcher.Changed += OnSettingsFileEvent;
+            watcher.Created += OnSettingsFileEvent;
+            watcher.Renamed += OnSettingsFileEvent;
+            _settingsWatcher = watcher;
+        }
+        catch
+        {
+            // Non-fatal: GUI continues working without external hot-refresh.
+        }
+    }
+
+    private void OnSettingsFileEvent(object sender, FileSystemEventArgs e)
+    {
+        if (_disposed) return;
+        if (DateTime.UtcNow < _suppressExternalReloadUntilUtc) return;
+
+        lock (_settingsWatcherGate)
+        {
+            if (_disposed) return;
+            _settingsReloadDebounceTimer?.Change(300, Timeout.Infinite);
+        }
+    }
+
+    private void OnSettingsReloadDebounceElapsed(object? state)
+    {
+        if (_disposed) return;
+        if (DateTime.UtcNow < _suppressExternalReloadUntilUtc) return;
+
+        var currentText = TryReadFileText(SettingsService.SettingsPath);
+        if (string.IsNullOrWhiteSpace(currentText)
+            || string.Equals(currentText, _lastObservedSettingsJson, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null)
+        {
+            _ = dispatcher.BeginInvoke(() => ReloadSettingsFromDisk(notifyExternal: true));
+        }
+        else
+        {
+            ReloadSettingsFromDisk(notifyExternal: true);
+        }
+    }
+
+    private static string? TryReadFileText(string path)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                return sr.ReadToEnd();
+            }
+            catch (IOException)
+            {
+                Thread.Sleep(50);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+        return null;
     }
 
     public void ClearPendingUpgradeTarget() => PendingUpgradeTarget = null;
@@ -286,6 +424,19 @@ public sealed class AppState : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        SettingsService.Saved -= OnLocalSettingsSaved;
+        lock (_settingsWatcherGate)
+        {
+            _settingsReloadDebounceTimer?.Dispose();
+            _settingsReloadDebounceTimer = null;
+        }
+        if (_settingsWatcher is not null)
+        {
+            _settingsWatcher.EnableRaisingEvents = false;
+            _settingsWatcher.Dispose();
+            _settingsWatcher = null;
+        }
         _apiClient.Dispose();
     }
 }

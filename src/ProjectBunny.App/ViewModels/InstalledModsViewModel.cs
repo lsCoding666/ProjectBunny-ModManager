@@ -967,10 +967,13 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                     var outZip = Path.Combine(
                         outDir,
                         Dx11AutoConverterService.BuildOutputZipFileName(Path.GetFileNameWithoutExtension(file), selectedEngine));
+                    var texCompMode = _state.Settings.ResolvedTextureCompressionMode;
                     var conv = await Task.Run(() => converter.ConvertToDx12Zip(
                         file,
                         outZip,
-                        new AutoConvertOptions(EngineVersion: selectedEngine)));
+                        new AutoConvertOptions(
+                            EngineVersion: selectedEngine,
+                            TextureCompression: texCompMode)));
                     if (conv.Success && !string.IsNullOrWhiteSpace(conv.OutputDx12ZipPath))
                     {
                         await InstallZipFileAsync(conv.OutputDx12ZipPath, overwriteExisting: true);

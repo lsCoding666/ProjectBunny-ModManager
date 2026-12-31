@@ -6,7 +6,7 @@
 
 > 底层 DX12 注入加载器基于 [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) 及原生 2.0 / PreSkin 分支（[lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)）。
 >
-> 🚀 **核心亮点：内置全新 Converter V4 图编译器（默认启用）+ 68 角色 / 103 套官方皮肤指纹库**，绝大部分 DX11 角色 Mod（含多变体合集、形态键变形、双通道薄纱镂空、4K 离屏 PBR 烘焙与 2D 交互菜单）均可**免抓帧、免 AI 一键自动转换并实时热重载生效**！
+> 🚀 **核心亮点：内置全新 Converter V4 图编译器（默认启用）+ 68 角色 / 103 套官方皮肤 / 807 部位指纹库**，绝大部分 DX11 角色 Mod（含多变体合集、形态键变形、`MPhysics` 骨骼弹簧物理、`PB_DXIL_INLINE_V2` 像素级 1:1 实时 `ShaderRegex` 丝袜/材质内联、双通道薄纱镂空、4K 离屏 PBR 烘焙与 2D 交互菜单）均可**免抓帧、免 AI 一键自动转换并实时热重载生效**！
 >
 > 📖 **完整上手教程与常见问题请阅读：[使用说明文档（docs/USER_GUIDE.md）](docs/USER_GUIDE.md)** · **了解技术演进：[V3 vs V4 技术路线对比（docs/CONVERTER_V3_VS_V4.md）](docs/CONVERTER_V3_VS_V4.md)**
 
@@ -26,7 +26,7 @@
 ### 3. 已安装 DX12 Mod（按角色分组、混搭部件、原版启动与 F10 热重载）
 ![已安装 DX12 Mod](docs/screenshots/01-installed-mods.jpg)
 
-### 4. 角色皮肤指纹库 & 免重启极速探测建档（68 角色 · 103 官方皮肤）
+### 4. 角色皮肤指纹库 & 免重启极速探测建档（68 角色 · 103 官方皮肤 · 807 部位）
 | 内置全量角色指纹库 & 在线更新 | 免重启极速探测建档（`Ctrl+Alt+F9`） |
 | --- | --- |
 | ![角色皮肤指纹库](docs/screenshots/15-character-profiles.jpg) | ![免重启极速探测建档](docs/screenshots/18-live-skin-probe.jpg) |
@@ -49,10 +49,11 @@
 - **全新 Converter V4 图编译器 × DX12 原生 2.0 运行时（默认开启，免 AI 一键自动转换）**
   - **强类型 INI AST + 跨文件符号消解**：彻底告别脆弱的行级正则，自动容错修复社区野生 INI 语法，完整支持多文件共享命名空间（含 `include = DISABLED*.ini` 拆分包）、中文标识符与早期 `merged.ini` 多变体异构顶点数合集包；
   - **HLSL 字节码反射 + 零售签名 SM6 预编译**：离线调用 `d3dcompiler_47` + `dxcompiler/dxil` 按纯数据流拓扑识别着色器语义（100% 免疫文件名混淆），自动串联形态键/表情变形 CS 与零拷贝 `raw40` 单次 PreSkin，并将 4K 离屏 MRT PBR 烘焙提升至 `[Present]` 按需脏缓存执行（`cache_on_iniparams = auto`，参数未变帧零 GPU 开销）；
-  - **`ShaderRegex` 意图降维 & 材质防错配**：自动将双通道硬镂空 + 半透明薄纱降维至零 DLSS 残影延迟管线，原生支持 ZZZ 3.4+ `ps-t7` 14 层丝袜 `Texture2DArray` 替换并自动保护原生丝袜 LUT 不被 2D `EmptyGlowMap` 覆盖，自动重定位跨部位 `vs-cb1` 光腿子绘制与钳制单骨刚体越界权重；
+  - **`ShaderRegex` 实时内联、物理与材质防错配**：主路径通过 **`PB_DXIL_INLINE_V2`**（16 槽 `space120` `ps_aux_slots` + 六锚点 SESE DXIL 内联，自动回退离屏 3 节点光学基烘焙）像素级 1:1 还原 DX11 `ShaderRegex` 丝袜/油光/边缘光与 RabbitFX 发光纹身协同；原生支持 **`MPhysics` 持久化状态骨骼弹簧物理**、双通道硬镂空 + 半透明薄纱、ZZZ 3.4+ `ps-t7` 14 层丝袜 `Texture2DArray` 替换及 `format == 10` 浮点漫反射守卫，自动重定位跨部位 `vs-cb1` 光腿子绘制与钳制单骨刚体越界权重；
+  - **两级可选自动贴图压缩（默认 `Off`）**：设置页与 CLI 支持 `Off` / `Balanced`（4K 上限）/ `Compact`（面部 4K + 其余 3D 2K 非对称上限）——Tier 1 纯 C# 无损剥离 Mip-0，Tier 2 调度内置 `texconv.exe` 并行 GPU DirectCompute BC7 编码，硬豁免 2D UI、`cs-t*` 锁维与 16-bit 精密贴图并严格隔离 PNG sRGB/Linear 色彩空间；
   - **三档引擎切换 + 严格离线门禁**：支持 **V4 图编译（默认） / Auto 智能升级 / V3 经典** 实时切换，V4 产物自动带 `-v4` / `(DX12 v4)` 标识（覆盖安装自动平滑升级旧 `-v3` 目录并继承衣橱预设），每次转换输出 `.conversion-report.json` 并强制通过变量与替换 IB 完整性自检（`v3-missing-replacement-ib`），阻断坏包进游戏；
   - **配套 `d3d12.dll` 五大零热路径劣化原语（P1–P5）**：保持 `descriptor_native_palette_views = 1` 满血帧率的同时，原生支持图形管线 `Buffer<T>` SRV、`[Present]` 多渲染目标离屏烘焙、`Texture2DArray` 直驱替换、Compute 脏缓存与 Windows 11 SwapChain 生命周期保护。
-- **内置 68 角色 / 103 官方皮肤指纹库 & 免重启实时建档**
+- **内置 68 角色 / 103 官方皮肤 / 807 部位指纹库 & 免重启实时建档**
   - 内置全量角色皮肤指纹库与原生 `DX12 ↔ DX11` 哈希桥接，支持随时点击 **「在线更新指纹库」**；
   - 遇到新角色或新官方皮肤时，无需重启游戏关闭门控；在游戏内切出角色后按 **`Ctrl+Alt+F9`**（或点「免重启极速探测建档」）即可秒级提取纯净角色部件与 DX11 桥接哈希并覆盖入库；
   - 仅极少数无法自动处理的复杂包（如纯 DX11 外部特效或特殊物理脚本）才会标记为 **「需 AI 移植」** 并提供一键复制指令，无缝衔接内置 `port-dx12-mods` AI Skill。
@@ -65,7 +66,7 @@
   - 拖拽 DX11 或 DX12 压缩包均可直接识别处理（DX11 包自动走 V4 转换导入），按角色分组展示预览图、来源链接、混搭部件与 INI 热键表；写入 `d3dx.ini` 强制使用 Windows 反斜杠 `\`，自动互斥停用同角色冲突项，并通过命名管道支持运行中 F10 热重载。
 - **网络代理自动检测、运行时四件套部署与 `--profile` 隔离模式**
   - 默认启用 **「自动检测系统代理（推荐）」**，自动读取 Windows 系统代理并在运行中实时热切换（开关代理软件无需重启管理器）；
-  - 自动检测并一键部署最新版 Project Bunny DX12 运行时四件套（`d3d12.dll`、`dxcompiler.dll`、`dxil.dll`、`runtime-meta.json`）与标准 `d3dx.ini`；
+  - 自动检测并一键部署最新版 Project Bunny DX12 运行时组件（`d3d12.dll`、`dxcompiler.dll`、`dxil.dll`、`runtime-meta.json`、`texconv.exe` 及开源协议声明）与标准 `d3dx.ini`；
   - 内置 GameBanana API v11 浏览器（角色筛选、NSFW 模糊遮罩、MD5 校验与自动归档），原生支持**简体中文 / English** 双语切换与 `--profile <name> [--reset-profile] [--isolated-skills]` 隔离配置档。
 
 ---
@@ -89,9 +90,12 @@
 # 查看环境健康状态、v3 门控、运行 PID 与待转换队列统计
 pbmm status --json
 
-# Converter V4 一键预检、自动转换并安装启用（支持 .zip / .7z / .rar / 目录 / PendingId）
+# Converter V4 一键预检、自动转换并安装启用（支持 .zip / .7z / .rar / 目录 / PendingId 与可选贴图压缩）
 pbmm convert check <dx11-mod.7z> --converter v4 --json
-pbmm convert run <dx11-mod.7z> --converter v4 --install --enable --json
+pbmm convert run <dx11-mod.7z> --converter v4 --texture-compression off --install --enable --json
+
+# 启动 stdio MCP Server（供 AI Agent 直接调用，无需开启 GUI）
+pbmm mcp
 
 # 已装 Mod 离线诊断（含变量声明与替换 IB 完整性检查）与批量语料回归对账
 pbmm diagnose <modId> --json

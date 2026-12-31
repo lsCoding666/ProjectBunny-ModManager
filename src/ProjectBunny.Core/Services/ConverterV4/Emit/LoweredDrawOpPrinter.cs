@@ -154,6 +154,53 @@ internal static class LoweredDrawOpPrinter
                     .Append('\n');
                 break;
 
+            case KmcParamOp kp:
+                sb.Append(pad)
+                    .Append(kp.PbVarOrResource)
+                    .Append(" = ")
+                    .Append(kp.ValueExpr)
+                    .Append('\n');
+                break;
+
+            case KmcClearOp:
+                sb.Append(pad)
+                    .Append("run = ")
+                    .Append(Dx12ModService.SharedKmcClearCommandListName)
+                    .Append('\n');
+                break;
+
+            case KmcSetParamsOp:
+                sb.Append(pad)
+                    .Append("run = ")
+                    .Append(Dx12ModService.SharedKmcSetParamsCommandListName)
+                    .Append('\n');
+                break;
+
+            case KmcDrawOp kd:
+                if (kd.Count is null)
+                {
+                    sb.Append(pad).Append(Dx12ModService.SharedKmcAutoVarName).Append(" = 1\n");
+                    sb.Append(pad).Append("run = ").Append(Dx12ModService.SharedKmcDrawCommandListName).Append('\n');
+                }
+                else
+                {
+                    sb.Append(pad).Append(Dx12ModService.SharedKmcCountVarName).Append(" = ").Append(kd.Count.Value).Append('\n');
+                    sb.Append(pad).Append(Dx12ModService.SharedKmcStartVarName).Append(" = ").Append(kd.Start).Append('\n');
+                    if (kd.BaseVertex != 0)
+                    {
+                        sb.Append(pad).Append(Dx12ModService.SharedKmcBaseVarName).Append(" = ").Append(kd.BaseVertex).Append('\n');
+                    }
+                    sb.Append(pad).Append("run = ").Append(Dx12ModService.SharedKmcDrawCommandListName).Append('\n');
+                }
+                break;
+
+            case KmcResetOp:
+                sb.Append(pad)
+                    .Append("run = ")
+                    .Append(Dx12ModService.SharedKmcResetCommandListName)
+                    .Append('\n');
+                break;
+
             case RunOp run:
                 sb.Append(pad)
                     .Append(FormatPhase(run.Phase))

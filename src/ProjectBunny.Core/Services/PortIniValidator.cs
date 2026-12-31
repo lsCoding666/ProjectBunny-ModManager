@@ -224,7 +224,13 @@ public static class PortIniValidator
                     || targetSec.Equals(Dx12ModService.SharedRfxRunCommandListName, StringComparison.OrdinalIgnoreCase)
                     || targetSec.Equals(Dx12ModService.SharedRfxDrawCommandListName, StringComparison.OrdinalIgnoreCase)
                     || targetSec.Equals(Dx12ModService.SharedRfxResetCommandListName, StringComparison.OrdinalIgnoreCase)
-                    || targetSec.Equals(Dx12ModService.SharedRfxCutoutPrepassCommandListName, StringComparison.OrdinalIgnoreCase))
+                    || targetSec.Equals(Dx12ModService.SharedRfxCutoutPrepassCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedRfxGlowPostpassCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedKmcClearCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedKmcSetParamsCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedKmcApplyCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedKmcDrawCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedKmcResetCommandListName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -296,6 +302,24 @@ public static class PortIniValidator
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxBaseVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxAutoVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxCutoutReadyVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedIsColorPassVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedIsOutlinePassVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcBlend1VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcOp1VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcStr1VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcMaskOp1VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcBlend2VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcOp2VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcStr2VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcMaskOp2VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcBlend3VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcOp3VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcStr3VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcMaskOp3VarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcCountVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcStartVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcBaseVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedKmcAutoVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedSkipLightMapVarName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -322,10 +346,17 @@ public static class PortIniValidator
                     "请将其转换为 Resource\\PB\\Diffuse|NormalMap|LightMap|MaterialMap + run = CommandList\\PB\\SetTextures。"));
             }
 
-            // 4a. [Present] overlay composer cannot execute compute dispatches.
+            // 4a. [Present] overlay composer cannot execute texture-bake compute dispatches
+            // (self-contained Present UI text formatters writing StructuredBuffer with `dispatch = 1, 1, 1`
+            // are natively executed by DX12ImmediatePresentGpuRunner).
             if (name.Equals("Present", StringComparison.OrdinalIgnoreCase))
             {
-                var hitPresentCs = FindTransitiveComputeShader(stripped, callableBodies, computeCustomShaders);
+                var disallowedPresentCs = new HashSet<string>(
+                    computeCustomShaders.Where(csName =>
+                        !callableBodies.TryGetValue(csName, out var csBody)
+                        || !Regex.IsMatch(csBody, @"^[ \t]*dispatch[ \t]*=[ \t]*1[ \t]*,[ \t]*1[ \t]*,[ \t]*1\b", RegexOptions.Multiline | RegexOptions.IgnoreCase)),
+                    StringComparer.OrdinalIgnoreCase);
+                var hitPresentCs = FindTransitiveComputeShader(stripped, callableBodies, disallowedPresentCs);
                 if (hitPresentCs is not null)
                 {
                     findings.Add(new DiagnosticFinding(
@@ -478,7 +509,11 @@ public static class PortIniValidator
         }
 
         // 2. Compute shaders in Unity D3D12 cannot rely on bound SamplerState tables (.Sample / .SampleLevel).
-        if (stage == "cs" && Regex.IsMatch(code, @"\.\s*Sample(?:Level|Grad|Bias|Cmp|CmpLevelZero)?\s*\("))
+        // In multi-stage HLSL files (e.g. Text.hlsl with #ifdef PIXEL_SHADER / #ifdef COMPUTE_SHADER), strip non-CS stage blocks first.
+        var csCodeToScan = stage == "cs"
+            ? Regex.Replace(code, @"#ifdef\s+(?:PIXEL_SHADER|VERTEX_SHADER|GEOMETRY_SHADER)\b[\s\S]*?#endif\b", string.Empty, RegexOptions.IgnoreCase)
+            : code;
+        if (stage == "cs" && Regex.IsMatch(csCodeToScan, @"\.\s*Sample(?:Level|Grad|Bias|Cmp|CmpLevelZero)?\s*\("))
         {
             findings.Add(new DiagnosticFinding(
                 "v3-hlsl-compute-sampler",
@@ -640,6 +675,12 @@ public static class PortIniValidator
         || token.Equals(Dx12ModService.SharedTtlCutoutTexResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedRfxPendingMaskResourceName, StringComparison.OrdinalIgnoreCase)
         || token.Equals(Dx12ModService.SharedRfxPendingGlowResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedKmcMc1ResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedKmcMask1ResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedKmcMc2ResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedKmcMask2ResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedKmcMc3ResourceName, StringComparison.OrdinalIgnoreCase)
+        || token.Equals(Dx12ModService.SharedKmcMask3ResourceName, StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("ps-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("vs-", StringComparison.OrdinalIgnoreCase)
         || token.StartsWith("cs-", StringComparison.OrdinalIgnoreCase)

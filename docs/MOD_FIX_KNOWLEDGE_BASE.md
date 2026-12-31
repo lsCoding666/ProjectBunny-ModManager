@@ -98,6 +98,14 @@
 | **KB-087** | 经 `[System] extra_libraries` 同时挂载 ReShade + DLSS 5 NR / RenoDX 与 Project Bunny `d3d12.dll` 时出现三类症状：① `ReShade64.dll` 拒载（`err=1114`）；② 3D Mod 全部失效或启动崩溃；③ 登录进主城后在 `d3d12core.dll+0x232f36` / `nvwgf2umx.dll+0x85b557` 报 `0xc0000005` 并死锁卡死 | ① 非 `.asi` 名触发 ReShade 根目录 `ReShade.ini` 检查；② `D3D12ProxyRuntime::Initialize` 提前清零 `gDeferredInitPending` 致 `DXGIHooks::Install()` 与 `extra_libraries` 并发产生交叉 COM 包装层；③ `d3d12.dll` 缺标准 `IID_ReShadeUnwrappedObject` 且 `dlss5-nr` 从 `NVSDK_NGX_Parameter` 取出 `Output/Depth/MotionVectors`（含拷贝型深度图）时默认其已是原生 `ID3D12Resource*`，直接传入原生 `ResourceBarrier` / `CopyResource` | 已根治 | 实机验证（`d3d12.dll` `v1.3.54.2` @ `ace4ffd` + `ModManager` `v3.1.0`） |
 | **KB-088** | 自包含 `ZZMS`（MergedSkeleton v2）角色 Mod（如知更鸟 `robin_honmei_knit_free_version.zip`）站立正常但走路时帽子与腿部抽搐；另记 `compute_scope = recording` 跨 `CustomShader` 读 `cs-t2` 致 `nvlddmkm` 153 页错误 | ① `Resource_Body_SkinnedOut` 与 `Resource_V4_ZZMS_Palette_Body` 缺失 `compute_scope = command_list + compute_full_write = 1`，多帧并发写覆盖且破坏 `vb0/vb3` 双帧运动向量；② `generic_zzms_palette_assemble_dx12.hlsl` 原先按 `matchedSeq` 强迫主体回退 `N-1` 帧骨骼；③ `compute_scope = recording` 不向后续 `CustomShader` 发布（`publishToLaterDraws=false`），跨 CS 传递必须用 `command_list` | 已根治 | 实机验证（知更鸟 `robin_honmei_knit_free_version.zip` @ `64cd854`） |
 | **KB-089** | 含后蒙皮 `copy vb0` 顶点形变 CS（如吊带/丝袜张力 `Tension.hlsl`）的 Mod 转换失败报 `v3-draw-compute-dispatch`；若改用 Draw 段双 VB 显式切换 `vb0`/`vb3` 会导致走路严重 TAA/DLSS 残影且帧数明显下降 | ① `DiscoverAndHoistPostSkinMorphChains` 原先仅认 `so0` 生产者与 CS 内部绑定槽位，未支持 IB Draw 段 `copy vb0` 与调用方绑定 `cs-t*`/`cs-u*`；② Typed `RWBuffer<float>` 缺少 `R32_FLOAT` + `generic_f32_to_vb40_dx12.cso` 桥接；③ Draw 段手工写 `vb0`/`vb3` 会将当前帧写入上一帧 `vb3` 归零运动矢量并破坏 `IndependentDraw` 与 `command_list` 池化 | 已根治 | 实机验证（林德薇恩 `SunbringerMod(Lindverne)VK.zip`） |
+| **KB-090** | 集成 `KatMatcapFX` 油光/湿身/乳胶特效 + 2D 动态文本菜单（`FormatText` CS + `DrawText` GS/PS）+ 多路 `RWTexture2D` 烘焙（肤色/纹身/乳晕/发色）的复合角色 Mod 转换受阻，且实机依次暴露：① 油光/湿身失效；② 2D 菜单文字缺失、整体乱码复用最后一行且字号错乱；③ 角色闪烁 / 切丝袜整身纯黑 / 后脑发染色不全；④ 纹身/肤色/乳晕调色与面妆失效；⑤ 开启肤色与油光后兔女郎服与丝袜串成肉色暗褐块 | ① V4 与 `pb_core.ini` 缺原生 `KatMatcapFX` 3 层叠加管线及缺失文件 `cs-t*` 清理；② `DX12PresentCommandLists` 未在 Compute/Copy/Clear 前冲刷已入队图形绘制且 `DX12ClearNamedComputeBuffer` 漏把 `StructuredBuffer` 列入可清零白名单；③ Present 文本 CS 被误提升进 `PreSkin_Body`；④ `OffscreenBakeBuilder` 未对无尺寸 `mode=uav` + BC7 `= copy` 推导静态 `RWTexture2D`；⑤ `DX12ModRuntimeLoad` 未按 `ifDepth == 0` 过滤条件几何导致不开阿黑颜时面妆被 `hasMatchPreSkinOutput` 拦截；⑥ `pb_core.ini` 的 `CharTexDimGuard` 拒接 `16×16` 贴图、轮廓启发式未豁免 `RWTexture2D (28)`，且 `[ResourceKMCSavedT5]` 误挂 `alias_scope = draw` 在独立缓存阻塞后把 `ps-t5` 还原为 `null` | 已根治 | 实机验证（`44b326` 简·漪光夜曲 `janedoe_sensual_rabbit.rar`） |
+| **KB-091** | 启用普罗米娅等带 `FaceShadow`（`handling = skip`）或 `Face` 纯贴图替换的角色 Mod 后，同屏 NPC（如斯科特哨站罗兰）整张脸部完全消失只剩空壳头发，或邻近同索引数角色面部串贴图（DX11 下完全正常） | `DX12HashIaBufferContentView` 为纯元数据哈希（按缓冲字节长与格式），同索引数网格必撞 IB 哈希（普罗米娅 `FaceShadow` 与罗兰脸部同为 `7716` 索引 `fdacae0c`，普罗米娅 `Face` 与猫又 `Face` 同为 `10404` 索引 `d553a64f`）；无 PreSkin 的 `Skip` / `PureTex` 段原先仅靠同命名空间活跃度守卫，当角色与同索引数 NPC 同屏时直接误杀 NPC 脸部 | 已根治 | 实机验证（`f0ef65` 普罗米娅 `炫目女巫.rar`） |
+| **KB-092** | 多形态切换 Mod（多 IB 拼接）转换被 V4 IR 校验阻断报 `[IR_DRAWINDEXED_OUT_OF_BOUNDS] 多 IB 合并后的 drawindexed(...) 超出总索引数`，且主部位 `Body` 独立贴图切换段报缺失历史贴图哈希 | ① 源 INI 作者手误写了超出子 IB 实际长度的 `drawindexed`（`62703 > 61203`），DX11 静默截断读 0，但 `GeometryMergePass.TryPlanSequentialMultiIbMergeAst` 拼接多 IB 时未按子 IB 实际长度截断 `count`；② `profiles/eldreda.json` 默认皮肤缺 `knownDx11TextureHashes` | 已根治 | 实机验证（`8fbaeb` 挽昼·艾尔妲 `bunny_girl_v30.zip`） |
+| **KB-093** | 启用通用反虚化 Mod 后，仪玄普攻残影、琉音技能分身虚影、蕾米埃尔强化技残影等技能残影全部变成不透明实体（关闭反虚化后恢复正常） | 旧版 `ProjectBunny-DX12-CensorRemover-Universal` 的 DXIL `[ShaderRegex]` 将 `fcmp ... 0x3FEE1E1E20000000` 后的 `br i1` 一刀切改写为 `br i1 false`，连同靠同一 4×4 Bayer 抖动分支淡出的技能残影/特效淡出、角色阴影与墙体遮挡淡出一并关闭；而在 ZZZ 3.4 中，28 个角色 dither PS 按三类 cbuffer 布局拆分近距与特效因子（普通同行第 1 操作数、跨行脸/眼第 2 操作数 `.w`、3 因子深度预通道/描边内层第 1 操作数 `.z`），误删任意一组都会导致残影实体化或深度预通道 Early-Z 棋盘穿孔 | 已根治 | 实机验证（`d4a21f` / `bb2455` 仪玄普攻残影、`3073aa` 琉音技能虚影；`ProjectBunny-DX12-CensorRemover-Universal-v2.zip`） |
+| **KB-094** | 琉音（Dialyn）含技能传送门召唤物的 Mod（`Portals/`）转换时 6 个传送门网格全部被跳过导致技能 Mod 不生效，且报 `Body` 缺贴图预警；放技能时分身虚影实体化 | ① 站街角色界面不放技能抓不到战斗瞬态召唤物，[dialyn.json](file:///d:/ProjectBunny-Test/ModManager/profiles/dialyn.json) 缺 `PortalsAMain`/`PortalsBMain`/`PortalsHeelsA`/`PortalsHeelsB` 四个技能传送门网格与 `Face` 贴图哈希 `ad65abbf`；② 同属 `fb79e60e` / `98b395be` 共享 IB 的 A/B 传送门需配 `dx12Vb1Hash` 区分；③ 技能虚影实体化同属 `KB-093` 旧版反虚化问题 | 已根治（4 传送门+虚影）；镜像双胞胎巨掌记为边界 | 实机验证（`3073aa` `琉音-Shortcake-Dialyn_(NSFW).zip`） |
+| **KB-095** | 含 DX11 SM5.0 DXBC `ShaderRegex` 实时丝袜/反照率引擎 + `MPhysics` 胸臀弹簧物理的复合角色 Mod 转换后丝袜与物理全部消失；接入实时视角菲涅尔插值后实机帧率从 80 FPS 暴跌至 28 FPS | ① DX11 混淆 DXBC `ShaderRegex`（改写 `o0` Albedo 及 `N·V` 菲涅尔）原先整段剥离，且 `BonePaletteRewriteCompute` 未识别 `MPhysics` 多布局骨骼弹簧物理 CS；② 性能暴跌由四层热路径叠加导致：`DX12NullGraphicsSrv` 单槽缓存抖动致 `dxcompiler.dll` 占 19.66%、`DX12CustomCompute` 每次调度 `CopyGlobals` 深拷贝 3000+ 字符串、`IndependentDrawCache` 拒绝持久 `RWTexture2D` 导致每帧全量重跑 `RunTextureOverride`、以及全分辨率辅助光学基纹理放大 4K 显存带宽 | 已根治（功能 + 28→70+ FPS 性能实机验证通过） | 实机验证（`fc6cd2` 挽昼·艾尔妲 `SunbringerMod(Eldreda)_Unfinished_(1).zip`） |
+| **KB-096** | 含 34 次方各向异性油光丝袜、10 贴图 `t72..t84` 屏幕空间 `ddx/ddy` 接缝边缘光及 RabbitFX 发光纹身的 DXBC `ShaderRegex` 角色 Mod，离屏 3 节点烘焙无法 1:1 复现像素级光照/高光/描边交互 | 离线 `RWTexture2D` 烘焙受限于预计算节点近似，无法实时访问主 PS 像素级 `ddx/ddy`、原生光照/法线/视角向量及多 MRT（`o0`/`o2.w`/Outline）与 RabbitFX 深度预通交互；且 ZZZ 3.4 新增多款描边 PS 未纳入全局目录 | 已根治（`PB_DXIL_INLINE_V2` 主路径，WARP `H7-38a/b` + 522/522 单测通过） | `eldredaol_v131.zip`、`fc6cd2` `SunbringerMod(Eldreda)_Unfinished_(1).zip` |
+| **KB-097** | 含 8K 超大贴图或未压缩 DDS/PNG 的角色 Mod 显存占用与 4K 带宽过高，但直接无差别缩放压缩会破坏 2D UI 清晰度、计算着色器锁维贴图、16-bit 精密贴图与 PNG sRGB/Linear 色彩空间 | Converter V4 缺乏按语义角色与管线依赖自动区分的可选贴图压缩引擎 | 已根治（默认 `Off`，可选 `Balanced` / `Compact`） | 8K / 未压缩 DDS & PNG 角色 Mod |
 
 ---
 
@@ -1602,6 +1610,181 @@
   4. **回归测试**：在 [`ConverterV4GraphCompilerTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/ConverterV4GraphCompilerTests.cs) 新增端到端用例 `V4Converter_HoistsCopyVb0CallerBoundPostSkinFloatCs_IntoPooledPreSkin`（全量 **495 / 495 通过**，0 warnings），实机验证帧率与走路画面完全正常无残影。
 - **适用边界**：所有在 IB Draw 段通过 `copy vb0` 读取蒙皮后顶点、以调用方或内部绑定执行自包含 `VertexMorphCompute`（含 `RWBuffer<float>`/`RWBuffer<uint>`/`RWStructuredBuffer` 输出，且未受影响顶点透传）的 DX11 角色 Mod。
 
+### KB-090：原生 DX12 `KatMatcapFX`、Present 2D 动态文本 CS+GS、无尺寸 `RWTexture2D` UAV 与条件 Face PreSkin 全链路根治
+
+- **实机症状**（代表样本：`44b326` 简·漪光夜曲 `janedoe_sensual_rabbit.rar`）：
+  1. 转换期因 `$\KatMatcapFX\*` 未解析变量与缺失 `QOS.dds`（`ResourceQOS`）阻断；
+  2. 原先 2D 交互菜单 `Text.hlsl`（`FormatText` CS + `DrawText` VS/GS/PS）被剥离导致面板文字全空；放行后一度因 `FormatText` 被误提升进 `PreSkin_Body` 导致身体在 Mod/原版间剧烈闪烁；再之后所有标签均错显最后一行 `Oil Skin 3` 叠加 `UI_Info.txt` 的 `<s=32>/<s=28>/<s=25>` 大字乱码；
+  3. 仅刘海（`HairB`）染色生效、后脑（`HairA`）不染色；开启丝袜（`$pantyhose = 1`）后整身变纯黑；
+  4. 纹身（`BodyTan`）、肤色（`BodyTan`/`FaceTan`）、乳房调色（`BodyNipple`）全部无效；不开阿黑颜（`$ahegao == 0`）时面妆图标（`Face1`/`Face2`）无效；
+  5. 肤色/纹身/乳晕调色生效后，同时开启油光与丝袜导致排在 `Skin` 之后绘制的兔女郎服与丝袜贴图错乱（全部沿用肉色 `BodyNipple` 并出现暗褐块，而排在 `Skin` 之前的袖口与大腿皮带正常）。
+- **取证与排查过程**：
+  1. **原生 `KatMatcapFX` 零 ABI 改动实现**：比对 `KatMatcapFX` 3 层 MatCap（`ps-t122..t127` + `matcap{1|2|3}_{blend|opacity|strength|mask_opacity}`），确认可通过 `pb_core.ini` 的 `scope = caller` 叠加 PS（`shaders\pb_kmc_apply.hlsl`，读 `TEXCOORD0/2/3/4` TBN + `NormalTex(t4)` + `UnityGlobalCB cb0[123..124]` 相机基底 + `IniParams[500..501]`，以 `depth_func = greater_equal` 与 `blend[0] = add one inv_src_alpha` 在 `CommandListRFXDraw` 尾部执行）在 DX12 上完整还原湿身/油光/乳胶/金属/纹身高光。
+  2. **2D 动态文本乱码双根因 + UAF 拦截**：
+     - 从截图 `Oil Skin 3`（`UI_Oil.txt` 第 16 行）与 `UI_Info.txt` 字节偏移混叠，实锤：① `Resource_TextPos` 为 `type = StructuredBuffer`，但 `DX12ClearNamedComputeBuffer` 的 `defaultWritable` 漏了 `structuredbuffer` 导致 `clear = Resource_TextPos` 静默返回 `false`，`textpos[2..5]` 永久残留；② `DX12ModRunPresentPhase` 把全部 `DrawText` 攒到 `[Present]` 末尾才一次性 `DX12PresentOverlayCompose`，导致每条标签都读到最后一轮 `Resource_Text` 与 `Resource_TextPos`；
+     - 审计中进一步发现：在 `ResourceAssignment` 分支若先 `gpu.EnsureExecutor` 再 `flushRecords()`，会触发 `gpu.Flush(true)` 销毁 `mExecutor` 造成 Use-After-Free；同时验证旧版 `publish\runtime\d3d12.dll` 会在启动游戏时被管理器自动覆盖回游戏目录，必须三端哈希同步。
+  3. **跨 INI `HairA` 与 `16×16` 黑贴图致全身黑**：
+     - `JanedoeSkinHair.ini` 中 `HairA` 省略了 `match_first_index = 0`，被当作无索引段漏收；
+     - `CommandListLatex` 绑定了 `16×16` `Black.dds` 与 `Normal.dds`，后续 `SetTextures` 的 `CharTexDimGuard`（要求 `>= 64×64`）将后续皮肤贴图全部拒之门外。
+  4. **无尺寸 `RWTexture2D` + BC7 `= copy` 破坏 UAV**：
+     - `Body.dds` / `FaceADiffuse.dds` 均为 `2048×2048 BC7_UNORM_SRGB (dxgi=99)`；`ResourceBodyTan`/`FaceTan`/`BodyNipple` 仅声明 `mode = uav` 无宽高并靠 `= copy ResourceBody` 承接尺寸，在 DX12 下直接把目标替换为不可写 BC7 拷贝导致 `TanSkin` 与 `NippleBlend` 的 `cs-u0` 写入全军覆没。
+  5. **条件 Face 覆盖被 `hasMatchPreSkinOutput` 误拦截**：
+     - `[TextureOverride_Face_FaceA_2Draw]` 外层无条件换面妆贴图、仅在 `if $ahegao` 内换 `vb1/vb2/ib`，但 `DX12ModRuntimeLoad.cpp` 未区分 `if` 嵌套深度，将整段强绑 `hasMatchPreSkinOutput = true`，导致 `$ahegao == 0` 时 `vb0PreSkinProducerTag == 0` 直接拦截面妆。
+  6. **`[ResourceKMCSavedT5]` `alias_scope = draw` 致 `ps-t5` 变 `null`**：
+     - `Belt` 先执行 `KMCApply` 触发 `BlockIndependentCache()`；随后 `Skin` 的 `KMCApply` 保存 `Resource\PB\KMCSavedT5 = ref ps-t5` 时走 `TryAssignTexture` 写入全局表，恢复 `ps-t5 = ref Resource\PB\KMCSavedT5` 时因 `[ResourceKMCSavedT5]` 误带 `alias_scope = draw` 被 `ResolveLocalResourceAlias` 解成 `null`，清零 `ps-t5` 导致 `Bunny`/`Pantyhose`/`Rope`/`Shoe` 全部卡死在 `SetTextures` 的 `if ps-t5->width > 0` 而沿用 `BodyNipple`。
+  7. **实机 `skin-probe` 核验鞋跟双刀**：`pbmm skin-probe` 实锤简脚跟红银双刀为 `9a1ec92b`（DX11 `602c545a`，4050 索引 × 2），即战斗双刀武器；原版 DX11 `JaneDoeSkinAC.ini` 仅隐藏 `LegAC`（`ca887a07`）与 `ShoeAC`（`f7a304e8`），原版亦未隐藏 `602c545a`。
+- **根本原因**：跨 3D 材质叠加插件（`KatMatcapFX`）、Present CS+GS 图形/计算交错屏障、无尺寸 `RWTexture2D` BCn `copy` 语义、条件几何 PreSkin 标签粒度以及 `pb_core.ini` draw-local 别名与槽位守卫边界的综合叠加。
+- **通用修复方案**：
+  1. **原生 DX12 `KatMatcapFX` 管线**（[`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs)、[`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs)、[`LoweredDrawOpPrinter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/LoweredDrawOpPrinter.cs)、[`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs)、[`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs)、[`NamespaceResolver.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Ast/NamespaceResolver.cs)、[`UnsupportedEffectPruner.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/UnsupportedEffectPruner.cs)）：新增 `shaders\pb_kmc_apply.hlsl` 与 `[CustomShaderKMCApply]` / `[CommandListKMC*]` 并挂入 `CommandListRFXDraw`，V4 通用转译 `ps-t122..127` 与 `$\KatMatcapFX\*` 参数；`OffscreenBakeBuilder` 将缺失源文件的 `cs-t*`（如 `ResourceQOS`）改写为 `null`。
+  2. **Present 2D 动态文本 CS+GS 与运行时序修复**：
+     - V4 侧（[`HlslDx12Shim.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/HlslDx12Shim.cs)、[`HlslSemanticClassifier.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Reflection/HlslSemanticClassifier.cs)、[`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs)、[`PresentAndControlFlowPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PresentAndControlFlowPass.cs)、[`V4AssetPackager.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4AssetPackager.cs)、[`PortIniValidator.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/PortIniValidator.cs)）：支持 `topology = point_list`、`o0 = set_viewport bb`、`gs-t*` 槽位与同 `.hlsl` 兄弟 UI 文本 CS 留在 `[Present]`（严禁提升进 `PreSkin`）；多阶段 `.hlsl` CS 校验剔除非 CS `#ifdef` 块。
+     - `d3d12.dll` 侧（[`DX12CustomCompute.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12CustomCompute.cpp)、[`DX12PresentCommandLists.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12PresentCommandLists.cpp)）：`DX12ClearNamedComputeBuffer` 将 `structuredbuffer` 纳入 `defaultWritable`；`DX12ModRunPresentPhase` 在 Compute-only 子段、`ClearUav`、Compute 描述符绑定、`ResourceAssignment` GPU 拷贝及 `Dispatch` **之前**（`gpu.EnsureExecutor` 之前）先 `flushRecords()`（中间冲刷 `includeHud = false`），彻底保证 Present 文本 `copy -> clear -> format CS -> draw GS` 严格保序且无 UAF。
+  3. **无尺寸 `RWTexture2D` UAV 自动推导**（[`OffscreenBakeBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/OffscreenBakeBuilder.cs)）：新增 `PromoteDimensionlessUavCopyTargets`，沿 `copy`/`copy_desc` 链静态推导尺寸将 `mode = uav` 资源提升为持久 `RWTexture2D`（`width`/`height`/`mips=1`/`array=1`/`msaa=1`）并移除破坏 UAV 的 `= copy` 语句。
+  4. **条件 PreSkin 标签粒度与跨 INI `HairA`**（[`DX12ModRuntimeLoad.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12ModRuntimeLoad.cpp)、[`V4SemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/V4SemanticAnalyzer.cs)、[`Dx11ModFrontend.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/Dx11ModFrontend.cs)）：`collectMatchedTags` 仅对 `ifDepth == 0` 的无条件 IA 替换设置 `hasMatchPreSkinOutput = true`（条件几何段回退至同命名空间 `matchNamespacePreSkinIndex` 守卫）；保留省略 `match_first_index = 0` 的跨 INI 子部件覆盖。
+  5. **`pb_core.ini` 槽位保护加固**（[`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs)）：移除 `[ResourceKMCSavedT3/T5]`、`[ResourceRFXSavedT3]`、`[ResourceTTLSavedT3]` 的 `alias_scope = draw`；`CharTexDimGuard` 在 `CurrentDiffuse->width > 0` 时允许 `>= 4×4` 贴图；描边启发式增加 `Resource\PB\CurrentDiffuse->width == 0 && ps-t3->format != 28 && ps-t3->format != 29` 防止 `RWTexture2D` 漫反射误入描边分支。
+  6. **回归单测**：新增 `DrawLowering_HandlesKatMatcapFxSlotsParamsAndCoreShaders`、`OffscreenBakeBuilder_PromotesDimensionlessUavCopyTargets_AndStripsDestructiveCopies`、`PbCoreIni_SavedSlotResourcesOmitDrawLocalAliasScope_AndOutlineGuardsRespectRwTexture2DAndCurrentDiffuse`、`V4SemanticAnalyzer_PreservesCrossIniSubpartTextureOverride_OmittingMatchFirstIndexZero`（全量 **502 / 502 通过**）。
+- **适用边界**：全面覆盖所有使用 `KatMatcapFX`、Present 2D 动态文本（CS+GS）、无尺寸 `mode = uav` 贴图拷贝烘焙以及条件几何+无条件换贴图 Face/部位的 DX11 角色 Mod。
+
+### KB-091：零开销 Tag-Only PreSkin 身份守卫根治 DX12 同索引数 IB 碰撞误删 NPC 脸部 / 串贴图
+
+- **实机症状**（代表样本：`f0ef65` 普罗米娅 `炫目女巫.rar`）：
+  - 在 DX12 下启用普罗米娅 Mod 并站到斯科特哨站 NPC 罗兰身旁时，罗兰整张脸部完全消失（仅剩漂浮的灰色头发与空洞颈口），而 DX11 下显示完全正常。
+- **取证与排查过程**：
+  1. 扫描全量 `profiles/*.json` 的 `dx12IbHash` 碰撞，实锤 `DX12HashIaBufferContentView` 为纯元数据哈希（按字节长与格式），导致任意同索引数网格共享同一 `dx12IbHash`（普罗米娅 `FaceShadow` 与罗兰脸部同为 `7716` 索引 `fdacae0c`；普罗米娅 `Face` 与猫又 `Face` 同为 `10404` 索引 `d553a64f`；类似碰撞广泛存在于 `FaceShadow`/`EyeBrows`/`Part4` 等 30+ 对部位间）。
+  2. 检查 `port_v2.ini`：普罗米娅 3D 替换部位（`Body`/`Hair`/`Part3`/`Part4`）均有独立 `PreSkin` 并受单 Draw 的 `vb0PreSkinProducerTag` 隔离；但纯隐藏段 `[TextureOverride_FaceShadow_Skip_1]`（`handling = skip`）与纯贴图段 `[TextureOverride_Face_FaceA/B/C_2PureTex]` 无 `PreSkin`，仅挂了同命名空间活跃度守卫（`matchNamespacePreSkinIndex`），因此当普罗米娅与罗兰同屏时，命名空间为活跃态，`FaceShadow_Skip_1` 命中罗兰 `7716` 索引的脸部并将其彻底跳过。
+- **根本原因**：非替换类 `Skip` / `PureTex` 段缺乏逐 Draw 的 `vb0` 身份标识，仅靠命名空间活跃度无法区分同屏中恰好与目标部位同索引数的 NPC 或其他角色网格。
+- **通用修复方案**：
+  1. **C++ 运行时零开销 Tag-Only PreSkin**（[`DX12ModRuntimeLoad.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12ModRuntimeLoad.cpp)、[`DX12PreSkinRuntime.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12PreSkinRuntime.cpp)、[`DX12IaReplacement.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/Hooks/DX12IaReplacement.h)）：
+     - 允许 PreSkin `TextureOverride` 仅声明 `cs_preskin_output_resource` 而不设 `cs_preskin_command_list`（`IsComputePreSkinTextureOverride`、`nativePaletteTracking`、`NativePaletteOnlySrvMaskLocked`、稀疏快速路径与主路径均放行）；
+     - 新增 `RegisterTagOnlyPreSkinOutput`：不拦截、不替换原版 PreSkin CS，零拷贝零分配，仅以 `resizedResource == nativeU0, stride == 0` 在原 `u0` 上登记 `producerTag`；
+     - `RedirectVertexBufferViews` 与 `ReplayActiveVertexBuffers` 识别 `stride == 0` 的恒等标记项，透传 `vb0PreSkinProducerTag` 而不修改 `D3D12_VERTEX_BUFFER_VIEW` 或下发屏障。
+  2. **Converter V4 自动发射 Tag-Only 守卫**（[`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs)）：
+     - 对所有具备指纹 `PreSkin` 签名（`CsHash` + `T0PositionHash` + `T1BlendHash`/`BoneCount`）且未被主替换 `PreSkin` 或 `ZzmiMergedSkeleton` 供体桩覆盖的 `Skip` / `PureTex` 部位，自动生成 `[Resource_<SafePart>_PreSkinTag]` + `[TextureOverride_PreSkinTag_<SafePart>]`，并在对应 Draw 段附加 `match_preskin_output = Resource_<SafePart>_PreSkinTag`。
+  3. **回归单测**：新增 `V4DrawEmitter_EmitsTagOnlyPreSkinAndMatchPreskinOutput_ForNonPreSkinSkipAndPureTexParts`。
+- **适用边界**：全面覆盖所有角色 Mod 的 `FaceShadow`/`Face`/`EyeBrows`/披风/发饰等非几何替换 `Skip` 与 `PureTex` 部位（需配套含 Tag-Only PreSkin 支持的 `d3d12.dll`）。
+
+### KB-092：多 IB 合并越界 `drawindexed` 自动截断对齐与挽昼·艾尔妲历史贴图哈希补全
+
+- **实机症状**（代表样本：`8fbaeb` 挽昼·艾尔妲 `bunny_girl_v30.zip`）：
+  - V4 转换失败报 `[IR_DRAWINDEXED_OUT_OF_BOUNDS] 多 IB 合并后的 drawindexed(62703, 94341) 超出总索引数 155544`；同时预检提示 `Body` 缺 `ps-t3` 绑定且有 13 个未命中的独立贴图段。
+- **取证与排查过程**：
+  1. 实测源包缓冲区字节长度：`Meshes/LOD0.31c1e79c-0-Index.buf` 为 `94,341` 索引，`Meshes2/LOD0.31c1e79c-0-Index.buf` 实际仅 `61,203` 索引（`244,812` B，`oob = 0`），但作者在 `deepseek_ini_20261208_e3d120.ini` 手误写为 `drawindexed = 62703, 0, 0`（超长 1,500 索引）。DX11 会把单 IB 尾部越界静默读 0，但 V4 将两个子 IB 拼接为 `155,544` 索引后未截断 `count`，触发越界拦截。
+  2. 检查 [`profiles/eldreda.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/eldreda.json)：默认皮肤 `Body` 与 `角` 的 `knownDx11TextureHashes` 均为 `null`，且若误将 `角` 的 `cda3e53c` 填入 `Legs`，会导致 `Legs` 上显式强制的 `1.dds` 被后续独立贴图段覆盖。
+- **根本原因**：① `GeometryMergePass.TryPlanSequentialMultiIbMergeAst` 重映射 `drawindexed` 时未按子 IB 实际剩余长度截断，既可能串读相邻子 IB 又会误伤作者手误超长的源包；② 挽昼·艾尔妲默认皮肤指纹缺少历史 DX11 贴图哈希。
+- **通用修复方案**：
+  1. [`GeometryMergePass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/GeometryMergePass.cs)：`TryPlanSequentialMultiIbMergeAst` 在 `start >= 0 && start < sub.Count && count > 0 && start + count > sub.Count` 时自动截断 `count` 至 `sub.Count - start`（原 `count` 为 3 的倍数时向下对齐 3 索引三角形边界）。
+  2. [`profiles/eldreda.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/eldreda.json)：为 `default` 皮肤的 `Body`（`7d7ade56/e25d4ced`、`798adba3`、`acee335a/26d48798`、`e7bc5cdf/4c32d80c`）与 `角`（`cda3e53c/c8f551a1`、`2bf9ac33/0e569668`、`73c8911a/f5a62118`）补齐 `knownDx11TextureHashes` 并同步至 `publish\profiles\` 与 `%LocalAppData%\DX12ModManager\profiles-remote\`。
+  3. **回归单测**：新增 `GeometryMergePass_ClampsOobSequentialMultiIbDrawIndexed_ToSubIbLength`（全量 **504 / 504 通过**）。
+- **适用边界**：覆盖所有含多 IB 拼接且源 INI `drawindexed` 尾段略超子 IB 长度的 DX11 角色 Mod。
+
+### KB-093：通用反虚化 Mod 致全角色技能残影/虚影实体化（DXIL 因子级三组精准拆分）
+
+- **实机症状**（代表样本：`d4a21f` 仪玄 `yixuanmod_toggle_a0643.7z`、`bb2455` 仪玄 `the_secret_of_master_sorceress_-_yixuan_v2`、`3073aa` 琉音技能虚影）：
+  - 启用旧版 DX12 通用反虚化 Mod 后，仪玄普攻残影、琉音放技能分身虚影全部变成完全不透明的实体模型；关闭反虚化 Mod 后，残影立即恢复正常半透明淡出。
+- **取证与排查过程**：
+  1. 抽取并反汇编 `ShaderCache\` 下实机运行（含大世界贴脸与训练场仪玄普攻战斗）生成的全部 29 个历史与 28 个新编 DXIL dither 像素着色器，定位到绝区零的近距虚化与技能残影淡出共用同一个 4×4 Bayer 阈值比较 `fcmp fast ult float %fade, 0x3FEE1E1E20000000`，而送入比较的 `%fade` 是两个（或三个）因子的乘积：`近距相机淡出因子 × 技能残影/特效淡出因子`。
+  2. 旧版 `CensorRemover` 直接把 `br i1 %cond` 改为 `br i1 false`，把两个因子连同 `@shadowPassFragment`（残影阴影）和 `@GBufferPassFragment`（墙体遮挡淡出）全部一刀切禁用。
+  3. 逐一反汇编全部实机 `@toonFragment` / `@outlineFragment` 并通过「贴脸特写 + 仪玄普攻残影」双边实测，确认 ZZZ 3.4 角色 dither 着色器严格分为 **3 组互斥形态**（零 hash 硬编码，且需锚定 `fcmp fast ult` 因为 PB 的 `pcre2_substitute` 默认非 `GLOBAL`，而 `@outlineFragment` 先有 `olt` 写 Reactive Mask、后有 `ult` 做真正的 dither discard）：
+     - **普通同行 cbuffer（11+ 个，如 `1145bce2`、`1c472eb1`、`4723874a`、`7193c89a`、`07d5a52b`、`ac6a805c`）**：`%fade = fmul fast float %cam(高分量), %ef(低分量)` → **第 1 操作数**为近距因子，**第 2 操作数**为残影因子。若误删第 2 操作数，仪玄普攻残影立刻实体化。
+     - **跨两行 cbuffer 脸/脸描边/双眼（4+ 个，如 `2ca5a658`、`5a3a413d`、`8284c97a`、`fe6ff091`、`09d65866`、`26d18d05`、`3ec41676`）**：`%lo = extractvalue %r0, 3`（`.w`）、`%hi = extractvalue %r1, 0`（下一行 `.x`）、`%fade = fmul fast float %hi, %lo` → **第 2 操作数（`%lo`）**为近距因子，**第 1 操作数（`%hi`）**为残影因子。
+     - **3 因子深度预通道 / 描边（`3a69ac1de4a49ca3` `RTs=[]`、`b7ffbf65db595ee9`、`a576e2b3cd925aad`）**：`%mid = fmul fast float %cam(cb[139].z), %ef(phi %cb[139].w)` 再 `%fade = fmul fast float %mid, %grad(UV.y渐变)` → 内层 **第 1 操作数（`.z`）**为近距因子，**第 2 操作数（`phi .w`）**为残影因子。若在深度预通道删错第 2 操作数，深度预通道仍会对身体/头发/翅膀打出 50% Bayer 棋盘洞，导致后续 Early-Z 彩色通道全部穿孔虚化（仅不走该通道的脸/眼正常）。
+- **根本原因**：旧版反虚化 Mod 粗暴短路整条 Bayer `br i1` 分支而非仅剔除近距相机淡出因子，且三类角色着色器的近距因子在 `fmul` 中的操作数位置各不相同。
+- **通用修复方案**：
+  - 发布新版通用反虚化工具包 **`ProjectBunny-DX12-CensorRemover-Universal-v2.zip`**（同步更新本地 `mod-7c2af8ba324909a14180\port_v2.ini` 与 [`复盘-DX12通用反虚化与隐藏UID适配经验-20261222.md`](file:///d:/ProjectBunny-Test/ModManager/docs/mod-porting/复盘-DX12通用反虚化与隐藏UID适配经验-20261222.md)），采用 3 组零 hash 硬编码 PCRE2 `[ShaderRegex]`（`ShaderRegexCensorRemover`、`ShaderRegexCensorRemoverFaceEyes`、`ShaderRegexCensorRemover3Factor`），仅命中 `define void @(?:toonFragment|outlineFragment)\(` + `@DITHER_THRESHOLDS`，分别把三类着色器的近距因子替换为 `1.000000e+00`，完整保留技能残影淡出、阴影淡出与场景墙体遮挡淡出。
+- **适用边界**：全角色通用的 DX12 反虚化场景（实机验证：仪玄普攻残影正常半透明淡出，角色身体/头发/翅膀/脸/眼近距贴身均无虚化，零告警）。
+
+### KB-094：琉音技能传送门瞬态网格免重启高频连拍建档与 `dx12Vb1Hash` 共享 IB 区分
+
+- **实机症状**（代表样本：`3073aa` 琉音 `琉音-Shortcake-Dialyn_(NSFW).zip`）：
+  - 本体可转，但 `Portals/` 下 6 个技能传送门召唤网格全部跳过（技能 Mod 不生效），并伴随 `Body` 未绑定 `ps-t3` 假预警；放技能时分身虚影实体化。
+- **取证与排查过程**：
+  1. 在训练场无需重启游戏、无需切抓帧模式，以 25 秒高频连拍 `pbmm skin-probe --frames 6`（49 轮自动合并去重）直接利用 `DX12SkinProbe` 内置的 DX11 内容哈希回推，一次性捕获全部 6 个瞬态技能召唤网格。
+  2. 实锤发现：`PortalsAMain` (`0fd3db5b`, `t0=8bfea6a9`, `vb1=7a509213`) 与 `PortalsBMain` (`eb18a067`, `t0=95c1cd15`, `vb1=4e0b4271`) 共享 `dx12IbHash = fb79e60e[0+7584]`；`PortalsHeelsA` (`efee9246`, `t0=25975004`, `vb1=9567b1d7`) 与 `PortalsHeelsB` (`1020e6dc`, `t0=8241b636`, `vb1=919e1902`) 共享 `dx12IbHash = 98b395be[0+10365]`；而 `PortalsASub` (`6b3ba1a6`, `+X`) 与 `PortalsBSub` (`831d7c49`, `-X`) 为精确 X 镜像等顶点双胞胎（同为 `1236` 顶点 / `6240` 索引 / `18` 骨 / 同 stride），DX12 元数据哈希全同（`t0=f13fbdf2`、`t1=2ed7a7cc`、`ib=79429fe9`、`vb1=d975d55e`）。
+- **根本原因**：站街建档缺失战斗瞬态召唤物指纹；`Face` 缺失贴图哈希 `ad65abbf`；技能虚影实体化同属 `KB-093` 旧版反虚化问题。
+- **通用修复方案**：
+  1. 在 [`profiles/dialyn.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/dialyn.json) 补齐 `PortalsAMain`、`PortalsBMain`、`PortalsHeelsA`、`PortalsHeelsB`（附精确 `dx12Vb1Hash`，由 `V4DrawEmitter.UsesVb1Match` 自动发射 `match_vb1_hash` 区分共享 IB）及 `Face` 贴图哈希 `ad65abbf`，同步 `publish\profiles\` 与 `%LocalAppData%\DX12ModManager\profiles-remote\`。
+  2. 配合 `KB-093` 新版 `ProjectBunny-DX12-CensorRemover-Universal-v2.zip` 根治技能虚影实体化。
+- **适用边界**：覆盖所有含琉音技能传送门主体/厚底鞋替换的 Mod；左右等顶点镜像双胞胎巨掌（`PortalsASub`/`PortalsBSub`）需待运行时引入静态 `t0` 缓冲区内容哈希匹配（`match_cs_t0_content_hash`）后再一并支持。
+
+### KB-095：通用 DXBC-Albedo `ShaderRegex` → SM6 Compute 提升 + `MPhysics` 骨骼弹簧物理 + 实时视角 3 节点光学基插值与四波 ETW 性能根治
+
+- **实机症状**（代表样本：`fc6cd2` 挽昼·艾尔妲 `SunbringerMod(Eldreda)_Unfinished_(1).zip`，38.3 万面）：
+  - **转换前**：源包包含 137 KB 混淆 DX11 SM5.0 DXBC `[ShaderRegex*]` 丝袜着色器引擎（`StockingsShader.ini`，5 个 `ShaderRegexSheer_*` 段）与 `MPhysics` 胸/臀实时骨骼弹簧物理 CS（`MPhysics.hlsl` + `2.hlsl` 260 骨双布局重写），旧版 V4 将两者剥离/剪枝，进游戏后丝袜完全不显示、胸臀物理失效。
+  - **Phase 3 接入实时视角菲涅尔后**：丝袜质感、多款式/色号/破洞与视角渐变全部恢复正常，但 4K 光追开启下实机帧率从关闭 Mod（F6）的 **80 FPS** 暴跌至 **28 FPS**（GPU 仅 44% / 148 W，严重 CPU 阻塞）。
+- **取证与排查过程**：
+  1. **架构泛化分析**：拆解 `StockingsShader.ini` 与 `MPhysics`，明确所有 DX11 混淆 Albedo `ShaderRegex` 共享同一数学结构：采样原 `t3`（Diffuse）+ Mod 自定义 `ps-tN` 遮罩/纹理 + `IniParams` + 视角标量 $x = |\mathbf{N}\cdot\mathbf{V}|$，对漫反射 Albedo（`o0.rgb`）进行像素级合成；而 `MPhysics` 本质上是保留持久化状态缓冲的多布局 `BonePaletteRewriteCompute`。
+  2. **四波实机 ETW + 命名管道性能取证**（RTX 5080, 4K, RT ON, `ZenlessZoneZero.exe`）：
+     - **基线（28 FPS，GPU 44% / 148 W）**：`dxcompiler.dll` 占 CPU **19.66%**、`D3DCompiler_47.dll` 占 **0.95%**、`ntdll.dll` 占 **11.21%**；原因包括 `ps_epilogue` 失败无负缓存导致每帧反复反汇编非匹配阴影/深度/描边 PS，以及 `DX12NullGraphicsSrv` 的单槽 `thread_local` 缓存在多 PSO/多槽位 `ps-tN = null` 切换下 100% 穿透（1,735 / 1,735 次栈全命中 `dxcompiler.dll`）。
+     - **Wave 1 + Wave 2 后（~60 FPS，GPU 73% / 220 W）**：`dxcompiler.dll` 与 `D3DCompiler_47.dll` 均降至 **0.00%**；ETW 进一步暴露 `d3d12.dll(PB)` #1/#2 热点竟是 `DX12CustomCompute` 每次调度 `CopyGlobals(&globals)` 深拷贝 3,000+ 全局 `std::wstring`，同时 `IndependentDrawCache` 因持久 `RWTexture2D` 不是 `isFileTexture` 而整段回退慢路径。
+     - **Wave 3 后（60+ FPS，GPU 83% / 245 W）**：开放持久 `RWTexture2D` 进入 `IndependentDrawCache` 后，`DrawIndexedInstanced` Hook 从 **4.72% 降至 0.93%（-80%）**，`RunTextureOverride` 退出 Top 30，`d3d12.dll(PB)` 降至 **22.56%**（刷新全项目历史最低记录），`Present1` GPU 等待达 **22.23%**，CPU 瓶颈彻底清零，转为纯 GPU 带宽受限。
+     - **Wave 4（半分辨率辅助基纹理）后（70+ FPS 实机确认）**：主漫反射 `u0`（`ps-t3`）保持全分辨率以保留网格/花纹/蕾丝锐度，低频视角差分基纹理 `graze`/`face`（`ps_aux0`/`ps_aux1`）在源图 `>= 1024px` 时自动降为 `1/2 × 1/2`（`R11G11B10_FLOAT`），辅助基显存、烘焙 ALU 与 4K 像素着色器纹理带宽直降 **75%**。
+- **根本原因**：
+  1. **功能侧**：V4 缺少通用 DXBC 汇编 → SM6 Compute 反编译提升器与实时视角光学基插值管线；`BonePaletteRewriteCompute` 未覆盖带持久化状态缓冲的多结构弹簧物理 CS。
+  2. **性能侧**：① `DX12DxilPsEpilogue` 缺少失败负缓存且 `DX12ResolveCallerGraphicsPipelineFull` 在 `ps_epilogue` 拒绝时仍走全量 5 阶段反射；② `DX12DirectDrawSrv` 仅 16 槽 FIFO 反射缓存，`DrawSrvRecentRingPlan` 未支持 `hasAuxSrv` 持久镜像缓存；③ `DX12NullGraphicsSrv` 仅 1 槽 TLS 缓存导致跨 PSO/槽位每帧重走 `dxcompiler` 反射；④ `DX12CustomCompute` 每帧每次调度深拷贝 3,000+ 全局变量表；⑤ `IndependentDrawCache` 将持久 `RWTexture2D` 误判为不可缓存临时资源；⑥ `CustomShader_PbAlbedoOptics_*` 未按 `$\PB\pb_is_color_pass == 1` 门控而在阴影/深度/描边 Pass 反复触发。
+- **通用修复方案**（零硬编码，双仓库协同）：
+  1. **Phase 1 — 通用 DXBC-Albedo 反编译提升器与按需烘焙**（`ModManager`）：
+     - 新增 [`DxbcAsmToHlslLifter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Reflection/DxbcAsmToHlslLifter.cs) 与 [`ShaderRegexAlbedoBakePass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/ShaderRegexAlbedoBakePass.cs)，并在 [`ShaderRegexIntentMatcher.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Contracts/ShaderRegexIntentMatcher.cs) 精准识别反照率类 DXBC `ShaderRegex`（排除 Rim/Outline 等非 Albedo 补丁），将任意混淆 DXBC 指令流（含掩码对齐 swizzle、`sample_l`、`movc`、算术与分支，以及新版丝袜引擎中的直接 `${nreg}`/`${vreg}`/`${light}` 3D 向量各向异性光泽运算、动态捕获分量 `.${red}`/`.${green}`/`.${blue}` 与 `Diffuse`+`NormalMap` 混合条件选择块，代表样本补充 `eldredaol_v131.zip`）通用提升为 SM6 Compute HLSL，配合 `cache_on_iniparams` 脏检查按需烘焙至持久 `RWTexture2D`。
+  2. **Phase 2 — 泛化 `MPhysics` 骨骼弹簧物理与多变体蒙皮共存**（`ModManager`）：
+     - 扩展 [`HlslSemanticClassifier.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Reflection/HlslSemanticClassifier.cs)、[`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs) 与 [`PreSkinPlanAssemblyPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinPlanAssemblyPass.cs)，支持保留持久化状态缓冲的多结构骨骼重写 CS，自动接入原生 PreSkin 调色板并与多形态/双变体蒙皮共存。
+  3. **Phase 3 — 100% 通用 3 节点 $\sqrt{|\mathbf{N}\cdot\mathbf{V}|}$ 实时视角光学基插值**（`ModManager` + `d3d12.dll`）：
+     - 当提升后的 DXBC 依赖 `N·V` 视角标量时，自动生成 3 节点光学基纹理（`n0=0.08` 掠射角 → `ps_aux0`、`n1=0.55` 中角兜底 → `ps-t3`、`n2=1.00` 正面 → `ps_aux1`，其中 `ps_aux0`/`ps_aux1` 在源图 `>= 1024px` 时采用 `1/2 × 1/2` 分辨率），并在 DX12 运行时通过 `space120` 辅助 SRV（`t0..t3, space120`）+ `ps_epilogue`（`generic_albedo_optics_3node.dxilp`）仅在彩色 Pass（`if $\PB\pb_is_color_pass == 1`）做实时视角平滑插值。
+  4. **四波运行时与编译器性能根治**（`D:\ProjectBunny-preskin-pr` + `ModManager`）：
+     - [`DX12DxilPsEpilogue.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ShaderTools/DX12DxilPsEpilogue.cpp) & [`DX12ShaderOverrideRuntime.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12ShaderOverrideRuntime.cpp)：`gPsEpilogueCache` 负缓存、拒绝时早退跳过 5 阶段反射、`weakAuxViews` 弱引用，以及在 [`DX12TextureView.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/Core/ModState/DX12TextureView.h) / [`DX12LoadedResources.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12LoadedResources.cpp) 新增 `isPersistentRwTexture` 放行持久 `RWTexture2D` 进入 `IndependentDrawCache`。
+     - [`DX12NullGraphicsSrv.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12NullGraphicsSrv.cpp)：以按 `(PSO, stage)` 单遍反射的 `gStageBindingsCache` + 64 槽直接映射 TLS 缓存替代单槽缓存。
+     - [`DX12DirectDrawSrv.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12DirectDrawSrv.cpp) & [`DX12DrawSrvReplacementUtils.h`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12DrawSrvReplacementUtils.h)：128 槽 TLS + 全局布局缓存，且为 `hasAuxSrv` 启用 `recentPlans` + `dedicatedHeap` 零拷贝持久镜像。
+     - [`DX12CustomCompute.cpp`](file:///d:/ProjectBunny-preskin-pr/src/DirectX12/ModRuntime/DX12CustomCompute.cpp)：以 8 KB 栈缓冲 + `CopyFastIniParams` 替代每帧深拷贝 3,000+ 字符串的 `CopyGlobals`。
+     - [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) / [`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs) / [`PortIniValidator.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/PortIniValidator.cs)：新增共享变量 `$\PB\pb_is_color_pass` 门控 `CustomShader_PbAlbedoOptics_*`。
+  5. **回归验证**：
+     - `ModManager` 新增 [`V4DxbcAlbedoLifterTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4DxbcAlbedoLifterTests.cs)（5 项）与 [`V4BonePhysicsRewriteTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4BonePhysicsRewriteTests.cs)（1 项），全量 **`dotnet test` 510 / 510 通过**。
+     - `d3d12.dll` 通过 **`H7-37` + 全套 6/6 WARP GPU 审计**，实机热重载验收画质、物理、热键与 **70+ FPS** 帧率全部达标。
+- **适用边界**：通用覆盖所有改写漫反射 Albedo（含视角菲涅尔、色号、花纹、破洞与参数动画）的 DX11 SM5.0 DXBC `ShaderRegex` 丝袜/服装引擎，以及任意基于骨骼调色板重写与持久化状态缓冲的实时弹簧物理 CS；改写非 Albedo MRT（如自定义光照模型、屏幕空间后处理或非标准 GBuffer 结构）的 DXBC `ShaderRegex` 仍按安全边界降级处理。
+
+> **前向演进提示（KB-096）**：自 `v3.2.0` 起，**KB-096** 的 `PB_DXIL_INLINE_V2` 像素级 1:1 实时 DXIL SESE 内联 `ShaderRegex` 引擎已取代本条的离屏 3 节点光学基烘焙成为**主路径**；当辅助槽位超出 16 槽或遇到不支持内联的指令形态时，仍自动回退至本条的离屏 Compute 烘焙管线作为兜底。
+
+### KB-096：`PB_DXIL_INLINE_V2` 像素级 1:1 实时 DXIL SESE 子控制流图内联 `ShaderRegex` 引擎、16 槽 `space120` `ps_aux_slots` 动态直通与 ZZZ 3.4 描边目录扩展
+
+- **实机症状 / 需求动机**（代表样本：`eldredaol_v131.zip` 34 次方各向异性油光丝袜 + `fc6cd2` 10 贴图 `t72..t84` 屏幕空间 `ddx/ddy` 接缝边缘光 + RabbitFX 发光纹身协同）：
+  - **KB-095** 的离屏 3 节点 `RWTexture2D` 光学基烘焙能够高效还原视角菲涅尔丝袜，但面对强依赖主像素着色器实时状态的复杂 `ShaderRegex`（如 34 次方各向异性油光高光、10 贴图 `t72..t84` 屏幕空间 `ddx/ddy` 导数驱动的接缝边缘光、多 MRT `o2.w` 写入、Outline 独立描边注入及 RabbitFX 镂空/发光纹身协同），离屏烘焙无法做到像素级 1:1 等价。
+- **根本原因**：
+  1. **编译器侧**：缺乏将 DXBC `Toon` / `Rim` / `MRT o2.w` / `Outline` 多阶段 `ShaderRegex` 统一提升为遵守严格 ABI 契约的 SM6 `ps_6_0` 内联帮助阶段（`.dxilp` manifest），且 RabbitFX 宿主路径在 `color_pass` 内联 `CustomShader` 上缺少深度预通（`RFXCutoutPrepass`）与发光后通（`RFXGlowPostpass`）封装。
+  2. **运行时侧**：缺乏在原版游戏零售 DXIL 像素着色器的单入单出（SESE）子控制流图位置上执行零重烘焙、像素级精确内联拼接的编译器，以及多槽位（最多 16 个 `t70..t119`）高槽辅助贴图直通 ABI（`space120` `ps_aux_slots` + Root CBV `b0, space120`）。
+  3. **目录与守卫侧**：ZZZ 3.4 新增多款角色描边 PS 未收录进全局目录 `shader-catalog.json`，且 `pb_core.ini` 需放行浮点漫反射格式 `format == 10`（`R16G16B16A16_FLOAT`）以兼容 HDR/线性中间贴图路由。
+- **通用修复方案**（`ModManager` `v3.2.0` + `d3d12.dll` 协同）：
+  1. **多阶段 DXBC → `PB_DXIL_INLINE_V2` SM6 提升器（`ModManager`）**：
+     - 新增 [`DxbcAsmToHlslLifter.InlinePs.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Reflection/DxbcAsmToHlslLifter.InlinePs.cs)：将 `AlbedoSurfaceBakeInjection`（拆分 `toon_albedo` / `toon_cel_shade` / `toon_paint`）、`toon_rim`、`toon_mrt_o2w` 与 `outline_main` 提升为严格遵守 `PB_DXIL_INLINE_V2` ABI 的 SM6 `ps_6_0` DXIL 帮助阶段（上限 16 个 `t70..t119` 辅助纹理映射至 `pb_aux0..pb_aux15 : register(t*, space120)`，携带最多 3 个 `float4` 跨阶段量，并通过 `cbuffer PbIniParams : register(b0, space120) { float4 pb_ini[512]; }` 读取 `IniParams`）。
+     - 新增 [`ShaderRegexInlinePsPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/ShaderRegexInlinePsPass.cs)：在 `ShaderRegexAlbedoBakePass` 之前运行，按高槽位 2D 纹理集合聚类 `Toon` 与伴随 `Rim`/`O2W`/`Outline` 变体，生成 `.dxilp` manifest 与 `ps_aux_slots` 动态直通清单；任何未通过内联条件的分组（如辅助槽位 > 16）自动无损回退至 **KB-095** 离屏 Compute 烘焙。
+  2. **RabbitFX 协同重写（`ModManager`）**：
+     - 在 [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs) 新增 `RewriteOpsForInlinePsRabbitFx`：当内联 PS 颜色 Pass Wrapper 的回退 `else` 分支为 `RfxDrawOp` 时，自动生成 `*_Cutout`（`depth_func = equal` / `depth_write_mask = zero`）副本，并将颜色 Pass 内联 `CustomShader` 封装进 `RFXCutoutPrepass` → 条件切换 `Cutout`/主内联 CS → `RFXGlowPostpass`，实现实时丝袜/边缘光与 RabbitFX 发光纹身的像素级共存。
+  3. **六锚点 SESE 子控制流图内联拼接器（`d3d12.dll`）**：
+     - 在运行时 `DX12DxilInlineSplicer.cpp` 实现六锚点单入单出（SESE）子控制流图实时 DXIL 内联拼接与 16 槽 `space120` `ps_aux_slots` 动态直通，保留原版像素着色器的实时 `ddx/ddy`、法线、光照、视角向量与延迟管线 MRT 语义，零离屏拷贝开销。
+  4. **ZZZ 3.4 描边目录扩展与 `format == 10` 守卫（`ModManager`）**：
+     - [`profiles/shader-catalog.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/shader-catalog.json) 扩展至 **26 个全局 PS 过滤器**（`charMainColor` 5 + `charOutline` 14 + `faceMainColor` 5 + `faceOutline` 2），覆盖 ZZZ 3.4 新增描边着色器；
+     - [`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs) 在 `pb_core.ini` 漫反射与颜色通道守卫中新增 `format == 10`（`R16G16B16A16_FLOAT`）支持。
+  5. **回归验证**：
+     - `ModManager` Core Release 全量单测 **`522 / 522` 通过**；
+     - `d3d12.dll` 通过 WARP **`H7-38a/b` PASS**。
+- **适用边界**：通用覆盖引用 `t70..t119`（≤16 张 2D 纹理）的 DX11 SM5.0 DXBC `ShaderRegex` 实时 `Toon` / `Rim` / `o2.w` / `Outline` 注入及与 RabbitFX 的协同；超过 16 个辅助槽位或未满足内联契约的变体自动回退至 **KB-095** 离屏烘焙。
+
+### KB-097：Converter V4 两级可选自动贴图压缩引擎（`Off` / `Balanced` / `Compact`）
+
+- **实机症状 / 需求动机**：
+  - 社区部分 4K/8K 角色 Mod 打包了大量超大 8K 贴图或未压缩 RGBA8 DDS / 超大 PNG，在 4K 实机与多 Mod 同屏场景下显著推高显存占用与纹理带宽；但若对所有贴图无差别降采样重编码，会严重破坏 2D UI/菜单清晰度、Compute Shader 锁维贴图布局、16-bit 精密数据贴图及 PNG 的 sRGB/Linear 色彩空间。
+- **通用修复方案**（`ModManager` `v3.2.0`）：
+  1. **三档可选配置（默认 `Off` 无损透传）**：
+     - 桌面端「设置与诊断」提供 **`Off`（默认关闭） / `Balanced`（均衡，4K 上限） / `Compact`（紧凑，面部 4K + 其余 3D 贴图 2K 非对称上限）** 下拉选项；
+     - CLI `pbmm config set` 与 `pbmm convert run` 支持 `--texture-compression off|balanced|compact`。
+  2. **Tier 1 纯 C# 无损 Mip-0 剥离**：
+     - 新增 [`DdsHeaderCodec.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/DdsHeaderCodec.cs)：零外部依赖解析 DDS/DX10 头部与 PNG 尺寸；对已压缩且带 Mipmap 链的超大 2D DDS，直接无损剥离顶层 Mip-0（零像素重编码、瞬时完成）。
+  3. **Tier 2 内置 `texconv.exe` 并行 GPU DirectCompute BC7 重编码**：
+     - [`V4TextureOptimizer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4TextureOptimizer.cs) 调度随包内置的 `publish\runtime\texconv.exe` 对未压缩 DDS 与符合阈值的 PNG 进行并行 BC7 + Mipmap 编码，并按 `SHA256 + 策略` 去重缓存；任何不支持格式、缺少工具或输出体积未缩小的情况均安全回退原图，保证零转换失败。
+  4. **语义级安全护栏（`TextureSemanticAnalyzer.cs`）**：
+     - 新增 [`TextureSemanticAnalyzer.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/TextureSemanticAnalyzer.cs)：
+       - **2D UI 硬豁免**：自动豁免所有 2D UI、`[Present]`、字体与交互菜单贴图；
+       - **`cs-t*` 与拷贝源锁维**：凡被 Compute Shader `cs-t*` 绑定或作为 `copy`/`copy_desc` 烘焙源的贴图一律锁定原始维度；
+       - **16-bit 精密贴图保留**：仅对块压缩或未压缩 RGBA 类 2D 贴图执行策略，保留 `R16G16B16A16_FLOAT` 等高精度数据格式；
+       - **PNG sRGB/Linear 槽位严格隔离**：依据语义角色（`Diffuse`/`FaceDiffuse`/`GlowMap` → sRGB；`NormalMap`/`LightMap`/`MaterialMap`/`FxMask` → Linear）决定色彩空间；未知角色拒绝猜测、直接原样保留。
+- **适用边界**：默认关闭（`Off`），仅在用户显式启用 `Balanced` 或 `Compact` 时生效；不影响任何 2D UI/字体包及未超过阈值的常规 BC7 贴图。
+
 ---
 
 ## 常见误报 / 原生预期行为（非转换器 Bug）
@@ -1619,7 +1802,7 @@
    - **原因**：该效果是绑定到游戏 3D 网格绘制上的附加 PixelShader（`blend = ADD ONE ONE`, `depth_func = equal`），依赖 DX11 引擎 VS 插值与常量缓冲寄存器布局；Converter V4 按预期由 `UnsupportedEffectPruner` 安全剥离为 `PrunedGameCbCoupled`（避免在 DX12 PSO 签名不匹配时黑屏或崩溃）。同页的 **Skin Tone（肤色深浅/饱和/暖度/底色/亮度）** 走 Compute 烘焙，在 DX12 下完全可用。
 4. **以下 3 类源包属于已知免 AI 自动转换边界外（排查记录归档，2026-12-29）**：
    - **重度自定义实时布料 / 非标准 Blend 布局管线**（如 `ad2c2e` `dracaene_sundress_100.7z`）：含 25 个 `.hlsl`/`.bin`（`CLSolve.hlsl`、`SSDracBareFoot.hlsl`、`S01ArmPose.hlsl`、`S01HairTuck.hlsl` 等），`S01C4Blend.buf`/`S01C5Blend.buf` `max_bone` 高达 `48653`/`53155`，且使用 `if FIRST_INDEX == ... && INDEX_COUNT == ...` 条件分发。
-   - **纯 DX11 SM5.0 DXBC `ShaderRegex` 实时丝袜引擎**（如 `fc6cd2` `SunbringerMod(Eldreda)_Unfinished_(1).zip` 中的 137 KB `StockingsShader.ini`）：5 个 `ShaderRegexSheer_*` 被安全剥离后丝袜不显示。
+   - **非 Albedo 类纯 DX11 SM5.0 DXBC `ShaderRegex` 自定义光照/GBuffer 着色器**（注：改写漫反射 Albedo 与视角菲涅尔的丝袜/材质类 DXBC `ShaderRegex`——包括 `fc6cd2` `SunbringerMod(Eldreda)_Unfinished_(1).zip` 中的 137 KB `StockingsShader.ini`——已于 **KB-095** 通用攻克并实机验收通过；仅直接篡改非标准 MRT/光照管线的任意 DXBC `ShaderRegex` 仍属自动转换边界外）。
    - **绝区零 1.x 旧合并 IB + 跨 IB 注释宿主绘制**（如 `efb0f2` `daisymeow_belle_bunny_pajama_simple_toggle.zip`）：清理 `belle.json` 的 `bea4a483` 误碰撞（见 **KB-078**）后仍无法自动拆分 37 骨 `hair` + 25 骨 `legs` 及跨 IB 搬迁的 `Body` draw。
    - **仅上传转换后 DX12 产物无 DX11 原包**（如 `cdc8a5`、`387276`、`79418d`、`6e2696`）：缺乏原包对照与复现基线，门户已支持 `wontfix`（不处理）状态与 R2 附件一键清理（2026-12-29 上线）。
 

@@ -116,6 +116,17 @@ internal static class UnsupportedEffectPruner
                         $"已移除 DX11 SM5.0 多级 Mip 注入段 [{intent.BaseSectionName}]，其 4096x4096 主 PBR 烘焙贴图由 DX12 原生 ps-t3..6 承载。");
                     break;
 
+                case ShaderRegexIntentKind.AlbedoSurfaceBakeInjection when meg.LiftedInlineRegexNames.Contains(intent.BaseSectionName):
+                case ShaderRegexIntentKind.RimLightInlineInjection when meg.LiftedInlineRegexNames.Contains(intent.BaseSectionName):
+                case ShaderRegexIntentKind.MrtO2WInlineInjection when meg.LiftedInlineRegexNames.Contains(intent.BaseSectionName):
+                case ShaderRegexIntentKind.OutlineInlineInjection when meg.LiftedInlineRegexNames.Contains(intent.BaseSectionName):
+                    meg.Diagnostics.RecordRegexDecision(intent.BaseSectionName, intent.Kind, "LiftedToInlineDxilPsEpilogue", intent.Summary);
+                    break;
+
+                case ShaderRegexIntentKind.AlbedoSurfaceBakeInjection when meg.LiftedAlbedoRegexNames.Contains(intent.BaseSectionName):
+                    meg.Diagnostics.RecordRegexDecision(intent.BaseSectionName, intent.Kind, "LiftedToSm6ComputeAlbedoBake", intent.Summary);
+                    break;
+
                 default:
                     if (!string.IsNullOrWhiteSpace(intent.FilterIndexLiteral))
                     {
@@ -501,6 +512,7 @@ internal static class UnsupportedEffectPruner
             meg.Documents,
             uiOrBakeHelperCmdLists,
             matCapHighSlotToNative,
+            meg.RetainedInlineAuxPsSlots,
             out var matCapBackupAliases);
 
         var changed = true;
@@ -984,8 +996,7 @@ internal static class UnsupportedEffectPruner
                         || (VsPsCbSlotRegex.IsMatch(rhsClean) && preservedCbPatchAliases.Contains(lhs));
                     if (!isPreservedVsCb1Relocation
                         && !isPreservedCbPatch
-                        && (GsRegisterSlotRegex.IsMatch(lhs)
-                            || GsRegisterSlotRegex.IsMatch(rhsClean)
+                        && ((!isUiOrBakeContext && (GsRegisterSlotRegex.IsMatch(lhs) || GsRegisterSlotRegex.IsMatch(rhsClean)))
                             || VsPsCbSlotRegex.IsMatch(lhs)
                             || VsPsCbSlotRegex.IsMatch(rhsClean)
                             || capturedCbAliases.Contains(lhs)
@@ -1123,7 +1134,8 @@ internal static class UnsupportedEffectPruner
                             continue;
                         }
 
-                        if (!isUiOrBakeContext && psSlot >= 35)
+                        var keepKmcSlot = psSlot is >= 122 and <= 127;
+                        if (!isUiOrBakeContext && psSlot >= 35 && !keepKmcSlot && !meg.RetainedInlineAuxPsSlots.Contains(psSlot))
                         {
                             continue;
                         }
@@ -1874,6 +1886,7 @@ internal static class UnsupportedEffectPruner
         IEnumerable<IniDocumentNode> docs,
         HashSet<string> uiOrBakeHelperCmdLists,
         Dictionary<int, int> matCapHighSlotToNative,
+        HashSet<int> retainedInlineAuxPsSlots,
         out Dictionary<string, int> matCapBackupAliases)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1895,7 +1908,8 @@ internal static class UnsupportedEffectPruner
                     if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
                         && m.Success
                         && int.TryParse(m.Groups["slot"].Value, out var slot)
-                        && slot >= 35)
+                        && slot >= 35
+                        && !retainedInlineAuxPsSlots.Contains(slot))
                     {
                         if (matCapHighSlotToNative.ContainsKey(slot))
                         {

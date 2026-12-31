@@ -74,7 +74,12 @@ internal static class IrVerificationPass
             Dx12ModService.SharedTtlDrawCommandListName,
             Dx12ModService.SharedRfxRunCommandListName,
             Dx12ModService.SharedRfxDrawCommandListName,
-            Dx12ModService.SharedRfxResetCommandListName
+            Dx12ModService.SharedRfxResetCommandListName,
+            Dx12ModService.SharedKmcClearCommandListName,
+            Dx12ModService.SharedKmcSetParamsCommandListName,
+            Dx12ModService.SharedKmcApplyCommandListName,
+            Dx12ModService.SharedKmcDrawCommandListName,
+            Dx12ModService.SharedKmcResetCommandListName
         };
 
         foreach (var ps in plan.PreSkinPlans)
@@ -158,6 +163,7 @@ internal static class IrVerificationPass
         }
         foreach (var s in plan.StandaloneCbvPatchSections) set.Add(s.Name);
         foreach (var s in plan.StandaloneMorphSections) set.Add(s.Name);
+        foreach (var s in plan.Graph.EmittedInlinePsShaderSections) set.Add(s.Name);
         foreach (var s in plan.ReachableHelperSections) set.Add(s.Name);
         foreach (var name in plan.LoweredHelperCommandLists.Keys) set.Add(name);
         foreach (var s in plan.UiOverlayShaderSections) set.Add(s.Name);
@@ -431,7 +437,7 @@ internal static class IrVerificationPass
                     hasAnyTexOrFlush = true;
                     sawFlushAfterScope = true;
                 }
-                else if (op is DrawIndexedOp or TtlDrawOp or RfxDrawOp)
+                else if (op is DrawIndexedOp or TtlDrawOp or RfxDrawOp or KmcDrawOp)
                 {
                     hasAnyDraw = true;
                 }
@@ -517,6 +523,7 @@ internal static class IrVerificationPass
         }
         foreach (var s in plan.StandaloneCbvPatchSections) CheckUnique(s.Name, "CBV Patch CS");
         foreach (var s in plan.StandaloneMorphSections) CheckUnique(s.Name, "Standalone Morph CS");
+        foreach (var s in plan.Graph.EmittedInlinePsShaderSections) CheckUnique(s.Name, "Inline PS Epilogue CS");
     }
 
     private static void CheckLeftoverDx11Syntax(V4CompiledPlan plan)

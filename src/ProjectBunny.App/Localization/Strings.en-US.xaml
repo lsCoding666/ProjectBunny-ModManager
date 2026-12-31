@@ -128,6 +128,7 @@
     <sys:String x:Key="Loc_AutoDisableConflictsOn">Auto-disable conflicting mods on enable</sys:String>
     <sys:String x:Key="Loc_AutoDisableConflictsOff">Keep conflicting mods enabled (warn only)</sys:String>
     <sys:String x:Key="Loc_ConverterEngineLabel">DX11 → DX12 Auto-Convert Engine (V4 Graph Compiler supports custom HLSL / ShaderRegex / SM6 DXIL)</sys:String>
+    <sys:String x:Key="Loc_TextureCompressionLabel">Auto Texture Compression (Shrinks oversized 8K / uncompressed textures on convert while preserving sRGB &amp; UI clarity)</sys:String>
     <sys:String x:Key="Loc_StagingEngineTooltip">Switch auto-convert engine (V4 Graph Compiler / Smart Auto / V3 Classic)</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOn">Prompt to send sanitized crash summary on game crash</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">Disable automatic game crash detection prompt</sys:String>
@@ -183,6 +184,11 @@
     <sys:String x:Key="Loc_CliDesc">Standalone console tool pbmm.exe shares settings with the GUI and outputs --json for AI skills such as port-dx12-mods:</sys:String>
     <sys:String x:Key="Loc_CopyPathBtn">Copy Path</sys:String>
     <sys:String x:Key="Loc_CliExamples">Commands: pbmm status --json | pbmm capture-mode on|off --json | pbmm capture --json | pbmm pending list --json | pbmm install &lt;zip&gt; --enable --json | pbmm pending mark &lt;id&gt; --status installed --json</sys:String>
+    <sys:String x:Key="Loc_McpHeader">MCP Server Integration (Claude / Cursor / Antigravity / AI Agents)</sys:String>
+    <sys:String x:Key="Loc_McpDesc">pbmm.exe mcp exposes a standard stdio MCP Server with 14 pb_* tools (mod management, V4 conversion, wardrobe, extra DLL injection order/mode, DLSS5/MFG routes, settings &amp; hot reload). No GUI needed; if the GUI is open, external changes auto-refresh.</sys:String>
+    <sys:String x:Key="Loc_CopyMcpConfigBtn">Copy Full MCP Config</sys:String>
+    <sys:String x:Key="Loc_CopyMcpEntryBtn">Copy Server Entry</sys:String>
+    <sys:String x:Key="Loc_McpHint">Tip: Paste the JSON above into your Agent client's MCP config (e.g. mcp.json / claude_desktop_config.json) and install the companion skill projectbunny-manager.</sys:String>
 
     <!-- ModDetailsDialog -->
     <sys:String x:Key="Loc_ModDetailsNoPreview">No preview image</sys:String>

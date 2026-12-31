@@ -1,7 +1,7 @@
 # Project Bunny DX12 原生 2.0：V4 图编译器与运行时协同架构设计书 (`CONVERTER_V4_ARCHITECTURE.md`)
 
 > **制定日期**：2026-12-20  
-> **状态**：架构详细设计已定稿（规划态，未动生产代码）  
+> **状态**：架构详细设计已落地（**`v3.2.0` 生产演进注记**：Converter V4 已成为默认引擎，在 M1–M4 基础上新增 **`PB_DXIL_INLINE_V2` 像素级 1:1 实时 DXIL SESE 内联 `ShaderRegex` 引擎**（`KB-096`，16 槽 `space120` `ps_aux_slots` 动态直通 + RabbitFX 协同 + 离屏烘焙自动兜底）、**`MPhysics` 持久化状态骨骼弹簧物理**（`KB-095`）及**两级可选自动贴图压缩引擎**（`KB-097`，`Off` 默认 / `Balanced` / `Compact`）；核心单测已扩展至 **522/522**。）
 > **主镜像路径**：`D:\ProjectBunny-Test\ModManager\docs\CONVERTER_V4_ARCHITECTURE.md`  
 > **归档副本路径**：`D:\ProjectBunny-Test\docs\Mod移植\架构规划-DX12原生2.0与V4图编译器详细设计-20261220.md`  
 > **基线环境**：`ProjectBunny` DX12 运行时 `v1.3.48`（`D:\ProjectBunny-preskin-pr`）+ `ModManager` `v1.12.0`（`D:\ProjectBunny-Test\ModManager`，260 项单测基线）  

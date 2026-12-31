@@ -1,3 +1,4 @@
+using ProjectBunny.Core.Models;
 using ProjectBunny.Core.Services.ConverterV4.Contracts;
 using ProjectBunny.Core.Services.ConverterV4.Reflection;
 
@@ -44,7 +45,8 @@ public sealed record V4ConversionReport(
     IReadOnlyList<V4ShaderDecisionRecord> Shaders,
     IReadOnlyList<V4ShaderRegexDecisionRecord> ShaderRegexes,
     IReadOnlyList<V4DiagnosticEntry> Diagnostics,
-    int PostSkinMorphChainCount = 0);
+    int PostSkinMorphChainCount = 0,
+    TextureOptimizationSummary? TextureOptimization = null);
 
 internal sealed class V4DiagnosticCollector
 {

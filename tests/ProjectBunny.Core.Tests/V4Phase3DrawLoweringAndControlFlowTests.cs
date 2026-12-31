@@ -227,6 +227,75 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
     }
 
     [Fact]
+    public void DrawLowering_HandlesKatMatcapFxSlotsParamsAndCoreShaders()
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "ResourceWetMC", "ResourceNeckMask", "ResourceWetMC2", "ResourceWetMask", "ResourceTattooMC", "ResourceTattooMask"
+        };
+
+        var body = """
+            run = CommandList\KatMatcapFX\Clear
+            ps-t125 = ResourceWetMC
+            ps-t126 = ResourceNeckMask
+            ps-t124 = ResourceWetMC2
+            ps-t127 = ResourceWetMask
+            ps-t122 = ResourceTattooMC
+            ps-t123 = ResourceTattooMask
+            $\KatMatcapFX\matcap1_blend = 1
+            $\KatMatcapFX\matcap1_opacity = $wetStrength
+            $\KatMatcapFX\matcap2_blend = 1
+            $\KatMatcapFX\matcap2_opacity = 0.5
+            $\KatMatcapFX\matcap3_blend = 1
+            $\KatMatcapFX\matcap3_opacity = 1
+            $\KatMatcapFX\matcap3_strength = 5
+            $\KatMatcapFX\matcap3_mask_opacity = 1
+            run = CommandList\KatMatcapFX\SetParams
+            drawindexed = 120, 60, 0
+            """;
+
+        var ctx = MakeCtx(knownResources: known) with { EnableKatMatcapFxRouting = true };
+        var ops = DrawLoweringPass.LowerSection(ParseBody(body), ctx);
+        var printed = LoweredDrawOpPrinter.PrintOps(ops);
+
+        Assert.Contains(@"run = CommandList\PB\KMCClear", printed);
+        Assert.Contains(@"Resource\PB\KMCMc1 = ref ResourceWetMC", printed);
+        Assert.Contains(@"Resource\PB\KMCMask1 = ref ResourceNeckMask", printed);
+        Assert.Contains(@"Resource\PB\KMCMc2 = ref ResourceWetMC2", printed);
+        Assert.Contains(@"Resource\PB\KMCMask2 = ref ResourceWetMask", printed);
+        Assert.Contains(@"Resource\PB\KMCMc3 = ref ResourceTattooMC", printed);
+        Assert.Contains(@"Resource\PB\KMCMask3 = ref ResourceTattooMask", printed);
+        Assert.Contains(@"$\PB\kmc_blend1 = 1", printed);
+        Assert.Contains(@"$\PB\kmc_op1 = $wetStrength", printed);
+        Assert.Contains(@"$\PB\kmc_str3 = 5", printed);
+        Assert.Contains(@"$\PB\kmc_mask_op3 = 1", printed);
+        Assert.Contains(@"run = CommandList\PB\KMCSetParams", printed);
+        Assert.Contains(@"$\PB\kmc_count = 120", printed);
+        Assert.Contains(@"$\PB\kmc_start = 60", printed);
+        Assert.Contains(@"run = CommandList\PB\KMCDraw", printed);
+        Assert.Contains("ResourceWetMC", ctx.ReferencedResources);
+        Assert.Contains("ResourceTattooMask", ctx.ReferencedResources);
+
+        var tempGameDir = Path.Combine(Path.GetTempPath(), "pbmm-kmc-core-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempGameDir);
+        try
+        {
+            ProjectBunny.Core.Services.Dx12ModService.EnsureSharedCoreFiles(tempGameDir);
+            var coreIni = File.ReadAllText(Path.Combine(tempGameDir, "DX12ModManager", "core", "pb_core.ini"));
+            var kmcHlsl = Path.Combine(tempGameDir, "DX12ModManager", "core", "shaders", "pb_kmc_apply.hlsl");
+            Assert.True(File.Exists(kmcHlsl));
+            Assert.Contains("[CustomShaderKMCApply]", coreIni);
+            Assert.Contains("[CommandListKMCApply]", coreIni);
+            Assert.Contains("[CommandListKMCDraw]", coreIni);
+            Assert.Contains("run = CommandList\\PB\\KMCApply", coreIni);
+        }
+        finally
+        {
+            if (Directory.Exists(tempGameDir)) Directory.Delete(tempGameDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void PresentAndControlFlow_ExpandsDnf_RewritesPredicates_AndPeepholeGuardsResourceProps()
     {
         var condAst = IniExprParser.TryParse("(@ps-t9 && DRAW_TYPE == 2) && ($a == 1 || $b == 1)", out var err);
@@ -1274,6 +1343,122 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
     }
 
     [Fact]
+    public void ClassicXxmiBodyGlowADiffuse_MapsToSharedPbGlowMapAndPackagesDds()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-body-glow-diffuse-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "JaneBodyPosition.buf"), new byte[40 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "JaneBodyBlend.buf"), new byte[32 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "JaneBodyTexcoord.buf"), new byte[24 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "JaneBodyA.ib"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "JaneBodyADiffuse.dds"), [0x44, 0x44, 0x53, 0x20, 0x00, 0x00, 0x00, 0x00]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "JaneBodyGlowADiffuse.dds"), [0x44, 0x44, 0x53, 0x20, 0x00, 0x00, 0x00, 0x00]);
+
+            const string modIni = """
+                [TextureOverrideJaneBodyPosition]
+                hash = 10050266
+                handling = skip
+                vb0 = ResourceJaneBodyPosition
+                vb2 = ResourceJaneBodyBlend
+                draw = 3,0
+
+                [TextureOverrideJaneBodyTexcoord]
+                hash = 949549de
+                vb1 = ResourceJaneBodyTexcoord
+
+                [TextureOverrideJaneBodyIB]
+                hash = ba4255a5
+                handling = skip
+
+                [TextureOverrideJaneBodyA]
+                hash = ba4255a5
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceJaneBodyAIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideJaneBodyADiffuse]
+                hash = d1f56c7d
+                this = ResourceJaneBodyADiffuse
+
+                [TextureOverrideJaneBodyGlowADiffuse]
+                hash = bfde25a6
+                this = ResourceJaneBodyGlowADiffuse
+
+                [ResourceJaneBodyPosition]
+                type = Buffer
+                stride = 40
+                filename = JaneBodyPosition.buf
+
+                [ResourceJaneBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = JaneBodyBlend.buf
+
+                [ResourceJaneBodyTexcoord]
+                type = Buffer
+                stride = 24
+                filename = JaneBodyTexcoord.buf
+
+                [ResourceJaneBodyAIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = JaneBodyA.ib
+
+                [ResourceJaneBodyADiffuse]
+                filename = JaneBodyADiffuse.dds
+
+                [ResourceJaneBodyGlowADiffuse]
+                filename = JaneBodyGlowADiffuse.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "Jane.ini"), modIni);
+
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "997a5d74",
+                Ranges: [new PartDrawRange("BodyA", 0, 40842)],
+                PreSkin: new PreSkinSignature("0e413398e86f7c2d", "212bef94", "81b2eb49", 2, 32, 64, 119, 11002),
+                KnownDx11Hashes: ["ba4255a5"],
+                KnownDx11VbHashes: ["10050266", "949549de"]);
+            var skin = new CharacterSkinProfile("default", "Default", [], "3.4.0", [part]);
+            var profile = new CharacterProfile("jane_glow_test", "JaneGlowTest", [], [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(
+                meg, sem, tmpDir, [profile], "jane_glow_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+            PreSkinPlanAssemblyPass.Apply(plan);
+
+            var outDir = Path.Combine(tmpDir, "out");
+            var fakeShaders = Path.Combine(tmpDir, "shaders_src");
+            Directory.CreateDirectory(outDir);
+            Directory.CreateDirectory(fakeShaders);
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), [0x44, 0x58, 0x42, 0x43]);
+
+            var opts = new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, ModName: "JaneGlowTest");
+            var assets = V4AssetPackager.MaterializeAssets(plan, outDir, fakeShaders, opts);
+            var iniText = V4DrawEmitter.Emit(plan, assets, opts);
+
+            Assert.Contains(@"Resource\PB\GlowMap = ref ResourceJaneBodyGlowADiffuse", iniText);
+            Assert.True(File.Exists(Path.Combine(outDir, "PortTextures", "JaneBodyGlowADiffuse.dds")));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
     public void MultiTargetComposite_DualSkinAndCrossCharacter_NoCollisionOrLearnPollution()
     {
         var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-multi-target-" + Guid.NewGuid().ToString("N"));
@@ -1470,6 +1655,327 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             Assert.Contains("ps-t7->width == ps-t7->height || ps-t7->width == ps-t7->height * 2 || ps-t7->height == ps-t7->width * 2", coreText);
             Assert.Contains("ps-t8->width == ps-t8->height || ps-t8->width == ps-t8->height * 2 || ps-t8->height == ps-t8->width * 2", coreText);
             Assert.DoesNotContain("ps-t7->width >= 64 && ps-t7->width == ps-t7->height &&", coreText);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void OffscreenBakeBuilder_PromotesDimensionlessUavCopyTargets_AndStripsDestructiveCopies()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-uav-copy-promote-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            // Minimal valid 2048x2048 DDS header ("DDS ", height=2048 @12, width=2048 @16).
+            var dds = new byte[148];
+            BitConverter.GetBytes(0x20534444u).CopyTo(dds, 0);
+            BitConverter.GetBytes(124u).CopyTo(dds, 4);
+            BitConverter.GetBytes(2048u).CopyTo(dds, 12);
+            BitConverter.GetBytes(2048u).CopyTo(dds, 16);
+            File.WriteAllBytes(Path.Combine(tmpDir, "Body.dds"), dds);
+
+            const string modIni = """
+                [ResourceBody]
+                filename = Body.dds
+
+                [ResourceBodyTan]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                mode = uav
+
+                [ResourceBodyNipple]
+                type = Texture2D
+                format = R8G8B8A8_UNORM
+                mode = uav
+
+                [CommandListUpdateTan]
+                ResourceBodyTan = copy ResourceBody
+                cs-t0 = ResourceBody
+                cs-u0 = ResourceBodyTan
+                run = CustomShaderTanSkin
+
+                [CommandListApplyNipple]
+                ResourceBodyNipple = copy ResourceBodyTan
+                cs-t0 = ResourceBodyTan
+                cs-u0 = ResourceBodyNipple
+                run = CustomShaderNippleBlend
+
+                [CustomShaderTanSkin]
+                cs = TanSkin.hlsl
+                dispatch = 256, 256, 1
+
+                [CustomShaderNippleBlend]
+                cs = NippleBlend.hlsl
+                dispatch = 256, 256, 1
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), modIni);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            OffscreenBakeBuilder.Apply(meg);
+
+            foreach (var uavName in new[] { "ResourceBodyTan", "ResourceBodyNipple" })
+            {
+                Assert.True(meg.Resources.TryGetValue(uavName, out var node));
+                Assert.Equal("RWTexture2D", node!.Properties["type"]);
+                Assert.Equal("2048", node.Properties["width"]);
+                Assert.Equal("2048", node.Properties["height"]);
+                Assert.Equal("1", node.Properties["mips"]);
+                Assert.Equal("1", node.Properties["array"]);
+                Assert.Equal("1", node.Properties["msaa"]);
+                Assert.Equal("uav", node.Properties["mode"]);
+                Assert.Contains(meg.Diagnostics.Entries, d => d.Code == "V4_UAV_COPY_PROMOTED" && d.SectionName == uavName);
+            }
+
+            // Destructive `= copy` statements must be stripped from both CS caller sections.
+            var tanStmts = meg.FindSection("CommandListUpdateTan")!.Value.Section.Statements;
+            Assert.DoesNotContain(tanStmts.OfType<IniAssignmentStmt>(), a => a.LeftTarget.Equals("ResourceBodyTan", StringComparison.OrdinalIgnoreCase));
+            var nippleStmts = meg.FindSection("CommandListApplyNipple")!.Value.Section.Statements;
+            Assert.DoesNotContain(nippleStmts.OfType<IniAssignmentStmt>(), a => a.LeftTarget.Equals("ResourceBodyNipple", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void PbCoreIni_SavedSlotResourcesOmitDrawLocalAliasScope_AndOutlineGuardsRespectRwTexture2DAndCurrentDiffuse()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-pbcore-kmc-saved-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            ProjectBunny.Core.Services.Dx12ModService.EnsureSharedCoreResources(tmpDir);
+            var corePath = Path.Combine(tmpDir, ProjectBunny.Core.Services.Dx12ModService.CoreIniRelativePath);
+            var coreText = File.ReadAllText(corePath);
+            var kmcHlslPath = Path.Combine(Path.GetDirectoryName(corePath)!, "shaders", "pb_kmc_apply.hlsl");
+
+            Assert.True(File.Exists(kmcHlslPath));
+            Assert.Contains("[CustomShaderKMCApply]", coreText);
+            Assert.Contains("[CommandListKMCSetParams]", coreText);
+            Assert.Contains("[CommandListKMCApply]", coreText);
+
+            // Saved slot capture resources must NOT carry `alias_scope = draw`, or restoring `ps-t5 = ref Resource\PB\KMCSavedT5`
+            // after IndependentDrawCache blocks resolves to `null` and breaks subsequent `SetTextures` calls.
+            foreach (var savedSec in new[] { "[ResourceKMCSavedT3]", "[ResourceKMCSavedT5]", "[ResourceRFXSavedT3]", "[ResourceTTLSavedT3]" })
+            {
+                Assert.DoesNotContain($"{savedSec}\r\nalias_scope = draw", coreText);
+            }
+
+            // Outline heuristics must never misclassify a draw already in color pass or with R8G8B8A8_UNORM (28) RWTexture2D diffuse.
+            Assert.Contains("elif Resource\\PB\\CurrentDiffuse->width == 0 && (ps-t4->format == 53", coreText);
+            Assert.Contains("elif Resource\\PB\\CurrentDiffuse->width == 0 && (ps-t5->format == 53", coreText);
+            Assert.Contains("ps-t3->format != 28 && ps-t3->format != 29", coreText);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void V4SemanticAnalyzer_PreservesCrossIniSubpartTextureOverride_OmittingMatchFirstIndexZero()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-hair-implicit-fi0-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "hair.dds"), new byte[148]);
+            const string mainIni = """
+                namespace = TestMod
+                [CommandListHair]
+                Resource\ZZMI\Diffuse = ref ResourceHairDiff
+                run = CommandList\ZZMI\SetTextures
+                [ResourceHairDiff]
+                filename = hair.dds
+                """;
+            const string hairIni = """
+                namespace = TestMod
+                [TextureOverrideHairA]
+                hash = 3275b812
+                run = CommandListHair
+
+                [TextureOverrideHairB]
+                hash = 3275b812
+                match_first_index = 16986
+                run = CommandListHair
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "Main.ini"), mainIni);
+            File.WriteAllText(Path.Combine(tmpDir, "Hair.ini"), hairIni);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+
+            var hairSections = sem.Frontend.IbDraws.Where(s => s.Dx11Hash.Equals("3275b812", StringComparison.OrdinalIgnoreCase)).ToList();
+            Assert.Equal(2, hairSections.Count);
+            Assert.Contains(hairSections, s => s.FirstIndex == 0);
+            Assert.Contains(hairSections, s => s.FirstIndex == 16986);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void GeometryMergePass_ClampsOobSequentialMultiIbDrawIndexed_ToSubIbLength()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-multiib-clamp-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            // Sub-IB 1 has 9 indices (3 triangles), Sub-IB 2 has 6 indices (2 triangles),
+            // while the INI author erroneously wrote drawindexed = 12,0,0 for Sub-IB 2.
+            var ib1 = new byte[9 * 4];
+            var ib2 = new byte[6 * 4];
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib1.buf"), ib1);
+            File.WriteAllBytes(Path.Combine(tmpDir, "ib2.buf"), ib2);
+            const string ini = """
+                [Constants]
+                global $sw = 0
+                [TextureOverrideBody]
+                hash = 31c1e79c
+                match_first_index = 0
+                handling = skip
+                if $sw == 0
+                    ib = ResourceIb1
+                    drawindexed = 9, 0, 0
+                else
+                    ib = ResourceIb2
+                    drawindexed = 12, 0, 0
+                endif
+                [ResourceIb1]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib1.buf
+                [ResourceIb2]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = ib2.buf
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sec = meg.FindSection("TextureOverrideBody")!.Value.Section;
+            var plan = GeometryMergePass.TryPlanSequentialMultiIbMergeAst(
+                vfs,
+                sec.Statements,
+                ["ResourceIb1", "ResourceIb2"],
+                meg.Resources,
+                new Dictionary<string, IReadOnlyList<IniStmtNode>>(StringComparer.OrdinalIgnoreCase));
+
+            Assert.NotNull(plan);
+            Assert.Equal(15, plan!.TotalIndexCount);
+            var remapped = plan.LineDrawRemap.Values.OrderBy(v => v.Start).ToList();
+            Assert.Equal(2, remapped.Count);
+            Assert.Equal((9, 0, 0), remapped[0]);
+            Assert.Equal((6, 9, 0), remapped[1]);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void V4DrawEmitter_EmitsTagOnlyPreSkinAndMatchPreskinOutput_ForNonPreSkinSkipAndPureTexParts()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-tagonly-preskin-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "face.dds"), new byte[148]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body_pos.buf"), new byte[40 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body_blend.buf"), new byte[32 * 3]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body_tex.buf"), new byte[20 * 3]);
+            var bodyIb = new byte[12];
+            BitConverter.GetBytes(0u).CopyTo(bodyIb, 0);
+            BitConverter.GetBytes(1u).CopyTo(bodyIb, 4);
+            BitConverter.GetBytes(2u).CopyTo(bodyIb, 8);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body.ib"), bodyIb);
+
+            const string ini = """
+                [TextureOverrideBodyBlend]
+                hash = 112582ea
+                handling = skip
+                vb2 = ResourceBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceBodyPos
+                    draw = 3, 0
+                endif
+                [TextureOverrideBodyTexcoord]
+                hash = 6fe5f8c1
+                vb1 = ResourceBodyTex
+                [TextureOverrideBodyIB]
+                hash = b386901d
+                handling = skip
+                [TextureOverrideBodyA]
+                hash = b386901d
+                match_first_index = 0
+                ib = ResourceBodyIB
+                drawindexed = 3, 0, 0
+                [TextureOverrideFaceShadowSkip]
+                hash = ff223b2c
+                handling = skip
+                [TextureOverrideFaceTex]
+                hash = ef3c4506
+                Resource\ZZMI\Diffuse = ref ResourceFaceDiff
+                run = CommandList\ZZMI\SetTextures
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = body_pos.buf
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = body_blend.buf
+                [ResourceBodyTex]
+                type = Buffer
+                stride = 20
+                filename = body_tex.buf
+                [ResourceBodyIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceFaceDiff]
+                filename = face.dds
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini);
+
+            var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+            var profilesDir = Path.Combine(repoRoot, "profiles");
+            var shadersDir = Path.Combine(repoRoot, "bundled-skills", "port-dx12-mods", "shaders");
+            var profileSvc = new ProjectBunny.Core.Services.CharacterProfileService([profilesDir]);
+            var outZip = Path.Combine(tmpDir, "out-v4.zip");
+            var svc = new V4ConverterService(profileSvc, shadersDir);
+            var res = svc.ConvertToDx12Zip(
+                tmpDir,
+                outZip,
+                new AutoConvertOptions(
+                    AllowPartialUnmatchedMeshes: false,
+                    EnableProfileAutoLearn: false,
+                    EngineVersion: ConverterEngineVersion.V4));
+            Assert.True(res.Success, res.Message);
+
+            using var archive = System.IO.Compression.ZipFile.OpenRead(outZip);
+            var portIniEntry = archive.Entries.Single(e => e.FullName.EndsWith("port_v2.ini", StringComparison.OrdinalIgnoreCase));
+            using var reader = new StreamReader(portIniEntry.Open());
+            var portIni = reader.ReadToEnd();
+
+            Assert.Contains("[TextureOverride_PreSkinTag_FaceShadow]", portIni);
+            Assert.Contains("cs_preskin_output_resource = Resource_FaceShadow_PreSkinTag", portIni);
+            Assert.Contains("match_preskin_output = Resource_FaceShadow_PreSkinTag", portIni);
+            Assert.Contains("[TextureOverride_PreSkinTag_Face]", portIni);
+            Assert.Contains("cs_preskin_output_resource = Resource_Face_PreSkinTag", portIni);
+            Assert.Contains("match_preskin_output = Resource_Face_PreSkinTag", portIni);
+            // Body already has a full PreSkin replacement, so no duplicate PreSkinTag is emitted.
+            Assert.DoesNotContain("[TextureOverride_PreSkinTag_Body]", portIni);
         }
         finally
         {

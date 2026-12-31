@@ -53,7 +53,7 @@ After downloading an original DX11 mod in **GameBanana** or importing a local ar
 
 | Porting Method | Best For | Frame Capture / AI Needed? |
 |---|---|---|
-| **Method 1: V4 Graph One-Click Auto-Convert (Default & Recommended)** | Most DX11 character mods (outfits, multi-variant `merged.ini`, shared-namespace `include = DISABLED*.ini` split packs, morph/shapekey compute shaders, dual-channel sheer lace cutout, 4K offscreen PBR bakes, 14-layer stocking `Texture2DArray` & 2D UI menus; **68 characters / 100 official skins built-in**) | **No capture, no AI** — one click compiles a `(DX12 v4)` package, imports, and hot-reloads |
+| **Method 1: V4 Graph One-Click Auto-Convert (Default & Recommended)** | Most DX11 character mods (outfits, multi-variant `merged.ini`, shared-namespace `include = DISABLED*.ini` split packs, morph/shapekey & `MPhysics` spring-physics compute shaders, **`PB_DXIL_INLINE_V2` pixel-exact real-time `ShaderRegex` stockings/gloss/rim-light & RabbitFX glow-tattoo coexistence**, dual-channel sheer lace cutout, 4K offscreen PBR bakes, 14-layer stocking `Texture2DArray` & 2D UI menus; **68 characters / 103 official skins / 807 parts built-in**) | **No capture, no AI** — one click compiles a `(DX12 v4)` package, imports, and hot-reloads |
 | **Method 2: AI-Assisted Port** | Rare non-standard custom physics scripts, ancient unindexed hashes, or deep manual tuning | Uses an AI assistant with the bundled `port-dx12-mods` skill |
 
 > **Current Boundary**: Pure `RabbitFX` / `KatMatcapFX` shader-injection effect packs (which rely on DX11 `ShaderRegex` patching DXBC without 3D meshes) are currently unsupported and automatically flagged in the queue.
@@ -71,7 +71,7 @@ After downloading an original DX11 mod in **GameBanana** or importing a local ar
 
 ### Method 1: V4 Graph One-Click Auto-Convert (Default & Recommended, Zero Capture & Zero AI)
 
-The manager enables the **Converter V4 Graph Compiler** by default and ships with a complete **Character Profiles** library (**68 characters, 100 official skins**, and native `DX12 ↔ DX11` hash mappings), with one-click **Online Update** for future game patches:
+The manager enables the **Converter V4 Graph Compiler** by default and ships with a complete **Character Profiles** library (**68 characters, 103 official skins, 807 parts**, and native `DX12 ↔ DX11` hash mappings), with one-click **Online Update** for future game patches:
 
 ![Converter V4 Graph Compiler and Downloads Queue](screenshots/convertv4.png)
 
@@ -79,6 +79,8 @@ The manager enables the **Converter V4 Graph Compiler** by default and ships wit
 > - **`V4 Graph` (Default & Recommended)**: Typed INI AST, HLSL bytecode reflection + retail-signed SM6 DXIL precompilation, `ShaderRegex` intent lowering, and strict offline validation (including missing replacement IB guard `v3-missing-replacement-ib`), emitting **`(DX12 v4)`** packages and `.conversion-report.json`;
 > - **`Auto`**: Runs V3 on standard mods and automatically escalates to V4 when custom HLSL or unmatched meshes are detected;
 > - **`V3 Classic`**: Preserves the classic 4-stage converter for comparison.
+>
+> **Optional Auto Texture Compression (`Off` Default / `Balanced` / `Compact`)**: Configure under **Settings & DX12 → Auto Texture Compression** (or via CLI `--texture-compression off|balanced|compact`). `Balanced` caps oversized 8K / uncompressed textures at 4K; `Compact` uses an asymmetric cap of 4K for face diffuse and 2K for other 3D channels. Tier 1 performs instant pure-C# lossless Mip-0 stripping; Tier 2 runs bundled `texconv.exe` GPU DirectCompute BC7 encoding while exempting 2D UI/menus, `cs-t*` dimension-locked maps, and 16-bit precision textures, and strictly isolating PNG sRGB/Linear color spaces.
 
 1. Open **Downloads & Queue → Pending Queue**. Eligible mods automatically display a **Zero-AI Auto-Convert** badge and the yellow **One-Click Auto-Convert & Import** button (while complex or unsupported mods are clearly triaged):
 
@@ -109,7 +111,7 @@ When a mod is flagged as **AI Port Needed** or needs deeper manual tuning:
 2. Your AI assistant activates `port-dx12-mods` and inspects the archive (meshes, sub-parts, textures, toggle hotkeys, skinning layout, and custom HLSL shaders).
 
 #### Step 2: Reuse Built-in Profiles (No Game Restart Needed in Most Cases)
-- **Built-in profiles first**: Because **68 characters / 100 official skins** are already bundled, AI porting reuses existing DX12/DX11 mappings directly — **no game restart or Capture Mode switch required**.
+- **Built-in profiles first**: Because **68 characters / 103 official skins / 807 parts** are already bundled, AI porting reuses existing DX12/DX11 mappings directly — **no game restart or Capture Mode switch required**.
 - **New character / skin**: Use **Restart-Free Live Probe (`Ctrl+Alt+F9`)** in **Character Profiles** to capture live without restarting the game.
 - **Optional fallback only**: Only if the AI explicitly asks for a full `FrameAnalysis` dump (e.g. debugging complex multi-pass texture slots) do you need to toggle the legacy cold-start **Capture Mode** under **Settings & DX12** (auto-suspends active mods → relaunch game → `pbmm capture` → exit game & turn off Capture Mode):
 
@@ -189,7 +191,8 @@ All commands support `--json` output and standard exit codes:
 | Task | Command Example |
 | --- | --- |
 | Health check & status | `pbmm status --json` |
-| V4 preflight & one-click convert | `pbmm convert check <dx11.7z> --converter v4 --json`<br>`pbmm convert run <dx11.7z> --converter v4 --install --enable --json` |
+| V4 preflight & one-click convert | `pbmm convert check <dx11.7z> --converter v4 --json`<br>`pbmm convert run <dx11.7z> --converter v4 --texture-compression off --install --enable --json` |
+| stdio MCP Server | `pbmm mcp [--profile <name>]` (direct AI Agent integration without opening the GUI) |
 | Mod diagnostics & corpus audit | `pbmm diagnose <modId> --json`<br>`pbmm corpus-audit <modsDir> --compare-v3-v4 --json` |
 | Runtime `d3d12.dll` management | `pbmm runtime status\|install --online\|install --bundled\|uninstall --json` |
 | Safe capture mode toggle | `pbmm capture-mode status\|on\|off --json` (add `--keep-mods` for advanced debugging) |
@@ -198,7 +201,7 @@ All commands support `--json` output and standard exit codes:
 | Launch game & hot reload | `pbmm launch --json` (uses `-use-d3d12` by default; pass `--no-d3d12` to omit)<br>`pbmm reload --json` |
 | GameBanana & Pending queue | `pbmm gb categories\|list\|search <query>\|detail <id>\|download <id> --json`<br>`pbmm pending list --status pending --json`<br>`pbmm pending mark <id> --status installed --output-zip <zip> --json` |
 | AI Skill management | `pbmm skill list\|install-bundled\|install <zip/dir>\|export <name> <zip>\|uninstall <name> --json` |
-| Config, Language & PATH | `pbmm config get\|set --game <dir> --pending-dir <dir> --lang System\|zh-CN\|en-US --proxy <url> --json`<br>`pbmm install-path --json` |
+| Config, Language & PATH | `pbmm config get\|set --game <dir> --pending-dir <dir> --texture-compression off\|balanced\|compact --lang System\|zh-CN\|en-US --proxy <url> --json`<br>`pbmm install-path --json` |
 
 ---
 

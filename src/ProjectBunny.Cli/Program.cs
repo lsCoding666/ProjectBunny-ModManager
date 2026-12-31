@@ -95,7 +95,8 @@ internal static class Program
                 "diagnose" => HandleDiagnose(rest, settings, jsonMode),
                 "mix" => await HandleMixAsync(rest, settings, jsonMode),
                 "inject" => HandleInject(rest, settingsService, settings, jsonMode),
-                "graphics" => HandleGraphics(rest, settings, jsonMode),
+                "graphics" => HandleGraphics(rest, settingsService, settings, jsonMode),
+                "mcp" => await McpServer.RunStdioAsync(settingsService),
                 "corpus-audit" => HandleCorpusAudit(rest, settings, jsonMode),
                 "v4-golden-gate" => HandleV4GoldenGate(rest, settings, jsonMode),
                 _ => Fail($"未知命令：{cmd}。运行 pbmm --help 查看用法。", jsonMode)
@@ -1115,6 +1116,21 @@ internal static class Program
                 Console.WriteLine($"HttpProxy: {settings.HttpProxy}");
                 Console.WriteLine($"EffectiveProxy: {NetworkProxyHelper.DescribeEffectiveProxy(settings.ResolvedProxyMode, settings.HttpProxy)}");
                 Console.WriteLine($"AutoRestoreVanillaOnExit: {settings.AutoRestoreVanillaOnExit}");
+                Console.WriteLine($"ForceD3d12Launch: {settings.ForceD3d12Launch}");
+                Console.WriteLine($"AutoDisableConflictingMods: {settings.AutoDisableConflictingMods}");
+                Console.WriteLine($"DeletePendingAfterImport: {settings.DeletePendingAfterImport}");
+                Console.WriteLine($"AutoCheckV3Gate: {settings.AutoCheckV3Gate}");
+                Console.WriteLine($"ConverterEngineMode: {settings.ResolvedConverterEngineMode}");
+                Console.WriteLine($"TextureCompressionMode: {settings.ResolvedTextureCompressionModeKey}");
+                Console.WriteLine($"Theme: {settings.Theme}");
+                Console.WriteLine($"DefaultSort: {settings.DefaultSort}");
+                Console.WriteLine($"ItemsPerPage: {settings.ItemsPerPage}");
+                Console.WriteLine($"DownloadThreadCount: {settings.ResolvedDownloadThreadCount}");
+                Console.WriteLine($"EnableCrashReportPrompt: {settings.EnableCrashReportPrompt}");
+                Console.WriteLine($"ExtensionDownloadSource: {settings.ResolvedExtensionDownloadSource}");
+                Console.WriteLine($"EnableExtensionOverlayChinese: {settings.EnableExtensionOverlayChinese}");
+                Console.WriteLine($"ActiveGraphicsRouteId: {settings.ActiveGraphicsRouteId}");
+                Console.WriteLine($"MultiFrameGen: {settings.MultiFrameGen}");
             }
             return 0;
         }
@@ -1151,6 +1167,37 @@ internal static class Program
             }
             var autoRestore = GetOption(rest, "--auto-restore-vanilla");
             if (bool.TryParse(autoRestore, out var bRestore)) settings.AutoRestoreVanillaOnExit = bRestore;
+            var forceD3d12 = GetOption(rest, "--force-d3d12");
+            if (bool.TryParse(forceD3d12, out var bForceD3d12)) settings.ForceD3d12Launch = bForceD3d12;
+            var autoDisableConflicts = GetOption(rest, "--auto-disable-conflicts");
+            if (bool.TryParse(autoDisableConflicts, out var bAutoDisable)) settings.AutoDisableConflictingMods = bAutoDisable;
+            var deletePending = GetOption(rest, "--delete-pending-after-import");
+            if (bool.TryParse(deletePending, out var bDelPending)) settings.DeletePendingAfterImport = bDelPending;
+            var autoCheckV3 = GetOption(rest, "--auto-check-v3");
+            if (bool.TryParse(autoCheckV3, out var bCheckV3)) settings.AutoCheckV3Gate = bCheckV3;
+            var converter = GetOption(rest, "--converter");
+            if (converter is not null) settings.ConverterEngineMode = AppSettings.NormalizeConverterEngineMode(converter);
+            var texComp = GetOption(rest, "--texture-compression");
+            if (texComp is not null) settings.TextureCompressionMode = AppSettings.NormalizeTextureCompressionMode(texComp);
+            var theme = GetOption(rest, "--theme");
+            if (theme is not null) settings.Theme = theme.Trim();
+            var defaultSort = GetOption(rest, "--default-sort");
+            if (defaultSort is not null) settings.DefaultSort = defaultSort.Trim();
+            var itemsPerPage = GetOption(rest, "--items-per-page");
+            if (int.TryParse(itemsPerPage, out var nItems) && nItems > 0) settings.ItemsPerPage = Math.Clamp(nItems, 6, 100);
+            var dlThreads = GetOption(rest, "--download-threads");
+            if (int.TryParse(dlThreads, out var nThreads)) settings.DownloadThreadCount = ParallelHttpDownloader.NormalizeThreadCount(nThreads);
+            var crashReport = GetOption(rest, "--crash-report");
+            if (bool.TryParse(crashReport, out var bCrashReport)) settings.EnableCrashReportPrompt = bCrashReport;
+            var extSource = GetOption(rest, "--extension-source");
+            if (extSource is not null)
+            {
+                settings.ExtensionDownloadSource = extSource.Equals("direct", StringComparison.OrdinalIgnoreCase)
+                    ? AppSettings.ExtensionDownloadSourceOfficialDirect
+                    : AppSettings.NormalizeExtensionDownloadSource(extSource);
+            }
+            var extI18n = GetOption(rest, "--extension-i18n");
+            if (bool.TryParse(extI18n, out var bExtI18n)) settings.EnableExtensionOverlayChinese = bExtI18n;
 
             settingsService.Save(settings);
             if (jsonMode)
@@ -1164,7 +1211,7 @@ internal static class Program
             return 0;
         }
 
-        return Fail("用法：pbmm config get|set [--game <dir>] [--mods-dir <dir>] [--pending-dir <dir>] [--launch-args \"...\"] [--json]", jsonMode);
+        return Fail("用法：pbmm config get|set [--game <dir>] [--mods-dir <dir>] [--pending-dir <dir>] [--launch-args \"...\"] [--launch-admin true|false] [--force-d3d12 true|false] [--converter v4|auto|v3] [--texture-compression off|balanced|compact] [--auto-disable-conflicts true|false] [--delete-pending-after-import true|false] [--auto-check-v3 true|false] [--auto-restore-vanilla true|false] [--lang System|zh-CN|en-US] [--theme Dark|Light|System] [--nsfw blur|hide|show] [--proxy-mode system|custom|direct] [--proxy <url>] [--download-threads N] [--items-per-page N] [--default-sort <sort>] [--crash-report true|false] [--extension-source cnb|direct] [--extension-i18n true|false] [--json]", jsonMode);
     }
 
     private static void OutputModList(GbPagedResult<GbModSummary> res, bool jsonMode)
@@ -1885,6 +1932,11 @@ internal static class Program
                 outZip = Path.Combine(baseDir, $"{stem}-DX12-{suffix}.zip");
             }
 
+            var texCompRaw = GetOption(args, "--texture-compression");
+            var texCompMode = string.IsNullOrWhiteSpace(texCompRaw)
+                ? settings.ResolvedTextureCompressionMode
+                : AppSettings.ParseTextureCompressionMode(texCompRaw);
+
             var result = converter.ConvertToDx12Zip(
                 sourcePath,
                 outZip,
@@ -1895,7 +1947,8 @@ internal static class Program
                     SourceUrl: GetOption(args, "--source-url") ?? linkedPending?.ProfileUrl,
                     PreviewImagePath: GetOption(args, "--preview") ?? linkedPending?.PreviewImagePath,
                     Notes: GetOption(args, "--notes"),
-                    EngineVersion: engineVersion));
+                    EngineVersion: engineVersion,
+                    TextureCompression: texCompMode));
 
             if (!result.Success)
             {
@@ -1941,6 +1994,10 @@ internal static class Program
             {
                 Console.WriteLine(result.Message);
                 Console.WriteLine($"输出 ZIP: {result.OutputDx12ZipPath}");
+                if (result.TextureOptimization is { } texOpt && (texOpt.Tier1MipStrippedCount > 0 || texOpt.Tier2Bc7EncodedCount > 0))
+                {
+                    Console.WriteLine($"贴图优化 [{texOpt.Mode}]: 无损降Mip {texOpt.Tier1MipStrippedCount} / BC7重编 {texOpt.Tier2Bc7EncodedCount} / 保留 {texOpt.SkippedCount}，{texOpt.OriginalBytes / (1024.0 * 1024.0):F1} MB → {texOpt.OptimizedBytes / (1024.0 * 1024.0):F1} MB (节省 {texOpt.SavedPercent:F1}%, {texOpt.ElapsedMs}ms)");
+                }
                 if (installRes is not null) Console.WriteLine(installRes.Message);
             }
             return installRes is null || installRes.Success ? 0 : 1;
@@ -2170,6 +2227,7 @@ Project Bunny DX12 Mod Manager CLI (pbmm)
   pbmm install <dx12.zip> [--game <dir>] [--enable] [--source-url <url>] [--preview <imgPath>] [--notes "<text>"] [--json]
   pbmm enable|disable|toggle|uninstall <modId> [--game <dir>] [--json]
   pbmm repair-v3 [--game <dir>] [--json]
+  pbmm migrate-shaders [--game <dir>] [--json]
   pbmm capture-mode <status|on|off> [--keep-mods] [--game <dir>] [--json]
   pbmm lock-keys <status|on|off> [--game <dir>] [--json]
   pbmm foreground-guard <status|on|off> [--game <dir>] [--json]
@@ -2179,8 +2237,11 @@ Project Bunny DX12 Mod Manager CLI (pbmm)
   pbmm install-path [--json]
   pbmm reload [--game <dir>] [--json]
   pbmm launch [--game <dir>] [--args "<args>"] [--admin] [--no-d3d12] [--json]
-  pbmm inject <list|add|remove|on|off|sync|check> [<dllPathOrId>] [--mode chain|remote|cbt] [--game <dir>] [--json]
-  pbmm graphics <gpu|routes|health|clean-wild|restore-wild|diag> [--out <diag.zip>] [--game <dir>] [--json]
+  pbmm inject <list|on|off|add|remove|enable|disable|mode|move|sync|check> [<arg1>] [<arg2>] [--mode chain|remote|cbt] [--game <dir>] [--json]
+    - enable|disable <idOrFileName> | mode <idOrFileName> <chain|remote|cbt> | move <idOrFileName> <up|down|top|bottom|0..N>
+  pbmm graphics <status|gpu|routes|health|activate|deactivate|clean-wild|restore-wild|diag|i18n|source|mfg> [...] [--game <dir>] [--json]
+    - activate <routeId> [--mode chain|remote|cbt] | deactivate | i18n <on|off> | source <cnb|direct> | mfg <default|auto|2x|3x|4x|5x|6x> | diag [--out <diag.zip>]
+  pbmm mcp [--profile <name>]   启动 stdio MCP Server（供 AI Agent 直接调用，无需开启 GUI）
 
 待转换队列 (PendingMods):
   pbmm pending list [--dir <dir>] [--status all|pending|converted|installed] [--json]
@@ -2204,7 +2265,7 @@ AI Skill 管理 (~/.agents/skills):
 
 配置管理:
   pbmm config get [--json]
-  pbmm config set [--game <dir>] [--pending-dir <dir>] [--launch-args "<args>"] [--launch-admin true|false] [--lang System|zh-CN|en-US] [--nsfw blur|hide|show] [--proxy <url>] [--json]
+  pbmm config set [--game <dir>] [--mods-dir <dir>] [--pending-dir <dir>] [--launch-args "<args>"] [--launch-admin true|false] [--force-d3d12 true|false] [--converter v4|auto|v3] [--texture-compression off|balanced|compact] [--auto-disable-conflicts true|false] [--delete-pending-after-import true|false] [--auto-check-v3 true|false] [--auto-restore-vanilla true|false] [--lang System|zh-CN|en-US] [--theme Dark|Light|System] [--nsfw blur|hide|show] [--proxy-mode system|custom|direct] [--proxy <url>] [--download-threads N] [--items-per-page N] [--default-sort <sort>] [--crash-report true|false] [--extension-source cnb|direct] [--extension-i18n true|false] [--json]
 
 角色皮肤指纹 / 免 AI 自动转换 / 衣橱预设 / 诊断与混搭:
   pbmm profile list [--json]
@@ -2216,7 +2277,7 @@ AI Skill 管理 (~/.agents/skills):
   pbmm profile from-probe <skin_probe.json> [--baseline <base.json>] --character <id> [--skin <skinId>] [--skin-name "<name>"] [--save] [--json]
   pbmm profile sync [--url <indexUrl>] [--json]
   pbmm convert check <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--json]
-  pbmm convert run <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--out <dx12.zip>] [--install] [--enable] [--json]
+  pbmm convert run <dx11.zip|7z|rar|dir|pendingId> [--character <id>] [--skin <skinId>] [--converter <v4|v3>] [--texture-compression <off|balanced|compact>] [--out <dx12.zip>] [--install] [--enable] [--json]
   pbmm wardrobe show <modId> [--json]
   pbmm wardrobe set <modId> --var $Skirt=0 [--var $Wings=1] [--suppress-menu] [--reload] [--json]
   pbmm wardrobe preset <list|save|apply|delete> <modId> [presetName] [--reload] [--json]
@@ -2533,14 +2594,15 @@ AI Skill 管理 (~/.agents/skills):
             {
                 if (jsonMode)
                 {
-                    WriteJson(new { enabled = settings.EnableExtraDllInjection, entries = settings.ExtraDllEntries });
+                    WriteJson(new { enabled = settings.EnableExtraDllInjection, entries = settings.ExtraDllEntries.OrderBy(x => x.Order).ToList() });
                 }
                 else
                 {
                     Console.WriteLine($"ExtraDLL 注入总开关: {(settings.EnableExtraDllInjection ? "开启" : "关闭")} ({settings.ExtraDllEntries.Count} 项)");
                     foreach (var e in settings.ExtraDllEntries.OrderBy(x => x.Order))
                     {
-                        Console.WriteLine($"  [{(e.Enabled ? "ON " : "OFF")}] {e.Id} | {e.Mode} | {e.DisplayName} -> {e.DllPath}");
+                        var managed = string.IsNullOrWhiteSpace(e.ManagedByExtensionId) ? string.Empty : $" [managed:{e.ManagedByExtensionId}]";
+                        Console.WriteLine($"  #{e.Order} [{(e.Enabled ? "ON " : "OFF")}] {e.Id} | {e.Mode} | {e.DisplayName}{managed} -> {e.DllPath}");
                     }
                 }
                 return 0;
@@ -2570,12 +2632,7 @@ AI Skill 管理 (~/.agents/skills):
                 }
 
                 var rawMode = (GetOption(args, "--mode") ?? "chain").ToLowerInvariant();
-                var mode = rawMode switch
-                {
-                    "remote" => DllInjectionMode.ExternalRemoteThread,
-                    "cbt" => DllInjectionMode.ExternalCbtHook,
-                    _ => DllInjectionMode.RuntimeChain
-                };
+                var mode = ParseDllInjectionMode(rawMode) ?? DllInjectionMode.RuntimeChain;
 
                 var entry = new ExtraDllEntry
                 {
@@ -2593,7 +2650,109 @@ AI Skill 管理 (~/.agents/skills):
                 {
                     _ = service.SyncToD3dxIni(gameDir, settings);
                 }
-                return PrintOperationResult(new ModOperationResult(true, $"已添加附加 DLL：{entry.DisplayName} (ID={entry.Id}, Mode={entry.Mode})"), jsonMode);
+                return PrintOperationResult(new ModOperationResult(true, $"已添加附加 DLL：{entry.DisplayName} (ID={entry.Id}, Order=#{entry.Order}, Mode={entry.Mode})"), jsonMode);
+            }
+            case "enable":
+            case "disable":
+            {
+                if (args.Length < 2)
+                {
+                    return Fail($"用法：pbmm inject {sub} <idOrFileName>", jsonMode);
+                }
+                var entry = FindExtraDllEntry(settings, args[1]);
+                if (entry is null)
+                {
+                    return Fail($"未找到匹配的附加 DLL：{args[1]}", jsonMode);
+                }
+                entry.Enabled = sub == "enable";
+                settingsService.Save(settings);
+                if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+                {
+                    _ = service.SyncToD3dxIni(gameDir, settings);
+                }
+                return PrintOperationResult(new ModOperationResult(true, $"已{(entry.Enabled ? "启用" : "禁用")}附加 DLL：{entry.DisplayName} (ID={entry.Id})"), jsonMode);
+            }
+            case "mode":
+            {
+                if (args.Length < 3)
+                {
+                    return Fail("用法：pbmm inject mode <idOrFileName> <chain|remote|cbt>", jsonMode);
+                }
+                var entry = FindExtraDllEntry(settings, args[1]);
+                if (entry is null)
+                {
+                    return Fail($"未找到匹配的附加 DLL：{args[1]}", jsonMode);
+                }
+                var parsedMode = ParseDllInjectionMode(args[2]);
+                if (parsedMode is null)
+                {
+                    return Fail("用法：pbmm inject mode <idOrFileName> <chain|remote|cbt>", jsonMode);
+                }
+                if (Dlss5OrchestratorService.IsModeLockedToRuntimeChain(entry) && parsedMode.Value != DllInjectionMode.RuntimeChain)
+                {
+                    return Fail($"条目 {entry.DisplayName} 为 OptiScaler / AMDNR 托管入口，已锁定为 RuntimeChain (chain) 模式，禁止切换为 {parsedMode.Value}。", jsonMode);
+                }
+                entry.Mode = parsedMode.Value;
+                settingsService.Save(settings);
+                if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+                {
+                    _ = service.SyncToD3dxIni(gameDir, settings);
+                }
+                return PrintOperationResult(new ModOperationResult(true, $"已将 {entry.DisplayName} 的注入模式设为：{entry.Mode}"), jsonMode);
+            }
+            case "move":
+            {
+                if (args.Length < 3)
+                {
+                    return Fail("用法：pbmm inject move <idOrFileName> <up|down|top|bottom|0..N>", jsonMode);
+                }
+                var list = settings.ExtraDllEntries.OrderBy(e => e.Order).ToList();
+                var idx = FindExtraDllEntryIndex(list, args[1]);
+                if (idx < 0)
+                {
+                    return Fail($"未找到匹配的附加 DLL：{args[1]}", jsonMode);
+                }
+                var targetRaw = args[2].Trim().ToLowerInvariant();
+                int targetIdx;
+                switch (targetRaw)
+                {
+                    case "up":
+                        targetIdx = Math.Max(0, idx - 1);
+                        break;
+                    case "down":
+                        targetIdx = Math.Min(list.Count - 1, idx + 1);
+                        break;
+                    case "top":
+                    case "first":
+                        targetIdx = 0;
+                        break;
+                    case "bottom":
+                    case "last":
+                        targetIdx = list.Count - 1;
+                        break;
+                    default:
+                        if (!int.TryParse(targetRaw, out targetIdx))
+                        {
+                            return Fail("用法：pbmm inject move <idOrFileName> <up|down|top|bottom|0..N>", jsonMode);
+                        }
+                        targetIdx = Math.Clamp(targetIdx, 0, list.Count - 1);
+                        break;
+                }
+
+                var item = list[idx];
+                list.RemoveAt(idx);
+                list.Insert(targetIdx, item);
+                for (var i = 0; i < list.Count; i++)
+                {
+                    list[i].Order = i;
+                }
+                settings.ExtraDllEntries = list;
+                settingsService.Save(settings);
+                if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+                {
+                    _ = service.SyncToD3dxIni(gameDir, settings);
+                }
+                return PrintOperationResult(new ModOperationResult(true, $"已调整顺序：{item.DisplayName} #{idx} -> #{targetIdx}"), jsonMode);
             }
             case "remove":
             {
@@ -2606,6 +2765,12 @@ AI Skill 管理 (~/.agents/skills):
                     e.Id.Equals(key, StringComparison.OrdinalIgnoreCase)
                     || e.DisplayName.Equals(key, StringComparison.OrdinalIgnoreCase)
                     || Path.GetFileName(e.DllPath).Equals(key, StringComparison.OrdinalIgnoreCase));
+                if (removed > 0)
+                {
+                    var ordered = settings.ExtraDllEntries.OrderBy(e => e.Order).ToList();
+                    for (var i = 0; i < ordered.Count; i++) ordered[i].Order = i;
+                    settings.ExtraDllEntries = ordered;
+                }
                 settingsService.Save(settings);
                 if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
                 {
@@ -2637,7 +2802,38 @@ AI Skill 管理 (~/.agents/skills):
         }
     }
 
-    private static int HandleGraphics(string[] args, AppSettings settings, bool jsonMode)
+    private static DllInjectionMode? ParseDllInjectionMode(string rawMode) =>
+        rawMode.Trim().ToLowerInvariant() switch
+        {
+            "chain" or "runtimechain" => DllInjectionMode.RuntimeChain,
+            "remote" or "externalremotethread" => DllInjectionMode.ExternalRemoteThread,
+            "cbt" or "externalcbthook" => DllInjectionMode.ExternalCbtHook,
+            _ => null
+        };
+
+    private static int FindExtraDllEntryIndex(IReadOnlyList<ExtraDllEntry> entries, string key)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            if (e.Id.Equals(key, StringComparison.OrdinalIgnoreCase)
+                || e.DisplayName.Equals(key, StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileName(e.DllPath).Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static ExtraDllEntry? FindExtraDllEntry(AppSettings settings, string key)
+    {
+        var list = settings.ExtraDllEntries;
+        var idx = FindExtraDllEntryIndex(list, key);
+        return idx >= 0 ? list[idx] : null;
+    }
+
+    private static int HandleGraphics(string[] args, SettingsService settingsService, AppSettings settings, bool jsonMode)
     {
         var sub = args.Length > 0 ? args[0].ToLowerInvariant() : "health";
         var gameDir = GetOption(args, "--game") ?? settings.GameDirectory;
@@ -2651,6 +2847,35 @@ AI Skill 管理 (~/.agents/skills):
 
         switch (sub)
         {
+            case "status":
+            {
+                var orchestrator = new Dlss5OrchestratorService();
+                var manifest = orchestrator.LoadActiveManifest();
+                if (jsonMode)
+                {
+                    WriteJson(new
+                    {
+                        activeRouteId = settings.ActiveGraphicsRouteId,
+                        enableExtraDllInjection = settings.EnableExtraDllInjection,
+                        enableExtensionOverlayChinese = settings.EnableExtensionOverlayChinese,
+                        extensionDownloadSource = settings.ResolvedExtensionDownloadSource,
+                        multiFrameGen = settings.MultiFrameGen,
+                        manifest
+                    });
+                }
+                else
+                {
+                    Console.WriteLine($"当前激活路线: {(string.IsNullOrWhiteSpace(settings.ActiveGraphicsRouteId) ? "(未启用)" : settings.ActiveGraphicsRouteId)}");
+                    Console.WriteLine($"浮层汉化: {(settings.EnableExtensionOverlayChinese ? "开启" : "关闭")}");
+                    Console.WriteLine($"组件下载源: {settings.ResolvedExtensionDownloadSource}");
+                    Console.WriteLine($"多帧生成 (MFG): {settings.MultiFrameGen}");
+                    if (manifest is not null)
+                    {
+                        Console.WriteLine($"Manifest 路线: {manifest.ActiveRouteId} (ActivatedAt: {manifest.ActivatedAt:O})");
+                    }
+                }
+                return 0;
+            }
             case "gpu":
             {
                 var report = gpuSvc.DetectSystemCapabilities();
@@ -2670,6 +2895,52 @@ AI Skill 管理 (~/.agents/skills):
                     }
                 }
                 return 0;
+            }
+            case "activate":
+            {
+                if (args.Length < 2)
+                {
+                    return Fail("用法：pbmm graphics activate <routeId> [--mode chain|remote|cbt] [--game <dir>]", jsonMode);
+                }
+                var routeId = args[1];
+                var overrideModeRaw = GetOption(args, "--mode");
+                DllInjectionMode? overrideMode = null;
+                if (overrideModeRaw is not null)
+                {
+                    overrideMode = ParseDllInjectionMode(overrideModeRaw);
+                    if (overrideMode is null)
+                    {
+                        return Fail("用法：pbmm graphics activate <routeId> [--mode chain|remote|cbt] [--game <dir>]", jsonMode);
+                    }
+                }
+                var orchestrator = new Dlss5OrchestratorService();
+                var missing = orchestrator.CheckMissingPrerequisites(routeId, gameDir);
+                if (missing.Count > 0)
+                {
+                    return Fail($"路线 {routeId} 缺少前置组件：{string.Join("、", missing)}", jsonMode);
+                }
+                var cap = gpuSvc.DetectSystemCapabilities();
+                var res = orchestrator.ActivateRoute(
+                    routeId,
+                    settings,
+                    gameDir,
+                    overrideMode,
+                    cap.PrimaryAdapter?.Tier ?? GpuArchitectureTier.Unknown);
+                if (res.Success)
+                {
+                    settingsService.Save(settings);
+                }
+                return PrintOperationResult(res, jsonMode);
+            }
+            case "deactivate":
+            {
+                var orchestrator = new Dlss5OrchestratorService();
+                var res = orchestrator.DeactivateActiveRoute(settings, gameDir);
+                if (res.Success)
+                {
+                    settingsService.Save(settings);
+                }
+                return PrintOperationResult(res, jsonMode);
             }
             case "health":
             {
@@ -2702,7 +2973,7 @@ AI Skill 管理 (~/.agents/skills):
                     return Fail("用法：pbmm graphics i18n <on|off>", jsonMode);
                 }
                 settings.EnableExtensionOverlayChinese = args[1].Equals("on", StringComparison.OrdinalIgnoreCase);
-                new SettingsService().Save(settings);
+                settingsService.Save(settings);
                 var orchestrator = new Dlss5OrchestratorService();
                 return PrintOperationResult(orchestrator.ApplyOverlayChinesePreferenceToActiveWorkspace(settings), jsonMode);
             }
@@ -2715,7 +2986,7 @@ AI Skill 管理 (~/.agents/skills):
                 settings.ExtensionDownloadSource = args[1].Equals("direct", StringComparison.OrdinalIgnoreCase)
                     ? AppSettings.ExtensionDownloadSourceOfficialDirect
                     : AppSettings.ExtensionDownloadSourceCnbFirst;
-                new SettingsService().Save(settings);
+                settingsService.Save(settings);
                 return PrintOperationResult(
                     new ModOperationResult(true, $"组件下载源已切换为：{settings.ResolvedExtensionDownloadSource}"),
                     jsonMode);
@@ -2742,7 +3013,7 @@ AI Skill 管理 (~/.agents/skills):
                     return Fail("用法：pbmm graphics mfg <default|auto|2x|3x|4x|5x|6x>", jsonMode);
                 }
                 settings.MultiFrameGen = parsedMode.Value;
-                new SettingsService().Save(settings);
+                settingsService.Save(settings);
                 var cap = gpuSvc.DetectSystemCapabilities();
                 var orchestrator = new Dlss5OrchestratorService();
                 return PrintOperationResult(

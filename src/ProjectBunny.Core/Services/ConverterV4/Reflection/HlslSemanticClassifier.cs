@@ -498,8 +498,13 @@ internal static class HlslSemanticClassifier
 
         var readsIniParams = readSrvs.Contains(120u);
         var targetsBackbuffer = preAssignments.Any(a =>
-            a.LeftTarget.Equals("o0", StringComparison.OrdinalIgnoreCase)
-            && (a.CleanTargetExpr ?? a.RightRawValue).Equals("bb", StringComparison.OrdinalIgnoreCase));
+        {
+            if (!a.LeftTarget.Equals("o0", StringComparison.OrdinalIgnoreCase)) return false;
+            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+            return rhs.Equals("bb", StringComparison.OrdinalIgnoreCase)
+                || rhs.EndsWith(" bb", StringComparison.OrdinalIgnoreCase)
+                || rhs.EndsWith("\tbb", StringComparison.OrdinalIgnoreCase);
+        });
 
         var targetsModRenderTargets = preAssignments.Any(a =>
             a.LeftTarget.Length == 2
@@ -515,7 +520,11 @@ internal static class HlslSemanticClassifier
                 reflections, readsIniParams, readCbs, readSrvs, writtenUavs, targetsBackbuffer);
         }
 
-        if (reflections.Any(r => r.Stage == HlslStageKind.Geometry))
+        if (reflections.Any(r => r.Stage == HlslStageKind.Geometry)
+            && !(targetsBackbuffer
+                 && reflections.Any(r => r.Stage == HlslStageKind.Vertex)
+                 && reflections.Any(r => r.Stage == HlslStageKind.Pixel)
+                 && readCbs.All(cb => cb > 13)))
         {
             return new ClassifiedCustomShaderInfo(
                 section.Name, doc.SourcePath, HlslSemanticCategory.GeometryStageEffect,

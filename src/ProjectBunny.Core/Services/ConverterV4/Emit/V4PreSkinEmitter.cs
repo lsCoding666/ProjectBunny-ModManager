@@ -51,7 +51,13 @@ internal static class V4PreSkinEmitter
         var hasBoneRewrite = asm.BoneRewrite is not null;
         var hasVbStream = asm.VbStream is not null;
 
-        var activePaletteRes = asm.PaletteResourceOverride ?? asm.LivePaletteResName;
+        var isFullMeshBoneRewrite = hasBoneRewrite
+            && asm.BoneRewrite!.Passes.Count == 1
+            && asm.BoneRewrite.Passes[0].Pass.UsesRewrittenPalette
+            && asm.BoneRewrite.Passes[0].Pass.StartVertex == 0;
+        var activePaletteRes = isFullMeshBoneRewrite
+            ? asm.BoneRewrite!.ModPaletteResName
+            : (asm.PaletteResourceOverride ?? asm.LivePaletteResName);
         var unconditionalPostRawRes = hasPostSkinMorph && string.IsNullOrWhiteSpace(asm.PostSkinMorph!.Chain.GuardConditionExpr)
             ? asm.PostSkinMorph.SkinnedRawResName
             : null;
@@ -322,21 +328,60 @@ internal static class V4PreSkinEmitter
 
         if (asm.BoneRewrite is { } br)
         {
-            foreach (var p in br.Passes)
+            var isFullMeshRewrite = br.Passes.Count == 1
+                && br.Passes[0].Pass.UsesRewrittenPalette
+                && br.Passes[0].Pass.StartVertex == 0;
+            if (isFullMeshRewrite)
             {
-                if (p.Pass.UsesRewrittenPalette && p.Pass.EmittedRewriteShaderSection is not null)
+                var p0 = br.Passes[0];
+                if (p0.Pass.EmittedRewriteShaderSection is not null)
                 {
                     sb.AppendLine($"run = {br.ToDx11SectionName}");
-                    sb.AppendLine($"run = {p.Pass.EmittedRewriteShaderSection.Name}");
+                    if (p0.Pass.WrappedDriverStatements is { Count: > 0 })
+                    {
+                        var driverText = FormatStatements(p0.Pass.WrappedDriverStatements);
+                        if (!string.IsNullOrWhiteSpace(driverText))
+                        {
+                            sb.AppendLine(driverText);
+                        }
+                    }
+                    else
+                    {
+                        sb.AppendLine($"run = {p0.Pass.EmittedRewriteShaderSection.Name}");
+                    }
                     sb.AppendLine($"run = {br.ToDx12SectionName}");
                 }
-                sb.AppendLine($"x89 = {p.Pass.StartVertex}");
-                sb.AppendLine($"y89 = {p.Pass.VertexCount}");
-                sb.AppendLine($"run = {p.RangeShaderSectionName}");
+                // Fall through to standard single/multi-variant skinning using `activePaletteRes = br.ModPaletteResName`!
             }
-            sb.AppendLine("x89 = 0");
-            sb.AppendLine("y89 = 0");
-            return;
+            else
+            {
+                foreach (var p in br.Passes)
+                {
+                    if (p.Pass.UsesRewrittenPalette && p.Pass.EmittedRewriteShaderSection is not null)
+                    {
+                        sb.AppendLine($"run = {br.ToDx11SectionName}");
+                        if (p.Pass.WrappedDriverStatements is { Count: > 0 })
+                        {
+                            var driverText = FormatStatements(p.Pass.WrappedDriverStatements);
+                            if (!string.IsNullOrWhiteSpace(driverText))
+                            {
+                                sb.AppendLine(driverText);
+                            }
+                        }
+                        else
+                        {
+                            sb.AppendLine($"run = {p.Pass.EmittedRewriteShaderSection.Name}");
+                        }
+                        sb.AppendLine($"run = {br.ToDx12SectionName}");
+                    }
+                    sb.AppendLine($"x89 = {p.Pass.StartVertex}");
+                    sb.AppendLine($"y89 = {p.Pass.VertexCount}");
+                    sb.AppendLine($"run = {p.RangeShaderSectionName}");
+                }
+                sb.AppendLine("x89 = 0");
+                sb.AppendLine("y89 = 0");
+                return;
+            }
         }
 
         if (asm.PreSkinMorph is { } pm)
@@ -680,6 +725,10 @@ internal static class V4PreSkinEmitter
         sb.AppendLine($"dispatch = {br.BoneDispatch}, 1, 1");
         sb.AppendLine();
 
+        var isFullMeshRewrite = br.Passes.Count == 1
+            && br.Passes[0].Pass.UsesRewrittenPalette
+            && br.Passes[0].Pass.StartVertex == 0;
+
         foreach (var p in br.Passes)
         {
             if (p.ResolvedRewriteShaderText is not null)
@@ -688,14 +737,17 @@ internal static class V4PreSkinEmitter
                 sb.AppendLine();
             }
 
-            sb.AppendLine($"[{p.RangeShaderSectionName}]");
-            sb.AppendLine("cs = shaders\\generic_lbs_skin_range_dx12.cso");
-            sb.AppendLine($"cs-t0 = {primaryVar.SkinInputPosResName}");
-            sb.AppendLine($"cs-t1 = {primaryVar.BlendResName}");
-            sb.AppendLine($"cs-t2 = {p.ActivePaletteResName}");
-            sb.AppendLine($"cs-u0 = {asm.SkinnedOutResName}");
-            sb.AppendLine($"dispatch = {p.RangeDispatch}, 1, 1");
-            sb.AppendLine();
+            if (!isFullMeshRewrite)
+            {
+                sb.AppendLine($"[{p.RangeShaderSectionName}]");
+                sb.AppendLine("cs = shaders\\generic_lbs_skin_range_dx12.cso");
+                sb.AppendLine($"cs-t0 = {primaryVar.SkinInputPosResName}");
+                sb.AppendLine($"cs-t1 = {primaryVar.BlendResName}");
+                sb.AppendLine($"cs-t2 = {p.ActivePaletteResName}");
+                sb.AppendLine($"cs-u0 = {asm.SkinnedOutResName}");
+                sb.AppendLine($"dispatch = {p.RangeDispatch}, 1, 1");
+                sb.AppendLine();
+            }
         }
     }
 

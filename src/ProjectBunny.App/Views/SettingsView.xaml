@@ -87,6 +87,14 @@
                         DisplayMemberPath="Label"
                         Margin="0,0,0,12" />
 
+                    <TextBlock Text="{DynamicResource Loc_TextureCompressionLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                    <ComboBox
+                        ItemsSource="{Binding TextureCompressionOptions}"
+                        SelectedItem="{Binding SelectedTextureCompressionOption}"
+                        DisplayMemberPath="Label"
+                        Margin="0,0,0,4" />
+                    <TextBlock Text="{Binding TextureCompressionStatusText}" FontSize="11" Foreground="{DynamicResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
                     <WrapPanel>
                         <ui:ToggleSwitch IsChecked="{Binding LaunchGameAsAdmin}" OnContent="{DynamicResource Loc_LaunchAdminOn}" OffContent="{DynamicResource Loc_LaunchAdminOff}" Margin="0,0,28,8" />
                         <ui:ToggleSwitch IsChecked="{Binding AutoRestoreVanillaOnExit}" OnContent="{DynamicResource Loc_AutoRestoreVanillaOn}" OffContent="{DynamicResource Loc_AutoRestoreVanillaOff}" Margin="0,0,28,8" />
@@ -478,6 +486,52 @@
                         Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                         TextWrapping="Wrap"
                         Text="{DynamicResource Loc_CliExamples}" />
+                </StackPanel>
+            </Border>
+
+            <!-- MCP Integration Card -->
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="{DynamicResource Loc_McpHeader}" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="{DynamicResource Loc_McpDesc}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+
+                    <ui:TextBox
+                        Text="{Binding McpConfigJson, Mode=OneWay}"
+                        IsReadOnly="True"
+                        AcceptsReturn="True"
+                        FontFamily="Consolas"
+                        FontSize="12"
+                        TextWrapping="NoWrap"
+                        HorizontalScrollBarVisibility="Auto"
+                        Margin="0,0,0,10" />
+
+                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <ui:Button
+                            Content="{DynamicResource Loc_CopyMcpConfigBtn}"
+                            Icon="{ui:SymbolIcon Copy24}"
+                            Appearance="Primary"
+                            Command="{Binding CopyMcpConfigCommand}"
+                            Margin="0,0,8,4" />
+                        <ui:Button
+                            Content="{DynamicResource Loc_CopyMcpEntryBtn}"
+                            Icon="{ui:SymbolIcon Code24}"
+                            Appearance="Secondary"
+                            Command="{Binding CopyMcpServerEntryCommand}"
+                            Margin="0,0,8,4" />
+                        <ui:Button
+                            Content="{Binding McpSkillButtonText}"
+                            Icon="{ui:SymbolIcon Sparkle24}"
+                            Appearance="Secondary"
+                            Command="{Binding InstallMcpSkillCommand}"
+                            IsEnabled="{Binding CanInstallMcpSkill}"
+                            Margin="0,0,0,4" />
+                    </WrapPanel>
+
+                    <TextBlock
+                        FontSize="11.5"
+                        Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                        TextWrapping="Wrap"
+                        Text="{DynamicResource Loc_McpHint}" />
                 </StackPanel>
             </Border>
         </StackPanel>

@@ -820,6 +820,20 @@ public static class IniParser
         sectionName = string.Empty;
         if (trimmed.Length < 3 || trimmed[0] != '[') return false;
         var closeIdx = trimmed.IndexOf(']');
+        if (closeIdx < 0)
+        {
+            // Tolerate author typos where a valid 3DMigoto section header misses its closing `]` (e.g. `[Resource-t9`).
+            var unclosed = trimmed[1..].Trim();
+            if (unclosed.Length > 0
+                && !unclosed.Contains('=')
+                && !unclosed.Contains(';')
+                && LooksLikeReal3dMigotoSectionName(unclosed))
+            {
+                sectionName = unclosed;
+                return true;
+            }
+            return false;
+        }
         if (closeIdx <= 1) return false;
         var tail = trimmed[(closeIdx + 1)..].Trim();
         if (tail.Length > 0 && !tail.StartsWith(';') && !tail.StartsWith("//", StringComparison.Ordinal))

@@ -58,7 +58,8 @@ internal sealed record DrawLoweringContext(
     List<Emit.V4DiagnosticEntry>? Diagnostics = null,
     int? VanillaVb0ByteSize = null,
     IReadOnlySet<int>? StrippedSkipFilterIndices = null,
-    IReadOnlySet<string>? FoldedActiveFrameLatchVars = null);
+    IReadOnlySet<string>? FoldedActiveFrameLatchVars = null,
+    bool EnableKatMatcapFxRouting = false);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -158,6 +159,22 @@ internal static class DrawLoweringPass
         @"^CommandList\\RabbitFX\\Run\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex RfxClearTargetRegex = new(
+        @"^CommandList\\RabbitFX\\Clear\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex KmcClearTargetRegex = new(
+        @"^CommandList\\KatMatcapFX\\Clear\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex KmcSetParamsTargetRegex = new(
+        @"^CommandList\\KatMatcapFX\\SetParams\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex KmcParamVarRegex = new(
+        @"^\$\\KatMatcapFX\\matcap([123])_(blend|opacity|strength|mask_opacity)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static void Apply(V4CompiledPlan plan, bool useSharedCoreFallbackResources = true)
     {
         var meg = plan.Graph;
@@ -206,6 +223,7 @@ internal static class DrawLoweringPass
         foreach (var k in meg.ClassifiedShaders.Keys) definedCallables.Add(k);
         foreach (var s in meg.EmittedCbvPatchShaderSections) definedCallables.Add(s.Name);
         foreach (var s in meg.EmittedStandaloneMorphShaderSections) definedCallables.Add(s.Name);
+        foreach (var s in meg.EmittedInlinePsShaderSections) definedCallables.Add(s.Name);
         foreach (var s in plan.StandaloneCbvPatchSections) definedCallables.Add(s.Name);
         foreach (var s in plan.StandaloneMorphSections) definedCallables.Add(s.Name);
         foreach (var ob in plan.OffscreenBakePlans)
@@ -222,7 +240,7 @@ internal static class DrawLoweringPass
         }
         var droppedUndefinedCallables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         plan.RfxCalledBlendCustomShaders.Clear();
-        var (faceCalledCmdLists, nonFaceCalledCmdLists, rfxCalledCmdLists, uiCalledCmdLists) =
+        var (faceCalledCmdLists, nonFaceCalledCmdLists, rfxCalledCmdLists, kmcCalledCmdLists, uiCalledCmdLists) =
             ClassifyHelperCallers(plan, callableStmts);
         var drawOnly3dCmdLists = new HashSet<string>(faceCalledCmdLists, StringComparer.OrdinalIgnoreCase);
         drawOnly3dCmdLists.UnionWith(nonFaceCalledCmdLists);
@@ -288,6 +306,7 @@ internal static class DrawLoweringPass
             var isConditionalGeomDraw = drawKind == CompiledDrawKind.ConditionalGeometryDraw;
             var isFaceDrawWithOutline = hasFaceOutlineFilter && part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
             var usesRabbitFx = BodyUsesRabbitFxTransitively(effStmts, callableStmts);
+            var usesKatMatcapFx = BodyUsesKatMatcapFxTransitively(effStmts, callableStmts);
 
             var ibRenameMap = BuildIbRenameMap(dp, draw, knownResources);
             var vb0RenameMap = BuildVbRenameMap(dp.GeometryMerge?.Vb0AliasProducerPreSkinKeys);
@@ -723,7 +742,8 @@ internal static class DrawLoweringPass
                 SingleIbIndexCount: singleIbIndexCount,
                 SingleIbResourceName: singleIbResourceName,
                 Diagnostics: plan.VerificationDiagnostics,
-                VanillaVb0ByteSize: part.PreSkin?.OriginalVertexCount is int origVerts && origVerts > 0 ? origVerts * 40 : null);
+                VanillaVb0ByteSize: part.PreSkin?.OriginalVertexCount is int origVerts && origVerts > 0 ? origVerts * 40 : null,
+                EnableKatMatcapFxRouting: usesKatMatcapFx);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -744,14 +764,18 @@ internal static class DrawLoweringPass
             {
                 combinedOps.Add(usesRabbitFx
                     ? new RfxDrawOp(dp.TargetRange.IndexCount, dp.TargetRange.FirstIndex, 0)
-                    : new DrawIndexedOp(dp.TargetRange.IndexCount, dp.TargetRange.FirstIndex, 0));
+                    : (usesKatMatcapFx
+                        ? new KmcDrawOp(dp.TargetRange.IndexCount, dp.TargetRange.FirstIndex, 0)
+                        : new DrawIndexedOp(dp.TargetRange.IndexCount, dp.TargetRange.FirstIndex, 0)));
             }
             else if (!hasExplicitDraw
                      && !isPureTexRangeDraw
                      && !isConditionalGeomDraw
                      && (ibRenameMap.Count > 0 || dp.GeometryMerge?.So0StaticPlan is not null))
             {
-                combinedOps.Add(usesRabbitFx ? new RfxDrawOp(null) : new DrawIndexedOp(null));
+                combinedOps.Add(usesRabbitFx
+                    ? new RfxDrawOp(null)
+                    : (usesKatMatcapFx ? new KmcDrawOp(null) : new DrawIndexedOp(null)));
             }
 
             // Borrowed so0 draws attached to this draw plan (scoped so emitter binds producer vb0/vb1/vb2/vb3 + per-borrow IB/DrawRemap).
@@ -797,6 +821,11 @@ internal static class DrawLoweringPass
             if (anyRfx)
             {
                 combinedOps.Add(new RfxResetOp());
+            }
+
+            if (usesKatMatcapFx)
+            {
+                combinedOps.Add(new KmcResetOp());
             }
 
             dp.Operations = combinedOps;
@@ -944,9 +973,13 @@ internal static class DrawLoweringPass
             var isRfxHelper = !isCustomShaderHelper
                 && (rfxCalledCmdLists.Contains(helperName)
                     || BodyUsesRabbitFxTransitively(hStmts, callableStmts));
+            var isKmcHelper = !isCustomShaderHelper
+                && (kmcCalledCmdLists.Contains(helperName)
+                    || BodyUsesKatMatcapFxTransitively(hStmts, callableStmts));
             var isPureTexThisHelper = pureTexHelperSlotByName.TryGetValue(helperName, out var pureTexTargetSlot);
             var is3dHelper = isFaceHelper
                 || isRfxHelper
+                || isKmcHelper
                 || drawOnly3dCmdLists.Contains(helperName)
                 || isCustomShaderHelper
                 || ContainsAnyDrawOrTtlOrPbSlot(hStmts, callableStmts);
@@ -987,7 +1020,8 @@ internal static class DrawLoweringPass
                 MatCapArrayResourceNames: meg.MatCapArrayResourceNames,
                 DefinedCallables: definedCallables,
                 DroppedUndefinedCallables: droppedUndefinedCallables,
-                SavedRawPsSlotResources: savedRawPsSlotResources);
+                SavedRawPsSlotResources: savedRawPsSlotResources,
+                EnableKatMatcapFxRouting: isKmcHelper);
 
             var loweredHelper = LowerSection(hStmts, hCtx);
             plan.LoweredHelperCommandLists[helperName] = loweredHelper;
@@ -1495,12 +1529,33 @@ internal static class DrawLoweringPass
             return;
         }
 
-        // RabbitFX run invocation.
+        // RabbitFX run / clear invocation.
         if (ctx.EnableRabbitFxRouting && ctx.UseSharedCoreFallbackResources && RfxRunTargetRegex.IsMatch(target))
         {
             state.FlushPendingPbSlots(ops, LoweredDrawPhase.Normal);
             ops.Add(new RfxRunOp());
             return;
+        }
+
+        if (ctx.EnableRabbitFxRouting && ctx.UseSharedCoreFallbackResources && RfxClearTargetRegex.IsMatch(target))
+        {
+            ops.Add(new RfxResetOp());
+            return;
+        }
+
+        // KatMatcapFX Clear / SetParams invocation.
+        if (ctx.EnableKatMatcapFxRouting && ctx.UseSharedCoreFallbackResources)
+        {
+            if (KmcClearTargetRegex.IsMatch(target))
+            {
+                ops.Add(new KmcClearOp());
+                return;
+            }
+            if (KmcSetParamsTargetRegex.IsMatch(target))
+            {
+                ops.Add(new KmcSetParamsOp());
+                return;
+            }
         }
 
         if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(syntheticLine, syntheticLine, preserveStandardRabbitFxPbrSlots: true))
@@ -1955,6 +2010,11 @@ internal static class DrawLoweringPass
             return;
         }
 
+        if (TryLowerKatMatcapFxAssignment(lhs, rhs, cleanRhs, ctx, ops))
+        {
+            return;
+        }
+
         if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(rawLine, rawLine, preserveStandardRabbitFxPbrSlots: true))
         {
             return;
@@ -2403,6 +2463,10 @@ internal static class DrawLoweringPass
         {
             ops.Add(new RfxDrawOp(count, start, baseVertex));
         }
+        else if (ctx.UseSharedCoreFallbackResources && ctx.EnableKatMatcapFxRouting)
+        {
+            ops.Add(new KmcDrawOp(count, start, baseVertex));
+        }
         else
         {
             ops.Add(new DrawIndexedOp(count, start, baseVertex));
@@ -2827,7 +2891,7 @@ internal static class DrawLoweringPass
         return (pbSlotSetters, drawers, ttlDrawers, ttlNeedsMask);
     }
 
-    private static (HashSet<string> Face, HashSet<string> NonFace, HashSet<string> Rfx, HashSet<string> Ui)
+    private static (HashSet<string> Face, HashSet<string> NonFace, HashSet<string> Rfx, HashSet<string> Kmc, HashSet<string> Ui)
         ClassifyHelperCallers(
             V4CompiledPlan plan,
             IReadOnlyDictionary<string, IReadOnlyList<IniStmtNode>> callables)
@@ -2835,6 +2899,7 @@ internal static class DrawLoweringPass
         var face = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var nonFace = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rfx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var kmc = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ui = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void Walk(IReadOnlyList<IniStmtNode> stmts, HashSet<string> dst, HashSet<string> visited)
@@ -2859,6 +2924,10 @@ internal static class DrawLoweringPass
             {
                 Walk(effStmts, rfx, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
             }
+            if (BodyUsesKatMatcapFxTransitively(effStmts, callables))
+            {
+                Walk(effStmts, kmc, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            }
         }
         foreach (var sec in plan.PresentSections)
         {
@@ -2869,7 +2938,7 @@ internal static class DrawLoweringPass
             Walk(sec.Statements, ui, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
         }
 
-        return (face, nonFace, rfx, ui);
+        return (face, nonFace, rfx, kmc, ui);
     }
 
     private static Dictionary<string, string> BuildIbRenameMap(
@@ -3362,6 +3431,105 @@ internal static class DrawLoweringPass
         return false;
     }
 
+    private static bool TryLowerKatMatcapFxAssignment(
+        string lhs,
+        string rhs,
+        string cleanRhs,
+        DrawLoweringContext ctx,
+        List<LoweredDrawOp> ops)
+    {
+        if (!ctx.EnableKatMatcapFxRouting || !ctx.UseSharedCoreFallbackResources)
+        {
+            return false;
+        }
+
+        var kmcTexTarget = lhs.ToLowerInvariant() switch
+        {
+            "ps-t125" => Dx12ModService.SharedKmcMc1ResourceName,
+            "ps-t126" => Dx12ModService.SharedKmcMask1ResourceName,
+            "ps-t124" => Dx12ModService.SharedKmcMc2ResourceName,
+            "ps-t127" => Dx12ModService.SharedKmcMask2ResourceName,
+            "ps-t122" => Dx12ModService.SharedKmcMc3ResourceName,
+            "ps-t123" => Dx12ModService.SharedKmcMask3ResourceName,
+            _ => null
+        };
+        if (kmcTexTarget is not null)
+        {
+            if (cleanRhs.Equals("null", StringComparison.OrdinalIgnoreCase))
+            {
+                ops.Add(new KmcParamOp(kmcTexTarget, "null"));
+            }
+            else if (ctx.KnownResourceNames is null || ctx.KnownResourceNames.Contains(cleanRhs))
+            {
+                ctx.ReferencedResources.Add(cleanRhs);
+                ops.Add(new KmcParamOp(kmcTexTarget, $"ref {cleanRhs}"));
+            }
+            return true;
+        }
+
+        var kmcPm = KmcParamVarRegex.Match(lhs);
+        if (kmcPm.Success)
+        {
+            var layer = kmcPm.Groups[1].Value;
+            var prop = kmcPm.Groups[2].Value.ToLowerInvariant();
+            var paramVal = ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(rhs);
+            if (!string.IsNullOrEmpty(paramVal))
+            {
+                var dstVar = (layer, prop) switch
+                {
+                    ("1", "blend") => Dx12ModService.SharedKmcBlend1VarName,
+                    ("1", "opacity") => Dx12ModService.SharedKmcOp1VarName,
+                    ("1", "strength") => Dx12ModService.SharedKmcStr1VarName,
+                    ("1", "mask_opacity") => Dx12ModService.SharedKmcMaskOp1VarName,
+                    ("2", "blend") => Dx12ModService.SharedKmcBlend2VarName,
+                    ("2", "opacity") => Dx12ModService.SharedKmcOp2VarName,
+                    ("2", "strength") => Dx12ModService.SharedKmcStr2VarName,
+                    ("2", "mask_opacity") => Dx12ModService.SharedKmcMaskOp2VarName,
+                    ("3", "blend") => Dx12ModService.SharedKmcBlend3VarName,
+                    ("3", "opacity") => Dx12ModService.SharedKmcOp3VarName,
+                    ("3", "strength") => Dx12ModService.SharedKmcStr3VarName,
+                    ("3", "mask_opacity") => Dx12ModService.SharedKmcMaskOp3VarName,
+                    _ => null
+                };
+                if (dstVar is not null)
+                {
+                    ops.Add(new KmcParamOp(dstVar, paramVal));
+                }
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool BodyUsesKatMatcapFxTransitively(
+        IReadOnlyList<IniStmtNode> stmts,
+        IReadOnlyDictionary<string, IReadOnlyList<IniStmtNode>> callables,
+        HashSet<string>? visited = null)
+    {
+        visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in EnumerateAllStmts(stmts))
+        {
+            if (s is IniRunStmt r)
+            {
+                var tgt = r.TargetSection.Trim();
+                if (KmcSetParamsTargetRegex.IsMatch(tgt) || KmcClearTargetRegex.IsMatch(tgt))
+                {
+                    return true;
+                }
+                if (visited.Add(tgt) && callables.TryGetValue(tgt, out var cb) && BodyUsesKatMatcapFxTransitively(cb, callables, visited))
+                {
+                    return true;
+                }
+            }
+            else if (s is IniAssignmentStmt a && KmcParamVarRegex.IsMatch(a.LeftTarget.Trim()))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static bool ContainsRfxOp(IReadOnlyList<LoweredDrawOp> ops)
     {
         foreach (var op in ops)
@@ -3464,7 +3632,8 @@ internal static class DrawLoweringPass
                     var tgt = r.TargetSection.Trim();
                     if (TtlDrawRunTargetRegex.IsMatch(tgt)
                         || tgt.Equals(Dx12ModService.SharedTtlDrawCommandListName, StringComparison.OrdinalIgnoreCase)
-                        || tgt.Equals(Dx12ModService.SharedRfxDrawCommandListName, StringComparison.OrdinalIgnoreCase))
+                        || tgt.Equals(Dx12ModService.SharedRfxDrawCommandListName, StringComparison.OrdinalIgnoreCase)
+                        || tgt.Equals(Dx12ModService.SharedKmcDrawCommandListName, StringComparison.OrdinalIgnoreCase))
                     {
                         return true;
                     }
@@ -3486,7 +3655,7 @@ internal static class DrawLoweringPass
         {
             switch (op)
             {
-                case DrawIndexedOp or TtlDrawOp or RfxDrawOp:
+                case DrawIndexedOp or TtlDrawOp or RfxDrawOp or KmcDrawOp:
                     return true;
                 case RunOp r:
                     if (callables.TryGetValue(r.TargetSection, out var cb) && HasTransitiveDrawCallAst(cb, callables))

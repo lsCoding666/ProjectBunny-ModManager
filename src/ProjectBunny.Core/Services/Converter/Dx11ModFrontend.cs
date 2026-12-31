@@ -448,6 +448,18 @@ internal static class Dx11ModFrontend
                     }
                     pendingSkinTexIbHashes.Add(hash);
                 }
+                else if (Regex.IsMatch(effectiveBody, @"^[ \t]*run[ \t]*=[ \t]*CommandList(?!\\(?:ZZMI|PB|SlotFix|RabbitFX|TTL|KatMatcapFX)\\)[A-Za-z0-9_.\-\\]+", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                         && !name.EndsWith("IB", StringComparison.OrdinalIgnoreCase)
+                         && !name.EndsWith("Blend", StringComparison.OrdinalIgnoreCase)
+                         && !name.EndsWith("Position", StringComparison.OrdinalIgnoreCase)
+                         && !name.EndsWith("Texcoord", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Cross-INI subpart texture/commandlist override omitting `match_first_index = 0`
+                    // (e.g. `[TextureOverrideJanedoeSkinHairHairA]` calling `run = CommandListHair` from another INI).
+                    pendingSkinTexIbHashes.Clear();
+                    pendingSkinTexGroupConsumed = false;
+                    ibDraws.Add(new IbDrawInfo(iniPath, name, effectiveBody, hash, 0, null, null, vb1, false, []));
+                }
             }
         }
 
@@ -1604,6 +1616,42 @@ internal static class Dx11ModFrontend
                             d.SourceIni == pt.SourceIni
                             && !d.IsNullIb
                             && Dx11IniSyntax.ExtractMeshStem(d.SectionName.Replace(".", string.Empty)).Equals(stem, StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+
+                // Classic XXMI exports ZZZ emissive/glow masks as `[TextureOverride<Char><Part>Glow<Subpart>Diffuse]`
+                // (e.g. `[TextureOverrideJaneBodyGlowADiffuse]` / `[TextureOverrideJane.BodyGlowA.Diffuse.1024]`) or
+                // `[TextureOverride<Char><Part><Subpart>GlowDiffuse]`. When no separate `<Part>Glow` IB draw exists,
+                // strip the `Glow` token to attach it onto `<Part><Subpart>` as `GlowMap` (`Resource\PB\GlowMap`)
+                // so vanilla emissive/LED strips do not bleed onto the modded UV.
+                if (target is null
+                    && slotKind.Equals("Diffuse", StringComparison.OrdinalIgnoreCase))
+                {
+                    var glowStripped = Regex.Replace(parentCompact, @"Glow(?=[A-Z]?$)", string.Empty, RegexOptions.IgnoreCase);
+                    if (!glowStripped.Equals(parentCompact, StringComparison.OrdinalIgnoreCase))
+                    {
+                        target = ibDraws.FirstOrDefault(d =>
+                            d.SourceIni == pt.SourceIni
+                            && !d.IsNullIb
+                            && (d.SectionName.Replace(".", string.Empty).Equals(glowStripped, StringComparison.OrdinalIgnoreCase)
+                                || d.SectionName.Replace(".", string.Empty).Equals(glowStripped + "A", StringComparison.OrdinalIgnoreCase)));
+
+                        if (target is null)
+                        {
+                            var strippedStem = Dx11IniSyntax.ExtractMeshStem(glowStripped);
+                            if (!string.IsNullOrEmpty(strippedStem))
+                            {
+                                target = ibDraws.FirstOrDefault(d =>
+                                    d.SourceIni == pt.SourceIni
+                                    && !d.IsNullIb
+                                    && Dx11IniSyntax.ExtractMeshStem(d.SectionName.Replace(".", string.Empty)).Equals(strippedStem, StringComparison.OrdinalIgnoreCase));
+                            }
+                        }
+
+                        if (target is not null)
+                        {
+                            slotKind = "GlowMap";
+                        }
                     }
                 }
             }

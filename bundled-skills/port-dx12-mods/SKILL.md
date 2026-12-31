@@ -12,10 +12,12 @@ description: 将 Project Bunny 上的 DX11 角色 Mod、2D UI/贴图包与全局
 收到一个 DX11 Mod 后，**不要立刻冷启动手工抓帧或手写 `port_v2.ini`**，先按 **v2.0+（Converter V4）** 能力分流：
 
 1. **优先免重启建档 + Converter V4 一键自动转换（覆盖 95%+ 常规与进阶 Mod）**：
-   - **3D 角色皮肤 Mod**：内置 **68 标准角色 / 100 套皮肤 / 762 部位指纹库**（含 `DX12 ↔ DX11 CRC32` 桥接与本地增量学习 `learned-dx11.json`）。Converter V4 基于 AST + `ModExecutionGraph` + HLSL/DXBC/DXIL 反射自动处理：
-     - 多部位几何拼接（`generic_concat_*_vb40_dx12.cso`）、1-Bone/4-Bone 单次 PreSkin、**`ShapeKeys` / `LiveMorph` 形态键动画（`generic_shapekey_*_dx12.cso`）**；
-     - 共享 `pb_core.ini` 材质路由（`CommandList\PB\SetTextures`）、**带模型 `RabbitFX`（`FXMap` 镂空透明 + `GlowMap` HDR 发光与 HSV/插值）**、**`TransparentTexLib`（`TTLib` 丝袜/薄纱遮罩合成）**；
-     - **2D 自定义交互调色菜单**（`generic_draw_2d_dx12.hlsl`）与持久化 `RWTexture2D` HSL 实时换色；
+   - **3D 角色皮肤 Mod**：内置 **68 标准角色 / 103 套皮肤 / 807 部位指纹库**（含 `DX12 ↔ DX11 CRC32` 桥接与本地增量学习 `learned-dx11.json`）。Converter V4 基于 AST + `ModExecutionGraph` + HLSL/DXBC/DXIL 反射自动处理：
+     - 多部位几何拼接（`generic_concat_*_vb40_dx12.cso`）、1-Bone/4-Bone 单次 PreSkin、**`ShapeKeys` / `LiveMorph` 形态键动画（`generic_shapekey_*_dx12.cso`）**与 **`MPhysics` 持久化状态骨骼弹簧物理**；
+     - **`PB_DXIL_INLINE_V2` 像素级 1:1 实时 DXIL `ShaderRegex` 内联**（16 槽 `space120` `ps_aux_slots` + 六锚点 SESE 拼接，覆盖各向异性油光丝袜、`ddx/ddy` 接缝边缘光及 RabbitFX 发光纹身协同；超 16 槽自动回退离屏 3 节点光学基烘焙）；
+     - 共享 `pb_core.ini` 材质路由（`CommandList\PB\SetTextures`，含 `format == 10` 浮点漫反射守卫与 26 个 ZZZ 3.4 全局 PS 过滤器）、**带模型 `RabbitFX`（`FXMap` 镂空透明 + `GlowMap` HDR 发光与 HSV/插值）**、**`TransparentTexLib`（`TTLib` 丝袜/薄纱遮罩合成）**；
+     - **两级可选自动贴图压缩**（默认 `Off`，可选 `Balanced` / `Compact`，支持 CLI `--texture-compression`）：Tier 1 纯 C# 无损 Mip-0 剥离 + Tier 2 内置 `texconv.exe` GPU BC7 编码，硬豁免 2D UI、`cs-t*` 锁维与 16-bit 贴图并严格隔离 PNG sRGB/Linear 色彩空间；
+     - **2D 自定义交互调色菜单**（`generic_draw_2d_dx12.hlsl`）与持久化 `RWTexture2D` HSL 实时换色，以及 **`pbmm mcp`** 无 GUI stdio MCP Server 接入；
      - 跨帧状态锁存（`TemporalLatchPass`）与不支持外部通知（`ShaderFixes\help.ini`）无损剪枝。
    - **UI / 2D 贴图包（`V4UiTexturePackageConverter`，自动归入 `"Utility"` / `功能工具（全局）` 分类）**：
      - **Tier-1 纯静态全局 UI 包**（按键图标、表情贴纸等无条件 `this = Resource...`）：无需注入任何 `ShaderRegex`，由 `d3d12.dll` 在 `NativePaletteViews = 1` 下通过 CPU Staging SRV 延迟回填零开销替换（自动兼容 DX11 `v0` `width * height` 截断哈希与分条 `PLACED_FOOTPRINT` 上传拼合）。

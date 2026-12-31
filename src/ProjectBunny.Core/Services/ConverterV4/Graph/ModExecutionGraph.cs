@@ -26,6 +26,11 @@ internal sealed record V4SalvagedPsEpiloguePlan(
     IReadOnlyList<string> PostDrawResetLines,
     IReadOnlySet<int> ReferencedIniParamSlots);
 
+internal sealed record V4AlbedoOpticsBinding(
+    string EpilogueRelativePath, // e.g. `shaders/pb_albedo_optics_v1.dxilp`
+    string GrazeResourceName,
+    string FaceResourceName);
+
 internal sealed record V4CopyBackMorphTarget(
     string OutPosResource,
     string BasePosResource,
@@ -74,7 +79,8 @@ internal sealed record V4BonePaletteRewritePass(
     string? RewriteShaderSectionName,
     string? CompiledRewriteCsRelPath,
     IniSectionNode? EmittedRewriteShaderSection,
-    IReadOnlyList<string> RequiredExtraResources);
+    IReadOnlyList<string> RequiredExtraResources,
+    IReadOnlyList<IniStmtNode>? WrappedDriverStatements = null);
 
 internal sealed record V4BonePaletteRewriteChain(
     string VbSectionName,
@@ -122,7 +128,8 @@ internal sealed record V4HoistedComputeTextureBakePlan(
     IReadOnlyList<IniStmtNode> HoistedCommandListStatements,
     IReadOnlyList<IniSectionNode> EmittedBakeShaderSections,
     string? ShadowedPbSlotResource = null,
-    string? ShadowResourceName = null);
+    string? ShadowResourceName = null,
+    bool AttachToAllSkinPrimaryParts = false);
 
 internal sealed record V4ZzmiMergedSkeletonDonor(
     string VbSectionName,
@@ -184,6 +191,11 @@ internal sealed class ModExecutionGraph
 
     // Cross-pass state & lowering plans
     public HashSet<string> PrunedSectionNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> LiftedAlbedoRegexNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> LiftedInlineRegexNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<int> RetainedInlineAuxPsSlots { get; } = new();
+    public List<IniSectionNode> EmittedInlinePsShaderSections { get; } = [];
+    public Dictionary<string, V4AlbedoOpticsBinding> AlbedoOpticsByBakeResource { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> PrunedDynamicIbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> PrunedRuntimeVbResources { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> RetainedExtraResourceNames { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -270,6 +282,8 @@ internal sealed class ModExecutionGraph
             return new ModExecutionGraph(vfs, sourcePath, hasActiveInis: true, anyDx12: true, rawDocs, dx12Ns, dx12Flow);
         }
 
+        var strippedBundledTtlCount = StripBundledTtlLibraryDocuments(rawDocs);
+
         var nsResolved = NamespaceResolver.ResolveAndFlatten(
             rawDocs,
             unwrapExternalManagerGuards: true,
@@ -278,6 +292,14 @@ internal sealed class ModExecutionGraph
         var flowCtx = HlslSemanticClassifier.CollectPackageFlowContext(flatDocs);
 
         var meg = new ModExecutionGraph(vfs, sourcePath, hasActiveInis: true, anyDx12: false, flatDocs, nsResolved, flowCtx);
+        if (strippedBundledTtlCount > 0)
+        {
+            meg.Diagnostics.AddInfo(
+                "V4_BUNDLED_TTLIB_STRIPPED",
+                nameof(ModExecutionGraph),
+                null,
+                $"已自动剥离 Mod 目录内嵌的 {strippedBundledTtlCount} 个 DX11 TTLib 库 INI（保留 Mod 对 CommandList\\TTL\\Draw 的调用，交由 DX12 原生 CommandList\\PB\\TTLDraw 承载）。");
+        }
         if (nsResolved.UnwrappedExternalManagerGuards)
         {
             meg.Diagnostics.AddInfo(
@@ -320,6 +342,71 @@ internal sealed class ModExecutionGraph
 
     private static HlslPackageFlowContext HlslPackageFlowContext(List<IniDocumentNode> rawDocs) =>
         HlslSemanticClassifier.CollectPackageFlowContext(rawDocs);
+
+    private static int StripBundledTtlLibraryDocuments(List<IniDocumentNode> rawDocs)
+    {
+        if (rawDocs.Count < 2)
+        {
+            return 0;
+        }
+
+        var ttlDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ttlIndices = new HashSet<int>();
+
+        for (var i = 0; i < rawDocs.Count; i++)
+        {
+            var ns = rawDocs[i].DeclaredNamespace?.Trim();
+            if (!string.IsNullOrEmpty(ns)
+                && (ns.Equals("TTL", StringComparison.OrdinalIgnoreCase)
+                    || ns.Equals("TTLib", StringComparison.OrdinalIgnoreCase)))
+            {
+                ttlIndices.Add(i);
+                if (!string.IsNullOrEmpty(rawDocs[i].BaseDirPosix))
+                {
+                    ttlDirs.Add(rawDocs[i].BaseDirPosix);
+                }
+            }
+        }
+
+        if (ttlIndices.Count == 0)
+        {
+            return 0;
+        }
+
+        // Also strip include-only wrapper INIs living inside the same bundled TTLib directory (e.g. TTLib/Includes.ini).
+        for (var i = 0; i < rawDocs.Count; i++)
+        {
+            if (ttlIndices.Contains(i)) continue;
+            var doc = rawDocs[i];
+            if (!string.IsNullOrEmpty(doc.BaseDirPosix)
+                && ttlDirs.Contains(doc.BaseDirPosix)
+                && doc.Sections.Count > 0
+                && doc.Sections.All(s => s.Kind == IniSectionKind.Include))
+            {
+                ttlIndices.Add(i);
+            }
+        }
+
+        // Only strip bundled TTLib if there is at least one non-library Mod INI remaining.
+        if (ttlIndices.Count >= rawDocs.Count)
+        {
+            return 0;
+        }
+
+        var kept = new List<IniDocumentNode>(rawDocs.Count - ttlIndices.Count);
+        for (var i = 0; i < rawDocs.Count; i++)
+        {
+            if (!ttlIndices.Contains(i))
+            {
+                kept.Add(rawDocs[i]);
+            }
+        }
+
+        var removedCount = ttlIndices.Count;
+        rawDocs.Clear();
+        rawDocs.AddRange(kept);
+        return removedCount;
+    }
 
     public void UpdateDocuments(List<IniDocumentNode> newDocs)
     {

@@ -101,6 +101,7 @@ internal sealed class V4AssetManifest
     public List<MaterializedResourceEntry> LiveResources { get; } = [];
     public bool EmitFlatNormalMap { get; set; }
     public bool EmitEmptyGlowMap { get; set; }
+    public TextureOptimizationSummary? TextureOptimization { get; set; }
 }
 
 /// <summary>
@@ -163,16 +164,15 @@ internal static class V4AssetPackager
         var copiedAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var copiedContentHashes = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
-        string CopyAsset(string vfsPath, string subFolder, string outDir)
+        string WriteAssetBytes(string dedupKey, string desiredFileName, string subFolder, string outDir, byte[] bytes)
         {
-            if (copiedAssets.TryGetValue(vfsPath, out var existing))
+            if (copiedAssets.TryGetValue(dedupKey, out var existing))
             {
                 return existing;
             }
 
-            var safeName = Dx11IniSyntax.SanitizeFileName(Path.GetFileName(vfsPath.Replace('/', Path.DirectorySeparatorChar)));
+            var safeName = Dx11IniSyntax.SanitizeFileName(desiredFileName);
             var candidate = Path.Combine(outDir, safeName);
-            var bytes = vfs.ReadBytes(vfsPath);
             var contentHash = SHA256.HashData(bytes);
             if (File.Exists(candidate))
             {
@@ -184,7 +184,7 @@ internal static class V4AssetPackager
                 {
                     var stem = Path.GetFileNameWithoutExtension(safeName);
                     var ext = Path.GetExtension(safeName);
-                    var shortHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(vfsPath)))[..6].ToLowerInvariant();
+                    var shortHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dedupKey)))[..6].ToLowerInvariant();
                     safeName = $"{stem}_{shortHash}{ext}";
                     candidate = Path.Combine(outDir, safeName);
                     File.WriteAllBytes(candidate, bytes);
@@ -198,8 +198,20 @@ internal static class V4AssetPackager
             }
 
             var rel = $@"{subFolder}\{safeName}";
-            copiedAssets[vfsPath] = rel;
+            copiedAssets[dedupKey] = rel;
             return rel;
+        }
+
+        string CopyAsset(string vfsPath, string subFolder, string outDir)
+        {
+            if (copiedAssets.TryGetValue(vfsPath, out var existing))
+            {
+                return existing;
+            }
+
+            var fileName = Path.GetFileName(vfsPath.Replace('/', Path.DirectorySeparatorChar));
+            var bytes = vfs.ReadBytes(vfsPath);
+            return WriteAssetBytes(vfsPath, fileName, subFolder, outDir, bytes);
         }
 
         (string RelPath, int EffectiveStride) CopyOrUpgradeTexcoord(string tcVfsPath, int rawTcStride, string partId)
@@ -662,14 +674,26 @@ internal static class V4AssetPackager
         foreach (var uiSec in plan.UiOverlayShaderSections)
         {
             var uiBody = IniParser.FormatSectionBody(uiSec);
+            var baseDir = plan.Semantics.SectionToDocument.TryGetValue(uiSec, out var uiDoc) ? uiDoc.BaseDirPosix : string.Empty;
             var vsM = Regex.Match(uiBody, @"^[ \t]*vs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
             var psM = Regex.Match(uiBody, @"^[ \t]*ps[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            var csM = Regex.Match(uiBody, @"^[ \t]*cs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            if (!vsM.Success && !psM.Success && csM.Success)
+            {
+                var csVfs = vfs.ResolvePath(baseDir, csM.Groups[1].Value.Trim());
+                if (csVfs is not null && vfs.HasBytes(csVfs))
+                {
+                    var emittedCsFile = EmitNormalizedHlsl(csVfs, "pb_ui", isComputeShader: false);
+                    manifest.UiShaderRelPaths[uiSec.Name] = ($@"cs:shaders\{emittedCsFile}", string.Empty);
+                    continue;
+                }
+            }
+
             var vsRaw = vsM.Success ? vsM.Groups[1].Value.Trim() : (psM.Success ? psM.Groups[1].Value.Trim() : null);
             var psRaw = psM.Success ? psM.Groups[1].Value.Trim() : (vsM.Success ? vsM.Groups[1].Value.Trim() : null);
             var distinctStages = !string.IsNullOrEmpty(vsRaw)
                 && !string.IsNullOrEmpty(psRaw)
                 && !vsRaw.Equals(psRaw, StringComparison.OrdinalIgnoreCase);
-            var baseDir = plan.Semantics.SectionToDocument.TryGetValue(uiSec, out var uiDoc) ? uiDoc.BaseDirPosix : string.Empty;
 
             var vsRel = ResolveUiStageShader(vsRaw, baseDir, isVertexStage: true, distinctStageFiles: distinctStages);
             var psRel = distinctStages
@@ -779,6 +803,40 @@ internal static class V4AssetPackager
                 synthName, $@"PortTextures\{synthTex.FileName}", false, props, null, false, null));
         }
 
+        // Pre-run Converter V4 two-tier automatic texture optimizer on all live non-buffer texture resources.
+        Dictionary<string, TextureOptimizationItemResult>? optimizedTextures = null;
+        if (options.TextureCompression != TextureCompressionMode.Off)
+        {
+            var policies = TextureSemanticAnalyzer.Analyze(plan, options.TextureCompression);
+            var optRequests = new List<TextureOptimizationRequest>();
+            foreach (var resName in plan.LiveResourceNames.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
+            {
+                if (resName.StartsWith(@"Resource\", StringComparison.OrdinalIgnoreCase)
+                    || alreadyEmittedRes.Contains(resName)
+                    || !meg.Resources.TryGetValue(resName, out var rNode)
+                    || rNode.Section.RawPayloadBody is not null
+                    || !rNode.Properties.ContainsKey("filename")
+                    || string.IsNullOrEmpty(rNode.ResolvedVfsPath)
+                    || !policies.TryGetValue(resName, out var policy))
+                {
+                    continue;
+                }
+
+                optRequests.Add(new TextureOptimizationRequest(
+                    ResourceName: resName,
+                    VfsPath: rNode.ResolvedVfsPath,
+                    RawBytes: vfs.ReadBytes(rNode.ResolvedVfsPath),
+                    Policy: policy));
+            }
+
+            var (optResults, optSummary) = V4TextureOptimizer.OptimizeBatch(
+                optRequests,
+                options.TextureCompression,
+                meg.Diagnostics);
+            optimizedTextures = optResults;
+            manifest.TextureOptimization = optSummary;
+        }
+
         foreach (var resName in plan.LiveResourceNames.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
         {
             if (resName.StartsWith(@"Resource\", StringComparison.OrdinalIgnoreCase)
@@ -807,9 +865,34 @@ internal static class V4AssetPackager
                                || rNode.ResolvedVfsPath.EndsWith(".ib", StringComparison.OrdinalIgnoreCase);
                 var subFolder = isBuffer ? "PortMeshes" : "PortTextures";
                 var outDir = isBuffer ? meshesDir : texDir;
-                var relPath = CopyAsset(rNode.ResolvedVfsPath, subFolder, outDir);
+                string relPath;
+                IReadOnlyDictionary<string, string> finalProps = rNode.Properties;
+
+                if (!isBuffer
+                    && optimizedTextures is not null
+                    && optimizedTextures.TryGetValue(resName, out var optTex)
+                    && optTex.WasModified)
+                {
+                    var origFileName = Path.GetFileName(rNode.ResolvedVfsPath.Replace('/', Path.DirectorySeparatorChar));
+                    var desiredFileName = optTex.ConvertedToDds
+                        ? Path.GetFileNameWithoutExtension(origFileName) + ".dds"
+                        : origFileName;
+                    var dedupKey = $"texopt:{rNode.ResolvedVfsPath}:{optTex.OutputExtension}:{optTex.Note}";
+                    relPath = WriteAssetBytes(dedupKey, desiredFileName, subFolder, outDir, optTex.OutputBytes);
+                    if (optTex.ConvertedToDds && rNode.Properties.ContainsKey("format"))
+                    {
+                        var cleaned = new Dictionary<string, string>(rNode.Properties, StringComparer.OrdinalIgnoreCase);
+                        cleaned.Remove("format");
+                        finalProps = cleaned;
+                    }
+                }
+                else
+                {
+                    relPath = CopyAsset(rNode.ResolvedVfsPath, subFolder, outDir);
+                }
+
                 manifest.LiveResources.Add(new MaterializedResourceEntry(
-                    rNode.Name, relPath, isBuffer, rNode.Properties, null, false, null));
+                    rNode.Name, relPath, isBuffer, finalProps, null, false, null));
             }
             else
             {
@@ -915,7 +998,8 @@ internal static class V4AssetPackager
             Shaders: meg.Diagnostics.ShaderDecisions,
             ShaderRegexes: meg.Diagnostics.RegexDecisions,
             Diagnostics: allDiagnostics,
-            PostSkinMorphChainCount: meg.PostSkinMorphChainsByVbHash.Count);
+            PostSkinMorphChainCount: meg.PostSkinMorphChainsByVbHash.Count,
+            TextureOptimization: manifest.TextureOptimization);
 
         File.WriteAllText(
             Path.Combine(pkgRoot, ".conversion-report.json"),

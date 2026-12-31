@@ -455,6 +455,15 @@ internal static class GeometryMergePass
                         {
                             return false;
                         }
+                        // DX11 silently clamps out-of-bounds tail indices to 0; when concatenating
+                        // multiple sub-IBs into one buffer, clamp `count` to the sub-IB's actual
+                        // remaining length so a typo/stale author drawindexed count never bleeds
+                        // into the next sub-IB or trips IR_DRAWINDEXED_OUT_OF_BOUNDS.
+                        if (start >= 0 && start < sub.Count && count > 0 && (long)start + count > sub.Count)
+                        {
+                            var maxRemain = sub.Count - start;
+                            count = (count % 3 == 0) ? (maxRemain - (maxRemain % 3)) : maxRemain;
+                        }
                         lineDrawRemap[d.LineNumber] = (count, start + sub.Offset, baseV);
                         usedSubIbs.Add(currentIb);
                         break;

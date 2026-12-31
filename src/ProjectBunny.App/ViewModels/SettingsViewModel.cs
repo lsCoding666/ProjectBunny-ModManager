@@ -18,6 +18,7 @@ public sealed record LanguageOption(string Key, string Label);
 public sealed record ProxyModeOption(string Key, string Label);
 public sealed record DownloadThreadOption(int Threads, string Label);
 public sealed record ConverterEngineOption(string Key, string Label, string ShortLabel);
+public sealed record TextureCompressionOption(string Key, string Label);
 
 public sealed record CrashReportHistoryItemViewModel(
     string TimeDisplay,
@@ -44,10 +45,13 @@ public sealed partial class SettingsViewModel : ObservableObject
         RebuildLocalizedOptions();
         LoadFromSettings();
         CliExecutablePath = Path.Combine(AppContext.BaseDirectory, "pbmm.exe");
+        McpConfigJson = BuildMcpConfigJson(CliExecutablePath);
         RefreshCliPathState();
+        RefreshMcpSkillState();
         RefreshCrashReportHistory();
         Loc.LanguageChanged += OnLanguageChanged;
         _state.SettingsChanged += SyncConverterEngineFromState;
+        _state.ExternalSettingsReloaded += LoadFromSettings;
         _state.InputProtectionChanged += () => _ = RunDiagnosticsAsync();
         _state.CrashReportHistory.HistoryChanged += OnCrashReportHistoryChanged;
     }
@@ -96,7 +100,23 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private DownloadThreadOption? _selectedDownloadThreadOption;
     [ObservableProperty] private IReadOnlyList<ConverterEngineOption> _converterEngineOptions = [];
     [ObservableProperty] private ConverterEngineOption? _selectedConverterEngineOption;
+    [ObservableProperty] private IReadOnlyList<TextureCompressionOption> _textureCompressionOptions = [];
+    [ObservableProperty] private TextureCompressionOption? _selectedTextureCompressionOption;
+    [ObservableProperty] private string _textureCompressionStatusText = string.Empty;
     [ObservableProperty] private IReadOnlyList<GbSortOption> _sortOptions = GameBananaConstants.SortOptions;
+
+    public static IReadOnlyList<TextureCompressionOption> BuildTextureCompressionOptions() =>
+    [
+        new(
+            AppSettings.TextureCompressionOff,
+            Loc.Pick("关闭（默认 · 原样保留所有源贴图，不做压缩或降分辨率）", "Off (Default · Keep all original textures verbatim)")),
+        new(
+            AppSettings.TextureCompressionBalanced,
+            Loc.Pick("均衡（上限 4K 无损降 Mip + 超大未压缩图/PNG 转 BC7）", "Balanced (4K cap lossless mip-strip + large RGBA/PNG to BC7)")),
+        new(
+            AppSettings.TextureCompressionCompact,
+            Loc.Pick("省显存（身体/材质上限 2K · 脸部保留 4K 锐度 + 全量转 BC7）", "Compact VRAM (2K body/material cap · 4K Face preserved + BC7)"))
+    ];
 
     public static IReadOnlyList<ConverterEngineOption> BuildConverterEngineOptions() =>
     [
@@ -158,6 +178,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _isCliOnUserPath;
     [ObservableProperty] private bool _canAddCliToUserPath = true;
     [ObservableProperty] private string _cliPathButtonText = Loc.Pick("加入用户 PATH", "Add to User PATH");
+    [ObservableProperty] private string _mcpConfigJson = string.Empty;
+    [ObservableProperty] private bool _canInstallMcpSkill = true;
+    [ObservableProperty] private string _mcpSkillButtonText = Loc.Pick("安装配套 Skill", "Install Companion Skill");
 
     // Runtime (d3d12.dll) management state
     [ObservableProperty] private string _runtimeStatusSummary = Loc.Pick("未检查", "Not checked");
@@ -281,6 +304,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         PersistCurrentSettings();
     }
 
+    partial void OnSelectedTextureCompressionOptionChanged(TextureCompressionOption? value)
+    {
+        if (IsSuppressingAutoSave || value is null) return;
+        PersistCurrentSettings();
+    }
+
     partial void OnSelectedProxyModeOptionChanged(ProxyModeOption? value)
     {
         IsCustomProxyEnabled = string.Equals(value?.Key, NetworkProxyHelper.ModeCustom, StringComparison.OrdinalIgnoreCase);
@@ -328,6 +357,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         var currentProxyModeKey = SelectedProxyModeOption?.Key ?? _state.Settings.ResolvedProxyMode;
         var currentDownloadThreads = SelectedDownloadThreadOption?.Threads ?? _state.Settings.ResolvedDownloadThreadCount;
         var currentEngineModeKey = SelectedConverterEngineOption?.Key ?? _state.Settings.ResolvedConverterEngineMode;
+        var currentTexCompKey = SelectedTextureCompressionOption?.Key ?? _state.Settings.ResolvedTextureCompressionModeKey;
 
         _suppressAutoSaveDepth++;
         try
@@ -368,6 +398,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             var normalizedEngineMode = AppSettings.NormalizeConverterEngineMode(currentEngineModeKey);
             SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == normalizedEngineMode) ?? ConverterEngineOptions[0];
 
+            TextureCompressionOptions = BuildTextureCompressionOptions();
+            var normalizedTexComp = AppSettings.NormalizeTextureCompressionMode(currentTexCompKey);
+            SelectedTextureCompressionOption = TextureCompressionOptions.FirstOrDefault(x => x.Key == normalizedTexComp) ?? TextureCompressionOptions[0];
+            TextureCompressionStatusText = ProjectBunny.Core.Services.ConverterV4.Emit.TexconvInterop.IsAvailable
+                ? Loc.Pick("编码器就绪：Tier 1 无损 Mip 剥离 + Tier 2 DirectXTex texconv.exe（GPU 加速 BC7）", "Encoder Ready: Tier 1 Lossless Mip-Strip + Tier 2 DirectXTex texconv.exe (GPU BC7)")
+                : Loc.Pick("仅 Tier 1 就绪：纯 C# 无损 Mip 剥离（未检测到 runtime/texconv.exe，已自动跳过 BC7 重编码）", "Tier 1 Only: Pure-C# Lossless Mip-Strip (runtime/texconv.exe not found; BC7 re-encode skipped)");
+
             SortOptions = Loc.GetSortOptions();
             SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == currentSortKey) ?? SortOptions[0];
         }
@@ -382,6 +419,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         RebuildLocalizedOptions();
         RefreshCliPathState();
+        RefreshMcpSkillState();
         RefreshCrashReportHistory();
         _ = RunDiagnosticsAsync();
     }
@@ -475,6 +513,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             SelectedDefaultSort = SortOptions.FirstOrDefault(x => x.Key == s.DefaultSort) ?? SortOptions[0];
             var resolvedEngineMode = s.ResolvedConverterEngineMode;
             SelectedConverterEngineOption = ConverterEngineOptions.FirstOrDefault(x => x.Key == resolvedEngineMode) ?? ConverterEngineOptions[0];
+            var resolvedTexComp = s.ResolvedTextureCompressionModeKey;
+            SelectedTextureCompressionOption = TextureCompressionOptions.FirstOrDefault(x => x.Key == resolvedTexComp) ?? TextureCompressionOptions[0];
             HttpProxy = s.HttpProxy;
             var resolvedMode = s.ResolvedProxyMode;
             SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == resolvedMode) ?? ProxyModeOptions[0];
@@ -768,7 +808,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             CharacterCatalogPath = _state.Settings.CharacterCatalogPath,
             ItemsPerPage = _state.Settings.ItemsPerPage,
             AutoCheckV3Gate = _state.Settings.AutoCheckV3Gate,
-            ConverterEngineMode = AppSettings.NormalizeConverterEngineMode(SelectedConverterEngineOption?.Key)
+            ConverterEngineMode = AppSettings.NormalizeConverterEngineMode(SelectedConverterEngineOption?.Key),
+            TextureCompressionMode = AppSettings.NormalizeTextureCompressionMode(SelectedTextureCompressionOption?.Key)
         };
 
         _state.SaveSettings(updated, rebuildNetworkClient: proxyChanged);
@@ -1579,6 +1620,102 @@ public sealed partial class SettingsViewModel : ObservableObject
         CliPathButtonText = IsCliOnUserPath
             ? Loc.Pick("已在用户 PATH 中", "In User PATH")
             : Loc.Pick("加入用户 PATH", "Add to User PATH");
+    }
+
+    private static string BuildMcpConfigJson(string exePath)
+    {
+        var escaped = System.Text.Json.JsonEncodedText.Encode(exePath).ToString();
+        return $$"""
+{
+  "mcpServers": {
+    "projectbunny": {
+      "command": "{{escaped}}",
+      "args": ["mcp"]
+    }
+  }
+}
+""";
+    }
+
+    private static string BuildMcpServerEntryJson(string exePath)
+    {
+        var escaped = System.Text.Json.JsonEncodedText.Encode(exePath).ToString();
+        return $$"""
+"projectbunny": {
+  "command": "{{escaped}}",
+  "args": ["mcp"]
+}
+""";
+    }
+
+    [RelayCommand]
+    private void CopyMcpConfig()
+    {
+        if (AppState.TryCopyToClipboard(McpConfigJson, out var err))
+        {
+            _state.Notify(
+                Loc.Pick("已复制 MCP 配置", "MCP Config Copied"),
+                Loc.Pick("可直接粘贴到 Claude / Cursor / Antigravity 等 Agent 客户端的 MCP 配置文件。", "Ready to paste into your Agent client's MCP configuration file."));
+        }
+        else
+        {
+            _state.Notify(Loc.Pick("剪贴板被占用", "Clipboard Busy"), err ?? string.Empty, isError: true);
+        }
+    }
+
+    [RelayCommand]
+    private void CopyMcpServerEntry()
+    {
+        var snippet = BuildMcpServerEntryJson(CliExecutablePath);
+        if (AppState.TryCopyToClipboard(snippet, out var err))
+        {
+            _state.Notify(
+                Loc.Pick("已复制 Server 片段", "MCP Entry Copied"),
+                Loc.Pick("可粘贴到现有 mcpServers 对象内部。", "Ready to paste inside an existing mcpServers object."));
+        }
+        else
+        {
+            _state.Notify(Loc.Pick("剪贴板被占用", "Clipboard Busy"), err ?? string.Empty, isError: true);
+        }
+    }
+
+    [RelayCommand]
+    private void InstallMcpSkill()
+    {
+        var res = _state.SkillInstaller.InstallBundledSkill("projectbunny-manager", overwrite: true);
+        RefreshMcpSkillState();
+        _state.Notify(
+            res.Success ? Loc.Pick("配套 Skill 已安装", "Companion Skill Installed") : Loc.Pick("安装 Skill 失败", "Skill Install Failed"),
+            res.Message,
+            isError: !res.Success);
+    }
+
+    private void RefreshMcpSkillState()
+    {
+        var bundled = _state.SkillInstaller
+            .ListBundledSkills()
+            .FirstOrDefault(s => s.Name.Equals("projectbunny-manager", StringComparison.OrdinalIgnoreCase));
+
+        if (bundled is null)
+        {
+            CanInstallMcpSkill = false;
+            McpSkillButtonText = Loc.Pick("未找到内置 Skill", "Bundled Skill Missing");
+        }
+        else if (bundled.IsInstalled && bundled.IsUpToDate)
+        {
+            CanInstallMcpSkill = true;
+            McpSkillButtonText = Loc.Pick("配套 Skill 已最新（重装）", "Skill Up-to-Date (Reinstall)");
+        }
+        else if (bundled.IsInstalled)
+        {
+            CanInstallMcpSkill = true;
+            McpSkillButtonText = Loc.Pick("更新配套 Skill", "Update Companion Skill");
+        }
+        else
+        {
+            CanInstallMcpSkill = true;
+            McpSkillButtonText = Loc.Pick("一键安装配套 Skill", "Install Companion Skill");
+        }
     }
 
     private void RefreshCacheSize()

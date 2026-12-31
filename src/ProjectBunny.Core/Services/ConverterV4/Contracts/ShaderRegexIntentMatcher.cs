@@ -9,6 +9,10 @@ public enum ShaderRegexIntentKind
     AlphaCutoutDiscard,
     MatCapArrayOverride,
     BakedMrtSurfaceOverlay,
+    AlbedoSurfaceBakeInjection,
+    RimLightInlineInjection,
+    MrtO2WInlineInjection,
+    OutlineInlineInjection,
     CustomProceduralInjection
 }
 
@@ -33,7 +37,24 @@ public sealed record MatchedShaderRegexIntent(
     int? SplitParamBufferSlot = null,
     int SplitParamAlphaComponent = 2,
     int? MatCapOverrideCbvRow = null,
-    float? MatCapOverrideSlice = null);
+    float? MatCapOverrideSlice = null,
+    string? PatternText = null,
+    string? InsertDeclarationsText = null,
+    string? ReplaceText = null,
+    IReadOnlyList<string>? TempNames = null,
+    string? AlbedoCaptureName = null,
+    string? NormalCaptureName = null,
+    string? ViewCaptureName = null,
+    string? AlbedoWriteSwizzle = null,
+    IReadOnlyList<int>? ReferencedIniParamSlots = null,
+    string? LightCaptureName = null,
+    string? ShadeCaptureName = null,
+    string? ShadeCaptureSwizzle = null,
+    string? PaintCaptureName = null,
+    IReadOnlyList<string>? PaintChannelCaptureNames = null,
+    string? PrimaryTargetCaptureName = null,
+    string? PrimaryTargetSwizzle = null,
+    IReadOnlyDictionary<string, string>? CapturedRegisterSwizzles = null);
 
 /// <summary>
 /// Semantic pattern analyzer for DX11 3DMigoto <c>[ShaderRegex*]</c> DXBC assembly patch blocks.
@@ -65,6 +86,82 @@ public static class ShaderRegexIntentMatcher
 
     private static readonly Regex MatCapOverrideSliceRegex = new(
         @"mov\s+[^,\r\n]+\.z,\s*l\(\s*(?<slice>\d+(?:\.\d+)?)\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex PatternNamedRegCaptureRegex = new(
+        @"\(\?<(?<name>[A-Za-z_][A-Za-z0-9_]*)>r\\d\+\)(?:\s*\\\.(?<swz>[xyzw]{1,4}))?",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex PatternDynamicRgbCaptureRegex = new(
+        @"\(\?<(?<name>[A-Za-z_][A-Za-z0-9_]*)>r\\d\+\)\\\.\(\?<(?<c0>[A-Za-z_][A-Za-z0-9_]*)>\[xyzw\]\)\(\?<(?<c1>[A-Za-z_][A-Za-z0-9_]*)>\[xyzw\]\)\(\?<(?<c2>[A-Za-z_][A-Za-z0-9_]*)>\[xyzw\]\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex RimLightPatternRegex = new(
+        @"sqrt(?:\\h\+|\\s\+|\s)+r\\d\+\\?\.(?:\[xyzw\]\{3\}|[xyzw]{3}).*?mul(?:\\h\+|\\s\+|\s)+\(\?<(?<oreg>[A-Za-z_][A-Za-z0-9_]*)>r\\d\+\)\\?\.(?<oswz>[xyzw]{3}),.*?l\\?\(0\\?\.200000",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex MrtO2WPatternRegex = new(
+        @"(?:movc?|add|mul|mad|and|or)(?:\\h\+|\\s\+|\s)+o2\\?\.w\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex OutlineMovO0PatternRegex = new(
+        @"mov(?:\\h\+|\\s\+|\s)+o0\\?\.(?:\(\?:xyz\|xyzw\)|xyz|xyzw),(?:\\h\+|\\s\+|\s)*\(\?<(?<olreg>[A-Za-z_][A-Za-z0-9_]*)>r\\d\+\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex OutputO2WWriteRegex = new(
+        @"^[ \t]*[a-z0-9_]+\s+o2\.w\s*,",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex OutputOtherThanO2WWriteRegex = new(
+        @"^[ \t]*[a-z0-9_]+\s+o(?:[013-7]\.[xyzw]+|2\.[xyz]+)\s*,",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex OutputOutlineWriteRegex = new(
+        @"^[ \t]*[a-z0-9_]+\s+o(?:0\.[xyzw]+|1\.w)\s*,",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex OutputOtherThanOutlineWriteRegex = new(
+        @"^[ \t]*[a-z0-9_]+\s+o(?:[2-7]\.[xyzw]+|1\.[xyz]+)\s*,",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex ReplaceWriteAnyCaptureRegex = new(
+        @"^[ \t]*(?:mov|mov_sat|movc|add|add_sat|mul|mul_sat|mad|mad_sat|div|div_sat|min|max)\s+\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}\.(?<swz>(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|[xyzw]{1,4}))\s*,",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex ReplaceSelfDp3CaptureRegex = new(
+        @"\bdp3\s+[^,\r\n]+,\s*\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}\.[xyzw]{4}\s*,\s*\$\{\k<name>\}\.[xyzw]{4}\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ReplaceAnyDp3CaptureRegex = new(
+        @"\bdp3\s+[^,\r\n]+,\s*(?<lhs>[^,\r\n]+),\s*(?<rhs>[^,\r\n]+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SpliceMarkerLineRegex = new(
+        @"^[ \t]*\$\{(?<marker>[A-Za-z_][A-Za-z0-9_]*)\}[ \t]*$",
+        RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex ReplaceWriteCaptureRegex = new(
+        @"^[ \t]*(?:mov|mov_sat|movc|add|add_sat|mul|mul_sat|mad|mad_sat|div|div_sat|min|max)\s+\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}\.(?<swz>[xyzw]{3,4})\s*,",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex ReplaceDp3CapturePairRegex = new(
+        @"\bdp3\s+[^,\r\n]+,\s*\$\{(?<aName>[A-Za-z_][A-Za-z0-9_]*)\}\.[xyzw]{4}\s*,\s*\$\{(?<bName>[A-Za-z_][A-Za-z0-9_]*)\}\.[xyzw]{4}\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ReplaceIniParamsLoadSlotRegex = new(
+        @"\bld_indexable\((?:texture1d|buffer)\)(?:\([^)]*\))?\s+[^,\r\n]+,\s*l\(\s*(?<slot>\d+)\b[^)]*\),\s*t120\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex OutputRegisterWriteRegex = new(
+        @"^[ \t]*[a-z0-9_]+\s+o[0-7]\.[xyzw]+\s*,",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex PatternOutputOrRimStageRegex = new(
+        @"(?:\b(?:movc?|and)(?:\s+|\\h\+?|\\s\+?)\s*o[0-7]\\?\.|\bl\\?\(\s*0\\?\.200000)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ReplaceGameCbReadRegex = new(
+        @"\bcb(?:[0-9]|1[0-3])\s*\[",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static List<MatchedShaderRegexIntent> AnalyzeDocuments(IEnumerable<IniDocumentNode> docs)
@@ -133,6 +230,7 @@ public static class ShaderRegexIntentMatcher
         string? shaderModel = null;
         string? filterIndex = null;
         var hasCheckIb = false;
+        var tempNames = new List<string>();
 
         if (root is not null)
         {
@@ -146,6 +244,17 @@ public static class ShaderRegexIntentMatcher
                 else if (a.LeftTarget.Equals("filter_index", StringComparison.OrdinalIgnoreCase))
                 {
                     filterIndex = a.RightRawValue.Trim();
+                }
+                else if (a.LeftTarget.Equals("temps", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var tok in a.RightRawValue.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var t = tok.Trim();
+                        if (t.Length > 0 && !tempNames.Contains(t, StringComparer.OrdinalIgnoreCase))
+                        {
+                            tempNames.Add(t);
+                        }
+                    }
                 }
                 else if (a.LeftTarget.Equals("checktextureoverride", StringComparison.OrdinalIgnoreCase)
                          && a.RightRawValue.Trim().Equals("ib", StringComparison.OrdinalIgnoreCase))
@@ -242,10 +351,10 @@ public static class ShaderRegexIntentMatcher
         }
 
         // Intent C: High-slot multi-texture baked MRT / mipmap surface overlay (`t41, t48, t49, t62..t76`).
-        // Must be checked BEFORE Intent A because large multi-mip surface overlays may contain incidental `discard` instructions.
-        if (tex2DHighSlots.Count >= 4
-            && (rep.Contains("deriv_rtx_coarse", StringComparison.OrdinalIgnoreCase)
-                || highSlots.Any(s => s is 41 or 48 or 49 or 62 or 63 or 64)))
+        // Must be checked BEFORE Intent A because large multi-mip surface overlays may contain incidental `discard` instructions,
+        // but must NOT swallow Albedo surface bake injections that patch a captured Diffuse register via high-slot textures.
+        var hasClassicMrtMipSlots = highSlots.Any(s => s is 41 or 48 or 49 or 62 or 63 or 64);
+        if (tex2DHighSlots.Count >= 4 && hasClassicMrtMipSlots)
         {
             return new MatchedShaderRegexIntent(
                 baseName,
@@ -258,6 +367,257 @@ public static class ShaderRegexIntentMatcher
                 [],
                 MatCapHighSlot: null,
                 TargetNativeMatCapSlot: null);
+        }
+
+        // Intent E: Self-contained DXBC Albedo surface injection (e.g. real-time sheer stockings / layered pattern /
+        // decal / tattoo engines) that reads high-slot Texture2D inputs + optional IniParams (t120) and writes back
+        // into a captured 3/4-component Diffuse/Albedo register without writing MRT outputs (o0..o7) or private game CBs.
+        var hasDiscard = rep.Contains("discard_nz", StringComparison.OrdinalIgnoreCase)
+                         || rep.Contains("discard_z", StringComparison.OrdinalIgnoreCase);
+        var hasGameCbRead = ReplaceGameCbReadRegex.IsMatch(rep);
+        var hasOutputWrite = OutputRegisterWriteRegex.IsMatch(rep);
+        var rimMatch = RimLightPatternRegex.Match(pat);
+        var isMrtO2W = tex2DHighSlots.Count >= 1
+                       && !hasDiscard
+                       && !hasGameCbRead
+                       && MrtO2WPatternRegex.IsMatch(pat)
+                       && OutputO2WWriteRegex.IsMatch(rep)
+                       && !OutputOtherThanO2WWriteRegex.IsMatch(rep);
+        var outlineMatch = OutlineMovO0PatternRegex.Match(pat);
+        var isOutline = tex2DHighSlots.Count >= 1
+                        && !hasDiscard
+                        && !hasGameCbRead
+                        && outlineMatch.Success
+                        && Regex.IsMatch(pat, @"v1\\?\.xy", RegexOptions.IgnoreCase)
+                        && Regex.IsMatch(pat, @"o1\\?\.w", RegexOptions.IgnoreCase)
+                        && !OutputOtherThanOutlineWriteRegex.IsMatch(rep);
+
+        var capturedRegs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match cm in PatternNamedRegCaptureRegex.Matches(pat))
+        {
+            var cName = cm.Groups["name"].Value;
+            var cSwz = cm.Groups["swz"].Success ? cm.Groups["swz"].Value.ToLowerInvariant() : "xyz";
+            if (!capturedRegs.ContainsKey(cName))
+            {
+                capturedRegs[cName] = cSwz;
+            }
+        }
+        var dynamicRgbCaps = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match dm in PatternDynamicRgbCaptureRegex.Matches(pat))
+        {
+            dynamicRgbCaps[dm.Groups["name"].Value] =
+            [
+                dm.Groups["c0"].Value,
+                dm.Groups["c1"].Value,
+                dm.Groups["c2"].Value
+            ];
+        }
+
+        var iniSlots = ReplaceIniParamsLoadSlotRegex.Matches(rep)
+            .Cast<Match>()
+            .Select(m => int.TryParse(m.Groups["slot"].Value, out var sl) ? sl : -1)
+            .Where(sl => sl >= 0)
+            .Distinct()
+            .OrderBy(sl => sl)
+            .ToList();
+
+        // Intent F: Inline Rim Light injection (`sqrt` -> `mul (?<oreg>rN).<oswz>, ..., l(0.200000`).
+        if (tex2DHighSlots.Count >= 1
+            && !hasDiscard
+            && !hasGameCbRead
+            && !hasOutputWrite
+            && rimMatch.Success)
+        {
+            var oreg = rimMatch.Groups["oreg"].Value;
+            var oswz = rimMatch.Groups["oswz"].Value.ToLowerInvariant();
+            if (Regex.IsMatch(rep, @"\$\{" + Regex.Escape(oreg) + @"\}\.[xyzw]{3,4}", RegexOptions.IgnoreCase))
+            {
+                return new MatchedShaderRegexIntent(
+                    baseName,
+                    sourceIniPath,
+                    ShaderRegexIntentKind.RimLightInlineInjection,
+                    $"DXBC Rim light inline injection (${{{oreg}}}.{oswz}, {tex2DHighSlots.Count} high SRV slot(s)) -> eligible for PB_DXIL_INLINE_V2 stage toon_rim",
+                    shaderModel,
+                    filterIndex,
+                    highSlots,
+                    [],
+                    MatCapHighSlot: null,
+                    TargetNativeMatCapSlot: null,
+                    PatternText: pat,
+                    InsertDeclarationsText: decls,
+                    ReplaceText: rep,
+                    TempNames: tempNames,
+                    ReferencedIniParamSlots: iniSlots,
+                    PrimaryTargetCaptureName: oreg,
+                    PrimaryTargetSwizzle: oswz,
+                    CapturedRegisterSwizzles: capturedRegs);
+            }
+        }
+
+        // Intent G: Inline MRT o2.w injection (`movc o2.w` anchor, writes `o2.w`).
+        if (isMrtO2W)
+        {
+            return new MatchedShaderRegexIntent(
+                baseName,
+                sourceIniPath,
+                ShaderRegexIntentKind.MrtO2WInlineInjection,
+                $"DXBC MRT o2.w inline injection ({tex2DHighSlots.Count} high SRV slot(s)) -> eligible for PB_DXIL_INLINE_V2 stage toon_mrt_o2w",
+                shaderModel,
+                filterIndex,
+                highSlots,
+                [],
+                MatCapHighSlot: null,
+                TargetNativeMatCapSlot: null,
+                PatternText: pat,
+                InsertDeclarationsText: decls,
+                ReplaceText: rep,
+                TempNames: tempNames,
+                ReferencedIniParamSlots: iniSlots,
+                PrimaryTargetCaptureName: "o2",
+                PrimaryTargetSwizzle: "w",
+                CapturedRegisterSwizzles: capturedRegs);
+        }
+
+        // Intent H: Inline Outline PS injection (`v1.xy` + `o1.w` + `mov o0.xyz, (?<olreg>rN)`).
+        if (isOutline)
+        {
+            var olreg = outlineMatch.Groups["olreg"].Value;
+            var mutatesOlreg = Regex.IsMatch(rep, @"\$\{" + Regex.Escape(olreg) + @"\}\.[xyzw]{3,4}", RegexOptions.IgnoreCase);
+            if (mutatesOlreg || OutputOutlineWriteRegex.IsMatch(rep))
+            {
+                return new MatchedShaderRegexIntent(
+                    baseName,
+                    sourceIniPath,
+                    ShaderRegexIntentKind.OutlineInlineInjection,
+                    $"DXBC Outline inline injection (${{{olreg}}}.xyz/o1.w, {tex2DHighSlots.Count} high SRV slot(s)) -> eligible for PB_DXIL_INLINE_V2 stage outline_main",
+                    shaderModel,
+                    filterIndex,
+                    highSlots,
+                    [],
+                    MatCapHighSlot: null,
+                    TargetNativeMatCapSlot: null,
+                    PatternText: pat,
+                    InsertDeclarationsText: decls,
+                    ReplaceText: rep,
+                    TempNames: tempNames,
+                    ReferencedIniParamSlots: iniSlots,
+                    PrimaryTargetCaptureName: olreg,
+                    PrimaryTargetSwizzle: "xyz",
+                    CapturedRegisterSwizzles: capturedRegs);
+            }
+        }
+
+        if (tex2DHighSlots.Count >= 1
+            && !hasDiscard
+            && !hasOutputWrite
+            && !PatternOutputOrRimStageRegex.IsMatch(pat)
+            && !hasGameCbRead)
+        {
+            string? albedoCap = null;
+            string? albedoSwz = null;
+            var writeMatches = ReplaceWriteCaptureRegex.Matches(rep);
+            for (var wi = writeMatches.Count - 1; wi >= 0; wi--)
+            {
+                var wm = writeMatches[wi];
+                var cand = wm.Groups["name"].Value;
+                if (capturedRegs.ContainsKey(cand) && !dynamicRgbCaps.ContainsKey(cand))
+                {
+                    albedoCap = cand;
+                    albedoSwz = wm.Groups["swz"].Value.ToLowerInvariant();
+                    break;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(albedoCap))
+            {
+                string? normalCap = null;
+                string? viewCap = null;
+                var dp3Match = ReplaceDp3CapturePairRegex.Match(rep);
+                if (dp3Match.Success)
+                {
+                    var aName = dp3Match.Groups["aName"].Value;
+                    var bName = dp3Match.Groups["bName"].Value;
+                    if (capturedRegs.ContainsKey(aName) && capturedRegs.ContainsKey(bName)
+                        && !aName.Equals(albedoCap, StringComparison.OrdinalIgnoreCase)
+                        && !bName.Equals(albedoCap, StringComparison.OrdinalIgnoreCase))
+                    {
+                        normalCap = aName;
+                        viewCap = bName;
+                    }
+                }
+
+                // Detect LightCaptureName (read-only named capture normalized via `dp3 dst, ${light}, ${light}` or read in `dp3`).
+                var tempSet = new HashSet<string>(tempNames, StringComparer.OrdinalIgnoreCase);
+                bool IsCandidateLightCap(string name) =>
+                    capturedRegs.ContainsKey(name)
+                    && !tempSet.Contains(name)
+                    && !name.Equals(albedoCap, StringComparison.OrdinalIgnoreCase)
+                    && !(normalCap is not null && name.Equals(normalCap, StringComparison.OrdinalIgnoreCase))
+                    && !(viewCap is not null && name.Equals(viewCap, StringComparison.OrdinalIgnoreCase))
+                    && !dynamicRgbCaps.ContainsKey(name);
+
+                string? lightCap = null;
+                foreach (Match sm in ReplaceSelfDp3CaptureRegex.Matches(rep))
+                {
+                    var cand = sm.Groups["name"].Value;
+                    if (IsCandidateLightCap(cand))
+                    {
+                        lightCap = cand;
+                        break;
+                    }
+                }
+                if (lightCap is null)
+                {
+                    foreach (Match dm in ReplaceAnyDp3CaptureRegex.Matches(rep))
+                    {
+                        foreach (var side in new[] { dm.Groups["lhs"].Value, dm.Groups["rhs"].Value })
+                        {
+                            var cm = Regex.Match(side.Trim(), @"^\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}\.");
+                            if (cm.Success && IsCandidateLightCap(cm.Groups["name"].Value))
+                            {
+                                lightCap = cm.Groups["name"].Value;
+                                break;
+                            }
+                        }
+                        if (lightCap is not null) break;
+                    }
+                }
+
+                // Detect post-albedo splice sub-stage captures (shade after ${ramp}, paint after ${tone}).
+                var (shadeCap, shadeSwz, paintCap, paintChannels) = ExtractPostAlbedoStageCaptures(
+                    rep,
+                    albedoCap,
+                    capturedRegs,
+                    dynamicRgbCaps,
+                    tempSet);
+
+                return new MatchedShaderRegexIntent(
+                    baseName,
+                    sourceIniPath,
+                    ShaderRegexIntentKind.AlbedoSurfaceBakeInjection,
+                    $"DXBC Albedo surface injection (${{{albedoCap}}}.{albedoSwz}, {tex2DHighSlots.Count} high SRV slot(s)) -> eligible for SM6 Compute offscreen bake lifting",
+                    shaderModel,
+                    filterIndex,
+                    highSlots,
+                    [],
+                    MatCapHighSlot: null,
+                    TargetNativeMatCapSlot: null,
+                    PatternText: pat,
+                    InsertDeclarationsText: decls,
+                    ReplaceText: rep,
+                    TempNames: tempNames,
+                    AlbedoCaptureName: albedoCap,
+                    NormalCaptureName: normalCap,
+                    ViewCaptureName: viewCap,
+                    AlbedoWriteSwizzle: albedoSwz,
+                    ReferencedIniParamSlots: iniSlots,
+                    LightCaptureName: lightCap,
+                    ShadeCaptureName: shadeCap,
+                    ShadeCaptureSwizzle: shadeSwz,
+                    PaintCaptureName: paintCap,
+                    PaintChannelCaptureNames: paintChannels,
+                    CapturedRegisterSwizzles: capturedRegs);
+            }
         }
 
         // Intent A: Alpha cutout / translucency discard (`discard_nz` / `discard_z` sampling high-slot Texture2D mask `t44`/`t45`).
@@ -370,6 +730,74 @@ public static class ShaderRegexIntentMatcher
             [],
             MatCapHighSlot: null,
             TargetNativeMatCapSlot: null);
+    }
+
+    private static (string? ShadeCap, string? ShadeSwz, string? PaintCap, IReadOnlyList<string>? PaintChannels) ExtractPostAlbedoStageCaptures(
+        string rep,
+        string albedoCap,
+        IReadOnlyDictionary<string, string> capturedRegs,
+        IReadOnlyDictionary<string, string[]> dynamicRgbCaps,
+        HashSet<string> tempSet)
+    {
+        var norm = rep.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var albedoWriteIdx = norm.LastIndexOf("${" + albedoCap + "}.", StringComparison.OrdinalIgnoreCase);
+        if (albedoWriteIdx < 0)
+        {
+            return (null, null, null, null);
+        }
+
+        var markers = SpliceMarkerLineRegex.Matches(norm)
+            .Cast<Match>()
+            .Where(m => m.Index > albedoWriteIdx)
+            .ToList();
+        if (markers.Count == 0)
+        {
+            return (null, null, null, null);
+        }
+
+        string? shadeCap = null;
+        string? shadeSwz = null;
+        string? paintCap = null;
+        IReadOnlyList<string>? paintChannels = null;
+
+        for (var mi = 0; mi < markers.Count; mi++)
+        {
+            var start = markers[mi].Index + markers[mi].Length;
+            var end = mi + 1 < markers.Count ? markers[mi + 1].Index : norm.Length;
+            var slice = end > start ? norm[start..end] : string.Empty;
+            if (string.IsNullOrWhiteSpace(slice)) continue;
+
+            var markerName = markers[mi].Groups["marker"].Value;
+            foreach (Match wm in ReplaceWriteAnyCaptureRegex.Matches(slice))
+            {
+                var cand = wm.Groups["name"].Value;
+                var swzRaw = wm.Groups["swz"].Value;
+                if (tempSet.Contains(cand) || cand.Equals(albedoCap, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (dynamicRgbCaps.TryGetValue(cand, out var dynChs))
+                {
+                    paintCap ??= cand;
+                    paintChannels ??= dynChs;
+                }
+                else if (capturedRegs.ContainsKey(cand))
+                {
+                    if (markerName.Equals("tone", StringComparison.OrdinalIgnoreCase) && swzRaw.Length >= 3)
+                    {
+                        paintCap ??= cand;
+                        paintChannels ??= ["x", "y", "z"];
+                    }
+                    else if (shadeCap is null && !swzRaw.StartsWith("${", StringComparison.Ordinal))
+                    {
+                        shadeCap = cand;
+                        shadeSwz = swzRaw.ToLowerInvariant();
+                    }
+                }
+            }
+        }
+
+        return (shadeCap, shadeSwz, paintCap, paintChannels);
     }
 
     private static int SwizzleCharToChannel(char c) => char.ToLowerInvariant(c) switch

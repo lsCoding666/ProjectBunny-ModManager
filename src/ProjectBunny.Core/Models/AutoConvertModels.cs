@@ -14,6 +14,28 @@ public enum ConverterEngineVersion
     V4 = 4
 }
 
+public enum TextureCompressionMode
+{
+    Off = 0,
+    Balanced = 1,
+    Compact = 2
+}
+
+public sealed record TextureOptimizationSummary(
+    string Mode,
+    int TotalTextures,
+    int Tier1MipStrippedCount,
+    int Tier2Bc7EncodedCount,
+    int SkippedCount,
+    long OriginalBytes,
+    long OptimizedBytes,
+    long ElapsedMs,
+    bool TexconvAvailable)
+{
+    public long SavedBytes => Math.Max(0, OriginalBytes - OptimizedBytes);
+    public double SavedPercent => OriginalBytes > 0 ? SavedBytes * 100.0 / OriginalBytes : 0.0;
+}
+
 public sealed record MatchedMeshPlan(
     string SourceIni,
     string SourceSection,
@@ -61,7 +83,8 @@ public sealed record AutoConvertOptions(
     bool AllowPartialUnmatchedMeshes = true,
     bool UseSharedCoreFallbackResources = true,
     ConverterEngineVersion EngineVersion = ConverterEngineVersion.V3,
-    bool EnableProfileAutoLearn = true);
+    bool EnableProfileAutoLearn = true,
+    TextureCompressionMode TextureCompression = TextureCompressionMode.Off);
 
 public sealed record AutoConvertResult(
     bool Success,
@@ -70,7 +93,8 @@ public sealed record AutoConvertResult(
     SkinMatchResult? MatchedSkin,
     AutoConvertPreflightReport? Preflight,
     ModDiagnosticReport? Diagnostics,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null,
+    TextureOptimizationSummary? TextureOptimization = null);
 
 public sealed record LocalPackageStagingInspection(
     string SourcePath,

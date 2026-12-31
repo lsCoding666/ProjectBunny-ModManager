@@ -635,7 +635,8 @@ public sealed partial class StagingQueueViewModel : ObservableObject
                         SourceUrl: item.Entry.ProfileUrl,
                         PreviewImagePath: item.Entry.PreviewImagePath,
                         Notes: item.Entry.Notes,
-                        EngineVersion: eng);
+                        EngineVersion: eng,
+                        TextureCompression: _state.Settings.ResolvedTextureCompressionMode);
                     var direct = converter.ConvertToDx12Zip(item.Entry.ArchivePath, outZip, baseOpts);
                     if (!direct.Success
                         && ZzzCharacterRegistry.Resolve(item.Entry.Character) is { } confirmedChar)

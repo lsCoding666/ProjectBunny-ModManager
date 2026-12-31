@@ -45,6 +45,7 @@ public sealed class Dx12ModService
     public const string SharedRfxDrawCommandListName = @"CommandList\PB\RFXDraw";
     public const string SharedRfxResetCommandListName = @"CommandList\PB\RFXReset";
     public const string SharedRfxCutoutPrepassCommandListName = @"CommandList\PB\RFXCutoutPrepass";
+    public const string SharedRfxGlowPostpassCommandListName = @"CommandList\PB\RFXGlowPostpass";
     public const string SharedRfxPendingMaskResourceName = @"Resource\PB\RFXPendingMask";
     public const string SharedRfxPendingGlowResourceName = @"Resource\PB\RFXPendingGlow";
     public const string SharedRfxPendingHasFxVarName = @"$\PB\rfx_pending_has_fx";
@@ -59,6 +60,35 @@ public sealed class Dx12ModService
     public const string SharedRfxBaseVarName = @"$\PB\rfx_base";
     public const string SharedRfxAutoVarName = @"$\PB\rfx_auto";
     public const string SharedRfxCutoutReadyVarName = @"$\PB\rfx_cutout_ready";
+    public const string SharedIsColorPassVarName = @"$\PB\pb_is_color_pass";
+    public const string SharedIsOutlinePassVarName = @"$\PB\pb_is_outline_pass";
+    public const string SharedKmcClearCommandListName = @"CommandList\PB\KMCClear";
+    public const string SharedKmcSetParamsCommandListName = @"CommandList\PB\KMCSetParams";
+    public const string SharedKmcApplyCommandListName = @"CommandList\PB\KMCApply";
+    public const string SharedKmcDrawCommandListName = @"CommandList\PB\KMCDraw";
+    public const string SharedKmcResetCommandListName = @"CommandList\PB\KMCReset";
+    public const string SharedKmcMc1ResourceName = @"Resource\PB\KMCMc1";
+    public const string SharedKmcMask1ResourceName = @"Resource\PB\KMCMask1";
+    public const string SharedKmcMc2ResourceName = @"Resource\PB\KMCMc2";
+    public const string SharedKmcMask2ResourceName = @"Resource\PB\KMCMask2";
+    public const string SharedKmcMc3ResourceName = @"Resource\PB\KMCMc3";
+    public const string SharedKmcMask3ResourceName = @"Resource\PB\KMCMask3";
+    public const string SharedKmcBlend1VarName = @"$\PB\kmc_blend1";
+    public const string SharedKmcOp1VarName = @"$\PB\kmc_op1";
+    public const string SharedKmcStr1VarName = @"$\PB\kmc_str1";
+    public const string SharedKmcMaskOp1VarName = @"$\PB\kmc_mask_op1";
+    public const string SharedKmcBlend2VarName = @"$\PB\kmc_blend2";
+    public const string SharedKmcOp2VarName = @"$\PB\kmc_op2";
+    public const string SharedKmcStr2VarName = @"$\PB\kmc_str2";
+    public const string SharedKmcMaskOp2VarName = @"$\PB\kmc_mask_op2";
+    public const string SharedKmcBlend3VarName = @"$\PB\kmc_blend3";
+    public const string SharedKmcOp3VarName = @"$\PB\kmc_op3";
+    public const string SharedKmcStr3VarName = @"$\PB\kmc_str3";
+    public const string SharedKmcMaskOp3VarName = @"$\PB\kmc_mask_op3";
+    public const string SharedKmcCountVarName = @"$\PB\kmc_count";
+    public const string SharedKmcStartVarName = @"$\PB\kmc_start";
+    public const string SharedKmcBaseVarName = @"$\PB\kmc_base";
+    public const string SharedKmcAutoVarName = @"$\PB\kmc_auto";
     public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
     public const string ProbeSkipRelativePath = @"DX12ModManager\probe-skip.ini";
     public const string LegacyIni = "port.ini";
@@ -531,6 +561,140 @@ public sealed class Dx12ModService
         WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_rfx_glow_capture.hlsl"), utf8NoBom.GetBytes(rfxGlowCapturePs));
         WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_rfx_glow_composite_ps.hlsl"), utf8NoBom.GetBytes(rfxGlowCompositePs));
 
+        const string kmcApplyPs =
+            "Texture2D<float4> MatcapTex : register(t3);\r\n" +
+            "Texture2D<float4> NormalTex : register(t4);\r\n" +
+            "Texture2D<float4> MaskTex   : register(t5);\r\n" +
+            "Texture1D<float4> IniParams : register(t120);\r\n" +
+            "\r\n" +
+            "cbuffer UnityGlobalCB : register(b0)\r\n" +
+            "{\r\n" +
+            "    float4 cb0[128];\r\n" +
+            "};\r\n" +
+            "\r\n" +
+            "float4 SampleBilinearClamp(Texture2D<float4> tex, float2 uv)\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    tex.GetDimensions(w, h);\r\n" +
+            "    float2 u = saturate(uv);\r\n" +
+            "    float2 texel = u * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = clamp(p0.x, 0, iw - 1);\r\n" +
+            "    int y0 = clamp(p0.y, 0, ih - 1);\r\n" +
+            "    int x1 = min(x0 + 1, iw - 1);\r\n" +
+            "    int y1 = min(y0 + 1, ih - 1);\r\n" +
+            "    float4 c00 = tex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = tex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = tex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = tex.Load(int3(x1, y1, 0));\r\n" +
+            "    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            "}\r\n" +
+            "\r\n" +
+            "float4 SampleBilinearWrap(Texture2D<float4> tex, float2 uv)\r\n" +
+            "{\r\n" +
+            "    uint w = 1, h = 1;\r\n" +
+            "    tex.GetDimensions(w, h);\r\n" +
+            "    float2 u = frac(uv);\r\n" +
+            "    float2 texel = u * float2(w, h) - 0.5;\r\n" +
+            "    int2 p0 = int2(floor(texel));\r\n" +
+            "    float2 f = frac(texel);\r\n" +
+            "    int iw = max((int)w, 1);\r\n" +
+            "    int ih = max((int)h, 1);\r\n" +
+            "    int x0 = ((p0.x % iw) + iw) % iw;\r\n" +
+            "    int y0 = ((p0.y % ih) + ih) % ih;\r\n" +
+            "    int x1 = (x0 + 1) % iw;\r\n" +
+            "    int y1 = (y0 + 1) % ih;\r\n" +
+            "    float4 c00 = tex.Load(int3(x0, y0, 0));\r\n" +
+            "    float4 c10 = tex.Load(int3(x1, y0, 0));\r\n" +
+            "    float4 c01 = tex.Load(int3(x0, y1, 0));\r\n" +
+            "    float4 c11 = tex.Load(int3(x1, y1, 0));\r\n" +
+            "    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);\r\n" +
+            "}\r\n" +
+            "\r\n" +
+            "float4 main(\r\n" +
+            "    float4 svPos   : SV_Position,\r\n" +
+            "    float4 uv0     : TEXCOORD0,\r\n" +
+            "    float4 tSpace0 : TEXCOORD2,\r\n" +
+            "    float4 tSpace1 : TEXCOORD3,\r\n" +
+            "    float4 tSpace2 : TEXCOORD4) : SV_Target0\r\n" +
+            "{\r\n" +
+            "    float4 P0 = IniParams.Load(int2(500, 0)); // x=blendMode, y=opacity, z=strength, w=maskOpacity\r\n" +
+            "    float4 P1 = IniParams.Load(int2(501, 0)); // x=hasMask, y=hasNormal\r\n" +
+            "    float opacity = saturate(P0.y);\r\n" +
+            "    if (opacity <= 0.001)\r\n" +
+            "        discard;\r\n" +
+            "\r\n" +
+            "    float maskVal = 1.0;\r\n" +
+            "    if (P1.x > 0.5)\r\n" +
+            "    {\r\n" +
+            "        float4 m = SampleBilinearWrap(MaskTex, uv0.xy);\r\n" +
+            "        float mRaw = (m.a < 0.995) ? (max(m.r, m.g) > 0.005 ? m.r * m.a : m.a) : m.r;\r\n" +
+            "        maskVal = lerp(1.0, saturate(mRaw), saturate(P0.w));\r\n" +
+            "    }\r\n" +
+            "    float alpha = saturate(opacity * maskVal);\r\n" +
+            "    if (alpha <= 0.001)\r\n" +
+            "        discard;\r\n" +
+            "\r\n" +
+            "    float3 T = tSpace0.xyz;\r\n" +
+            "    float3 B = tSpace1.xyz;\r\n" +
+            "    float3 N = tSpace2.xyz;\r\n" +
+            "    float nLen = dot(N, N);\r\n" +
+            "    float3 N_world;\r\n" +
+            "    if (nLen > 1.0e-6)\r\n" +
+            "    {\r\n" +
+            "        N = N * rsqrt(nLen);\r\n" +
+            "        if (P1.y > 0.5 && dot(T, T) > 1.0e-6 && dot(B, B) > 1.0e-6)\r\n" +
+            "        {\r\n" +
+            "            float4 nm = SampleBilinearWrap(NormalTex, uv0.xy);\r\n" +
+            "            float2 nxy = nm.rg * 2.0 - 1.0;\r\n" +
+            "            float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));\r\n" +
+            "            N_world = normalize(T * nxy.x + B * nxy.y + N * nz);\r\n" +
+            "        }\r\n" +
+            "        else\r\n" +
+            "        {\r\n" +
+            "            N_world = N;\r\n" +
+            "        }\r\n" +
+            "    }\r\n" +
+            "    else\r\n" +
+            "    {\r\n" +
+            "        N_world = float3(0.0, 0.0, 1.0);\r\n" +
+            "    }\r\n" +
+            "\r\n" +
+            "    float3 camR = cb0[123].xyz;\r\n" +
+            "    float3 camU = cb0[124].xyz;\r\n" +
+            "    float rLen = dot(camR, camR);\r\n" +
+            "    float uLen = dot(camU, camU);\r\n" +
+            "    float2 nViewXY;\r\n" +
+            "    if (abs(rLen - 1.0) < 0.1 && abs(uLen - 1.0) < 0.1)\r\n" +
+            "    {\r\n" +
+            "        nViewXY = float2(dot(N_world, camR), dot(N_world, camU));\r\n" +
+            "    }\r\n" +
+            "    else\r\n" +
+            "    {\r\n" +
+            "        float3 wp = float3(tSpace0.w, tSpace1.w, tSpace2.w);\r\n" +
+            "        float3 dx = ddx(wp);\r\n" +
+            "        float3 dy = -ddy(wp);\r\n" +
+            "        float3 fR = dot(dx, dx) > 1.0e-8 ? normalize(dx) : float3(1.0, 0.0, 0.0);\r\n" +
+            "        float3 fU = dot(dy, dy) > 1.0e-8 ? normalize(dy) : float3(0.0, 1.0, 0.0);\r\n" +
+            "        nViewXY = float2(dot(N_world, fR), dot(N_world, fU));\r\n" +
+            "    }\r\n" +
+            "\r\n" +
+            "    float2 mcUV = saturate(nViewXY * 0.5 + 0.5);\r\n" +
+            "    mcUV.y = 1.0 - mcUV.y;\r\n" +
+            "    float3 mcCol = max(SampleBilinearClamp(MatcapTex, mcUV).rgb, 0.0) * max(P0.z, 0.0);\r\n" +
+            "\r\n" +
+            "    if (P0.x >= 0.5)\r\n" +
+            "    {\r\n" +
+            "        return float4(mcCol * alpha, 0.0);\r\n" +
+            "    }\r\n" +
+            "    float lum = saturate(max(mcCol.r, max(mcCol.g, mcCol.b)));\r\n" +
+            "    return float4(mcCol * alpha, lum * alpha);\r\n" +
+            "}\r\n";
+        WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_kmc_apply.hlsl"), utf8NoBom.GetBytes(kmcApplyPs));
+
         const string ttlDrawDispatchLines =
             "if $ttl_auto == 1\r\n" +
             "    drawindexed = auto\r\n" +
@@ -718,8 +882,11 @@ public sealed class Dx12ModService
 
         // Allow 1:1, 2:1, and 1:2 character UV atlases (e.g. Grace BodyA 2048x1024 / 4096x2048) while still
         // rejecting 16:9/21:9 screen-space RenderTargets (1920x1080, 2560x1440, 3840x2160) and 1D/LUT textures (256x4).
+        // Once an earlier sub-draw in the same draw has already bound a mod Diffuse (`CurrentDiffuse->width > 0`),
+        // also allow small square mod textures (>=4x4, e.g. 16x16 Black.dds / 16x16 FlatNormal.dds) to be overwritten
+        // by subsequent sub-draws (`CommandListSkin` after `CommandListLatex`).
         static string CharTexDimGuard(int s) =>
-            $"ps-t{s}->width >= 64 && ps-t{s}->height >= 64 && (ps-t{s}->width == ps-t{s}->height || ps-t{s}->width == ps-t{s}->height * 2 || ps-t{s}->height == ps-t{s}->width * 2)";
+            $"((ps-t{s}->width >= 64 && ps-t{s}->height >= 64) || (Resource\\PB\\CurrentDiffuse->width > 0 && ps-t{s}->width >= 4 && ps-t{s}->height >= 4)) && (ps-t{s}->width == ps-t{s}->height || ps-t{s}->width == ps-t{s}->height * 2 || ps-t{s}->height == ps-t{s}->width * 2)";
 
         static string BuildGlowMapRoutingBlock(int firstSlot, int lastSlot)
         {
@@ -799,6 +966,23 @@ public sealed class Dx12ModService
             "global $rfx_base = 0\r\n" +
             "global $rfx_auto = 0\r\n" +
             "global $rfx_cutout_ready = 0\r\n" +
+            "global $kmc_blend1 = 0.0\r\n" +
+            "global $kmc_op1 = 0.0\r\n" +
+            "global $kmc_str1 = 1.0\r\n" +
+            "global $kmc_mask_op1 = 1.0\r\n" +
+            "global $kmc_blend2 = 0.0\r\n" +
+            "global $kmc_op2 = 0.0\r\n" +
+            "global $kmc_str2 = 1.0\r\n" +
+            "global $kmc_mask_op2 = 1.0\r\n" +
+            "global $kmc_blend3 = 0.0\r\n" +
+            "global $kmc_op3 = 0.0\r\n" +
+            "global $kmc_str3 = 1.0\r\n" +
+            "global $kmc_mask_op3 = 1.0\r\n" +
+            "global $kmc_active = 0\r\n" +
+            "global $kmc_count = 0\r\n" +
+            "global $kmc_start = 0\r\n" +
+            "global $kmc_base = 0\r\n" +
+            "global $kmc_auto = 0\r\n" +
             "\r\n" +
             "[ShaderRegex_ArmDrawChain]\r\n" +
             "shader_model = ps_6_0\r\n" +
@@ -836,7 +1020,6 @@ public sealed class Dx12ModService
             "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceTTLSavedT3]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceTTLColor]\r\n" +
             "bind_flags = render_target\r\n" +
@@ -859,11 +1042,32 @@ public sealed class Dx12ModService
             "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceRFXSavedT3]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceRFXGlow]\r\n" +
             "bind_flags = render_target\r\n" +
             "format = DXGI_FORMAT_R16G16B16A16_FLOAT\r\n" +
+            "\r\n" +
+            "[ResourceKMCMc1]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceKMCMask1]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceKMCMc2]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceKMCMask2]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceKMCMc3]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceKMCMask3]\r\n" +
+            "alias_scope = draw\r\n" +
+            "\r\n" +
+            "[ResourceKMCSavedT3]\r\n" +
+            "\r\n" +
+            "[ResourceKMCSavedT5]\r\n" +
             "\r\n" +
             "[CommandListSetTextures]\r\n" +
             "if $rfx_active == 1\r\n" +
@@ -876,13 +1080,18 @@ public sealed class Dx12ModService
             "if ps == 2\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
-            "        if ps-t2->width > 0 && ps-t2->format != 53 && ps-t2->format != 54 && ps-t2->format != 56\r\n" +
+            "        if ps-t2->width > 0 && ps-t2->format != 41 && ps-t2->format != 53 && ps-t2->format != 54 && ps-t2->format != 56\r\n" +
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
             "    if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0\r\n" +
-            "        if ps-t3->width > 0 && ps-t3->format != 53 && ps-t3->format != 54 && ps-t3->format != 56\r\n" +
+            "        if ps-t3->width > 0 && ps-t3->format != 41 && ps-t3->format != 53 && ps-t3->format != 54 && ps-t3->format != 56\r\n" +
             "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\MaterialMap->width > 0\r\n" +
+            "        if ps-t4->width > 0 && (ps-t4->format == 98 || ps-t4->format == 71 || ps-t4->format == 77 || ps-t4->format == 28)\r\n" +
+            "            ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
             "elif ps == 4\r\n" +
@@ -912,7 +1121,7 @@ public sealed class Dx12ModService
             "    if Resource\\PB\\NormalMap->width > 0\r\n" +
             "        ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
             "    endif\r\n" +
-            "elif (ps-t4->format == 53 || ps-t4->format == 54 || ps-t4->format == 56) && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
+            "elif Resource\\PB\\CurrentDiffuse->width == 0 && (ps-t4->format == 53 || ps-t4->format == 54 || ps-t4->format == 56) && ps-t3->format != 99 && ps-t3->format != 72 && ps-t3->format != 28 && ps-t3->format != 29\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        if ps-t2->width > 0\r\n" +
@@ -924,7 +1133,7 @@ public sealed class Dx12ModService
             "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "elif (ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10 && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
+            "elif Resource\\PB\\CurrentDiffuse->width == 0 && (ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10 && ps-t3->format != 99 && ps-t3->format != 72 && ps-t3->format != 28 && ps-t3->format != 29\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        if ps-t2->width > 0\r\n" +
@@ -936,7 +1145,7 @@ public sealed class Dx12ModService
             "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            $"elif (ps-t6->format == 53 || ps-t6->format == 54 || ps-t6->format == 56) && {CharTexDimGuard(2)} && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29) && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
+            $"elif Resource\\PB\\CurrentDiffuse->width == 0 && (ps-t6->format == 41 || ps-t6->format == 53 || ps-t6->format == 54 || ps-t6->format == 56) && {CharTexDimGuard(2)} && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29 || ps-t2->format == 10) && ps-t3->format != 99 && ps-t3->format != 72 && ps-t3->format != 28 && ps-t3->format != 29\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
@@ -947,7 +1156,7 @@ public sealed class Dx12ModService
             "    if Resource\\PB\\MaterialMap->width > 0 && ps-t4->width > 0\r\n" +
             "        ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "    endif\r\n" +
-            "elif ps-t4->width == 0 && ps-t2->format == 99\r\n" +
+            "elif Resource\\PB\\CurrentDiffuse->width == 0 && ps-t4->width == 0 && ps-t2->format == 99\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
@@ -1020,7 +1229,7 @@ public sealed class Dx12ModService
             "                Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
             "            endif\r\n" +
             "        else\r\n" +
-            $"            if {CharTexDimGuard(3)} && ps-t3->array == 1 && (ps-t3->format == 99 || ps-t3->format == 72 || ps-t3->format == 78 || ps-t3->format == 29)\r\n" +
+            $"            if {CharTexDimGuard(3)} && ps-t3->array == 1 && (ps-t3->format == 99 || ps-t3->format == 72 || ps-t3->format == 78 || ps-t3->format == 29 || ps-t3->format == 10)\r\n" +
             "                $pb_is_color_pass = 1\r\n" +
             "                ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "                if Resource\\PB\\Diffuse->width > 0\r\n" +
@@ -1035,13 +1244,14 @@ public sealed class Dx12ModService
             $"                if Resource\\PB\\MaterialMap->width > 0 && {CharTexDimGuard(6)} && ps-t6->format != 53 && ps-t6->format != 54 && ps-t6->format != 56\r\n" +
             "                    ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                endif\r\n" +
-            $"            elif {CharTexDimGuard(2)} && ps-t2->array == 1 && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29)\r\n" +
-            "                if ps-t3->format != 53\r\n" +
+            $"            elif {CharTexDimGuard(2)} && ps-t2->array == 1 && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29 || ps-t2->format == 10)\r\n" +
+            "                if ps-t3->format != 41 && ps-t3->format != 53\r\n" +
+            "                    $pb_is_outline_pass = 1\r\n" +
             "                    ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "                    if $skip_lightmap == 0\r\n" +
             "                        ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "                    endif\r\n" +
-            "                    if ps-t4->width > 0\r\n" +
+            "                    if ps-t4->width > 0 && (ps-t4->format == 98 || ps-t4->format == 71 || ps-t4->format == 77 || ps-t4->format == 28)\r\n" +
             "                        ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                    endif\r\n" +
             "                endif\r\n" +
@@ -1895,6 +2105,17 @@ public sealed class Dx12ModService
             "        ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
             "    endif\r\n" +
             "endif\r\n" +
+            "if $kmc_active == 1\r\n" +
+            "    $kmc_count = $rfx_count\r\n" +
+            "    $kmc_start = $rfx_start\r\n" +
+            "    $kmc_base = $rfx_base\r\n" +
+            "    $kmc_auto = $rfx_auto\r\n" +
+            "    run = CommandList\\PB\\KMCApply\r\n" +
+            "    $kmc_count = 0\r\n" +
+            "    $kmc_start = 0\r\n" +
+            "    $kmc_base = 0\r\n" +
+            "    $kmc_auto = 0\r\n" +
+            "endif\r\n" +
             "$rfx_count = 0\r\n" +
             "$rfx_start = 0\r\n" +
             "$rfx_base = 0\r\n" +
@@ -1928,7 +2149,186 @@ public sealed class Dx12ModService
             "$rfx_count = 0\r\n" +
             "$rfx_start = 0\r\n" +
             "$rfx_base = 0\r\n" +
-            "$rfx_auto = 0\r\n";
+            "$rfx_auto = 0\r\n" +
+            "\r\n" +
+            "[CommandListRFXGlowPostpass]\r\n" +
+            "if $rfx_active == 1 && $rfx_has_glow == 1 && Resource\\PB\\RFXGlowTex->width > 0\r\n" +
+            "    if $pb_is_outline_pass == 0 && ps != 2 && $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "        if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "            ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "            if $rfx_glow_dirty == 0\r\n" +
+            "                run = CustomShader\\PB\\RFXCaptureGlowFirst\r\n" +
+            "                $rfx_glow_dirty = 1\r\n" +
+            "            else\r\n" +
+            "                run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "            endif\r\n" +
+            "            ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "        else\r\n" +
+            "            Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "            ps-t3 = ref Resource\\PB\\RFXGlowTex\r\n" +
+            "            if $rfx_glow_dirty == 0\r\n" +
+            "                run = CustomShader\\PB\\RFXCaptureGlowFirst\r\n" +
+            "                $rfx_glow_dirty = 1\r\n" +
+            "            else\r\n" +
+            "                run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
+            "            endif\r\n" +
+            "            ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "        endif\r\n" +
+            "    endif\r\n" +
+            "endif\r\n" +
+            "if $kmc_active == 1\r\n" +
+            "    $kmc_count = $rfx_count\r\n" +
+            "    $kmc_start = $rfx_start\r\n" +
+            "    $kmc_base = $rfx_base\r\n" +
+            "    $kmc_auto = $rfx_auto\r\n" +
+            "    run = CommandList\\PB\\KMCApply\r\n" +
+            "    $kmc_count = 0\r\n" +
+            "    $kmc_start = 0\r\n" +
+            "    $kmc_base = 0\r\n" +
+            "    $kmc_auto = 0\r\n" +
+            "endif\r\n" +
+            "$rfx_count = 0\r\n" +
+            "$rfx_start = 0\r\n" +
+            "$rfx_base = 0\r\n" +
+            "$rfx_auto = 0\r\n" +
+            "\r\n" +
+            "[CustomShaderKMCApply]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_kmc_apply.hlsl\r\n" +
+            "depth_func = greater_equal\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = add one inv_src_alpha\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[0] = all\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "if $kmc_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $kmc_count > 0\r\n" +
+            "    drawindexed = $kmc_count, $kmc_start, $kmc_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CommandListKMCClear]\r\n" +
+            "$kmc_blend1 = 0.0\r\n" +
+            "$kmc_op1 = 0.0\r\n" +
+            "$kmc_str1 = 1.0\r\n" +
+            "$kmc_mask_op1 = 1.0\r\n" +
+            "$kmc_blend2 = 0.0\r\n" +
+            "$kmc_op2 = 0.0\r\n" +
+            "$kmc_str2 = 1.0\r\n" +
+            "$kmc_mask_op2 = 1.0\r\n" +
+            "$kmc_blend3 = 0.0\r\n" +
+            "$kmc_op3 = 0.0\r\n" +
+            "$kmc_str3 = 1.0\r\n" +
+            "$kmc_mask_op3 = 1.0\r\n" +
+            "$kmc_active = 0\r\n" +
+            "Resource\\PB\\KMCMc1 = null\r\n" +
+            "Resource\\PB\\KMCMask1 = null\r\n" +
+            "Resource\\PB\\KMCMc2 = null\r\n" +
+            "Resource\\PB\\KMCMask2 = null\r\n" +
+            "Resource\\PB\\KMCMc3 = null\r\n" +
+            "Resource\\PB\\KMCMask3 = null\r\n" +
+            "\r\n" +
+            "[CommandListKMCSetParams]\r\n" +
+            "$kmc_active = 0\r\n" +
+            "if $kmc_op1 > 0.001 && Resource\\PB\\KMCMc1->width > 0\r\n" +
+            "    $kmc_active = 1\r\n" +
+            "elif $kmc_op2 > 0.001 && Resource\\PB\\KMCMc2->width > 0\r\n" +
+            "    $kmc_active = 1\r\n" +
+            "elif $kmc_op3 > 0.001 && Resource\\PB\\KMCMc3->width > 0\r\n" +
+            "    $kmc_active = 1\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CommandListKMCApply]\r\n" +
+            "if $kmc_active == 1 && $pb_is_color_pass == 1 && $pb_is_outline_pass == 0 && ps != 2 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "    Resource\\PB\\KMCSavedT3 = ref ps-t3\r\n" +
+            "    Resource\\PB\\KMCSavedT5 = ref ps-t5\r\n" +
+            "    if ps-t4->width > 0\r\n" +
+            "        y501 = 1.0\r\n" +
+            "    else\r\n" +
+            "        y501 = 0.0\r\n" +
+            "    endif\r\n" +
+            "    z501 = 0.0\r\n" +
+            "    w501 = 0.0\r\n" +
+            "    if $kmc_op1 > 0.001 && Resource\\PB\\KMCMc1->width > 0\r\n" +
+            "        ps-t3 = ref Resource\\PB\\KMCMc1\r\n" +
+            "        if Resource\\PB\\KMCMask1->width > 0\r\n" +
+            "            ps-t5 = ref Resource\\PB\\KMCMask1\r\n" +
+            "            x501 = 1.0\r\n" +
+            "        else\r\n" +
+            "            x501 = 0.0\r\n" +
+            "        endif\r\n" +
+            "        x500 = $kmc_blend1\r\n" +
+            "        y500 = $kmc_op1\r\n" +
+            "        z500 = $kmc_str1\r\n" +
+            "        w500 = $kmc_mask_op1\r\n" +
+            "        run = CustomShader\\PB\\KMCApply\r\n" +
+            "    endif\r\n" +
+            "    if $kmc_op2 > 0.001 && Resource\\PB\\KMCMc2->width > 0\r\n" +
+            "        ps-t3 = ref Resource\\PB\\KMCMc2\r\n" +
+            "        if Resource\\PB\\KMCMask2->width > 0\r\n" +
+            "            ps-t5 = ref Resource\\PB\\KMCMask2\r\n" +
+            "            x501 = 1.0\r\n" +
+            "        else\r\n" +
+            "            x501 = 0.0\r\n" +
+            "        endif\r\n" +
+            "        x500 = $kmc_blend2\r\n" +
+            "        y500 = $kmc_op2\r\n" +
+            "        z500 = $kmc_str2\r\n" +
+            "        w500 = $kmc_mask_op2\r\n" +
+            "        run = CustomShader\\PB\\KMCApply\r\n" +
+            "    endif\r\n" +
+            "    if $kmc_op3 > 0.001 && Resource\\PB\\KMCMc3->width > 0\r\n" +
+            "        ps-t3 = ref Resource\\PB\\KMCMc3\r\n" +
+            "        if Resource\\PB\\KMCMask3->width > 0\r\n" +
+            "            ps-t5 = ref Resource\\PB\\KMCMask3\r\n" +
+            "            x501 = 1.0\r\n" +
+            "        else\r\n" +
+            "            x501 = 0.0\r\n" +
+            "        endif\r\n" +
+            "        x500 = $kmc_blend3\r\n" +
+            "        y500 = $kmc_op3\r\n" +
+            "        z500 = $kmc_str3\r\n" +
+            "        w500 = $kmc_mask_op3\r\n" +
+            "        run = CustomShader\\PB\\KMCApply\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "    else\r\n" +
+            "        ps-t3 = ref Resource\\PB\\KMCSavedT3\r\n" +
+            "    endif\r\n" +
+            "    ps-t5 = ref Resource\\PB\\KMCSavedT5\r\n" +
+            "    Resource\\PB\\KMCSavedT3 = null\r\n" +
+            "    Resource\\PB\\KMCSavedT5 = null\r\n" +
+            "    x500 = 0.0\r\n" +
+            "    y500 = 0.0\r\n" +
+            "    z500 = 0.0\r\n" +
+            "    w500 = 0.0\r\n" +
+            "    x501 = 0.0\r\n" +
+            "    y501 = 0.0\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CommandListKMCDraw]\r\n" +
+            "if $kmc_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $kmc_count > 0\r\n" +
+            "    drawindexed = $kmc_count, $kmc_start, $kmc_base\r\n" +
+            "endif\r\n" +
+            "if $kmc_active == 1\r\n" +
+            "    run = CommandList\\PB\\KMCApply\r\n" +
+            "endif\r\n" +
+            "$kmc_count = 0\r\n" +
+            "$kmc_start = 0\r\n" +
+            "$kmc_base = 0\r\n" +
+            "$kmc_auto = 0\r\n" +
+            "\r\n" +
+            "[CommandListKMCReset]\r\n" +
+            "run = CommandList\\PB\\KMCClear\r\n";
 
         var coreIniPath = Path.Combine(coreDir, "pb_core.ini");
         var coreIniBytes = utf8NoBom.GetBytes(coreIniContent);

@@ -1449,6 +1449,9 @@ internal static class PresentAndControlFlowPass
                     case RfxParamOp rp:
                         ScanText(rp.ValueExpr, locals);
                         break;
+                    case KmcParamOp kp:
+                        ScanText(kp.ValueExpr, locals);
+                        break;
                     case RawPassthroughOp raw:
                         ScanText(raw.Text, locals);
                         break;
@@ -1504,6 +1507,34 @@ internal static class PresentAndControlFlowPass
             texCsNames.Add(morphSec.Name);
         }
 
+        // Collect HLSL files belonging to 2D UI overlay shaders (e.g. Text.hlsl shared by CustomShaderDrawText GS
+        // and CustomShaderFormatText CS). Sibling UI text formatter CS shaders run natively in Present via
+        // DX12ImmediatePresentGpuRunner and must NOT be hoisted into [CommandList_PreSkin_*].
+        var uiOverlayHlslFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in plan.Graph.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.CustomShader
+                    && plan.Graph.ClassifiedShaders.TryGetValue(sec.Name, out var ci)
+                    && ci.Category == Reflection.HlslSemanticCategory.UiOverlay2D)
+                {
+                    foreach (var a in DrawLoweringPass.EnumerateAllStmts(sec.Statements).OfType<IniAssignmentStmt>())
+                    {
+                        var k = a.LeftTarget.Trim();
+                        if (k.Equals("vs", StringComparison.OrdinalIgnoreCase)
+                            || k.Equals("gs", StringComparison.OrdinalIgnoreCase)
+                            || k.Equals("ps", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var f = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                            if (!string.IsNullOrEmpty(f) && !f.Equals("null", StringComparison.OrdinalIgnoreCase))
+                                uiOverlayHlslFiles.Add(f);
+                        }
+                    }
+                }
+            }
+        }
+
         var cmdLists = new List<IniSectionNode>();
         foreach (var doc in plan.Graph.Documents)
         {
@@ -1515,10 +1546,14 @@ internal static class PresentAndControlFlowPass
                 }
                 else if (sec.Kind == IniSectionKind.CustomShader
                          && DrawLoweringPass.EnumerateAllStmts(sec.Statements).OfType<IniAssignmentStmt>()
-                             .Any(a => a.LeftTarget.Trim().Equals("cs", StringComparison.OrdinalIgnoreCase)
-                                       && !string.Equals((a.CleanTargetExpr ?? a.RightRawValue).Trim(), "null", StringComparison.OrdinalIgnoreCase)))
+                             .FirstOrDefault(a => a.LeftTarget.Trim().Equals("cs", StringComparison.OrdinalIgnoreCase)
+                                       && !string.Equals((a.CleanTargetExpr ?? a.RightRawValue).Trim(), "null", StringComparison.OrdinalIgnoreCase)) is { } csAssign)
                 {
-                    texCsNames.Add(sec.Name);
+                    var csFile = (csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim();
+                    if (!uiOverlayHlslFiles.Contains(csFile))
+                    {
+                        texCsNames.Add(sec.Name);
+                    }
                 }
             }
         }

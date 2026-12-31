@@ -39,6 +39,12 @@ internal static class OffscreenBakeBuilder
             return;
         }
 
+        // Promote dimensionless `mode = uav` / `RWTexture2D` resources that DX11 mods size via
+        // `ResourceOut = copy ResourceSrc` (or `copy_desc`) before binding `cs-u* = ResourceOut`.
+        // In DX12, copying a BCn DDS onto an `RWTexture2D` replaces its backing with a non-UAV
+        // compressed texture copy, silently breaking all compute UAV writes (`TanSkin`, `NippleBlend`, etc.).
+        PromoteDimensionlessUavCopyTargets(meg);
+
         // Record UiOverlay2D shaders & retain their referenced texture resources.
         foreach (var (secName, info) in meg.ClassifiedShaders)
         {
@@ -1168,12 +1174,23 @@ internal static class OffscreenBakeBuilder
                 aliasResName,
                 shadowResName);
 
+            var missingFileResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (rName, rNode) in meg.Resources)
+            {
+                if (rNode.Properties.ContainsKey("filename")
+                    && (string.IsNullOrWhiteSpace(rNode.ResolvedVfsPath) || !meg.Vfs.HasBytes(rNode.ResolvedVfsPath)))
+                {
+                    missingFileResources.Add(rName);
+                }
+            }
+
             var hoistedStmts = RewriteComputeBakerForPreSkin(
                 cmdSec.Statements,
                 srcRes,
                 aliasResName,
                 promotedDirectOutTargets,
-                directAliasToSlot);
+                directAliasToSlot,
+                missingFileResources);
 
             meg.ReplaceSectionStatements(cmdName, drawStmts);
             pendingBakeEntries.Add((cmdName, hoistedCmdName, aliasResName, shadowedPbSlot, shadowResName, calledCompiled, hoistedStmts));
@@ -1443,7 +1460,8 @@ internal static class OffscreenBakeBuilder
         string? srcRes,
         string? aliasResName,
         HashSet<string> promotedDirectOutTargets,
-        Dictionary<string, (string Slot, bool IsUav)> directAliasToSlot)
+        Dictionary<string, (string Slot, bool IsUav)> directAliasToSlot,
+        HashSet<string>? missingFileResources = null)
     {
         var tokenRx = srcRes is not null && aliasResName is not null
             ? new Regex($@"(?<![A-Za-z0-9_\\]){Regex.Escape(srcRes)}(?![A-Za-z0-9_\\])", RegexOptions.IgnoreCase)
@@ -1537,6 +1555,13 @@ internal static class OffscreenBakeBuilder
                         }
                         var newRaw = ReplaceToken(a.RightRawValue) ?? a.RightRawValue;
                         var newClean = ReplaceToken(a.CleanTargetExpr);
+                        if (missingFileResources is not null
+                            && ComputeSlotRegex.IsMatch(lhs)
+                            && missingFileResources.Contains(newClean ?? newRaw.Trim()))
+                        {
+                            outList.Add(new IniAssignmentStmt(a.LineNumber, a.Phase, lhs, "null", CleanTargetExpr: "null"));
+                            break;
+                        }
                         outList.Add(a with { RightRawValue = newRaw, CleanTargetExpr = newClean });
                         break;
                     }
@@ -1737,6 +1762,213 @@ internal static class OffscreenBakeBuilder
         }
 
         return width > 0 && height > 0;
+    }
+
+    private static void PromoteDimensionlessUavCopyTargets(ModExecutionGraph meg)
+    {
+        var dimensionlessUavs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (resName, rNode) in meg.Resources)
+        {
+            if (rNode.Properties.ContainsKey("filename")) continue;
+            var isUav = (rNode.Properties.TryGetValue("mode", out var modeVal) && modeVal.Equals("uav", StringComparison.OrdinalIgnoreCase))
+                        || (rNode.Properties.TryGetValue("type", out var typeVal) && typeVal.StartsWith("RWTexture2D", StringComparison.OrdinalIgnoreCase));
+            if (!isUav) continue;
+            if (rNode.Properties.ContainsKey("width") && rNode.Properties.ContainsKey("height")) continue;
+            dimensionlessUavs.Add(resName);
+        }
+        if (dimensionlessUavs.Count == 0) return;
+
+        // Collect all copy/copy_desc edges (`dst -> {srcs}`) and track which UAVs are actually bound to `cs-u*`.
+        var boundAsComputeUav = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var copySourcesByDst = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var sectionsWithCsUav = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (meg.PrunedSectionNames.Contains(sec.Name)) continue;
+                HashSet<string>? secUavs = null;
+                foreach (var a in EnumerateAllAssignments(sec.Statements))
+                {
+                    var lhs = a.LeftTarget.Trim();
+                    var rhs = ExtractTrailingResourceName(a.CleanTargetExpr ?? a.RightRawValue);
+                    if (rhs is null) continue;
+
+                    if (Regex.IsMatch(lhs, @"^cs-u\d+$", RegexOptions.IgnoreCase) && dimensionlessUavs.Contains(rhs))
+                    {
+                        boundAsComputeUav.Add(rhs);
+                        secUavs ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        secUavs.Add(rhs);
+                    }
+                    else if ((a.Modifier == IniBindModifier.Copy || a.Modifier == IniBindModifier.CopyDesc)
+                             && dimensionlessUavs.Contains(lhs))
+                    {
+                        if (!copySourcesByDst.TryGetValue(lhs, out var set))
+                        {
+                            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            copySourcesByDst[lhs] = set;
+                        }
+                        set.Add(rhs);
+                    }
+                }
+                if (secUavs is not null)
+                {
+                    sectionsWithCsUav[sec.Name] = secUavs;
+                }
+            }
+        }
+
+        if (boundAsComputeUav.Count == 0 || copySourcesByDst.Count == 0) return;
+
+        // Resolve `(width, height)` per UAV by following copy chains up to depth 4 to any VFS texture or sized resource.
+        var resolvedDims = new Dictionary<string, (int Width, int Height)>(StringComparer.OrdinalIgnoreCase);
+        bool TryResolveCopyChainDims(string resName, HashSet<string> visited, out int w, out int h)
+        {
+            w = 0;
+            h = 0;
+            if (resolvedDims.TryGetValue(resName, out var cached))
+            {
+                (w, h) = cached;
+                return true;
+            }
+            if (!visited.Add(resName) || visited.Count > 6) return false;
+
+            if (meg.Resources.TryGetValue(resName, out var rNode))
+            {
+                if (rNode.Properties.TryGetValue("width", out var ws) && int.TryParse(ws, out var pw) && pw > 0
+                    && rNode.Properties.TryGetValue("height", out var hs) && int.TryParse(hs, out var ph) && ph > 0)
+                {
+                    w = pw;
+                    h = ph;
+                    return true;
+                }
+                if (!string.IsNullOrWhiteSpace(rNode.ResolvedVfsPath)
+                    && meg.Vfs.HasBytes(rNode.ResolvedVfsPath)
+                    && TryReadTextureDimensions(meg.Vfs.ReadBytes(rNode.ResolvedVfsPath), out var fw, out var fh)
+                    && fw > 0 && fh > 0 && fw <= 8192 && fh <= 8192)
+                {
+                    w = fw;
+                    h = fh;
+                    return true;
+                }
+            }
+
+            if (copySourcesByDst.TryGetValue(resName, out var srcs))
+            {
+                foreach (var src in srcs)
+                {
+                    if (TryResolveCopyChainDims(src, new HashSet<string>(visited, StringComparer.OrdinalIgnoreCase), out var sw, out var sh))
+                    {
+                        if (sw * sh > w * h)
+                        {
+                            w = sw;
+                            h = sh;
+                        }
+                    }
+                }
+            }
+
+            return w > 0 && h > 0;
+        }
+
+        var promotedUavs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var uavName in boundAsComputeUav)
+        {
+            if (!copySourcesByDst.ContainsKey(uavName)) continue;
+            if (!TryResolveCopyChainDims(uavName, new HashSet<string>(StringComparer.OrdinalIgnoreCase), out var w, out var h))
+            {
+                continue;
+            }
+            resolvedDims[uavName] = (w, h);
+            if (!meg.Resources.TryGetValue(uavName, out var rNode)) continue;
+
+            var rwType = rNode.Properties.TryGetValue("type", out var origType)
+                         && origType.Equals("RWTexture2DArray", StringComparison.OrdinalIgnoreCase)
+                ? "RWTexture2DArray"
+                : "RWTexture2D";
+            var updatedProps = new Dictionary<string, string>(rNode.Properties, StringComparer.OrdinalIgnoreCase)
+            {
+                ["type"] = rwType,
+                ["width"] = w.ToString(CultureInfo.InvariantCulture),
+                ["height"] = h.ToString(CultureInfo.InvariantCulture),
+                ["mips"] = "1",
+                ["array"] = "1",
+                ["msaa"] = "1",
+                ["mode"] = "uav"
+            };
+            if (!updatedProps.ContainsKey("format"))
+            {
+                updatedProps["format"] = "R8G8B8A8_UNORM";
+            }
+            updatedProps.Remove("bind_flags");
+
+            var updatedResStmts = updatedProps
+                .Select(kv => (IniStmtNode)new IniAssignmentStmt(
+                    rNode.Section.StartLine,
+                    IniStmtPhase.Normal,
+                    kv.Key,
+                    kv.Value,
+                    CleanTargetExpr: kv.Value))
+                .ToList();
+            meg.ReplaceSectionStatements(uavName, updatedResStmts);
+            promotedUavs.Add(uavName);
+            meg.Diagnostics.AddInfo(
+                "V4_UAV_COPY_PROMOTED",
+                nameof(OffscreenBakeBuilder),
+                uavName,
+                $"已将无尺寸 UAV 贴图资源 [{uavName}] 从 copy 源贴图静态推导为 {w}x{h} 持久 {rwType}，避免 DX12 下 BCn copy 破坏 cs-u* 写入。");
+        }
+
+        if (promotedUavs.Count == 0) return;
+
+        // Strip `ResourceUav = copy / copy_desc ...` from sections that write `cs-u* = ResourceUav`,
+        // so the compute shader writes directly into its persistent `RWTexture2D` UAV without BCn copy clobbering.
+        foreach (var (secName, secUavs) in sectionsWithCsUav)
+        {
+            var targetsInSec = secUavs.Where(promotedUavs.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (targetsInSec.Count == 0) continue;
+            var found = meg.FindSection(secName);
+            if (found is null) continue;
+
+            var changed = false;
+            List<IniStmtNode> StripCopies(IReadOnlyList<IniStmtNode> block)
+            {
+                var result = new List<IniStmtNode>(block.Count);
+                foreach (var st in block)
+                {
+                    switch (st)
+                    {
+                        case IniAssignmentStmt a when (a.Modifier == IniBindModifier.Copy || a.Modifier == IniBindModifier.CopyDesc)
+                                                      && targetsInSec.Contains(a.LeftTarget.Trim()):
+                            changed = true;
+                            continue;
+                        case IniIfChainStmt ic:
+                        {
+                            var rebuilt = ic.Branches
+                                .Select(br => br with { Body = StripCopies(br.Body) })
+                                .Where(br => br.Body.Count > 0)
+                                .ToList();
+                            if (rebuilt.Count > 0)
+                            {
+                                result.Add(ic with { Branches = rebuilt });
+                            }
+                            break;
+                        }
+                        default:
+                            result.Add(st);
+                            break;
+                    }
+                }
+                return result;
+            }
+
+            var cleaned = StripCopies(found.Value.Section.Statements);
+            if (changed)
+            {
+                meg.ReplaceSectionStatements(secName, cleaned);
+            }
+        }
     }
 
     private static bool TryReadTextureDimensions(ReadOnlySpan<byte> bytes, out int width, out int height)

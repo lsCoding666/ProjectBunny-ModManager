@@ -395,6 +395,12 @@ internal static class V4DrawEmitter
         IReadOnlyDictionary<string, string>? activeRunRenameMap = rfxBlendRunRenameMap.Count > 0
             ? rfxBlendRunRenameMap
             : null;
+        var emittedAlbedoOpticsShaders = new Dictionary<string, (V4AlbedoOpticsBinding Binding, string DrawLine, string CsName, bool Cutout)>(StringComparer.Ordinal);
+        var albedoOpticsMap = plan.Graph.AlbedoOpticsByBakeResource;
+        var diffuseWritingHelpers = BuildDiffuseWritingHelperSet(plan);
+        var inlinePsSectionsByName = plan.Graph.EmittedInlinePsShaderSections
+            .ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
+        var emittedInlineCutoutShaders = new Dictionary<string, IniSectionNode>(StringComparer.OrdinalIgnoreCase);
 
         // 9. Emit `[TextureOverride_{Part}_{Sub}_{idx}Draw]` sections.
         for (var i = 0; i < plan.DrawPlans.Count; i++)
@@ -657,6 +663,14 @@ internal static class V4DrawEmitter
             {
                 boundOps = PresentAndControlFlowPass.OptimizeDrawOps(boundOps);
             }
+            if (albedoOpticsMap.Count > 0)
+            {
+                boundOps = RewriteOpsForAlbedoOptics(boundOps, albedoOpticsMap, diffuseWritingHelpers, emittedAlbedoOpticsShaders);
+            }
+            if (inlinePsSectionsByName.Count > 0)
+            {
+                boundOps = RewriteOpsForInlinePsRabbitFx(boundOps, inlinePsSectionsByName, emittedInlineCutoutShaders);
+            }
 
             var skipLightMap = range.SkipPbSlots is { Count: > 0 }
                 && range.SkipPbSlots.Any(s => s.Equals("LightMap", StringComparison.OrdinalIgnoreCase));
@@ -679,6 +693,70 @@ internal static class V4DrawEmitter
         // 10. Standalone `Skip` PureTex overrides (unconditional or conditional `if $var == 1 / handling = skip / endif`).
         // Group by (drawHash, PartId) so multiple sub-INIs targeting the same part (e.g. main INI + standalone hair INI
         // both conditionally skipping FaceShadow) are merged into one section instead of dropping the 2nd override.
+        // For non-PreSkin Skip/PureTex parts that still have PreSkin metadata in the character profile (e.g. FaceShadow,
+        // Face), emit a lightweight tag-only PreSkin observer and bind `match_preskin_output` so metadata-only DX12 IB
+        // hashes shared with same-index-count NPCs or other characters never collide (KB-091).
+        var donorOnlyPreSkinT0Keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (plan.ZzmiMergedSkeletonPlan is { } zzmiMsPlan)
+        {
+            foreach (var d in zzmiMsPlan.Donors)
+            {
+                if (d.IsDonorOnlyWithoutMeshReplace
+                    && d.DonorOnlyStubSkinnedOutName is not null
+                    && !string.IsNullOrWhiteSpace(d.TargetPart.PreSkin?.T0PositionHash))
+                {
+                    donorOnlyPreSkinT0Keys.Add(d.TargetPart.PreSkin!.T0PositionHash.ToLowerInvariant());
+                }
+            }
+        }
+        var tagOnlyPreSkinResByPartKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string? EnsureTagOnlyPreSkinResource(CharacterPartProfile part)
+        {
+            if (part.MatchViaVb == true) return null;
+            if (part.PreSkin is not { } ps
+                || string.IsNullOrWhiteSpace(ps.CsHash)
+                || string.IsNullOrWhiteSpace(ps.T0PositionHash))
+            {
+                return null;
+            }
+            var t0Lower = ps.T0PositionHash.ToLowerInvariant();
+            if (preSkinByKey.ContainsKey(t0Lower) || donorOnlyPreSkinT0Keys.Contains(t0Lower)) return null;
+
+            var partKey = $"{part.PartId.ToLowerInvariant()}|{t0Lower}";
+            if (tagOnlyPreSkinResByPartKey.TryGetValue(partKey, out var existingRes))
+            {
+                return existingRes;
+            }
+
+            var safeId = Regex.Replace(part.PartId, @"[^A-Za-z0-9_]", string.Empty);
+            if (string.IsNullOrEmpty(safeId))
+            {
+                safeId = $"Part_{t0Lower}";
+            }
+            var tagResName = $"Resource_{safeId}_PreSkinTag";
+            var effectiveCsHash = GlobalShaderCatalogService.Default.ResolveLatestSkinningCsHash(ps.CsHash);
+            bodySb.AppendLine($"[{tagResName}]");
+            bodySb.AppendLine();
+            bodySb.AppendLine($"[TextureOverride_PreSkinTag_{safeId}]");
+            bodySb.AppendLine($"hash = {ps.T0PositionHash}");
+            bodySb.AppendLine($"cs_hash = {effectiveCsHash}");
+            bodySb.AppendLine($"match_cs_t0_hash = {ps.T0PositionHash}");
+            if (!string.IsNullOrWhiteSpace(ps.T1BlendHash))
+            {
+                bodySb.AppendLine($"match_cs_t1_hash = {ps.T1BlendHash}");
+            }
+            if (ps.BoneCount is > 0)
+            {
+                bodySb.AppendLine($"match_cs_bone_count = {ps.BoneCount.Value}");
+            }
+            bodySb.AppendLine($"cs_palette_srv_slot = {ps.PaletteSrvSlot}");
+            bodySb.AppendLine($"cs_preskin_output_resource = {tagResName}");
+            bodySb.AppendLine();
+
+            tagOnlyPreSkinResByPartKey[partKey] = tagResName;
+            return tagResName;
+        }
+
         var ptIdx = 0;
         foreach (var skipGroup in plan.PureTexPlans
                      .Where(p => p.Override.IsSkipOnly && !directPsSkipHandledPartIds.Contains(p.TargetPart.PartId))
@@ -687,6 +765,7 @@ internal static class V4DrawEmitter
             ptIdx++;
             var firstPt = skipGroup.First();
             var drawHash = GetDrawMatchHash(firstPt.TargetPart);
+            var skipTagRes = EnsureTagOnlyPreSkinResource(firstPt.TargetPart);
             var skipBodies = new List<string>();
             var hasUnconditionalSkip = false;
             foreach (var pt in skipGroup)
@@ -742,6 +821,10 @@ internal static class V4DrawEmitter
                     var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
                     bodySb.AppendLine($"[TextureOverride_{firstPt.TargetPart.PartId}_Skip_{ptIdx}{rangeSuffix}]");
                     EmitDrawMatchHeaders(bodySb, firstPt.TargetPart, rng);
+                    if (!string.IsNullOrEmpty(skipTagRes))
+                    {
+                        bodySb.AppendLine($"match_preskin_output = {skipTagRes}");
+                    }
                     if (firstPt.TargetPart.MatchViaVb != true
                         && (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0))
                     {
@@ -755,6 +838,10 @@ internal static class V4DrawEmitter
             {
                 bodySb.AppendLine($"[TextureOverride_{firstPt.TargetPart.PartId}_Skip_{ptIdx}]");
                 EmitDrawMatchHeaders(bodySb, firstPt.TargetPart);
+                if (!string.IsNullOrEmpty(skipTagRes))
+                {
+                    bodySb.AppendLine($"match_preskin_output = {skipTagRes}");
+                }
                 if (firstPt.TargetPart.MatchViaVb != true
                     && (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0))
                 {
@@ -937,6 +1024,7 @@ internal static class V4DrawEmitter
             var availableRanges = part.Ranges
                 .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
                 .ToList();
+            var pureTexTagRes = EnsureTagOnlyPreSkinResource(part);
 
             if (availableRanges.Count > 0)
             {
@@ -952,6 +1040,10 @@ internal static class V4DrawEmitter
                     emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
                     bodySb.AppendLine($"[TextureOverride_{part.PartId}_{rng.SubpartName}_{ptIdx}PureTex]");
                     EmitDrawMatchHeaders(bodySb, part, rng);
+                    if (!string.IsNullOrEmpty(pureTexTagRes))
+                    {
+                        bodySb.AppendLine($"match_preskin_output = {pureTexTagRes}");
+                    }
                     if (allowDup) bodySb.AppendLine("allow_duplicate_hash = true");
 
                     string? callerDrawCsName = null;
@@ -1032,6 +1124,10 @@ internal static class V4DrawEmitter
             {
                 bodySb.AppendLine($"[TextureOverride_{part.PartId}_{ptIdx}]");
                 EmitDrawMatchHeaders(bodySb, part);
+                if (!string.IsNullOrEmpty(pureTexTagRes))
+                {
+                    bodySb.AppendLine($"match_preskin_output = {pureTexTagRes}");
+                }
                 if (allowDup) bodySb.AppendLine("allow_duplicate_hash = true");
 
                 var execSb = new StringBuilder();
@@ -1135,6 +1231,14 @@ internal static class V4DrawEmitter
                     plan.NeedsCurrentIbTracker,
                     plan.NeedsCurrentVb1Tracker,
                     runTargetRenameMap: activeRunRenameMap);
+                if (albedoOpticsMap.Count > 0)
+                {
+                    boundHelper = RewriteOpsForAlbedoOptics(boundHelper, albedoOpticsMap, diffuseWritingHelpers, emittedAlbedoOpticsShaders);
+                }
+                if (inlinePsSectionsByName.Count > 0)
+                {
+                    boundHelper = RewriteOpsForInlinePsRabbitFx(boundHelper, inlinePsSectionsByName, emittedInlineCutoutShaders);
+                }
                 var printed = LoweredDrawOpPrinter.PrintOps(boundHelper);
                 if (!string.IsNullOrWhiteSpace(printed))
                 {
@@ -1154,10 +1258,22 @@ internal static class V4DrawEmitter
             var (vsRel, psRel) = assets.UiShaderRelPaths.TryGetValue(uiSec.Name, out var shaderPair)
                 ? shaderPair
                 : ("shaders\\generic_draw_2d_dx12.hlsl", "shaders\\generic_draw_2d_dx12.hlsl");
+            var uiBodyRaw = IniParser.FormatSectionBody(uiSec);
             bodySb.AppendLine($"[{uiSec.Name}]");
-            bodySb.AppendLine($"vs = {vsRel}");
-            bodySb.AppendLine($"ps = {psRel}");
-            foreach (var rawLine in IniParser.FormatSectionBody(uiSec).Split(['\r', '\n']))
+            if (vsRel.StartsWith("cs:", StringComparison.Ordinal))
+            {
+                bodySb.AppendLine($"cs = {vsRel[3..]}");
+            }
+            else
+            {
+                bodySb.AppendLine($"vs = {vsRel}");
+                if (Regex.IsMatch(uiBodyRaw, @"^[ \t]*gs[ \t]*=[ \t]*(?!null\b)\S+", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                {
+                    bodySb.AppendLine($"gs = {vsRel}");
+                }
+                bodySb.AppendLine($"ps = {psRel}");
+            }
+            foreach (var rawLine in uiBodyRaw.Split(['\r', '\n']))
             {
                 var t = rawLine.Trim();
                 if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
@@ -1199,8 +1315,12 @@ internal static class V4DrawEmitter
         }
 
         // 17. Referenced non-HLSL Blend CustomShaders (sanitizing bare caller-PSO SRC_ALPHA).
+        var inlinePsSectionNames = plan.Graph.EmittedInlinePsShaderSections
+            .Select(s => s.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var csName in plan.ReferencedBlendCustomShaders.OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
         {
+            if (inlinePsSectionNames.Contains(csName)) continue;
             if (!plan.BlendCustomShaderSections.TryGetValue(csName, out var csSec)) continue;
             bodySb.AppendLine($"[{csSec.Name}]");
             if (rfxBlendWrappers.TryGetValue(csSec.Name, out var wrapper))
@@ -1242,6 +1362,37 @@ internal static class V4DrawEmitter
                 csBody = FormatSectionBodyTrimmed(csSec);
             }
             bodySb.AppendLine(V3ScheduleEmitter.SanitizeCallerBlendCustomShader(csBody));
+            bodySb.AppendLine();
+        }
+
+        // 17b. Real-time view-dependent Albedo optical basis caller CustomShaders (Phase 3).
+        foreach (var entry in emittedAlbedoOpticsShaders.Values.OrderBy(e => e.CsName, StringComparer.Ordinal))
+        {
+            bodySb.AppendLine($"[{entry.CsName}]");
+            bodySb.AppendLine("scope = caller");
+            if (entry.Cutout)
+            {
+                bodySb.AppendLine("depth_func = equal");
+                bodySb.AppendLine("depth_write_mask = zero");
+            }
+            bodySb.AppendLine($"ps_epilogue = {entry.Binding.EpilogueRelativePath}");
+            bodySb.AppendLine($"ps_aux0 = {entry.Binding.GrazeResourceName}");
+            bodySb.AppendLine($"ps_aux1 = {entry.Binding.FaceResourceName}");
+            bodySb.AppendLine(entry.DrawLine);
+            bodySb.AppendLine();
+        }
+
+        // 17c. Real-time multi-stage inline DXIL PS epilogue caller CustomShaders (PB_DXIL_INLINE_V2).
+        foreach (var inlineSec in plan.Graph.EmittedInlinePsShaderSections)
+        {
+            bodySb.AppendLine($"[{inlineSec.Name}]");
+            bodySb.AppendLine(FormatSectionBodyTrimmed(inlineSec));
+            bodySb.AppendLine();
+        }
+        foreach (var cutoutSec in emittedInlineCutoutShaders.Values.OrderBy(s => s.Name, StringComparer.Ordinal))
+        {
+            bodySb.AppendLine($"[{cutoutSec.Name}]");
+            bodySb.AppendLine(FormatSectionBodyTrimmed(cutoutSec));
             bodySb.AppendLine();
         }
 
@@ -1728,6 +1879,11 @@ internal static class V4DrawEmitter
                     result.Add(new RfxDrawOp(remappedRfx.Count, remappedRfx.Start, remappedRfx.Base));
                     break;
 
+                case KmcDrawOp { Count: { } kc } kd when singleIbDrawRemap is not null
+                                                         && singleIbDrawRemap.TryGetValue((kc, kd.Start, kd.BaseVertex), out var remappedKmc):
+                    result.Add(new KmcDrawOp(remappedKmc.Count, remappedKmc.Start, remappedKmc.Base));
+                    break;
+
                 case VarDeclOp vd when vd.InitialValueExpr is not null:
                     result.Add(vd with { InitialValueExpr = NormalizeZzmiRhs(vd.InitialValueExpr) });
                     break;
@@ -1858,6 +2014,313 @@ internal static class V4DrawEmitter
             && a.Target.Equals("handling", StringComparison.OrdinalIgnoreCase)
             && a.ValueExpr.Equals("skip", StringComparison.OrdinalIgnoreCase));
 
+    private static HashSet<string> BuildDiffuseWritingHelperSet(V4CompiledPlan plan)
+    {
+        var writers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (plan.Graph.AlbedoOpticsByBakeResource.Count == 0)
+        {
+            return writers;
+        }
+
+        static bool OpsWriteDiffuse(IReadOnlyList<LoweredDrawOp> ops)
+        {
+            foreach (var op in DrawLoweringPass.EnumerateAllOps(ops))
+            {
+                if (op is PbTextureSlotOp pb && pb.PbSlotResource.EndsWith(@"\Diffuse", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (op is LegacyTextureSlotOp leg && leg.PsSlotNumber == 3)
+                    return true;
+            }
+            return false;
+        }
+
+        foreach (var (name, ops) in plan.LoweredHelperCommandLists)
+        {
+            if (OpsWriteDiffuse(ops))
+            {
+                writers.Add(name);
+            }
+        }
+
+        // Propagate transitively so callers of Diffuse-writing helpers also clear active optics.
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var (name, ops) in plan.LoweredHelperCommandLists)
+            {
+                if (writers.Contains(name)) continue;
+                foreach (var op in DrawLoweringPass.EnumerateAllOps(ops))
+                {
+                    if (op is RunOp r && writers.Contains(r.TargetSection.Trim()))
+                    {
+                        writers.Add(name);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return writers;
+    }
+
+    private static List<LoweredDrawOp> RewriteOpsForAlbedoOptics(
+        IReadOnlyList<LoweredDrawOp> ops,
+        IReadOnlyDictionary<string, V4AlbedoOpticsBinding> opticsMap,
+        HashSet<string> diffuseWritingHelpers,
+        Dictionary<string, (V4AlbedoOpticsBinding Binding, string DrawLine, string CsName, bool Cutout)> emittedShaders,
+        V4AlbedoOpticsBinding? inheritedOptics = null)
+    {
+        string GetOrCreateOpticsCs(V4AlbedoOpticsBinding binding, string drawLine, bool cutout)
+        {
+            var key = $"{binding.EpilogueRelativePath}|{binding.GrazeResourceName}|{binding.FaceResourceName}|{drawLine}|{(cutout ? 1 : 0)}";
+            if (!emittedShaders.TryGetValue(key, out var csEntry))
+            {
+                var csName = cutout
+                    ? $"CustomShader_PbAlbedoOpticsCutout_{emittedShaders.Count}"
+                    : $"CustomShader_PbAlbedoOptics_{emittedShaders.Count}";
+                csEntry = (binding, drawLine, csName, cutout);
+                emittedShaders[key] = csEntry;
+            }
+            return csEntry.CsName;
+        }
+
+        var result = new List<LoweredDrawOp>(ops.Count);
+        var active = inheritedOptics;
+
+        foreach (var op in ops)
+        {
+            switch (op)
+            {
+                case PbTextureSlotOp pb when pb.PbSlotResource.EndsWith(@"\Diffuse", StringComparison.OrdinalIgnoreCase):
+                    active = pb.TargetResourceRef is not null && opticsMap.TryGetValue(pb.TargetResourceRef.Trim(), out var pbBind)
+                        ? pbBind
+                        : null;
+                    result.Add(op);
+                    break;
+
+                case LegacyTextureSlotOp leg when leg.PsSlotNumber == 3:
+                    var legRef = leg.TargetResourceRef.Trim();
+                    if (legRef.StartsWith("ref ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        legRef = legRef[4..].Trim();
+                    }
+                    active = opticsMap.TryGetValue(legRef, out var legBind) ? legBind : null;
+                    result.Add(op);
+                    break;
+
+                case RunOp run:
+                    if (diffuseWritingHelpers.Contains(run.TargetSection.Trim()))
+                    {
+                        active = null;
+                    }
+                    result.Add(op);
+                    break;
+
+                case DrawIndexedOp di when active is not null:
+                {
+                    var drawLine = di.Count is null
+                        ? "drawindexed = auto"
+                        : $"drawindexed = {di.Count.Value}, {di.Start}, {di.BaseVertex}";
+                    var csName = GetOrCreateOpticsCs(active, drawLine, cutout: false);
+                    // Only enter caller-scope optics PSO on the actual character color pass;
+                    // shadow/depth/outline passes execute the plain native drawindexed directly.
+                    result.Add(new IfChainOp([
+                        new LoweredIfBranch(
+                            $"{Dx12ModService.SharedIsColorPassVarName} == 1",
+                            null,
+                            [new RunOp(LoweredDrawPhase.Normal, csName)]),
+                        new LoweredIfBranch(
+                            null,
+                            null,
+                            [di])
+                    ]));
+                    break;
+                }
+
+                case RfxDrawOp rd when active is not null:
+                {
+                    var drawLine = rd.Count is null
+                        ? "drawindexed = auto"
+                        : $"drawindexed = {rd.Count.Value}, {rd.Start}, {rd.BaseVertex}";
+                    var mainCsName = GetOrCreateOpticsCs(active, drawLine, cutout: false);
+                    var cutoutCsName = GetOrCreateOpticsCs(active, drawLine, cutout: true);
+
+                    var colorPassBody = new List<LoweredDrawOp>();
+                    void EmitRfxArgs(List<LoweredDrawOp> dst)
+                    {
+                        if (rd.Count is null)
+                        {
+                            dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxAutoVarName, "1"));
+                        }
+                        else
+                        {
+                            dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxCountVarName, rd.Count.Value.ToString()));
+                            dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxStartVarName, rd.Start.ToString()));
+                            if (rd.BaseVertex != 0)
+                            {
+                                dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxBaseVarName, rd.BaseVertex.ToString()));
+                            }
+                        }
+                    }
+
+                    EmitRfxArgs(colorPassBody);
+                    colorPassBody.Add(new RunOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxCutoutPrepassCommandListName));
+                    colorPassBody.Add(new IfChainOp([
+                        new LoweredIfBranch(
+                            $"{Dx12ModService.SharedRfxCutoutReadyVarName} == 1",
+                            null,
+                            [new RunOp(LoweredDrawPhase.Normal, cutoutCsName)]),
+                        new LoweredIfBranch(
+                            $"{Dx12ModService.SharedRfxCutoutReadyVarName} == 0",
+                            null,
+                            [new RunOp(LoweredDrawPhase.Normal, mainCsName)])
+                    ]));
+                    EmitRfxArgs(colorPassBody);
+                    colorPassBody.Add(new RunOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxGlowPostpassCommandListName));
+
+                    // Gate optics wrapper strictly to the character color pass so shadow,
+                    // depth, and outline passes stay on standard RFXDraw with zero extra PSOs.
+                    result.Add(new IfChainOp([
+                        new LoweredIfBranch(
+                            $"{Dx12ModService.SharedIsColorPassVarName} == 1",
+                            null,
+                            colorPassBody),
+                        new LoweredIfBranch(
+                            null,
+                            null,
+                            [rd])
+                    ]));
+                    break;
+                }
+
+                case IfChainOp ic:
+                    var newBranches = new List<LoweredIfBranch>(ic.Branches.Count);
+                    foreach (var br in ic.Branches)
+                    {
+                        var newBody = RewriteOpsForAlbedoOptics(br.Body, opticsMap, diffuseWritingHelpers, emittedShaders, active);
+                        newBranches.Add(br with { Body = newBody });
+                    }
+                    result.Add(ic with { Branches = newBranches });
+                    break;
+
+                case BorrowedSo0ScopeOp bs:
+                    result.Add(bs with { Body = RewriteOpsForAlbedoOptics(bs.Body, opticsMap, diffuseWritingHelpers, emittedShaders, active) });
+                    break;
+
+                default:
+                    result.Add(op);
+                    break;
+            }
+        }
+
+        return result;
+    }
+
+    private static List<LoweredDrawOp> RewriteOpsForInlinePsRabbitFx(
+        IReadOnlyList<LoweredDrawOp> ops,
+        IReadOnlyDictionary<string, IniSectionNode> inlineSectionsByName,
+        Dictionary<string, IniSectionNode> emittedCutoutShaders)
+    {
+        string GetOrCreateInlineCutoutCs(IniSectionNode mainSec)
+        {
+            var cutoutName = mainSec.Name + "_Cutout";
+            if (!emittedCutoutShaders.ContainsKey(cutoutName))
+            {
+                var stmts = new List<IniStmtNode>(mainSec.Statements.Count + 2);
+                var insertedDepth = false;
+                foreach (var st in mainSec.Statements)
+                {
+                    stmts.Add(st);
+                    if (!insertedDepth && st is IniAssignmentStmt a && a.LeftTarget.Equals("scope", StringComparison.OrdinalIgnoreCase))
+                    {
+                        stmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "depth_func", "equal", CleanTargetExpr: "equal"));
+                        stmts.Add(new IniAssignmentStmt(0, IniStmtPhase.Normal, "depth_write_mask", "zero", CleanTargetExpr: "zero"));
+                        insertedDepth = true;
+                    }
+                }
+                emittedCutoutShaders[cutoutName] = new IniSectionNode(cutoutName, IniSectionKind.CustomShader, 0, 0, stmts);
+            }
+            return cutoutName;
+        }
+
+        var result = new List<LoweredDrawOp>(ops.Count);
+        foreach (var op in ops)
+        {
+            switch (op)
+            {
+                case IfChainOp ic:
+                {
+                    var newBranches = new List<LoweredIfBranch>(ic.Branches.Count);
+                    foreach (var br in ic.Branches)
+                    {
+                        newBranches.Add(br with { Body = RewriteOpsForInlinePsRabbitFx(br.Body, inlineSectionsByName, emittedCutoutShaders) });
+                    }
+
+                    // If DrawLoweringPass lowered the fallback `else` branch of an inline PS color-pass wrapper into
+                    // RfxDrawOp (RabbitFX cutout/glow postpass), wrap the color-pass CustomShader in RFXPrepass + RFXGlowPostpass too!
+                    if (newBranches.Count >= 2
+                        && newBranches[0].ConditionRaw is not null
+                        && newBranches[0].ConditionRaw!.Trim().Equals($"{Dx12ModService.SharedIsColorPassVarName} == 1", StringComparison.OrdinalIgnoreCase)
+                        && newBranches[0].Body is [RunOp { TargetSection: var mainCsRaw }]
+                        && inlineSectionsByName.TryGetValue(mainCsRaw.Trim(), out var mainSec)
+                        && newBranches[^1].ConditionRaw is null
+                        && newBranches[^1].Body.OfType<RfxDrawOp>().FirstOrDefault() is { } rd)
+                    {
+                        var mainCsName = mainSec.Name;
+                        var cutoutCsName = GetOrCreateInlineCutoutCs(mainSec);
+                        var colorPassBody = new List<LoweredDrawOp>();
+                        void EmitRfxArgs(List<LoweredDrawOp> dst)
+                        {
+                            if (rd.Count is null)
+                            {
+                                dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxAutoVarName, "1"));
+                            }
+                            else
+                            {
+                                dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxCountVarName, rd.Count.Value.ToString()));
+                                dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxStartVarName, rd.Start.ToString()));
+                                if (rd.BaseVertex != 0)
+                                {
+                                    dst.Add(new AssignOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxBaseVarName, rd.BaseVertex.ToString()));
+                                }
+                            }
+                        }
+
+                        EmitRfxArgs(colorPassBody);
+                        colorPassBody.Add(new RunOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxCutoutPrepassCommandListName));
+                        colorPassBody.Add(new IfChainOp([
+                            new LoweredIfBranch(
+                                $"{Dx12ModService.SharedRfxCutoutReadyVarName} == 1",
+                                null,
+                                [new RunOp(LoweredDrawPhase.Normal, cutoutCsName)]),
+                            new LoweredIfBranch(
+                                $"{Dx12ModService.SharedRfxCutoutReadyVarName} == 0",
+                                null,
+                                [new RunOp(LoweredDrawPhase.Normal, mainCsName)])
+                        ]));
+                        EmitRfxArgs(colorPassBody);
+                        colorPassBody.Add(new RunOp(LoweredDrawPhase.Normal, Dx12ModService.SharedRfxGlowPostpassCommandListName));
+                        newBranches[0] = newBranches[0] with { Body = colorPassBody };
+                    }
+
+                    result.Add(ic with { Branches = newBranches });
+                    break;
+                }
+
+                case BorrowedSo0ScopeOp bs:
+                    result.Add(bs with { Body = RewriteOpsForInlinePsRabbitFx(bs.Body, inlineSectionsByName, emittedCutoutShaders) });
+                    break;
+
+                default:
+                    result.Add(op);
+                    break;
+            }
+        }
+        return result;
+    }
+
     private static HashSet<string> BuildValidRunTargets(V4CompiledPlan plan)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CommandListSkinTexture" };
@@ -1866,6 +2329,7 @@ internal static class V4DrawEmitter
         foreach (var cs in plan.BlendCustomShaderSections.Keys) set.Add(cs);
         foreach (var cs in plan.StandaloneCbvPatchSections) set.Add(cs.Name);
         foreach (var cs in plan.StandaloneMorphSections) set.Add(cs.Name);
+        foreach (var inlineSec in plan.Graph.EmittedInlinePsShaderSections) set.Add(inlineSec.Name);
         foreach (var sk in plan.MultiPartSkeletonPlans) set.Add(sk.BarrierCommandListName);
         if (plan.ZzmiMergedSkeletonPlan is { } ms)
         {

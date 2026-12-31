@@ -247,7 +247,8 @@
           "knownDx11VbHashes": [
             "78de1d95",
             "23136f4c",
-            "7540fbd7"
+            "7540fbd7",
+            "5de99b23"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -331,7 +332,8 @@
           "knownDx11VbHashes": [
             "c36673e4",
             "ef25ca8c",
-            "6e32f60e"
+            "6e32f60e",
+            "fc79432e"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -850,7 +852,8 @@
             "54588fcf",
             "ef25ca8c",
             "66c0e5ab",
-            "1c8aa3a9"
+            "1c8aa3a9",
+            "fc79432e"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {

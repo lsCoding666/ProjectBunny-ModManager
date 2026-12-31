@@ -1817,7 +1817,7 @@ public sealed class ConverterV4GraphCompilerTests
             Assert.Contains(instV4.InstalledModId!, d3dxAfter, StringComparison.OrdinalIgnoreCase);
 
             static string DimGuard(int s) =>
-                $"ps-t{s}->width >= 64 && ps-t{s}->height >= 64 && (ps-t{s}->width == ps-t{s}->height || ps-t{s}->width == ps-t{s}->height * 2 || ps-t{s}->height == ps-t{s}->width * 2)";
+                $"((ps-t{s}->width >= 64 && ps-t{s}->height >= 64) || (Resource\\PB\\CurrentDiffuse->width > 0 && ps-t{s}->width >= 4 && ps-t{s}->height >= 4)) && (ps-t{s}->width == ps-t{s}->height || ps-t{s}->width == ps-t{s}->height * 2 || ps-t{s}->height == ps-t{s}->width * 2)";
 
             var pbCoreText = File.ReadAllText(Path.Combine(gameDir, Dx12ModService.CoreIniRelativePath), Encoding.UTF8);
             Assert.Contains("if Resource\\PB\\GlowMap->width <= 4", pbCoreText);

@@ -32,6 +32,7 @@ public static class NamespaceResolver
         "ZZMI",
         "TTL",
         "RabbitFX",
+        "KatMatcapFX",
         "SlotFix",
         "ShaderFixes",
         "TexFx",

@@ -179,6 +179,8 @@ public sealed class SettingsService
             || string.Equals(trimmed, "https://api.github.com/repos/lsCoding666/ProjectBunny/releases/latest", StringComparison.OrdinalIgnoreCase);
     }
 
+    public event Action<string>? Saved;
+
     public void Save(AppSettings settings)
     {
         var dir = Path.GetDirectoryName(_settingsPath);
@@ -193,6 +195,7 @@ public sealed class SettingsService
         try
         {
             File.Move(tempPath, _settingsPath, overwrite: true);
+            Saved?.Invoke(json);
         }
         finally
         {

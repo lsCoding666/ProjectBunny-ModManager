@@ -15,7 +15,7 @@ internal static class HlslDx12Shim
             return true;
         }
         return Regex.IsMatch(body, @"o0\s*=\s*set_viewport(?:\s+no_view_cache)?\s+bb\b", RegexOptions.IgnoreCase)
-            && Regex.IsMatch(body, @"topology\s*=\s*triangle_(?:strip|list)\b", RegexOptions.IgnoreCase);
+            && Regex.IsMatch(body, @"topology\s*=\s*(?:triangle_(?:strip|list)|point_list)\b", RegexOptions.IgnoreCase);
     }
 
     public static bool TryClassifyShapeKeyShader(ModSourceVfs vfs, string baseDir, string sectionName, string body, out bool isAnim)

@@ -100,3 +100,5 @@
 2. **命名管道 PowerShell 读取注意单次读取**：`\\.\pipe\ProjectBunny-DX12-<PID>` 是单请求单响应长连接协议，读取时应单次 `$pipe.Read($buf, 0, 262144)` 后立即 `$pipe.Dispose()`，不可循环读到 `0`，否则会挂起占用管道。
 3. **`NativePaletteViews=1` 极速路径的隐性盲区**：凡是 Mod 依赖描述符元信息（如 `->array`、`->size`、描述符表 `ps-cb*` / `ps-t*` 的 `ref` 与 `copy`），在 `logical_view_reads=false` 模式下必须显式检查 `NativePaletteViews` 回退链路是否覆盖了对应的 `ViewDimension` 和 `DescriptorRangeType`。
 4. **Release 零成本扩展技巧**：优先审计现有热路径紧凑槽位的空闲 bit 与对齐填充字节，通过位标记复用已有 `ChunkedDescriptorStore` 与 `CopyDescriptors` 搬运路径，可避免引入新的缓存行缺失与额外遍历开销。
+
+> **后续演进（`v3.2.0`）**：对于更复杂的 DX11 混淆 DXBC `ShaderRegex` 丝袜/材质引擎（含 34 次方各向异性油光、10 贴图 `t72..t84` 屏幕空间 `ddx/ddy` 接缝边缘光及 RabbitFX 发光纹身协同），参见 [`MOD_FIX_KNOWLEDGE_BASE.md`](MOD_FIX_KNOWLEDGE_BASE.md) 中的 **KB-095**（DXBC-Albedo SM6 Compute 提升 + 3 节点光学基兜底与四波 ETW 性能根治）与 **KB-096**（**`PB_DXIL_INLINE_V2` 像素级 1:1 实时 DXIL SESE 内联 `ShaderRegex` 主路径**）。

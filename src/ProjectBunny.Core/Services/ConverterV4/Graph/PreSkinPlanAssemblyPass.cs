@@ -691,13 +691,20 @@ internal static class PreSkinPlanAssemblyPass
             if (meg.BonePaletteRewriteChainsByVbHash.TryGetValue(vg.Dx11Hash, out var brChain)
                 && brChain.Passes.Count > 0)
             {
+                var isFullMeshRewrite = brChain.Passes.Count == 1
+                    && brChain.Passes[0].UsesRewrittenPalette
+                    && brChain.Passes[0].StartVertex == 0;
+
                 plan.RequiredGenericShaders.Add(brChain.UsesStructuredBones48
                     ? "generic_dx12_palette_to_dx11_bones48.cso"
                     : "generic_dx12_palette_to_dx11_bones.cso");
                 plan.RequiredGenericShaders.Add(brChain.UsesStructuredBones48
                     ? "generic_dx11_bones48_to_dx12_palette.cso"
                     : "generic_dx11_bones_to_dx12_palette.cso");
-                plan.RequiredGenericShaders.Add("generic_lbs_skin_range_dx12.cso");
+                if (!isFullMeshRewrite)
+                {
+                    plan.RequiredGenericShaders.Add("generic_lbs_skin_range_dx12.cso");
+                }
 
                 var maxBones = Math.Clamp(brChain.MaxBoneSlots, 128, 512);
                 var float4Count = maxBones * 3;
@@ -731,6 +738,10 @@ internal static class PreSkinPlanAssemblyPass
                             extraResources.Remove("__PB_DX11_OUT_BONES__");
                         }
                         foreach (var r in pass.RequiredExtraResources) extraResources.Add(r);
+                        if (pass.WrappedDriverStatements is { Count: > 0 })
+                        {
+                            CollectReferencedSymbolsFromStmts(pass.WrappedDriverStatements, extraCallables, extraResources);
+                        }
                         activePalette = modPaletteRes;
                     }
 
@@ -1486,16 +1497,51 @@ internal static class PreSkinPlanAssemblyPass
             CollectReferencedSymbolsFromStmts(cBake.HoistedCommandListStatements, extraCallables, extraResources);
             plan.ComputeBakePlans.Add(new AssembledComputeBakePlan(cBake));
 
-            var primaryIdx = plan.PreSkinPlans.FindIndex(p => p.Assembly is { IsPrimaryPart: true });
-            if (primaryIdx >= 0)
+            if (cBake.AttachToAllSkinPrimaryParts)
             {
-                var asm = plan.PreSkinPlans[primaryIdx].Assembly!;
-                var extras = asm.ExtraPreSkinRunLines?.ToList() ?? [];
-                extras.Add($"run = {cBake.HoistedCommandListName}");
-                plan.PreSkinPlans[primaryIdx] = plan.PreSkinPlans[primaryIdx] with
+                var attachedAny = false;
+                for (var pi = 0; pi < plan.PreSkinPlans.Count; pi++)
                 {
-                    Assembly = asm with { ExtraPreSkinRunLines = extras }
-                };
+                    var asm = plan.PreSkinPlans[pi].Assembly;
+                    if (asm is null) continue;
+                    var isBodyLike = asm.IsPrimaryPart
+                        || plan.PreSkinPlans[pi].TargetPart.PartId.EndsWith("Body", StringComparison.OrdinalIgnoreCase);
+                    if (!isBodyLike) continue;
+                    var extras = asm.ExtraPreSkinRunLines?.ToList() ?? [];
+                    var runLine = $"run = {cBake.HoistedCommandListName}";
+                    if (!extras.Contains(runLine, StringComparer.OrdinalIgnoreCase))
+                    {
+                        extras.Add(runLine);
+                    }
+                    plan.PreSkinPlans[pi] = plan.PreSkinPlans[pi] with
+                    {
+                        Assembly = asm with { ExtraPreSkinRunLines = extras }
+                    };
+                    attachedAny = true;
+                }
+                if (!attachedAny && plan.PreSkinPlans.Count > 0 && plan.PreSkinPlans[0].Assembly is { } firstAsm)
+                {
+                    var extras = firstAsm.ExtraPreSkinRunLines?.ToList() ?? [];
+                    extras.Add($"run = {cBake.HoistedCommandListName}");
+                    plan.PreSkinPlans[0] = plan.PreSkinPlans[0] with
+                    {
+                        Assembly = firstAsm with { ExtraPreSkinRunLines = extras }
+                    };
+                }
+            }
+            else
+            {
+                var primaryIdx = plan.PreSkinPlans.FindIndex(p => p.Assembly is { IsPrimaryPart: true });
+                if (primaryIdx >= 0)
+                {
+                    var asm = plan.PreSkinPlans[primaryIdx].Assembly!;
+                    var extras = asm.ExtraPreSkinRunLines?.ToList() ?? [];
+                    extras.Add($"run = {cBake.HoistedCommandListName}");
+                    plan.PreSkinPlans[primaryIdx] = plan.PreSkinPlans[primaryIdx] with
+                    {
+                        Assembly = asm with { ExtraPreSkinRunLines = extras }
+                    };
+                }
             }
         }
 
@@ -1598,6 +1644,43 @@ internal static class PreSkinPlanAssemblyPass
             if (seenUi.Add(uiSec.Name))
             {
                 plan.UiOverlayShaderSections.Add(uiSec);
+            }
+        }
+
+        // Also retain sibling Present UI compute shaders sharing the exact same .hlsl file as a 2D UI overlay
+        // (e.g. CustomShaderFormatText CS + CustomShaderDrawText GS in Text.hlsl).
+        var uiHlslFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var uiSec in plan.UiOverlayShaderSections)
+        {
+            foreach (var a in DrawLoweringPass.EnumerateAllStmts(uiSec.Statements).OfType<IniAssignmentStmt>())
+            {
+                var k = a.LeftTarget.Trim();
+                if (k.Equals("vs", StringComparison.OrdinalIgnoreCase)
+                    || k.Equals("gs", StringComparison.OrdinalIgnoreCase)
+                    || k.Equals("ps", StringComparison.OrdinalIgnoreCase))
+                {
+                    var f = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                    if (!string.IsNullOrEmpty(f) && !f.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        uiHlslFiles.Add(f);
+                }
+            }
+        }
+        if (uiHlslFiles.Count > 0)
+        {
+            foreach (var doc in meg.Documents)
+            {
+                foreach (var sec in doc.Sections)
+                {
+                    if (sec.Kind != IniSectionKind.CustomShader || stripped.Contains(sec.Name) || seenUi.Contains(sec.Name))
+                        continue;
+                    var csAssign = DrawLoweringPass.EnumerateAllStmts(sec.Statements).OfType<IniAssignmentStmt>()
+                        .FirstOrDefault(a => a.LeftTarget.Trim().Equals("cs", StringComparison.OrdinalIgnoreCase));
+                    if (csAssign is not null && uiHlslFiles.Contains((csAssign.CleanTargetExpr ?? csAssign.RightRawValue).Trim()))
+                    {
+                        seenUi.Add(sec.Name);
+                        plan.UiOverlayShaderSections.Add(sec);
+                    }
+                }
             }
         }
 
@@ -2228,6 +2311,9 @@ internal static class PreSkinPlanAssemblyPass
                 break;
             case RfxParamOp rp:
                 AddFromText(rp.ValueExpr);
+                break;
+            case KmcParamOp kp:
+                AddFromText(kp.ValueExpr);
                 break;
             case RawPassthroughOp raw:
                 AddFromText(raw.Text);

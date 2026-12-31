@@ -35,7 +35,18 @@
       "hashes": [
         "6ca74992200d35ca",
         "1535d3f1a8b3e11f",
-        "fbbfc85f9f7cf461"
+        "fbbfc85f9f7cf461",
+        "07d5a52b0a543106",
+        "26561f8ee18fc144",
+        "26d18d05d0a8f847",
+        "2c8c77c45dc41bcd",
+        "4e61da6af679339a",
+        "51e81f5255ede597",
+        "5a3a413dc4224fa0",
+        "a576e2b3cd925aad",
+        "ac6a805c0ded030c",
+        "ace0972826772ac9",
+        "b7ffbf65db595ee9"
       ]
     },
     "faceMainColor": {
@@ -51,7 +62,8 @@
     "faceOutline": {
       "filterIndex": 4,
       "hashes": [
-        "cad3db915e063bfa"
+        "cad3db915e063bfa",
+        "65dcac527d553f9d"
       ]
     }
   }

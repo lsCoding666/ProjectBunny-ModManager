@@ -52,7 +52,7 @@
 
 | 移植方式 | 适用场景 | 是否需要抓帧 / AI |
 |---|---|---|
-| **方式一：V4 图编译一键自动转换（默认推荐）** | 绝大多数 DX11 角色 Mod（含换装、多变体 `merged.ini`、跨文件共享命名空间拆分包、形态键/表情变形 CS、双通道薄纱镂空、4K 离屏 PBR 烘焙、14 层丝袜 `Texture2DArray` 与 2D 交互菜单；内置 **68 角色 / 100 套官方皮肤指纹库**） | **免抓帧、免 AI**，点一下自动编译为 `(DX12 v4)` 包并导入生效 |
+| **方式一：V4 图编译一键自动转换（默认推荐）** | 绝大多数 DX11 角色 Mod（含换装、多变体 `merged.ini`、跨文件共享命名空间拆分包、形态键/表情变形与 `MPhysics` 骨骼弹簧物理 CS、`PB_DXIL_INLINE_V2` 像素级 1:1 实时 `ShaderRegex` 丝袜/油光/边缘光与 RabbitFX 发光纹身协同、双通道薄纱镂空、4K 离屏 PBR 烘焙、14 层丝袜 `Texture2DArray` 与 2D 交互菜单；内置 **68 角色 / 103 套官方皮肤 / 807 部位指纹库**） | **免抓帧、免 AI**，点一下自动编译为 `(DX12 v4)` 包并导入生效 |
 | **方式二：AI 辅助移植** | 仅极少数无法自动处理的特殊自定义物理脚本、远古缺失哈希或深度定制排障场景 | 需要 AI 助手（`port-dx12-mods` 技能）介入 |
 
 > **边界说明**：纯 `RabbitFX` / `KatMatcapFX` 外部发光或 Matcap 特效包（依赖 DX11 `ShaderRegex` 注入 DXBC，不含 3D 网格）当前暂不支持，待转换队列会自动标注 **`暂不支持（纯 RabbitFX 发光包）`**。
@@ -70,7 +70,7 @@
 
 ### 方式一：V4 图编译一键自动转换（默认推荐，免抓帧、免 AI）
 
-管理器默认启用 **Converter V4 图编译引擎**，并内置全量 **角色皮肤指纹库**（收录 **68 个角色、100 套官方皮肤**及对应的 `DX12 ↔ DX11` 哈希映射，支持随时点击顶部 **「在线更新指纹库」** 同步新版本数据）：
+管理器默认启用 **Converter V4 图编译引擎**，并内置全量 **角色皮肤指纹库**（收录 **68 个角色、103 套官方皮肤、807 个部位**及对应的 `DX12 ↔ DX11` 哈希映射，支持随时点击顶部 **「在线更新指纹库」** 同步新版本数据）：
 
 ![Converter V4 图编译引擎与下载与转换库](screenshots/convertv4.png)
 
@@ -78,6 +78,8 @@
 > - **`引擎: V4 图编译`（默认推荐）**：基于强类型 INI AST、HLSL 字节码反射 + SM6 零售签名预编译、`ShaderRegex` 意图降维与严格离线自检（含替换 `IB` 完整性拦截），输出 **`(DX12 v4)`** 包与 `.conversion-report.json` 转换报告；
 > - **`引擎: Auto 智能升级`**：常规包走 V3，遇到自定义 HLSL 或未命中网格时自动升级到 V4；
 > - **`引擎: V3 经典`**：保留传统四阶段转换管线，便于回归对比。
+>
+> **可选自动贴图压缩（`Off` 默认 / `Balanced` / `Compact`）**：可在 **「设置与诊断 → 自动贴图压缩」** 中按需开启（或通过 CLI `--texture-compression off|balanced|compact` 指定）。`Balanced` 将超大 8K / 未压缩贴图收敛至 4K 上限；`Compact` 采用面部 4K + 其余 3D 通道 2K 非对称上限。转换时先执行 Tier 1 纯 C# 无损 Mip-0 剥离，再按需调用内置 `texconv.exe` 执行 Tier 2 GPU DirectCompute BC7 编码，自动豁免 2D UI / 菜单、`cs-t*` 锁维贴图与 16-bit 精密贴图，并严格隔离 PNG sRGB/Linear 色彩空间。
 
 1. 进入左侧 **「下载与转换库 → 待转换队列」**，可一键转换的条目会显示 **「可免 AI 转换」** 标签与亮黄色 **「一键自动转换并导入」** 按钮（需要 AI 或暂不支持的条目也会清晰标出原因）：
 
@@ -108,7 +110,7 @@
 2. AI 收到后会自动调用 `port-dx12-mods` 技能盘点原包结构（网格、分段、贴图、热键、1-bone/4-bone 蒙皮与自定义 HLSL 依赖）。
 
 #### 第 2 步：免重启复用指纹（绝大多数情况无需重启游戏抓帧）
-- **优先直接复用内置指纹库**：管理器已内置 **68 角色 / 100 套官方皮肤指纹**，AI 移植时会直接读取对应角色的 DX12/DX11 映射，**无需重启游戏、也无需开关抓帧模式**。
+- **优先直接复用内置指纹库**：管理器已内置 **68 角色 / 103 套官方皮肤 / 807 部位指纹**，AI 移植时会直接读取对应角色的 DX12/DX11 映射，**无需重启游戏、也无需开关抓帧模式**。
 - **遇到新角色/新皮肤**：直接在游戏内切出角色，打开「角色指纹库 → 抓帧建档 / 补全」使用 **「免重启极速探测建档 (`Ctrl+Alt+F9`)」** 即可秒级补齐，同样**无需重启游戏**。
 - **仅极少数深度排障兜底（可选）**：只有当 AI 明确需要完整 `FrameAnalysis`（例如排查复杂多 Pass 贴图槽或特殊自定义着色器）时，才需要到「设置与诊断」临时开启传统冷启动 **「抓帧模式」**（自动暂挂全部 Mod 防止崩溃 → 重启游戏切出角色 → AI 执行 `pbmm capture` → 抓完退出游戏并关闭抓帧模式恢复 v3 门控）：
 
@@ -191,7 +193,8 @@ pbmm --profile demo --isolated-skills status --json
 | 场景 | 命令示例 |
 | --- | --- |
 | 环境体检与状态 | `pbmm status --json` |
-| V4 一键预检与转换 | `pbmm convert check <dx11.7z> --converter v4 --json`<br>`pbmm convert run <dx11.7z> --converter v4 --install --enable --json` |
+| V4 一键预检与转换 | `pbmm convert check <dx11.7z> --converter v4 --json`<br>`pbmm convert run <dx11.7z> --converter v4 --texture-compression off --install --enable --json` |
+| stdio MCP 服务 | `pbmm mcp [--profile <name>]`（供 AI Agent 直接调用，无需开启 GUI） |
 | 已装 Mod 诊断与语料回归 | `pbmm diagnose <modId> --json`<br>`pbmm corpus-audit <modsDir> --compare-v3-v4 --json` |
 | 运行时 `d3d12.dll` 管理 | `pbmm runtime status\|install --online\|install --bundled\|uninstall --json` |
 | 安全抓帧模式切换 | `pbmm capture-mode status\|on\|off --json`（高级调试可加 `--keep-mods`） |
@@ -200,7 +203,7 @@ pbmm --profile demo --isolated-skills status --json
 | 启动游戏 & 热重载 | `pbmm launch --json`（默认 `-use-d3d12`，加 `--no-d3d12` 可关闭）<br>`pbmm reload --json` |
 | GameBanana & 待转换队列 | `pbmm gb categories\|list\|search <词>\|detail <id>\|download <id> --json`<br>`pbmm pending list --status pending --json`<br>`pbmm pending mark <id> --status installed --output-zip <zip> --json` |
 | AI Skill 管理 | `pbmm skill list\|install-bundled\|install <zip/dir>\|export <name> <zip>\|uninstall <name> --json` |
-| 配置与 PATH | `pbmm config get\|set --game <dir> --pending-dir <dir> --lang System\|zh-CN\|en-US --proxy <url> --json`<br>`pbmm install-path --json` |
+| 配置与 PATH | `pbmm config get\|set --game <dir> --pending-dir <dir> --texture-compression off\|balanced\|compact --lang System\|zh-CN\|en-US --proxy <url> --json`<br>`pbmm install-path --json` |
 
 ---
 

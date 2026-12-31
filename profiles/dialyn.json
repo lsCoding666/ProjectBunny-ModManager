@@ -241,7 +241,8 @@
             ],
             "ps-t3": [
               "f9deee5e",
-              "b8198ec7"
+              "b8198ec7",
+              "ad65abbf"
             ],
             "ps-t4": [
               "2cb1b60e",
@@ -593,7 +594,8 @@
             ],
             "ps-t3": [
               "f9deee5e",
-              "b8198ec7"
+              "b8198ec7",
+              "ad65abbf"
             ],
             "ps-t4": [
               "2cb1b60e",
@@ -609,6 +611,190 @@
           "knownDx12T1Hashes": [
             "bead2eff"
           ]
+        },
+        {
+          "partId": "PortalsAMain",
+          "displayName": "\u6280\u80FD\u4F20\u9001\u95E8\u4E3B\u4F53A (PortalsAMain)",
+          "dx12IbHash": "fb79e60e",
+          "ranges": [
+            {
+              "subpartName": "PortalsAMainA",
+              "firstIndex": 0,
+              "indexCount": 7584,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "8bfea6a9",
+            "t1BlendHash": "cd67fc0c",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 9,
+            "originalVertexCount": 1489
+          },
+          "knownDx11Hashes": [
+            "0fd3db5b",
+            "8636f47c",
+            "c529445b"
+          ],
+          "knownDx11VbHashes": [
+            "3904b978",
+            "abfb492c",
+            "0d94c95c"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "fb79e60e"
+          ],
+          "knownDx12T0Hashes": [
+            "8bfea6a9"
+          ],
+          "knownDx12T1Hashes": [
+            "cd67fc0c"
+          ],
+          "dx12Vb1Hash": "7a509213"
+        },
+        {
+          "partId": "PortalsBMain",
+          "displayName": "\u6280\u80FD\u4F20\u9001\u95E8\u4E3B\u4F53B (PortalsBMain)",
+          "dx12IbHash": "fb79e60e",
+          "ranges": [
+            {
+              "subpartName": "PortalsBMainA",
+              "firstIndex": 0,
+              "indexCount": 7584,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "95c1cd15",
+            "t1BlendHash": "7ca461a8",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 9,
+            "originalVertexCount": 1502
+          },
+          "knownDx11Hashes": [
+            "eb18a067",
+            "62fd8f40",
+            "e7aa0c20"
+          ],
+          "knownDx11VbHashes": [
+            "c1bec30d",
+            "44e99f8f",
+            "a3bb9412"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "fb79e60e"
+          ],
+          "knownDx12T0Hashes": [
+            "95c1cd15"
+          ],
+          "knownDx12T1Hashes": [
+            "7ca461a8"
+          ],
+          "dx12Vb1Hash": "4e0b4271"
+        },
+        {
+          "partId": "PortalsHeelsA",
+          "displayName": "\u6280\u80FD\u4F20\u9001\u95E8\u539A\u5E95\u978BA (PortalsHeelsA)",
+          "dx12IbHash": "98b395be",
+          "ranges": [
+            {
+              "subpartName": "PortalsHeelsAA",
+              "firstIndex": 0,
+              "indexCount": 10365,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "25975004",
+            "t1BlendHash": "25fb7394",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 9,
+            "originalVertexCount": 2358
+          },
+          "knownDx11Hashes": [
+            "efee9246",
+            "5f64e284",
+            "660bbd61"
+          ],
+          "knownDx11VbHashes": [
+            "08dc6cf0",
+            "26a15790",
+            "f98f301a"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "98b395be"
+          ],
+          "knownDx12T0Hashes": [
+            "25975004"
+          ],
+          "knownDx12T1Hashes": [
+            "25fb7394"
+          ],
+          "dx12Vb1Hash": "9567b1d7"
+        },
+        {
+          "partId": "PortalsHeelsB",
+          "displayName": "\u6280\u80FD\u4F20\u9001\u95E8\u539A\u5E95\u978BB (PortalsHeelsB)",
+          "dx12IbHash": "98b395be",
+          "ranges": [
+            {
+              "subpartName": "PortalsHeelsBA",
+              "firstIndex": 0,
+              "indexCount": 10365,
+              "instances": 1,
+              "notes": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "8241b636",
+            "t1BlendHash": "43903e2d",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 9,
+            "originalVertexCount": 2344
+          },
+          "knownDx11Hashes": [
+            "1020e6dc",
+            "99c5c9fb",
+            "e329e3c1"
+          ],
+          "knownDx11VbHashes": [
+            "7bf17bd4",
+            "63e7c16f",
+            "af8b4583"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "98b395be"
+          ],
+          "knownDx12T0Hashes": [
+            "8241b636"
+          ],
+          "knownDx12T1Hashes": [
+            "43903e2d"
+          ],
+          "dx12Vb1Hash": "919e1902"
         }
       ],
       "shaderFilters": [

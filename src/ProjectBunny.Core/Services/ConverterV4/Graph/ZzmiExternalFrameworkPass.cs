@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text.RegularExpressions;
 using ProjectBunny.Core.Services.ConverterV4.Ast;
 
@@ -500,6 +501,7 @@ internal static class ZzmiExternalFrameworkPass
             && !string.IsNullOrWhiteSpace(dataVal));
         if (compEntry is null)
         {
+            TryApplyTheHerta4SelfContainedZzms(meg);
             return;
         }
 
@@ -753,6 +755,311 @@ internal static class ZzmiExternalFrameworkPass
                 compEntry.Name,
                 $"已自动识别并降级自包含 ZZMS (MergedSkeleton v2) 合并骨架管线（{meg.ZzmiMergedSkeletonDonors.Count} 个供骨部位、{meg.ZzmsMergedPartSpecs.Count} 个合并蒙皮目标、{totalSlots} 槽位，剥离 {strippedCount} 个 DX11 延迟壳段）。");
         }
+    }
+
+    private static void TryApplyTheHerta4SelfContainedZzms(ModExecutionGraph meg)
+    {
+        var compEntry = meg.Resources.Values.FirstOrDefault(r =>
+            Regex.IsMatch(r.Name, @"ZZMS_?Components\b", RegexOptions.IgnoreCase)
+            && !string.IsNullOrEmpty(r.ResolvedVfsPath)
+            && meg.Vfs.HasBytes(r.ResolvedVfsPath));
+        if (compEntry is null)
+        {
+            return;
+        }
+
+        var compBytes = meg.Vfs.ReadBytes(compEntry.ResolvedVfsPath!);
+        if (compBytes.Length < 32 || compBytes.Length % 32 != 0)
+        {
+            return;
+        }
+
+        var compCount = compBytes.Length / 32;
+        var compRanges = new List<(int Offset, int Count)>(compCount);
+        var totalSlots = 0;
+        for (var k = 0; k < compCount; k++)
+        {
+            var off = (int)BinaryPrimitives.ReadUInt32LittleEndian(compBytes.AsSpan(k * 32 + 0, 4));
+            var cnt = (int)BinaryPrimitives.ReadUInt32LittleEndian(compBytes.AsSpan(k * 32 + 4, 4));
+            if (off < 0 || cnt < 0)
+            {
+                return;
+            }
+            compRanges.Add((off, cnt));
+            if (off + cnt > totalSlots)
+            {
+                totalSlots = off + cnt;
+            }
+        }
+
+        // Also inspect binary ResourceZZCgParams_C* (tableIdx, compCount, poolBoneCount, 0) for authoritative poolBoneCount.
+        foreach (var res in meg.Resources.Values)
+        {
+            if (Regex.IsMatch(res.Name, @"ResourceZZCgParams_C\d+\b", RegexOptions.IgnoreCase)
+                && !string.IsNullOrEmpty(res.ResolvedVfsPath)
+                && meg.Vfs.HasBytes(res.ResolvedVfsPath))
+            {
+                var pBytes = meg.Vfs.ReadBytes(res.ResolvedVfsPath);
+                if (pBytes.Length >= 16)
+                {
+                    var poolCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(pBytes.AsSpan(8, 4));
+                    if (poolCount > totalSlots && poolCount <= 2048)
+                    {
+                        totalSlots = poolCount;
+                    }
+                }
+            }
+        }
+
+        if (totalSlots <= 0)
+        {
+            return;
+        }
+
+        var stripShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stripResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.Kind == IniSectionKind.CustomShader
+                    && Regex.IsMatch(sec.Name, @"ZZ(?:MI)?MergedSkeletonAttach|ZZMSPaletteConv", RegexOptions.IgnoreCase))
+                {
+                    stripShaders.Add(sec.Name);
+                }
+                else if (sec.Kind == IniSectionKind.Resource
+                         && !sec.Name.Equals(compEntry.Name, StringComparison.OrdinalIgnoreCase)
+                         && Regex.IsMatch(sec.Name, @"^ResourceZZ(?:Palette|RedirectSO|MergedSkeleton|PaletteConv|VgMap|CgParams)_", RegexOptions.IgnoreCase))
+                {
+                    stripResources.Add(sec.Name);
+                }
+            }
+        }
+
+        if (stripShaders.Count == 0)
+        {
+            return;
+        }
+
+        // Discover participating VB TextureOverride sections and their component table indices.
+        var matchedVbs = new Dictionary<string, (string VbHash, int TableIdx, string OwnDrawArgs)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections)
+            {
+                if (sec.RawPayloadBody is not null || sec.Kind != IniSectionKind.TextureOverride) continue;
+                var props = CollectTopLevelProperties(sec.Statements);
+                if (!props.TryGetValue("hash", out var vbHash) || string.IsNullOrWhiteSpace(vbHash)) continue;
+                if (props.ContainsKey("ib") || props.ContainsKey("match_first_index") || props.ContainsKey("match_index_count")) continue;
+                vbHash = vbHash.Trim().ToLowerInvariant();
+
+                var tableIdx = -1;
+                foreach (var a in sec.Statements.OfType<IniAssignmentStmt>())
+                {
+                    if (a.LeftTarget.Trim().Equals("vs-t0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        var m = Regex.Match(rhs, @"ResourceZZPaletteConv_C(\d+)", RegexOptions.IgnoreCase);
+                        if (m.Success && int.TryParse(m.Groups[1].Value, out var parsedIdx))
+                        {
+                            tableIdx = parsedIdx;
+                            break;
+                        }
+                    }
+                }
+
+                if (tableIdx < 0 || tableIdx >= compCount) continue;
+
+                props.TryGetValue("vb0", out var ownVb0);
+                string? ownDrawArgs = null;
+                if (!string.IsNullOrWhiteSpace(ownVb0))
+                {
+                    ownDrawArgs = FindDrawArgsForVb0(sec.Statements, ownVb0.Trim());
+                    if (string.IsNullOrWhiteSpace(ownDrawArgs)
+                        && meg.Resources.TryGetValue(ownVb0.Trim(), out var posRes)
+                        && posRes.VfsByteLength >= 40)
+                    {
+                        ownDrawArgs = $"{posRes.VfsByteLength / 40}, 0";
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(ownDrawArgs))
+                {
+                    matchedVbs[sec.Name] = (vbHash, tableIdx, ownDrawArgs);
+                }
+            }
+        }
+
+        if (matchedVbs.Count == 0)
+        {
+            return;
+        }
+
+        // Register donors & ZZMS part specs ordered by tableIdx ascending so tableIdx==0 is master donor (Donors[0]).
+        var seenDonorHashes = new HashSet<string>(
+            meg.ZzmiMergedSkeletonDonors.Select(d => d.VbDx11Hash),
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (secName, info) in matchedVbs.OrderBy(kv => kv.Value.TableIdx))
+        {
+            var (off, cnt) = compRanges[info.TableIdx];
+            if (cnt > 0 && seenDonorHashes.Add(info.VbHash))
+            {
+                meg.ZzmiMergedSkeletonDonors.Add(new V4ZzmiMergedSkeletonDonor(secName, info.VbHash, off, cnt));
+            }
+            if (!meg.ZzmsMergedPartSpecs.Any(s => s.VbDx11Hash.Equals(info.VbHash, StringComparison.OrdinalIgnoreCase)))
+            {
+                meg.ZzmsMergedPartSpecs.Add(new V4ZzmsMergedPartSpec(
+                    info.VbHash,
+                    info.TableIdx,
+                    compEntry.Name,
+                    compCount,
+                    totalSlots));
+            }
+        }
+
+        var updatedDocs = new List<IniDocumentNode>(meg.Documents.Count);
+        var strippedCount = 0;
+
+        foreach (var doc in meg.Documents)
+        {
+            var newSections = new List<IniSectionNode>(doc.Sections.Count);
+            foreach (var sec in doc.Sections)
+            {
+                if (stripShaders.Contains(sec.Name))
+                {
+                    meg.ClassifiedShaders.Remove(sec.Name);
+                    meg.PrunedSectionNames.Add(sec.Name);
+                    strippedCount++;
+                    continue;
+                }
+                if (stripResources.Contains(sec.Name))
+                {
+                    meg.PrunedSectionNames.Add(sec.Name);
+                    continue;
+                }
+                if (sec.RawPayloadBody is not null)
+                {
+                    newSections.Add(sec);
+                    continue;
+                }
+
+                if (sec.Kind is IniSectionKind.Constants or IniSectionKind.Present)
+                {
+                    var filtered = sec.Statements.Where(st =>
+                        st switch
+                        {
+                            IniVarDeclStmt vd => !vd.VariableName.StartsWith("$zz_ms_", StringComparison.OrdinalIgnoreCase),
+                            IniAssignmentStmt a => !a.LeftTarget.Trim().StartsWith("$zz_ms_", StringComparison.OrdinalIgnoreCase),
+                            _ => true
+                        }).ToList();
+                    if (filtered.Count > 0)
+                    {
+                        newSections.Add(sec with { Statements = filtered });
+                    }
+                    continue;
+                }
+
+                if (sec.Kind == IniSectionKind.TextureOverride
+                    && matchedVbs.TryGetValue(sec.Name, out var vbInfo))
+                {
+                    var rewritten = new List<IniStmtNode>();
+                    var lastLine = sec.StartLine;
+                    foreach (var st in sec.Statements)
+                    {
+                        lastLine = st.LineNumber;
+                        if (st is IniRunStmt r)
+                        {
+                            var t = r.TargetSection.Trim();
+                            if (stripShaders.Contains(t)) continue;
+                            rewritten.Add(st);
+                        }
+                        else if (st is IniAssignmentStmt a)
+                        {
+                            var lhs = a.LeftTarget.Trim();
+                            var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                            if (lhs.StartsWith("$zz_ms_", StringComparison.OrdinalIgnoreCase)
+                                || lhs.Equals("so0", StringComparison.OrdinalIgnoreCase)
+                                || stripResources.Contains(lhs)
+                                || (lhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)
+                                    && Regex.IsMatch(rhs, @"ResourceZZPaletteConv_", RegexOptions.IgnoreCase)))
+                            {
+                                continue;
+                            }
+                            rewritten.Add(st);
+                        }
+                        else if (st is IniIfChainStmt ic)
+                        {
+                            var isZzMsIf = ic.Branches.Any(b =>
+                                !string.IsNullOrEmpty(b.ConditionRaw)
+                                && b.ConditionRaw.Contains("$zz_ms_", StringComparison.OrdinalIgnoreCase));
+                            if (isZzMsIf) continue;
+                            rewritten.Add(st);
+                        }
+                        else
+                        {
+                            rewritten.Add(st);
+                        }
+                    }
+
+                    if (!ContainsDrawCall(rewritten))
+                    {
+                        rewritten.Add(new IniDrawStmt(lastLine, IniStmtPhase.Normal, "draw", vbInfo.OwnDrawArgs, IsAuto: false));
+                    }
+
+                    newSections.Add(sec with { Statements = rewritten });
+                    continue;
+                }
+
+                newSections.Add(sec);
+            }
+            updatedDocs.Add(doc with { Sections = newSections });
+        }
+
+        if (meg.ZzmiMergedSkeletonDonors.Count > 0)
+        {
+            meg.ZzmiMergedSkeletonTotalSlots = Math.Max(meg.ZzmiMergedSkeletonTotalSlots, totalSlots);
+            meg.RetainedExtraResourceNames.Add(compEntry.Name);
+            meg.UpdateDocuments(updatedDocs);
+            meg.Diagnostics.AddInfo(
+                "V4_ZZMS_MERGED_SKELETON_LOWERED",
+                "ZzmiExternalFrameworkPass",
+                compEntry.Name,
+                $"已自动识别并降级 TheHerta4 自包含合并骨架管线（{meg.ZzmiMergedSkeletonDonors.Count} 个供骨部位、{meg.ZzmsMergedPartSpecs.Count} 个合并蒙皮目标、{totalSlots} 槽位，剥离 {strippedCount} 个 DX11 合并/延迟壳段）。");
+        }
+    }
+
+    private static string? FindDrawArgsForVb0(IReadOnlyList<IniStmtNode> stmts, string targetVb0)
+    {
+        foreach (var st in stmts)
+        {
+            if (st is IniIfChainStmt ic)
+            {
+                foreach (var br in ic.Branches)
+                {
+                    var boundVb0 = false;
+                    foreach (var bst in br.Body)
+                    {
+                        if (bst is IniAssignmentStmt a
+                            && a.LeftTarget.Trim().Equals("vb0", StringComparison.OrdinalIgnoreCase)
+                            && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals(targetVb0, StringComparison.OrdinalIgnoreCase))
+                        {
+                            boundVb0 = true;
+                        }
+                        else if (boundVb0
+                                 && bst is IniDrawStmt d
+                                 && d.DrawCommand.Equals("draw", StringComparison.OrdinalIgnoreCase)
+                                 && !string.IsNullOrWhiteSpace(d.ArgumentsRaw))
+                        {
+                            return d.ArgumentsRaw.Trim();
+                        }
+                    }
+                    var nested = FindDrawArgsForVb0(br.Body, targetVb0);
+                    if (nested is not null) return nested;
+                }
+            }
+        }
+        return null;
     }
 
     private static bool ContainsDrawCall(IReadOnlyList<IniStmtNode> stmts)

@@ -1439,7 +1439,7 @@ public sealed class Dx11ConverterPipelineStageTests
 
             var ps3Idx = coreText.IndexOf("elif ps == 3", StringComparison.Ordinal);
             var dynFaceIdx = coreText.IndexOf("elif ps-t3->width > 0 && ps-t4->format == 10 && (ps-t4->height == 256 || ps-t4->height == 128)", StringComparison.Ordinal);
-            var t5DepthIdx = coreText.IndexOf("elif (ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10", StringComparison.Ordinal);
+            var t5DepthIdx = coreText.IndexOf("(ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10", StringComparison.Ordinal);
 
             Assert.True(ps3Idx > 0, "Expected explicit ps == 3 Face Color branch in [CommandListSetTextures].");
             Assert.True(dynFaceIdx > ps3Idx, "Expected dynamic ps-t4->format == 10 Face Color branch right after ps == 3.");

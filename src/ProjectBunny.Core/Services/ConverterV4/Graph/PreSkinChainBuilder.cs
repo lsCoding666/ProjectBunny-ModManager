@@ -1899,7 +1899,9 @@ internal static class PreSkinChainBuilder
         string InputOrigBonesSlot,
         string OutputBonesSlot,
         string OutputBonesResource,
-        bool UsesStructuredBones48 = false);
+        bool UsesStructuredBones48 = false,
+        IReadOnlySet<string>? AlternateOrigSlots = null,
+        IReadOnlySet<string>? AlternateOutSlots = null);
 
     private static void DiscoverAndHoistBonePaletteRewriteChains(ModExecutionGraph meg)
     {
@@ -1925,6 +1927,7 @@ internal static class PreSkinChainBuilder
         }
 
         var hoistedShaderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hoistedWrapperCmdNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var doc in meg.Documents.ToList())
         {
@@ -1947,8 +1950,10 @@ internal static class PreSkinChainBuilder
                 var transientBoneResources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var producedByRes = new Dictionary<string, BoneRewriteShaderProducer>(StringComparer.OrdinalIgnoreCase);
                 string? activeVsT0Res = null;
+                string? activeBeginWrapperCmd = null;
                 var passes = new List<V4BonePaletteRewritePass>();
                 var localHoistedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var localWrapperCmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var compiledShaderCache = new Dictionary<string, (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)>(StringComparer.OrdinalIgnoreCase);
 
                 ScanDrawType1BonePasses(
@@ -1959,8 +1964,10 @@ internal static class PreSkinChainBuilder
                     transientBoneResources,
                     producedByRes,
                     ref activeVsT0Res,
+                    ref activeBeginWrapperCmd,
                     passes,
                     localHoistedShaders,
+                    localWrapperCmds,
                     compiledShaderCache,
                     new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
@@ -1997,7 +2004,6 @@ internal static class PreSkinChainBuilder
                 foreach (var sh in localHoistedShaders)
                 {
                     hoistedShaderNames.Add(sh);
-                    var shInfo = boneShaders[sh].Info;
                     var rel = compiledShaderCache[sh].RelPath;
                     meg.Diagnostics.RecordShaderDecision(
                         sh,
@@ -2011,8 +2017,14 @@ internal static class PreSkinChainBuilder
                         sh,
                         $"已将 DX11 骨骼矩阵改写计算着色器 [{sh}] 预编译为签名 SM6 DXIL，并通过 DX12↔DX11 骨骼布局桥接与分段蒙皮自动降级至 PreSkin 管线。");
                 }
+                foreach (var wCmd in localWrapperCmds)
+                {
+                    hoistedWrapperCmdNames.Add(wCmd);
+                }
 
-                var cleanedStmts = StripHoistedBoneRewriteStatements(sec.Statements, localHoistedShaders, transientBoneResources);
+                var strippedTargets = new HashSet<string>(localHoistedShaders, StringComparer.OrdinalIgnoreCase);
+                strippedTargets.UnionWith(localWrapperCmds);
+                var cleanedStmts = StripHoistedBoneRewriteStatements(sec.Statements, strippedTargets, transientBoneResources);
                 meg.ReplaceSectionStatements(sec.Name, cleanedStmts);
             }
         }
@@ -2023,8 +2035,13 @@ internal static class PreSkinChainBuilder
             {
                 meg.PrunedSectionNames.Add(sh);
             }
+            foreach (var wCmd in hoistedWrapperCmdNames)
+            {
+                meg.PrunedSectionNames.Add(wCmd);
+            }
             meg.RemoveSectionsWhere(s =>
-                s.Kind == IniSectionKind.CustomShader && hoistedShaderNames.Contains(s.Name));
+                (s.Kind == IniSectionKind.CustomShader && hoistedShaderNames.Contains(s.Name))
+                || (s.Kind == IniSectionKind.CommandList && hoistedWrapperCmdNames.Contains(s.Name)));
         }
     }
 
@@ -2060,13 +2077,16 @@ internal static class PreSkinChainBuilder
         HashSet<string> transientBoneResources,
         Dictionary<string, BoneRewriteShaderProducer> producedByRes,
         ref string? activeVsT0Res,
+        ref string? activeBeginWrapperCmd,
         List<V4BonePaletteRewritePass> passes,
         HashSet<string> localHoistedShaders,
+        HashSet<string> localWrapperCmds,
         Dictionary<string, (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)> compiledShaderCache,
         HashSet<string> visitedCmds)
     {
-        foreach (var st in stmts)
+        for (var idx = 0; idx < stmts.Count; idx++)
         {
+            var st = stmts[idx];
             switch (st)
             {
                 case IniAssignmentStmt a when a.Phase != IniStmtPhase.Post:
@@ -2081,12 +2101,21 @@ internal static class PreSkinChainBuilder
                     }
                     else if (lhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase))
                     {
-                        activeVsT0Res = rhsClean.Equals("null", StringComparison.OrdinalIgnoreCase)
+                        var nextActive = rhsClean.Equals("null", StringComparison.OrdinalIgnoreCase)
                             ? null
                             : rhsClean;
-                        if (activeVsT0Res is not null && activeVsT0Res.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                        if (nextActive is not null && nextActive.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
                         {
-                            transientBoneResources.Add(activeVsT0Res);
+                            transientBoneResources.Add(nextActive);
+                        }
+                        // Preserve a produced bone-palette binding when scanning multiple mutually-exclusive
+                        // layout branches (`if $var == 0: vs-t0 = Pal0; elif ...: vs-t0 = Pal16`).
+                        if (nextActive is null
+                            || producedByRes.ContainsKey(nextActive)
+                            || activeVsT0Res is null
+                            || !producedByRes.ContainsKey(activeVsT0Res))
+                        {
+                            activeVsT0Res = nextActive;
                         }
                     }
                     break;
@@ -2097,7 +2126,7 @@ internal static class PreSkinChainBuilder
                     var target = r.TargetSection.Trim();
                     if (boneShaders.TryGetValue(target, out var shEntry))
                     {
-                        var producer = TryResolveBoneRewriteProducer(shEntry.Info, shEntry.Doc, shEntry.Section, origBoneAliases);
+                        var producer = TryResolveBoneRewriteProducer(meg, shEntry.Info, shEntry.Doc, shEntry.Section, origBoneAliases);
                         if (producer is not null)
                         {
                             producedByRes[producer.OutputBonesResource] = producer;
@@ -2109,6 +2138,7 @@ internal static class PreSkinChainBuilder
                         var found = meg.FindSection(target);
                         if (found is not null)
                         {
+                            var beforeCount = producedByRes.Count;
                             ScanDrawType1BonePasses(
                                 found.Value.Section.Statements,
                                 meg,
@@ -2117,10 +2147,35 @@ internal static class PreSkinChainBuilder
                                 transientBoneResources,
                                 producedByRes,
                                 ref activeVsT0Res,
+                                ref activeBeginWrapperCmd,
                                 passes,
                                 localHoistedShaders,
+                                localWrapperCmds,
                                 compiledShaderCache,
                                 visitedCmds);
+                            if (producedByRes.Count > beforeCount)
+                            {
+                                activeBeginWrapperCmd = target;
+                                localWrapperCmds.Add(target);
+                            }
+                            else if (passes.Count > 0 && CommandListRestoresOrigBoneAlias(found.Value.Section.Statements, origBoneAliases))
+                            {
+                                // Attach End-wrapper cleanup (e.g. `MPhysicsBody1End` calling `RestoreParams`) to the last pass.
+                                localWrapperCmds.Add(target);
+                                var lastIdx = passes.Count - 1;
+                                var lastPass = passes[lastIdx];
+                                if (lastPass.UsesRewrittenPalette && lastPass.WrappedDriverStatements is not null)
+                                {
+                                    var usesBones48 = producedByRes.Values.Any(p => p.UsesStructuredBones48);
+                                    var endStmts = FoldBoneWrapperStatements(found.Value.Section.Statements, origBoneAliases, transientBoneResources, usesBones48);
+                                    if (endStmts.Count > 0)
+                                    {
+                                        var merged = lastPass.WrappedDriverStatements.ToList();
+                                        merged.AddRange(endStmts);
+                                        passes[lastIdx] = lastPass with { WrappedDriverStatements = merged };
+                                    }
+                                }
+                            }
                         }
                     }
                     break;
@@ -2138,8 +2193,10 @@ internal static class PreSkinChainBuilder
                             transientBoneResources,
                             producedByRes,
                             ref activeVsT0Res,
+                            ref activeBeginWrapperCmd,
                             passes,
                             localHoistedShaders,
+                            localWrapperCmds,
                             compiledShaderCache,
                             visitedCmds);
                     }
@@ -2168,6 +2225,21 @@ internal static class PreSkinChainBuilder
                                 compiledShaderCache[prod.Section.Name] = compiled;
                             }
 
+                            IReadOnlyList<IniStmtNode>? wrappedDriver = null;
+                            if (!string.IsNullOrWhiteSpace(activeBeginWrapperCmd)
+                                && meg.FindSection(activeBeginWrapperCmd) is { } beginFound)
+                            {
+                                var folded = FoldBoneWrapperStatements(
+                                    beginFound.Section.Statements,
+                                    origBoneAliases,
+                                    transientBoneResources,
+                                    prod.UsesStructuredBones48);
+                                if (folded.Count > 0)
+                                {
+                                    wrappedDriver = folded;
+                                }
+                            }
+
                             localHoistedShaders.Add(prod.Section.Name);
                             passes.Add(new V4BonePaletteRewritePass(
                                 StartVertex: start,
@@ -2176,7 +2248,8 @@ internal static class PreSkinChainBuilder
                                 RewriteShaderSectionName: prod.Section.Name,
                                 CompiledRewriteCsRelPath: compiled.RelPath,
                                 EmittedRewriteShaderSection: compiled.SanitizedSec,
-                                RequiredExtraResources: compiled.ExtraResources));
+                                RequiredExtraResources: compiled.ExtraResources,
+                                WrappedDriverStatements: wrappedDriver));
                         }
                         else
                         {
@@ -2196,7 +2269,138 @@ internal static class PreSkinChainBuilder
         }
     }
 
+    private static bool CommandListRestoresOrigBoneAlias(IReadOnlyList<IniStmtNode> stmts, HashSet<string> origBoneAliases)
+    {
+        foreach (var st in DrawLoweringPass.EnumerateAllStmts(stmts))
+        {
+            if (st is IniAssignmentStmt a
+                && a.LeftTarget.Trim().Equals("vs-t0", StringComparison.OrdinalIgnoreCase))
+            {
+                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (origBoneAliases.Contains(rhs))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static List<IniStmtNode> FoldBoneWrapperStatements(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> origBoneAliases,
+        HashSet<string> transientBoneResources,
+        bool usesBones48)
+    {
+        var result = new List<IniStmtNode>();
+        foreach (var st in stmts)
+        {
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (lhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)
+                    || rhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)
+                    || origBoneAliases.Contains(lhs)
+                    || transientBoneResources.Contains(lhs))
+                {
+                    continue;
+                }
+                result.Add(a);
+            }
+            else if (st is IniRunStmt r)
+            {
+                result.Add(r);
+            }
+            else if (st is IniIfChainStmt ic)
+            {
+                // Static-fold DX11 `vs-t0->format / stride / size` predicates based on our chosen DX12 bridge layout.
+                var foldedBranches = new List<IniIfBranch>();
+                var takenUnconditional = false;
+                foreach (var br in ic.Branches)
+                {
+                    if (takenUnconditional) break;
+                    var cond = br.ConditionRaw;
+                    if (string.IsNullOrWhiteSpace(cond))
+                    {
+                        var body = FoldBoneWrapperStatements(br.Body, origBoneAliases, transientBoneResources, usesBones48);
+                        if (foldedBranches.Count == 0)
+                        {
+                            result.AddRange(body);
+                            takenUnconditional = true;
+                        }
+                        else if (body.Count > 0)
+                        {
+                            foldedBranches.Add(br with { Body = body });
+                        }
+                        continue;
+                    }
+
+                    var eval = TryStaticFoldVsT0Condition(cond, usesBones48, out var rewrittenCond);
+                    if (eval == false)
+                    {
+                        continue;
+                    }
+                    var foldedBody = FoldBoneWrapperStatements(br.Body, origBoneAliases, transientBoneResources, usesBones48);
+                    if (eval == true)
+                    {
+                        if (foldedBranches.Count == 0)
+                        {
+                            result.AddRange(foldedBody);
+                            takenUnconditional = true;
+                        }
+                        else if (foldedBody.Count > 0)
+                        {
+                            foldedBranches.Add(new IniIfBranch(br.LineNumber, null, null, foldedBody));
+                            takenUnconditional = true;
+                        }
+                    }
+                    else if (foldedBody.Count > 0)
+                    {
+                        foldedBranches.Add(new IniIfBranch(br.LineNumber, rewrittenCond, null, foldedBody));
+                    }
+                }
+
+                if (foldedBranches.Count > 0)
+                {
+                    result.Add(ic with { Branches = foldedBranches });
+                }
+            }
+        }
+        return result;
+    }
+
+    private static bool? TryStaticFoldVsT0Condition(string rawCond, bool usesBones48, out string rewrittenCond)
+    {
+        var c = rawCond;
+        // Fold `vs-t0->format == 2` (DXGI_FORMAT_R32G32B32A32_FLOAT) -> 1 for Typed, 0 for Structured48.
+        c = Regex.Replace(c, @"\bvs-t0->format\s*==\s*2\b", usesBones48 ? "0" : "1", RegexOptions.IgnoreCase);
+        c = Regex.Replace(c, @"\bvs-t0->stride\s*==\s*48\b", usesBones48 ? "1" : "0", RegexOptions.IgnoreCase);
+        c = Regex.Replace(c, @"\bvs-t0->stride\s*==\s*16\b", "0", RegexOptions.IgnoreCase);
+        // Fold `vs-t0->size >= N` / `<= M` guards to true (PreSkin bridge guarantees valid palette size).
+        c = Regex.Replace(c, @"\(\s*vs-t0->size\s*(?:>=|<=|>|<|==)\s*\d+\s*\)", "1", RegexOptions.IgnoreCase);
+        c = Regex.Replace(c, @"\bvs-t0->size\s*(?:>=|<=|>|<|==)\s*\d+\b", "1", RegexOptions.IgnoreCase);
+
+        // Simplify trivial `&& 1` / `1 &&` conjunctions.
+        for (var pass = 0; pass < 4; pass++)
+        {
+            c = Regex.Replace(c, @"\s*&&\s*1\b", string.Empty);
+            c = Regex.Replace(c, @"\b1\s*&&\s*", string.Empty);
+            c = c.Trim();
+            if (c.StartsWith('(') && c.EndsWith(')') && !c[1..^1].Contains('('))
+            {
+                c = c[1..^1].Trim();
+            }
+        }
+
+        rewrittenCond = c;
+        if (c == "1") return true;
+        if (c == "0") return false;
+        return null;
+    }
+
     private static BoneRewriteShaderProducer? TryResolveBoneRewriteProducer(
+        ModExecutionGraph meg,
         ClassifiedCustomShaderInfo info,
         IniDocumentNode doc,
         IniSectionNode sec,
@@ -2205,11 +2409,13 @@ internal static class PreSkinChainBuilder
         var csRefl = info.StageReflections.FirstOrDefault(r => r.Stage == HlslStageKind.Compute);
         if (csRefl is null) return null;
 
-        string? origSlot = null;
-        string? outSlot = null;
-        string? outRes = null;
-        var origIsStructured = false;
-        var outIsStructured = false;
+        var vsT0Rebound = meg.FlowContext.VsT0ReboundResources;
+        var typedOrigSlots = new List<string>();
+        var struct48OrigSlots = new List<string>();
+        var otherOrigSlots = new List<string>();
+        var typedOutSlots = new List<(string Slot, string Res)>();
+        var struct48OutSlots = new List<(string Slot, string Res)>();
+        var otherOutSlots = new List<(string Slot, string Res)>();
 
         foreach (var a in EnumeratePreDispatchAssignments(sec.Statements))
         {
@@ -2224,36 +2430,90 @@ internal static class PreSkinChainBuilder
                         && b.Kind == HlslResourceKind.Texture
                         && b.Dimension == HlslSrvDimension.Buffer))
                 {
-                    origSlot ??= lhs;
+                    if (!typedOrigSlots.Contains(lhs)) typedOrigSlots.Add(lhs);
                 }
                 else if (csRefl.BoundResources.Any(b =>
                              b.BindPoint == tSlot
                              && b.Kind == HlslResourceKind.Structured))
                 {
-                    origSlot ??= lhs;
-                    origIsStructured = true;
+                    // Distinguish stride-48 `Bone` vs stride-16 `float4` if multiple structured inputs exist.
+                    if (lhs.EndsWith("32", StringComparison.Ordinal) || csRefl.BoundResources.Any(b => b.BindPoint == tSlot && b.Name.Contains("2", StringComparison.Ordinal)))
+                    {
+                        if (!struct48OrigSlots.Contains(lhs)) struct48OrigSlots.Add(lhs);
+                    }
+                    else
+                    {
+                        if (!otherOrigSlots.Contains(lhs)) otherOrigSlots.Add(lhs);
+                    }
                 }
             }
             else if (lhs.StartsWith("cs-u", StringComparison.Ordinal)
                      && uint.TryParse(lhs[4..], out var uSlot)
                      && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
             {
+                // Skip persistent state UAVs (e.g. `ResourceMPhysicsBody1State`) that are never rebound to `vs-t0`.
+                if (vsT0Rebound is { Count: > 0 } && !vsT0Rebound.Contains(rhs))
+                {
+                    continue;
+                }
+
                 if (csRefl.BoundResources.Any(b =>
                         b.BindPoint == uSlot
                         && b.Kind == HlslResourceKind.UavRwTyped
                         && b.Dimension == HlslSrvDimension.Buffer))
                 {
-                    outSlot ??= lhs;
-                    outRes ??= rhs;
+                    typedOutSlots.Add((lhs, rhs));
                 }
                 else if (csRefl.BoundResources.Any(b =>
                              b.BindPoint == uSlot
                              && b.Kind == HlslResourceKind.UavRwStructured))
                 {
-                    outSlot ??= lhs;
-                    outRes ??= rhs;
-                    outIsStructured = true;
+                    var stride = meg.Resources.TryGetValue(rhs, out var rn)
+                                 && rn.Properties.TryGetValue("stride", out var stStr)
+                                 && int.TryParse(stStr, out var stVal)
+                        ? stVal
+                        : 48;
+                    if (stride == 48)
+                    {
+                        struct48OutSlots.Add((lhs, rhs));
+                    }
+                    else
+                    {
+                        otherOutSlots.Add((lhs, rhs));
+                    }
                 }
+            }
+        }
+
+        // Prefer Typed Buffer<float4> (matches generic_dx12_palette_to_dx11_bones.cso directly),
+        // then StructuredBuffer stride=48 (matches generic_dx12_palette_to_dx11_bones48.cso).
+        string? origSlot = null;
+        string? outSlot = null;
+        string? outRes = null;
+        var usesStructured48 = false;
+
+        if (typedOrigSlots.Count > 0 && typedOutSlots.Count > 0)
+        {
+            origSlot = typedOrigSlots[0];
+            (outSlot, outRes) = typedOutSlots[0];
+            usesStructured48 = false;
+        }
+        else if ((struct48OrigSlots.Count > 0 || otherOrigSlots.Count > 0) && struct48OutSlots.Count > 0)
+        {
+            origSlot = struct48OrigSlots.Count > 0 ? struct48OrigSlots[0] : otherOrigSlots[0];
+            (outSlot, outRes) = struct48OutSlots[0];
+            usesStructured48 = true;
+        }
+        else
+        {
+            var anyOrig = typedOrigSlots.Concat(struct48OrigSlots).Concat(otherOrigSlots).FirstOrDefault();
+            var anyOut = typedOutSlots.Concat(struct48OutSlots).Concat(otherOutSlots).FirstOrDefault();
+            if (anyOrig is not null && !string.IsNullOrEmpty(anyOut.Slot))
+            {
+                origSlot = anyOrig;
+                outSlot = anyOut.Slot;
+                outRes = anyOut.Res;
+                usesStructured48 = struct48OutSlots.Any(x => x.Slot == outSlot);
             }
         }
 
@@ -2262,7 +2522,23 @@ internal static class PreSkinChainBuilder
             return null;
         }
 
-        return new BoneRewriteShaderProducer(info, doc, sec, origSlot, outSlot, outRes, UsesStructuredBones48: origIsStructured && outIsStructured);
+        var altOrig = new HashSet<string>(
+            typedOrigSlots.Concat(struct48OrigSlots).Concat(otherOrigSlots).Where(s => !s.Equals(origSlot, StringComparison.OrdinalIgnoreCase)),
+            StringComparer.OrdinalIgnoreCase);
+        var altOut = new HashSet<string>(
+            typedOutSlots.Concat(struct48OutSlots).Concat(otherOutSlots).Select(x => x.Slot).Where(s => !s.Equals(outSlot, StringComparison.OrdinalIgnoreCase)),
+            StringComparer.OrdinalIgnoreCase);
+
+        return new BoneRewriteShaderProducer(
+            info,
+            doc,
+            sec,
+            origSlot,
+            outSlot,
+            outRes,
+            UsesStructuredBones48: usesStructured48,
+            AlternateOrigSlots: altOrig.Count > 0 ? altOrig : null,
+            AlternateOutSlots: altOut.Count > 0 ? altOut : null);
     }
 
     private static (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)? BuildSanitizedBoneRewriteShader(
@@ -2289,16 +2565,55 @@ internal static class PreSkinChainBuilder
             return null;
         }
 
+        // Identify local slot-backup aliases (`ResourceSaveT10 = ref cs-t10`) so save/restore boilerplate is dropped cleanly.
+        var slotBackupAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var st in DrawLoweringPass.EnumerateAllStmts(prod.Section.Statements))
+        {
+            if (st is IniAssignmentStmt a)
+            {
+                var lhs = a.LeftTarget.Trim();
+                var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                if (lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase) && CsSlotRegex.IsMatch(rhs))
+                {
+                    slotBackupAliases.Add(lhs);
+                }
+            }
+        }
+
         var extraResources = new List<string>();
         var sanitizedStmts = new List<IniStmtNode>
         {
             new IniAssignmentStmt(prod.Section.StartLine, IniStmtPhase.Normal, "cs", compiledRel, CleanTargetExpr: compiledRel)
         };
 
+        var boundOrigEmitted = false;
         var hitDispatch = false;
         foreach (var st in prod.Section.Statements)
         {
-            if (st is IniAssignmentStmt a)
+            if (st is IniIfChainStmt ic)
+            {
+                // Fold DX11 multi-layout `if vs-t0->format / stride` selection blocks into a single direct binding.
+                var touchesVsT0Layout = ic.Branches.Any(b =>
+                    !string.IsNullOrWhiteSpace(b.ConditionRaw)
+                    && b.ConditionRaw.Contains("vs-t0->", StringComparison.OrdinalIgnoreCase));
+                if (touchesVsT0Layout)
+                {
+                    if (!boundOrigEmitted)
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(ic.LineNumber, IniStmtPhase.Normal, prod.InputOrigBonesSlot, "__PB_DX11_ORIG_BONES__", CleanTargetExpr: "__PB_DX11_ORIG_BONES__"));
+                        if (prod.AlternateOrigSlots is not null)
+                        {
+                            foreach (var alt in prod.AlternateOrigSlots)
+                            {
+                                sanitizedStmts.Add(new IniAssignmentStmt(ic.LineNumber, IniStmtPhase.Normal, alt, "null", CleanTargetExpr: "null"));
+                            }
+                        }
+                        boundOrigEmitted = true;
+                    }
+                    continue;
+                }
+            }
+            else if (st is IniAssignmentStmt a)
             {
                 var lhs = a.LeftTarget.Trim();
                 var lowerLhs = lhs.ToLowerInvariant();
@@ -2306,23 +2621,41 @@ internal static class PreSkinChainBuilder
                 {
                     continue;
                 }
+                if (slotBackupAliases.Contains(lhs))
+                {
+                    continue;
+                }
 
                 var rhs = CleanResourceToken(a.CleanTargetExpr ?? a.RightRawValue) ?? (a.CleanTargetExpr ?? a.RightRawValue).Trim();
                 if (CsSlotRegex.IsMatch(lhs))
                 {
-                    if (hitDispatch || a.Phase == IniStmtPhase.Post)
+                    if (hitDispatch || a.Phase == IniStmtPhase.Post || slotBackupAliases.Contains(rhs))
                     {
                         sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Post, lhs, "null", CleanTargetExpr: "null"));
                         continue;
                     }
                     if (lhs.Equals(prod.InputOrigBonesSlot, StringComparison.OrdinalIgnoreCase))
                     {
-                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "__PB_DX11_ORIG_BONES__", CleanTargetExpr: "__PB_DX11_ORIG_BONES__"));
+                        if (!boundOrigEmitted)
+                        {
+                            sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "__PB_DX11_ORIG_BONES__", CleanTargetExpr: "__PB_DX11_ORIG_BONES__"));
+                            boundOrigEmitted = true;
+                        }
+                        continue;
+                    }
+                    if (prod.AlternateOrigSlots is not null && prod.AlternateOrigSlots.Contains(lhs))
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "null", CleanTargetExpr: "null"));
                         continue;
                     }
                     if (lhs.Equals(prod.OutputBonesSlot, StringComparison.OrdinalIgnoreCase))
                     {
                         sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "__PB_DX11_OUT_BONES__", CleanTargetExpr: "__PB_DX11_OUT_BONES__"));
+                        continue;
+                    }
+                    if (prod.AlternateOutSlots is not null && prod.AlternateOutSlots.Contains(lhs))
+                    {
+                        sanitizedStmts.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, lhs, "null", CleanTargetExpr: "null"));
                         continue;
                     }
                     if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))

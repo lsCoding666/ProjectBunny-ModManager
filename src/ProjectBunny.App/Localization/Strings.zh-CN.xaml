@@ -128,6 +128,7 @@
     <sys:String x:Key="Loc_AutoDisableConflictsOn">启用 Mod 时自动停用冲突 Mod</sys:String>
     <sys:String x:Key="Loc_AutoDisableConflictsOff">允许冲突 Mod 同时启用（仅提示不自动停用）</sys:String>
     <sys:String x:Key="Loc_ConverterEngineLabel">DX11 → DX12 自动移植引擎（V4 图编译器支持自定义 HLSL / ShaderRegex / SM6 DXIL）</sys:String>
+    <sys:String x:Key="Loc_TextureCompressionLabel">自动贴图压缩（转换超大 8K / 未压缩贴图时自动降显存与带宽，保留 sRGB 与 UI 清晰度）</sys:String>
     <sys:String x:Key="Loc_StagingEngineTooltip">切换免 AI 自动转换引擎（V4 图编译 / 智能双擎 / V3 经典）</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOn">游戏崩溃时提示上报脱敏摘要</sys:String>
     <sys:String x:Key="Loc_CrashReportPromptOff">关闭游戏崩溃自动检测提示</sys:String>
@@ -183,6 +184,11 @@
     <sys:String x:Key="Loc_CliDesc">独立控制台程序 pbmm.exe 与管理器共享配置，支持 --json 输出与标准退出码，可供 port-dx12-mods 等技能直接调用：</sys:String>
     <sys:String x:Key="Loc_CopyPathBtn">复制路径</sys:String>
     <sys:String x:Key="Loc_CliExamples">常用命令：pbmm status --json | pbmm capture-mode on|off --json | pbmm capture --json | pbmm pending list --json | pbmm install &lt;zip&gt; --enable --json | pbmm pending mark &lt;id&gt; --status installed --json</sys:String>
+    <sys:String x:Key="Loc_McpHeader">MCP 服务接入（供 Claude / Cursor / Antigravity 等 AI Agent）</sys:String>
+    <sys:String x:Key="Loc_McpDesc">pbmm.exe mcp 提供标准 stdio MCP Server（内置 14 个 pb_* 工具：Mod 管理、V4 转换、衣橱、附加 DLL 注入排序/模式、DLSS5/MFG 路线、全局设置与热重载）。无需开启管理器窗口；若同时开启管理器，外部修改会自动热刷新界面。</sys:String>
+    <sys:String x:Key="Loc_CopyMcpConfigBtn">复制完整 MCP 配置</sys:String>
+    <sys:String x:Key="Loc_CopyMcpEntryBtn">仅复制 Server 片段</sys:String>
+    <sys:String x:Key="Loc_McpHint">提示：将上方 JSON 粘贴到 Agent 客户端的 MCP 配置文件（如 mcp.json / claude_desktop_config.json），并安装配套技能 projectbunny-manager 即可直接使用。</sys:String>
 
     <!-- ModDetailsDialog -->
     <sys:String x:Key="Loc_ModDetailsNoPreview">暂无封面预览图</sys:String>

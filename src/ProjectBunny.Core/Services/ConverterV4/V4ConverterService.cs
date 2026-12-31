@@ -63,7 +63,12 @@ public sealed class V4ConverterService
             return ConvertUiTexturePackToDx12Zip(megForUi, uiPlan!, outputZipPath, options);
         }
 
-        var (meg, analysis, plan) = BuildGraphAndMatch(vfs, sourcePath, options.CharacterOverride, options.SkinOverride);
+        var (meg, analysis, plan) = BuildGraphAndMatch(
+            vfs,
+            sourcePath,
+            options.CharacterOverride,
+            options.SkinOverride,
+            options.TextureCompression);
         var report = analysis.Report;
 
         if (report.Readiness == AutoConvertReadiness.AlreadyDx12)
@@ -244,18 +249,23 @@ public sealed class V4ConverterService
             var v4Summary = v4Report.PrecompiledSm6ShaderCount > 0
                 ? $"，预编译 {v4Report.PrecompiledSm6ShaderCount} 个签名 SM6 着色器"
                 : string.Empty;
+            var texOptHint = v4Report.TextureOptimization is { } texOpt
+                             && (texOpt.Tier1MipStrippedCount > 0 || texOpt.Tier2Bc7EncodedCount > 0)
+                ? $"，贴图压缩 {texOpt.OriginalBytes / (1024.0 * 1024.0):F1}→{texOpt.OptimizedBytes / (1024.0 * 1024.0):F1} MB (-{texOpt.SavedPercent:F0}%)"
+                : string.Empty;
             var learnedHint = learnedCount > 0
                 ? $" 已自动学习 {learnedCount} 个 DX11→DX12 哈希映射写入本地指纹库。"
                 : string.Empty;
 
             return new AutoConvertResult(
                 true,
-                $"已通过 V4 图编译器转换为 DX12 安装包（命中 {profile.DisplayName} / {skin.DisplayName}，共转换 {report.MatchedMeshCount} 个网格{v4Summary}，通过零错误自检）。{learnedHint}",
+                $"已通过 V4 图编译器转换为 DX12 安装包（命中 {profile.DisplayName} / {skin.DisplayName}，共转换 {report.MatchedMeshCount} 个网格{v4Summary}{texOptHint}，通过零错误自检）。{learnedHint}",
                 outZipFull,
                 report.MatchedSkin,
                 report,
                 diag,
-                warnings);
+                warnings,
+                v4Report.TextureOptimization);
         }
         finally
         {
@@ -370,7 +380,8 @@ public sealed class V4ConverterService
         ModSourceVfs vfs,
         string sourcePath,
         string? characterOverride,
-        string? skinOverride)
+        string? skinOverride,
+        TextureCompressionMode textureCompression = TextureCompressionMode.Off)
     {
         var meg = ModExecutionGraph.Build(vfs, sourcePath);
         if (!meg.HasActiveInis || meg.AnyDx12)
@@ -393,6 +404,8 @@ public sealed class V4ConverterService
         SaveRestoreEliminationPass.Apply(meg);
         ZzmiExternalFrameworkPass.Apply(meg);
         PrintTextOverlayPass.Apply(meg);
+        ShaderRegexInlinePsPass.Apply(meg);
+        ShaderRegexAlbedoBakePass.Apply(meg, TextureSemanticAnalyzer.ResolveAlbedoBakeMaxDim(textureCompression));
         UnsupportedEffectPruner.Apply(meg);
         PreSkinChainBuilder.Apply(meg);
         OffscreenBakeBuilder.Apply(meg);
@@ -413,6 +426,7 @@ public sealed class V4ConverterService
             .Select(s => s.Name)
             .Concat(meg.EmittedStandaloneMorphShaderSections.Select(s => s.Name))
             .Concat(meg.EmittedUiOverlayShaderSections.Select(s => s.Name))
+            .Concat(meg.EmittedInlinePsShaderSections.Select(s => s.Name))
             .ToList();
 
         // Phase 1: Analyze AST directly without BuildNormalizedOverlayVfs -> Dx11ModFrontend.Parse round-trip.

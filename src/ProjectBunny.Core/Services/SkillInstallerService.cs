@@ -459,12 +459,12 @@ public sealed class SkillInstallerService
                 backupDir = targetDir + ".bak-" + Guid.NewGuid().ToString("N");
                 try
                 {
-                    Directory.Move(targetDir, backupDir);
+                    MoveDirectoryWithRetry(targetDir, backupDir);
                 }
                 catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
                 {
                     // On Windows, Directory.Move fails with Access Denied / Sharing Violation when Explorer,
-                    // an IDE file watcher, or a terminal holds an open handle inside targetDir.
+                    // an IDE file watcher, AV scanner, or a terminal holds an open handle inside targetDir.
                     // Fall back to in-place file synchronization so installation still succeeds cleanly.
                     SyncDirectoryInPlace(stageDir, targetDir);
                     return;
@@ -474,20 +474,64 @@ public sealed class SkillInstallerService
 
         try
         {
-            Directory.Move(stageDir, targetDir);
-            if (backupDir is not null && Directory.Exists(backupDir))
+            MoveDirectoryWithRetry(stageDir, targetDir);
+            TryDeleteDirectoryBestEffort(backupDir);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Restore the previous target directory before falling back to in-place copy.
+            if (backupDir is not null && Directory.Exists(backupDir) && !Directory.Exists(targetDir))
             {
-                ClearReadOnlyAttributes(backupDir);
-                Directory.Delete(backupDir, recursive: true);
+                try
+                {
+                    MoveDirectoryWithRetry(backupDir, targetDir);
+                }
+                catch
+                {
+                    // If restore fails, SyncDirectoryInPlace below will recreate targetDir from stageDir.
+                }
             }
+
+            // On Windows, AV real-time scanners / indexers / IDE watchers often hold a temporary handle
+            // inside stageDir right after files are copied, causing Directory.Move(stageDir, targetDir)
+            // to throw IOException ("Access to the path is denied"). In-place copy only needs read access
+            // on stageDir and succeeds cleanly in that case.
+            SyncDirectoryInPlace(stageDir, targetDir);
+            TryDeleteDirectoryBestEffort(backupDir);
+        }
+    }
+
+    private static void MoveDirectoryWithRetry(string sourceDir, string destinationDir, int maxAttempts = 5)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(sourceDir, destinationDir);
+                return;
+            }
+            catch (Exception ex) when (attempt < maxAttempts && ex is UnauthorizedAccessException or IOException)
+            {
+                Thread.Sleep(attempt * 60);
+            }
+        }
+    }
+
+    private static void TryDeleteDirectoryBestEffort(string? dir)
+    {
+        if (dir is null || !Directory.Exists(dir))
+        {
+            return;
+        }
+
+        try
+        {
+            ClearReadOnlyAttributes(dir);
+            Directory.Delete(dir, recursive: true);
         }
         catch
         {
-            if (backupDir is not null && Directory.Exists(backupDir) && !Directory.Exists(targetDir))
-            {
-                Directory.Move(backupDir, targetDir);
-            }
-            throw;
+            // Best-effort cleanup; do not fail a completed install due to a late scanner lock.
         }
     }
 

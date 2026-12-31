@@ -29,6 +29,11 @@ public sealed class AppSettings
     public const string EngineModeV3 = "V3";
     public const string DefaultConverterEngineMode = EngineModeV4;
 
+    public const string TextureCompressionOff = "Off";
+    public const string TextureCompressionBalanced = "Balanced";
+    public const string TextureCompressionCompact = "Compact";
+    public const string DefaultTextureCompressionMode = TextureCompressionOff;
+
     public static string DefaultPendingModsDirectory => ResolveDefaultPendingModsDirectory();
     public static string DefaultCharacterCatalogPath => ResolveDefaultCharacterCatalogPath();
 
@@ -56,6 +61,7 @@ public sealed class AppSettings
     public int ItemsPerPage { get; set; } = 18;
     public bool AutoCheckV3Gate { get; set; } = true;
     public string ConverterEngineMode { get; set; } = DefaultConverterEngineMode; // V4 | Auto | V3
+    public string TextureCompressionMode { get; set; } = DefaultTextureCompressionMode; // Off | Balanced | Compact
     public bool EnableExtraDllInjection { get; set; } = false;
     public List<ExtraDllEntry> ExtraDllEntries { get; set; } = [];
     public string ActiveGraphicsRouteId { get; set; } = string.Empty;
@@ -86,6 +92,37 @@ public sealed class AppSettings
 
     [JsonIgnore]
     public string ResolvedConverterEngineMode => NormalizeConverterEngineMode(ConverterEngineMode);
+
+    [JsonIgnore]
+    public string ResolvedTextureCompressionModeKey => NormalizeTextureCompressionMode(TextureCompressionMode);
+
+    [JsonIgnore]
+    public TextureCompressionMode ResolvedTextureCompressionMode => ParseTextureCompressionMode(TextureCompressionMode);
+
+    public static string NormalizeTextureCompressionMode(string? raw)
+    {
+        var trimmed = raw?.Trim();
+        if (string.Equals(trimmed, TextureCompressionBalanced, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "4k", StringComparison.OrdinalIgnoreCase))
+        {
+            return TextureCompressionBalanced;
+        }
+        if (string.Equals(trimmed, TextureCompressionCompact, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "low", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "2k", StringComparison.OrdinalIgnoreCase))
+        {
+            return TextureCompressionCompact;
+        }
+        return TextureCompressionOff;
+    }
+
+    public static TextureCompressionMode ParseTextureCompressionMode(string? raw) =>
+        NormalizeTextureCompressionMode(raw) switch
+        {
+            TextureCompressionBalanced => Models.TextureCompressionMode.Balanced,
+            TextureCompressionCompact => Models.TextureCompressionMode.Compact,
+            _ => Models.TextureCompressionMode.Off
+        };
 
     public static string NormalizeConverterEngineMode(string? raw)
     {

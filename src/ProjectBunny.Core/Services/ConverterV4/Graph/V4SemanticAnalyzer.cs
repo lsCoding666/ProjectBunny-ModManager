@@ -113,6 +113,7 @@ internal static class V4SemanticAnalyzer
         var hlslNames = new List<string>();
         var uiOverlayShaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var gsShaderVfsPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var uiTextGsVfsPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var gsStrippedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var customLbsSkinShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var customLbsStrippedCommandLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -194,9 +195,17 @@ internal static class V4SemanticAnalyzer
                             var gsMatch = Regex.Match(body, @"^[ \t]*gs[ \t]*=[ \t]*(?!null\b)([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
                             if (gsMatch.Success)
                             {
-                                gsStrippedShaders.Add(sec.Name);
                                 var gsVfs = vfs.ResolvePath(baseDir, gsMatch.Groups[1].Value.Trim());
-                                if (gsVfs is not null) gsShaderVfsPaths.Add(gsVfs);
+                                if (HlslDx12Shim.Is2dUiOverlayShader(sec.Name, body))
+                                {
+                                    uiOverlayShaders[sec.Name] = body;
+                                    if (gsVfs is not null) uiTextGsVfsPaths.Add(gsVfs);
+                                }
+                                else
+                                {
+                                    gsStrippedShaders.Add(sec.Name);
+                                    if (gsVfs is not null) gsShaderVfsPaths.Add(gsVfs);
+                                }
                             }
                             else if (HlslDx12Shim.Is2dUiOverlayShader(sec.Name, body))
                             {
@@ -529,6 +538,20 @@ internal static class V4SemanticAnalyzer
                     }
                     pendingSkinTexIbHashes.Add(hash);
                 }
+                else if (Regex.IsMatch(effectiveBody, @"^[ \t]*run[ \t]*=[ \t]*CommandList(?!\\(?:ZZMI|PB|SlotFix|RabbitFX|TTL|KatMatcapFX)\\)[A-Za-z0-9_.\-\\]+", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+                         && !sec.Name.EndsWith("IB", StringComparison.OrdinalIgnoreCase)
+                         && !sec.Name.EndsWith("Blend", StringComparison.OrdinalIgnoreCase)
+                         && !sec.Name.EndsWith("Position", StringComparison.OrdinalIgnoreCase)
+                         && !sec.Name.EndsWith("Texcoord", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Cross-INI subpart texture/commandlist override omitting `match_first_index = 0`
+                    // (e.g. `[TextureOverrideJanedoeSkinHairHairA]` calling `run = CommandListHair` from another INI).
+                    pendingSkinTexIbHashes.Clear();
+                    pendingSkinTexGroupConsumed = false;
+                    var draw = new IbDrawInfo(iniPath, sec.Name, effectiveBody, hash, 0, null, null, vb1, false, []);
+                    ibDraws.Add(draw);
+                    ibDrawSources[draw] = [sec];
+                }
             }
         }
 
@@ -610,6 +633,23 @@ internal static class V4SemanticAnalyzer
                 constantsSections,
                 keySections,
                 normalizedProbes);
+        }
+
+        // Keep sibling compute shaders sharing the exact same .hlsl file as a Present 2D UI GS text pipeline
+        // (e.g. CustomShaderFormatText + CustomShaderDrawText in Text.hlsl) natively inside Present!
+        if (uiTextGsVfsPaths.Count > 0)
+        {
+            foreach (var (csKey, csEntry) in customComputeShaders.ToList())
+            {
+                var csM = Regex.Match(csEntry.Body, @"^[ \t]*cs[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+                if (!csM.Success) continue;
+                var csVfs = vfs.ResolvePath(csEntry.BaseDir, csM.Groups[1].Value.Trim());
+                if (csVfs is not null && uiTextGsVfsPaths.Contains(csVfs))
+                {
+                    uiOverlayShaders[csKey] = csEntry.Body;
+                    customComputeShaders.Remove(csKey);
+                }
+            }
         }
 
         // Strip sibling compute shaders sharing the exact same .hlsl file as a Geometry-Shader text pipeline.

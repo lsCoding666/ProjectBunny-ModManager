@@ -14,7 +14,7 @@
 | `src/ProjectBunny.App/` | WPF 桌面端（`ProjectBunnyModManager.exe`）：已装 Mod 管理（含置顶「功能工具（全局）」分类）、GameBanana 浏览器、PendingMods 下载转换队列（含磁盘预检缓存）、角色指纹库 UI、热重载与设置 |
 | `src/ProjectBunny.Cli/` | 命令行工具（`pbmm.exe`）：供脚本/AI Skill 调用（`status`、`convert --converter v4`、`pending`、`profile probe/learn/promote`、`capture`、`install`、`reload`、`skill` 等） |
 | `tests/ProjectBunny.Core.Tests/` | xUnit 单元测试（当前基线 **290 项全通过**，覆盖 Converter V4 图编译器、UI 贴图包转换、四阶段管线测试与 Golden Snapshot 回归） |
-| `profiles/` | 内置角色皮肤指纹库（唯一数据源 SSOT；当前 **68 标准角色 / 100 套皮肤 / 762 部位** + `index.json`，另保留旧格式参考 `eldreda-body.json`） |
+| `profiles/` | 内置角色皮肤指纹库（唯一数据源 SSOT；当前 **68 标准角色 / 103 套皮肤 / 807 部位** + `index.json`，另保留旧格式参考 `eldreda-body.json`） |
 | `scripts/` | 维护与门禁脚本（含 `check-profiles-release-gate.ps1` 发版前指纹回流门禁） |
 | `bundled-skills/port-dx12-mods/` | 随发布包分发的 AI 移植技能与通用 DX12 着色器 |
 | `publish/` | 单文件发布产物与 4 件套运行时（`runtime/d3d12.dll`、`dxcompiler.dll`、`dxil.dll`、`runtime-meta.json`） |

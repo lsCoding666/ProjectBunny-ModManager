@@ -432,6 +432,21 @@ internal sealed record RfxDrawOp(
 
 internal sealed record RfxResetOp : LoweredDrawOp;
 
+internal sealed record KmcParamOp(
+    string PbVarOrResource,
+    string ValueExpr) : LoweredDrawOp;
+
+internal sealed record KmcClearOp : LoweredDrawOp;
+
+internal sealed record KmcSetParamsOp : LoweredDrawOp;
+
+internal sealed record KmcDrawOp(
+    int? Count,
+    int Start = 0,
+    int BaseVertex = 0) : LoweredDrawOp;
+
+internal sealed record KmcResetOp : LoweredDrawOp;
+
 internal sealed record RunOp(
     LoweredDrawPhase Phase,
     string TargetSection) : LoweredDrawOp;
