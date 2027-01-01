@@ -569,7 +569,7 @@ public sealed class Dx12ModService
             "\r\n" +
             "cbuffer UnityGlobalCB : register(b0)\r\n" +
             "{\r\n" +
-            "    float4 cb0[132];\r\n" +
+            "    float4 cb0[122];\r\n" +
             "};\r\n" +
             "\r\n" +
             "float4 SampleBilinearClamp(Texture2D<float4> tex, float2 uv)\r\n" +
@@ -617,9 +617,9 @@ public sealed class Dx12ModService
             "float4 main(\r\n" +
             "    float4 svPos   : SV_Position,\r\n" +
             "    float4 uv0     : TEXCOORD0,\r\n" +
-            "    float4 tSpace0 : TEXCOORD2,\r\n" +
-            "    float4 tSpace1 : TEXCOORD3,\r\n" +
-            "    float4 tSpace2 : TEXCOORD4) : SV_Target0\r\n" +
+            "    float4 tSpaceN : TEXCOORD2,\r\n" +
+            "    float4 tSpaceT : TEXCOORD3,\r\n" +
+            "    float4 tSpaceB : TEXCOORD4) : SV_Target0\r\n" +
             "{\r\n" +
             "    float4 P0 = IniParams.Load(int2(500, 0)); // x=blendMode, y=opacity, z=strength, w=maskOpacity\r\n" +
             "    float4 P1 = IniParams.Load(int2(501, 0)); // x=hasMask, y=hasNormal\r\n" +
@@ -638,9 +638,14 @@ public sealed class Dx12ModService
             "    if (alpha <= 0.001)\r\n" +
             "        discard;\r\n" +
             "\r\n" +
-            "    float3 T = tSpace0.xyz;\r\n" +
-            "    float3 B = tSpace1.xyz;\r\n" +
-            "    float3 N = tSpace2.xyz;\r\n" +
+            "    // ZZZ @toonFragment VS->PS interpolator layout (verified across all 15 ZZZ 3.4 PS DXIL dumps):\r\n" +
+            "    //   TEXCOORD2.xyz = World Normal (N),    TEXCOORD2.w = worldPos.x\r\n" +
+            "    //   TEXCOORD3.xyz = World Tangent (T),   TEXCOORD3.w = worldPos.y\r\n" +
+            "    //   TEXCOORD4.xyz = World Bitangent (B), TEXCOORD4.w = worldPos.z\r\n" +
+            "    // Note: keep all PS inputs matched to VS outputs so CompilePsAdaptedToUpstreamStage can adapt every VS variant.\r\n" +
+            "    float3 N = tSpaceN.xyz;\r\n" +
+            "    float3 T = tSpaceT.xyz;\r\n" +
+            "    float3 B = tSpaceB.xyz;\r\n" +
             "    float nLen = dot(N, N);\r\n" +
             "    float3 N_world;\r\n" +
             "    if (nLen > 1.0e-6)\r\n" +
@@ -649,9 +654,11 @@ public sealed class Dx12ModService
             "        if (P1.y > 0.5 && dot(T, T) > 1.0e-6 && dot(B, B) > 1.0e-6)\r\n" +
             "        {\r\n" +
             "            float4 nm = SampleBilinearWrap(NormalTex, uv0.xy);\r\n" +
-            "            float2 nxy = nm.rg * 2.0 - 1.0;\r\n" +
+            "            float2 nxy = saturate(nm.rg) * 2.0 - (256.0 / 255.0);\r\n" +
             "            float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));\r\n" +
-            "            N_world = normalize(T * nxy.x + B * nxy.y + N * nz);\r\n" +
+            "            float3 nRaw = T * nxy.x + B * nxy.y + N * nz;\r\n" +
+            "            float nrLen = dot(nRaw, nRaw);\r\n" +
+            "            N_world = nrLen > 1.0e-6 ? nRaw * rsqrt(nrLen) : N;\r\n" +
             "        }\r\n" +
             "        else\r\n" +
             "        {\r\n" +
@@ -664,17 +671,14 @@ public sealed class Dx12ModService
             "    }\r\n" +
             "\r\n" +
             "    // Extract column-major unity_MatrixV 3x3 rotation columns across ZZZ 3.4 PS cb0 layouts:\r\n" +
-            "    // - Overworld @toonFragment PS: MatrixV columns at cb0[117..119], _WorldSpaceCameraPos at cb0[53]\r\n" +
-            "    // - Studio / Character Select @toonFragment PS: MatrixV columns at cb0[127..129] (or 119..121), _WorldSpaceCameraPos at cb0[55]\r\n" +
+            "    // - Overworld @toonFragment PS (03d28b7e, 1fac259c, 32b7f5e3, d5eaa4e6): MatrixV at cb0[117..119], camPos at cb0[53]\r\n" +
+            "    // - Studio / Character Select @toonFragment PS (36b2c3c3, bfff7864):     MatrixV at cb0[119..121], camPos at cb0[55]\r\n" +
             "    float3 c0A = cb0[117].xyz, c1A = cb0[118].xyz, c2A = cb0[119].xyz;\r\n" +
             "    bool validA = abs(dot(c0A, c0A) - 1.0) < 0.05 && abs(dot(c1A, c1A) - 1.0) < 0.05 && abs(dot(c2A, c2A) - 1.0) < 0.05\r\n" +
             "               && abs(dot(c0A, c1A)) < 0.05 && abs(dot(c0A, c2A)) < 0.05 && abs(dot(c1A, c2A)) < 0.05;\r\n" +
-            "    float3 c0B = cb0[127].xyz, c1B = cb0[128].xyz, c2B = cb0[129].xyz;\r\n" +
+            "    float3 c0B = cb0[119].xyz, c1B = cb0[120].xyz, c2B = cb0[121].xyz;\r\n" +
             "    bool validB = abs(dot(c0B, c0B) - 1.0) < 0.05 && abs(dot(c1B, c1B) - 1.0) < 0.05 && abs(dot(c2B, c2B) - 1.0) < 0.05\r\n" +
             "               && abs(dot(c0B, c1B)) < 0.05 && abs(dot(c0B, c2B)) < 0.05 && abs(dot(c1B, c2B)) < 0.05;\r\n" +
-            "    float3 c0C = cb0[119].xyz, c1C = cb0[120].xyz, c2C = cb0[121].xyz;\r\n" +
-            "    bool validC = abs(dot(c0C, c0C) - 1.0) < 0.05 && abs(dot(c1C, c1C) - 1.0) < 0.05 && abs(dot(c2C, c2C) - 1.0) < 0.05\r\n" +
-            "               && abs(dot(c0C, c1C)) < 0.05 && abs(dot(c0C, c2C)) < 0.05 && abs(dot(c1C, c2C)) < 0.05;\r\n" +
             "    float2 nViewXY;\r\n" +
             "    if (validA)\r\n" +
             "    {\r\n" +
@@ -684,14 +688,10 @@ public sealed class Dx12ModService
             "    {\r\n" +
             "        nViewXY = N_world.x * c0B.xy + N_world.y * c1B.xy + N_world.z * c2B.xy;\r\n" +
             "    }\r\n" +
-            "    else if (validC)\r\n" +
-            "    {\r\n" +
-            "        nViewXY = N_world.x * c0C.xy + N_world.y * c1C.xy + N_world.z * c2C.xy;\r\n" +
-            "    }\r\n" +
             "    else\r\n" +
             "    {\r\n" +
             "        // Smooth camera-position view basis fallback (never use screen-space worldPos derivatives, which cause per-triangle faceting).\r\n" +
-            "        float3 wp = float3(tSpace0.w, tSpace1.w, tSpace2.w);\r\n" +
+            "        float3 wp = float3(tSpaceN.w, tSpaceT.w, tSpaceB.w);\r\n" +
             "        float3 camPos = (dot(cb0[53].xyz, cb0[53].xyz) > 1.0e-4 && abs(cb0[53].w) < 1.5) ? cb0[53].xyz : cb0[55].xyz;\r\n" +
             "        float3 toCam = camPos - wp;\r\n" +
             "        float3 V = dot(toCam, toCam) > 1.0e-6 ? normalize(toCam) : N_world;\r\n" +

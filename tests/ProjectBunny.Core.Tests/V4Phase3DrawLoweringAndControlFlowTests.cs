@@ -2023,11 +2023,20 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
                 Assert.DoesNotContain($"{kmcSec}\r\nalias_scope = draw", coreText);
             }
 
-            // 4. Shader must read column-major unity_MatrixV across both Overworld (117..119) and Studio (127..129)
-            // cb0 layouts, and must NEVER fall back to `ddx(wp)` / `ddy(wp)` (which causes per-triangle faceted shine).
-            Assert.Contains("float4 cb0[132];", kmcHlsl);
+            // 4. Shader must read TEXCOORD2=N, TEXCOORD3=T, TEXCOORD4=B (matching ZZZ @toonFragment DXIL),
+            //    read column-major unity_MatrixV across Overworld (117..119) and Studio (119..121),
+            //    and must NEVER fall back to `ddx(wp)` / `ddy(wp)` (which causes per-triangle faceted shine).
+            Assert.Contains("float4 cb0[122];", kmcHlsl);
+            Assert.Contains("float4 tSpaceN : TEXCOORD2,", kmcHlsl);
+            Assert.Contains("float4 tSpaceT : TEXCOORD3,", kmcHlsl);
+            Assert.Contains("float4 tSpaceB : TEXCOORD4)", kmcHlsl);
+            Assert.DoesNotContain("SV_IsFrontFace", kmcHlsl);
+            Assert.Contains("float3 N = tSpaceN.xyz;", kmcHlsl);
+            Assert.Contains("float3 T = tSpaceT.xyz;", kmcHlsl);
+            Assert.Contains("float3 B = tSpaceB.xyz;", kmcHlsl);
             Assert.Contains("cb0[117].xyz", kmcHlsl);
-            Assert.Contains("cb0[127].xyz", kmcHlsl);
+            Assert.Contains("cb0[119].xyz", kmcHlsl);
+            Assert.DoesNotContain("cb0[127].xyz", kmcHlsl);
             Assert.Contains("N_world.x * c0A.xy + N_world.y * c1A.xy + N_world.z * c2A.xy", kmcHlsl);
             Assert.Contains("N_world.x * c0B.xy + N_world.y * c1B.xy + N_world.z * c2B.xy", kmcHlsl);
             Assert.DoesNotContain("ddx(", kmcHlsl);
