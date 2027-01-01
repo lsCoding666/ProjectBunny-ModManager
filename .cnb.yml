@@ -28,11 +28,80 @@ main:
               GH_API_URL="https://api.github.com/repos/${GH_REPO}/releases/latest"
             fi
 
-            curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 60 \
-              -H "Accept: application/vnd.github+json" \
-              -H "User-Agent: cnb-release-sync" \
-              "${GH_API_URL}" \
-              -o "${WORKDIR}/gh-release.json"
+            GH_TOK="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+            API_OK="false"
+            if [ -n "${GH_TOK}" ]; then
+              if curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: cnb-release-sync" \
+                -H "Authorization: Bearer ${GH_TOK}" \
+                "${GH_API_URL}" \
+                -o "${WORKDIR}/gh-release.json" && jq -e '.tag_name and (.tag_name | length > 0)' "${WORKDIR}/gh-release.json" >/dev/null 2>&1; then
+                API_OK="true"
+              fi
+            else
+              if curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 45 \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: cnb-release-sync" \
+                "${GH_API_URL}" \
+                -o "${WORKDIR}/gh-release.json" && jq -e '.tag_name and (.tag_name | length > 0)' "${WORKDIR}/gh-release.json" >/dev/null 2>&1; then
+                API_OK="true"
+              fi
+            fi
+
+            if [ "${API_OK}" != "true" ]; then
+              echo "GitHub REST API unavailable/rate-limited; falling back to GitHub web release page..." >&2
+              WEB_HTML="${WORKDIR}/gh-release.html"
+              WEB_EXP="${WORKDIR}/gh-release.expanded.html"
+              if [ -n "${TARGET_TAG:-}" ] && [ "${TARGET_TAG}" != "latest" ]; then
+                WEB_TAG="${TARGET_TAG}"
+                curl -fsSL -L --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 \
+                  -H "User-Agent: cnb-release-sync" \
+                  "https://github.com/${GH_REPO}/releases/tag/${WEB_TAG}" \
+                  -o "${WEB_HTML}"
+              else
+                FINAL_URL="$(curl -fsSL -L --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 \
+                  -H "User-Agent: cnb-release-sync" \
+                  -o "${WEB_HTML}" \
+                  -w '%{url_effective}' \
+                  "https://github.com/${GH_REPO}/releases/latest")"
+                WEB_TAG="$(printf '%s' "${FINAL_URL}" | sed -nE 's|.*/releases/tag/([^/?#]+).*|\1|p' | head -n 1)"
+                if [ -z "${WEB_TAG}" ] && [ -s "${WEB_HTML}" ]; then
+                  WEB_TAG="$(grep -oE '/releases/tag/[^"/?#<>[:space:]]+' "${WEB_HTML}" | head -n 1 | sed -E 's|^/releases/tag/||' || true)"
+                fi
+              fi
+              if [ -z "${WEB_TAG}" ]; then
+                echo "ERROR: Could not resolve GitHub release tag via API or web fallback." >&2
+                exit 1
+              fi
+              if curl -fsSL -L --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 \
+                -H "User-Agent: cnb-release-sync" \
+                "https://github.com/${GH_REPO}/releases/expanded_assets/${WEB_TAG}" \
+                -o "${WEB_EXP}" 2>/dev/null; then
+                cat "${WEB_EXP}" >> "${WEB_HTML}"
+              fi
+              WEB_ASSETS_JSON="$(grep -oE 'href=["'\''](/[^"'\'']+/releases/download/[^"'\'']+)["'\'']' "${WEB_HTML}" \
+                | sed -E 's/^href=["'\'']([^"'\'']+)["'\'']$/\1/' \
+                | sed 's/&amp;/\&/g' \
+                | sort -u \
+                | jq -R -s '
+                    split("\n")
+                    | map(select(length > 0))
+                    | map({
+                        name: (split("/")[-1] | split("?")[0] | split("#")[0]),
+                        size: 0,
+                        content_type: "application/octet-stream",
+                        browser_download_url: ("https://github.com" + .)
+                      })
+                  ')"
+              jq -n \
+                --arg tag "${WEB_TAG}" \
+                --arg name "Project Bunny DX12 Mod Manager ${WEB_TAG}" \
+                --arg pub "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+                --argjson assets "${WEB_ASSETS_JSON}" \
+                '{tag_name: $tag, name: $name, published_at: $pub, body: "", assets: $assets}' \
+                > "${WORKDIR}/gh-release.json"
+            fi
 
             RELEASE_TAG="$(jq -r '.tag_name // empty' "${WORKDIR}/gh-release.json")"
             RELEASE_NAME="$(jq -r '.name // .tag_name // empty' "${WORKDIR}/gh-release.json")"
