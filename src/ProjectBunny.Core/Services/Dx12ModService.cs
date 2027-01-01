@@ -569,7 +569,7 @@ public sealed class Dx12ModService
             "\r\n" +
             "cbuffer UnityGlobalCB : register(b0)\r\n" +
             "{\r\n" +
-            "    float4 cb0[128];\r\n" +
+            "    float4 cb0[132];\r\n" +
             "};\r\n" +
             "\r\n" +
             "float4 SampleBilinearClamp(Texture2D<float4> tex, float2 uv)\r\n" +
@@ -663,35 +663,67 @@ public sealed class Dx12ModService
             "        N_world = float3(0.0, 0.0, 1.0);\r\n" +
             "    }\r\n" +
             "\r\n" +
-            "    float3 camR = cb0[123].xyz;\r\n" +
-            "    float3 camU = cb0[124].xyz;\r\n" +
-            "    float rLen = dot(camR, camR);\r\n" +
-            "    float uLen = dot(camU, camU);\r\n" +
+            "    // Extract column-major unity_MatrixV 3x3 rotation columns across ZZZ 3.4 PS cb0 layouts:\r\n" +
+            "    // - Overworld @toonFragment PS: MatrixV columns at cb0[117..119], _WorldSpaceCameraPos at cb0[53]\r\n" +
+            "    // - Studio / Character Select @toonFragment PS: MatrixV columns at cb0[127..129] (or 119..121), _WorldSpaceCameraPos at cb0[55]\r\n" +
+            "    float3 c0A = cb0[117].xyz, c1A = cb0[118].xyz, c2A = cb0[119].xyz;\r\n" +
+            "    bool validA = abs(dot(c0A, c0A) - 1.0) < 0.05 && abs(dot(c1A, c1A) - 1.0) < 0.05 && abs(dot(c2A, c2A) - 1.0) < 0.05\r\n" +
+            "               && abs(dot(c0A, c1A)) < 0.05 && abs(dot(c0A, c2A)) < 0.05 && abs(dot(c1A, c2A)) < 0.05;\r\n" +
+            "    float3 c0B = cb0[127].xyz, c1B = cb0[128].xyz, c2B = cb0[129].xyz;\r\n" +
+            "    bool validB = abs(dot(c0B, c0B) - 1.0) < 0.05 && abs(dot(c1B, c1B) - 1.0) < 0.05 && abs(dot(c2B, c2B) - 1.0) < 0.05\r\n" +
+            "               && abs(dot(c0B, c1B)) < 0.05 && abs(dot(c0B, c2B)) < 0.05 && abs(dot(c1B, c2B)) < 0.05;\r\n" +
+            "    float3 c0C = cb0[119].xyz, c1C = cb0[120].xyz, c2C = cb0[121].xyz;\r\n" +
+            "    bool validC = abs(dot(c0C, c0C) - 1.0) < 0.05 && abs(dot(c1C, c1C) - 1.0) < 0.05 && abs(dot(c2C, c2C) - 1.0) < 0.05\r\n" +
+            "               && abs(dot(c0C, c1C)) < 0.05 && abs(dot(c0C, c2C)) < 0.05 && abs(dot(c1C, c2C)) < 0.05;\r\n" +
             "    float2 nViewXY;\r\n" +
-            "    if (abs(rLen - 1.0) < 0.1 && abs(uLen - 1.0) < 0.1)\r\n" +
+            "    if (validA)\r\n" +
             "    {\r\n" +
-            "        nViewXY = float2(dot(N_world, camR), dot(N_world, camU));\r\n" +
+            "        nViewXY = N_world.x * c0A.xy + N_world.y * c1A.xy + N_world.z * c2A.xy;\r\n" +
+            "    }\r\n" +
+            "    else if (validB)\r\n" +
+            "    {\r\n" +
+            "        nViewXY = N_world.x * c0B.xy + N_world.y * c1B.xy + N_world.z * c2B.xy;\r\n" +
+            "    }\r\n" +
+            "    else if (validC)\r\n" +
+            "    {\r\n" +
+            "        nViewXY = N_world.x * c0C.xy + N_world.y * c1C.xy + N_world.z * c2C.xy;\r\n" +
             "    }\r\n" +
             "    else\r\n" +
             "    {\r\n" +
+            "        // Smooth camera-position view basis fallback (never use screen-space worldPos derivatives, which cause per-triangle faceting).\r\n" +
             "        float3 wp = float3(tSpace0.w, tSpace1.w, tSpace2.w);\r\n" +
-            "        float3 dx = ddx(wp);\r\n" +
-            "        float3 dy = -ddy(wp);\r\n" +
-            "        float3 fR = dot(dx, dx) > 1.0e-8 ? normalize(dx) : float3(1.0, 0.0, 0.0);\r\n" +
-            "        float3 fU = dot(dy, dy) > 1.0e-8 ? normalize(dy) : float3(0.0, 1.0, 0.0);\r\n" +
+            "        float3 camPos = (dot(cb0[53].xyz, cb0[53].xyz) > 1.0e-4 && abs(cb0[53].w) < 1.5) ? cb0[53].xyz : cb0[55].xyz;\r\n" +
+            "        float3 toCam = camPos - wp;\r\n" +
+            "        float3 V = dot(toCam, toCam) > 1.0e-6 ? normalize(toCam) : N_world;\r\n" +
+            "        float3 worldUp = abs(V.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(0.0, 0.0, 1.0);\r\n" +
+            "        float3 fR = normalize(cross(worldUp, V));\r\n" +
+            "        float3 fU = cross(V, fR);\r\n" +
             "        nViewXY = float2(dot(N_world, fR), dot(N_world, fU));\r\n" +
             "    }\r\n" +
             "\r\n" +
             "    float2 mcUV = saturate(nViewXY * 0.5 + 0.5);\r\n" +
             "    mcUV.y = 1.0 - mcUV.y;\r\n" +
-            "    float3 mcCol = max(SampleBilinearClamp(MatcapTex, mcUV).rgb, 0.0) * max(P0.z, 0.0);\r\n" +
+            "    float str = (abs(P0.z) < 1.0e-6) ? 1.0 : max(P0.z, 0.0);\r\n" +
+            "    float3 mcCol = max(SampleBilinearClamp(MatcapTex, mcUV).rgb, 0.0) * str;\r\n" +
             "\r\n" +
+            "    // KatMatcapFX blend modes:\r\n" +
+            "    //   0 = Normal:   lerp(Dst, mcCol, alpha)       -> blend[0] = add one inv_src_alpha, ret = (mcCol*alpha, alpha)\r\n" +
+            "    //   1 = Add:      Dst + mcCol * alpha           -> blend[0] = add one inv_src_alpha, ret = (mcCol*alpha, 0)\r\n" +
+            "    //   2 = Screen:   Dst + (mcCol*alpha)*(1 - Dst) -> blend[0] = add inv_dest_color one, ret = (saturate(mcCol*alpha), 0)\r\n" +
+            "    //   3 = Multiply: Dst * lerp(1, mcCol, alpha)   -> blend[0] = add zero src_color, ret = (lerp(1, mcCol, alpha), 1)\r\n" +
+            "    if (P0.x >= 2.5)\r\n" +
+            "    {\r\n" +
+            "        return float4(max(lerp(float3(1.0, 1.0, 1.0), mcCol, alpha), 0.0), 1.0);\r\n" +
+            "    }\r\n" +
+            "    if (P0.x >= 1.5)\r\n" +
+            "    {\r\n" +
+            "        return float4(saturate(mcCol * alpha), 0.0);\r\n" +
+            "    }\r\n" +
             "    if (P0.x >= 0.5)\r\n" +
             "    {\r\n" +
             "        return float4(mcCol * alpha, 0.0);\r\n" +
             "    }\r\n" +
-            "    float lum = saturate(max(mcCol.r, max(mcCol.g, mcCol.b)));\r\n" +
-            "    return float4(mcCol * alpha, lum * alpha);\r\n" +
+            "    return float4(mcCol * alpha, alpha);\r\n" +
             "}\r\n";
         WriteAuxOrCheck(Path.Combine(coreShadersDir, "pb_kmc_apply.hlsl"), utf8NoBom.GetBytes(kmcApplyPs));
 
@@ -966,15 +998,15 @@ public sealed class Dx12ModService
             "global $rfx_base = 0\r\n" +
             "global $rfx_auto = 0\r\n" +
             "global $rfx_cutout_ready = 0\r\n" +
-            "global $kmc_blend1 = 0.0\r\n" +
+            "global $kmc_blend1 = 1.0\r\n" +
             "global $kmc_op1 = 0.0\r\n" +
             "global $kmc_str1 = 1.0\r\n" +
             "global $kmc_mask_op1 = 1.0\r\n" +
-            "global $kmc_blend2 = 0.0\r\n" +
+            "global $kmc_blend2 = 1.0\r\n" +
             "global $kmc_op2 = 0.0\r\n" +
             "global $kmc_str2 = 1.0\r\n" +
             "global $kmc_mask_op2 = 1.0\r\n" +
-            "global $kmc_blend3 = 0.0\r\n" +
+            "global $kmc_blend3 = 1.0\r\n" +
             "global $kmc_op3 = 0.0\r\n" +
             "global $kmc_str3 = 1.0\r\n" +
             "global $kmc_mask_op3 = 1.0\r\n" +
@@ -1048,22 +1080,16 @@ public sealed class Dx12ModService
             "format = DXGI_FORMAT_R16G16B16A16_FLOAT\r\n" +
             "\r\n" +
             "[ResourceKMCMc1]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceKMCMask1]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceKMCMc2]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceKMCMask2]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceKMCMc3]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceKMCMask3]\r\n" +
-            "alias_scope = draw\r\n" +
             "\r\n" +
             "[ResourceKMCSavedT3]\r\n" +
             "\r\n" +
@@ -2213,16 +2239,58 @@ public sealed class Dx12ModService
             "    drawindexed = $kmc_count, $kmc_start, $kmc_base\r\n" +
             "endif\r\n" +
             "\r\n" +
+            "[CustomShaderKMCApplyScreen]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_kmc_apply.hlsl\r\n" +
+            "depth_func = greater_equal\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = add inv_dest_color one\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[0] = all\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "if $kmc_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $kmc_count > 0\r\n" +
+            "    drawindexed = $kmc_count, $kmc_start, $kmc_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
+            "[CustomShaderKMCApplyMul]\r\n" +
+            "scope = caller\r\n" +
+            "ps = shaders\\pb_kmc_apply.hlsl\r\n" +
+            "depth_func = greater_equal\r\n" +
+            "depth_write_mask = zero\r\n" +
+            "blend[0] = add zero src_color\r\n" +
+            "alpha[0] = add zero one\r\n" +
+            "write_mask[0] = all\r\n" +
+            "write_mask[1] = 0\r\n" +
+            "write_mask[2] = 0\r\n" +
+            "write_mask[3] = 0\r\n" +
+            "write_mask[4] = 0\r\n" +
+            "write_mask[5] = 0\r\n" +
+            "write_mask[6] = 0\r\n" +
+            "write_mask[7] = 0\r\n" +
+            "if $kmc_auto == 1\r\n" +
+            "    drawindexed = auto\r\n" +
+            "elif $kmc_count > 0\r\n" +
+            "    drawindexed = $kmc_count, $kmc_start, $kmc_base\r\n" +
+            "endif\r\n" +
+            "\r\n" +
             "[CommandListKMCClear]\r\n" +
-            "$kmc_blend1 = 0.0\r\n" +
+            "$kmc_blend1 = 1.0\r\n" +
             "$kmc_op1 = 0.0\r\n" +
             "$kmc_str1 = 1.0\r\n" +
             "$kmc_mask_op1 = 1.0\r\n" +
-            "$kmc_blend2 = 0.0\r\n" +
+            "$kmc_blend2 = 1.0\r\n" +
             "$kmc_op2 = 0.0\r\n" +
             "$kmc_str2 = 1.0\r\n" +
             "$kmc_mask_op2 = 1.0\r\n" +
-            "$kmc_blend3 = 0.0\r\n" +
+            "$kmc_blend3 = 1.0\r\n" +
             "$kmc_op3 = 0.0\r\n" +
             "$kmc_str3 = 1.0\r\n" +
             "$kmc_mask_op3 = 1.0\r\n" +
@@ -2267,7 +2335,13 @@ public sealed class Dx12ModService
             "        y500 = $kmc_op1\r\n" +
             "        z500 = $kmc_str1\r\n" +
             "        w500 = $kmc_mask_op1\r\n" +
-            "        run = CustomShader\\PB\\KMCApply\r\n" +
+            "        if $kmc_blend1 >= 2.5\r\n" +
+            "            run = CustomShader\\PB\\KMCApplyMul\r\n" +
+            "        elif $kmc_blend1 >= 1.5\r\n" +
+            "            run = CustomShader\\PB\\KMCApplyScreen\r\n" +
+            "        else\r\n" +
+            "            run = CustomShader\\PB\\KMCApply\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
             "    if $kmc_op2 > 0.001 && Resource\\PB\\KMCMc2->width > 0\r\n" +
             "        ps-t3 = ref Resource\\PB\\KMCMc2\r\n" +
@@ -2281,7 +2355,13 @@ public sealed class Dx12ModService
             "        y500 = $kmc_op2\r\n" +
             "        z500 = $kmc_str2\r\n" +
             "        w500 = $kmc_mask_op2\r\n" +
-            "        run = CustomShader\\PB\\KMCApply\r\n" +
+            "        if $kmc_blend2 >= 2.5\r\n" +
+            "            run = CustomShader\\PB\\KMCApplyMul\r\n" +
+            "        elif $kmc_blend2 >= 1.5\r\n" +
+            "            run = CustomShader\\PB\\KMCApplyScreen\r\n" +
+            "        else\r\n" +
+            "            run = CustomShader\\PB\\KMCApply\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
             "    if $kmc_op3 > 0.001 && Resource\\PB\\KMCMc3->width > 0\r\n" +
             "        ps-t3 = ref Resource\\PB\\KMCMc3\r\n" +
@@ -2295,7 +2375,13 @@ public sealed class Dx12ModService
             "        y500 = $kmc_op3\r\n" +
             "        z500 = $kmc_str3\r\n" +
             "        w500 = $kmc_mask_op3\r\n" +
-            "        run = CustomShader\\PB\\KMCApply\r\n" +
+            "        if $kmc_blend3 >= 2.5\r\n" +
+            "            run = CustomShader\\PB\\KMCApplyMul\r\n" +
+            "        elif $kmc_blend3 >= 1.5\r\n" +
+            "            run = CustomShader\\PB\\KMCApplyScreen\r\n" +
+            "        else\r\n" +
+            "            run = CustomShader\\PB\\KMCApply\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
             "    if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
             "        ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +

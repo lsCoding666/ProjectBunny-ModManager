@@ -1955,6 +1955,8 @@ internal static class PreSkinChainBuilder
                 var localHoistedShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var localWrapperCmds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var compiledShaderCache = new Dictionary<string, (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)>(StringComparer.OrdinalIgnoreCase);
+                var resourceAliasSetup = new Dictionary<string, (IniAssignmentStmt Stmt, string TargetResource)>(StringComparer.OrdinalIgnoreCase);
+                var hoistedAliasHolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                 ScanDrawType1BonePasses(
                     drawType1Body,
@@ -1969,6 +1971,8 @@ internal static class PreSkinChainBuilder
                     localHoistedShaders,
                     localWrapperCmds,
                     compiledShaderCache,
+                    resourceAliasSetup,
+                    hoistedAliasHolders,
                     new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
                 if (!passes.Any(p => p.UsesRewrittenPalette))
@@ -2024,7 +2028,7 @@ internal static class PreSkinChainBuilder
 
                 var strippedTargets = new HashSet<string>(localHoistedShaders, StringComparer.OrdinalIgnoreCase);
                 strippedTargets.UnionWith(localWrapperCmds);
-                var cleanedStmts = StripHoistedBoneRewriteStatements(sec.Statements, strippedTargets, transientBoneResources);
+                var cleanedStmts = StripHoistedBoneRewriteStatements(sec.Statements, strippedTargets, transientBoneResources, hoistedAliasHolders);
                 meg.ReplaceSectionStatements(sec.Name, cleanedStmts);
             }
         }
@@ -2082,6 +2086,8 @@ internal static class PreSkinChainBuilder
         HashSet<string> localHoistedShaders,
         HashSet<string> localWrapperCmds,
         Dictionary<string, (string RelPath, IniSectionNode SanitizedSec, List<string> ExtraResources)> compiledShaderCache,
+        Dictionary<string, (IniAssignmentStmt Stmt, string TargetResource)> resourceAliasSetup,
+        HashSet<string> hoistedAliasHolders,
         HashSet<string> visitedCmds)
     {
         for (var idx = 0; idx < stmts.Count; idx++)
@@ -2118,6 +2124,13 @@ internal static class PreSkinChainBuilder
                             activeVsT0Res = nextActive;
                         }
                     }
+                    else if (visitedCmds.Count == 0
+                             && lhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                             && rhsClean.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                             && meg.Resources.ContainsKey(rhsClean))
+                    {
+                        resourceAliasSetup[lhs] = (a, rhsClean);
+                    }
                     break;
                 }
 
@@ -2152,6 +2165,8 @@ internal static class PreSkinChainBuilder
                                 localHoistedShaders,
                                 localWrapperCmds,
                                 compiledShaderCache,
+                                resourceAliasSetup,
+                                hoistedAliasHolders,
                                 visitedCmds);
                             if (producedByRes.Count > beforeCount)
                             {
@@ -2198,6 +2213,8 @@ internal static class PreSkinChainBuilder
                             localHoistedShaders,
                             localWrapperCmds,
                             compiledShaderCache,
+                            resourceAliasSetup,
+                            hoistedAliasHolders,
                             visitedCmds);
                     }
                     break;
@@ -2225,6 +2242,22 @@ internal static class PreSkinChainBuilder
                                 compiledShaderCache[prod.Section.Name] = compiled;
                             }
 
+                            var passExtraResources = new List<string>(compiled.ExtraResources);
+                            var setupDriverPrefix = new List<IniStmtNode>();
+                            foreach (var holderRes in compiled.ExtraResources)
+                            {
+                                if (resourceAliasSetup.TryGetValue(holderRes, out var aliasBinding))
+                                {
+                                    setupDriverPrefix.Add(aliasBinding.Stmt);
+                                    hoistedAliasHolders.Add(holderRes);
+                                    if (!passExtraResources.Contains(aliasBinding.TargetResource, StringComparer.OrdinalIgnoreCase))
+                                    {
+                                        passExtraResources.Add(aliasBinding.TargetResource);
+                                    }
+                                    meg.RetainedExtraResourceNames.Add(aliasBinding.TargetResource);
+                                }
+                            }
+
                             IReadOnlyList<IniStmtNode>? wrappedDriver = null;
                             if (!string.IsNullOrWhiteSpace(activeBeginWrapperCmd)
                                 && meg.FindSection(activeBeginWrapperCmd) is { } beginFound)
@@ -2234,10 +2267,20 @@ internal static class PreSkinChainBuilder
                                     origBoneAliases,
                                     transientBoneResources,
                                     prod.UsesStructuredBones48);
-                                if (folded.Count > 0)
+                                if (folded.Count > 0 || setupDriverPrefix.Count > 0)
                                 {
-                                    wrappedDriver = folded;
+                                    var combined = new List<IniStmtNode>(setupDriverPrefix.Count + folded.Count);
+                                    combined.AddRange(setupDriverPrefix);
+                                    combined.AddRange(folded);
+                                    wrappedDriver = combined;
                                 }
+                            }
+                            else if (setupDriverPrefix.Count > 0)
+                            {
+                                var combined = new List<IniStmtNode>(setupDriverPrefix.Count + 1);
+                                combined.AddRange(setupDriverPrefix);
+                                combined.Add(new IniRunStmt(d.LineNumber, IniStmtPhase.Normal, prod.Section.Name));
+                                wrappedDriver = combined;
                             }
 
                             localHoistedShaders.Add(prod.Section.Name);
@@ -2248,7 +2291,7 @@ internal static class PreSkinChainBuilder
                                 RewriteShaderSectionName: prod.Section.Name,
                                 CompiledRewriteCsRelPath: compiled.RelPath,
                                 EmittedRewriteShaderSection: compiled.SanitizedSec,
-                                RequiredExtraResources: compiled.ExtraResources,
+                                RequiredExtraResources: passExtraResources,
                                 WrappedDriverStatements: wrappedDriver));
                         }
                         else
@@ -2377,9 +2420,12 @@ internal static class PreSkinChainBuilder
         c = Regex.Replace(c, @"\bvs-t0->format\s*==\s*2\b", usesBones48 ? "0" : "1", RegexOptions.IgnoreCase);
         c = Regex.Replace(c, @"\bvs-t0->stride\s*==\s*48\b", usesBones48 ? "1" : "0", RegexOptions.IgnoreCase);
         c = Regex.Replace(c, @"\bvs-t0->stride\s*==\s*16\b", "0", RegexOptions.IgnoreCase);
-        // Fold `vs-t0->size >= N` / `<= M` guards to true (PreSkin bridge guarantees valid palette size).
-        c = Regex.Replace(c, @"\(\s*vs-t0->size\s*(?:>=|<=|>|<|==)\s*\d+\s*\)", "1", RegexOptions.IgnoreCase);
-        c = Regex.Replace(c, @"\bvs-t0->size\s*(?:>=|<=|>|<|==)\s*\d+\b", "1", RegexOptions.IgnoreCase);
+        // Fold `vs-t0->size >= N / $var` / `<= M / $var` guards to true (PreSkin bridge guarantees valid palette size).
+        const string sizeOperand = @"(?:[+-]?\d+(?:\.\d+)?|\$[A-Za-z_][A-Za-z0-9_\\.]*)";
+        c = Regex.Replace(c, $@"\(\s*vs-t0->size\s*(?:>=|<=|>|<|==|!=)\s*{sizeOperand}\s*\)", "1", RegexOptions.IgnoreCase);
+        c = Regex.Replace(c, $@"\bvs-t0->size\s*(?:>=|<=|>|<|==|!=)\s*{sizeOperand}", "1", RegexOptions.IgnoreCase);
+        c = Regex.Replace(c, $@"\(\s*{sizeOperand}\s*(?:>=|<=|>|<|==|!=)\s*vs-t0->size\s*\)", "1", RegexOptions.IgnoreCase);
+        c = Regex.Replace(c, $@"(?<!->){sizeOperand}\s*(?:>=|<=|>|<|==|!=)\s*vs-t0->size\b", "1", RegexOptions.IgnoreCase);
 
         // Simplify trivial `&& 1` / `1 &&` conjunctions.
         for (var pass = 0; pass < 4; pass++)
@@ -2684,7 +2730,8 @@ internal static class PreSkinChainBuilder
     private static List<IniStmtNode> StripHoistedBoneRewriteStatements(
         IReadOnlyList<IniStmtNode> stmts,
         HashSet<string> hoistedShaders,
-        HashSet<string> transientBoneResources)
+        HashSet<string> transientBoneResources,
+        HashSet<string>? hoistedAliasHolders = null)
     {
         var result = new List<IniStmtNode>(stmts.Count);
         foreach (var st in stmts)
@@ -2701,7 +2748,8 @@ internal static class PreSkinChainBuilder
                     if (lhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)
                         || rhs.Equals("vs-t0", StringComparison.OrdinalIgnoreCase)
                         || transientBoneResources.Contains(lhs)
-                        || transientBoneResources.Contains(rhs))
+                        || transientBoneResources.Contains(rhs)
+                        || (hoistedAliasHolders is not null && hoistedAliasHolders.Contains(lhs)))
                     {
                         continue;
                     }
@@ -2714,7 +2762,7 @@ internal static class PreSkinChainBuilder
                     var newBranches = new List<IniIfBranch>(ic.Branches.Count);
                     foreach (var br in ic.Branches)
                     {
-                        var cleanedBody = StripHoistedBoneRewriteStatements(br.Body, hoistedShaders, transientBoneResources);
+                        var cleanedBody = StripHoistedBoneRewriteStatements(br.Body, hoistedShaders, transientBoneResources, hoistedAliasHolders);
                         if (cleanedBody.Count > 0)
                         {
                             newBranches.Add(br with { Body = cleanedBody });

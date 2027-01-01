@@ -10,6 +10,8 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Resources\extensions-i18n-zh-CN.json" LogicalName="ProjectBunny.Core.Resources.extensions-i18n-zh-CN.json" />
+    <EmbeddedResource Include="Resources\SharedLibraries\KatJiggerPhysic\KatJiggerPhysic.ini" LogicalName="ProjectBunny.Core.Resources.SharedLibraries.KatJiggerPhysic.ini" />
+    <EmbeddedResource Include="Resources\SharedLibraries\KatJiggerPhysic\KatJiggerPhysic.hlsl" LogicalName="ProjectBunny.Core.Resources.SharedLibraries.KatJiggerPhysic.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SharpCompress" Version="0.50.12" />

@@ -1025,6 +1025,51 @@
             "0119b6ea"
           ],
           "dx12Vb1Hash": null
+        },
+        {
+          "partId": "Part5",
+          "displayName": "\u978B\u8DDF\u5200\u7FFC\u914D\u4EF6 (ShoeAC)",
+          "dx12IbHash": "13e68e0a",
+          "ranges": [
+            {
+              "subpartName": "Part5A",
+              "firstIndex": 0,
+              "indexCount": 1440,
+              "instances": 1,
+              "notes": null,
+              "materialGroup": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "943a90d03368f560",
+            "t0PositionHash": "e34624e7",
+            "t1BlendHash": "82ab3b9e",
+            "paletteSrvSlot": 2,
+            "blendStride": 4,
+            "threadsX": 64,
+            "boneCount": 2,
+            "originalVertexCount": 548
+          },
+          "knownDx11Hashes": [
+            "f7a304e8"
+          ],
+          "knownDx11VbHashes": [
+            "f038d9a5",
+            "aa4168d9",
+            "29a81e40"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "13e68e0a"
+          ],
+          "knownDx12T0Hashes": [
+            "e34624e7"
+          ],
+          "knownDx12T1Hashes": [
+            "82ab3b9e"
+          ],
+          "dx12Vb1Hash": "b95a5655"
         }
       ],
       "shaderFilters": [

@@ -106,6 +106,8 @@
 | **KB-095** | 含 DX11 SM5.0 DXBC `ShaderRegex` 实时丝袜/反照率引擎 + `MPhysics` 胸臀弹簧物理的复合角色 Mod 转换后丝袜与物理全部消失；接入实时视角菲涅尔插值后实机帧率从 80 FPS 暴跌至 28 FPS | ① DX11 混淆 DXBC `ShaderRegex`（改写 `o0` Albedo 及 `N·V` 菲涅尔）原先整段剥离，且 `BonePaletteRewriteCompute` 未识别 `MPhysics` 多布局骨骼弹簧物理 CS；② 性能暴跌由四层热路径叠加导致：`DX12NullGraphicsSrv` 单槽缓存抖动致 `dxcompiler.dll` 占 19.66%、`DX12CustomCompute` 每次调度 `CopyGlobals` 深拷贝 3000+ 字符串、`IndependentDrawCache` 拒绝持久 `RWTexture2D` 导致每帧全量重跑 `RunTextureOverride`、以及全分辨率辅助光学基纹理放大 4K 显存带宽 | 已根治（功能 + 28→70+ FPS 性能实机验证通过） | 实机验证（`fc6cd2` 挽昼·艾尔妲 `SunbringerMod(Eldreda)_Unfinished_(1).zip`） |
 | **KB-096** | 含 34 次方各向异性油光丝袜、10 贴图 `t72..t84` 屏幕空间 `ddx/ddy` 接缝边缘光及 RabbitFX 发光纹身的 DXBC `ShaderRegex` 角色 Mod，离屏 3 节点烘焙无法 1:1 复现像素级光照/高光/描边交互 | 离线 `RWTexture2D` 烘焙受限于预计算节点近似，无法实时访问主 PS 像素级 `ddx/ddy`、原生光照/法线/视角向量及多 MRT（`o0`/`o2.w`/Outline）与 RabbitFX 深度预通交互；且 ZZZ 3.4 新增多款描边 PS 未纳入全局目录 | 已根治（`PB_DXIL_INLINE_V2` 主路径，WARP `H7-38a/b` + 522/522 单测通过） | `eldredaol_v131.zip`、`fc6cd2` `SunbringerMod(Eldreda)_Unfinished_(1).zip` |
 | **KB-097** | 含 8K 超大贴图或未压缩 DDS/PNG 的角色 Mod 显存占用与 4K 带宽过高，但直接无差别缩放压缩会破坏 2D UI 清晰度、计算着色器锁维贴图、16-bit 精密贴图与 PNG sRGB/Linear 色彩空间 | Converter V4 缺乏按语义角色与管线依赖自动区分的可选贴图压缩引擎 | 已根治（默认 `Off`，可选 `Balanced` / `Compact`） | 8K / 未压缩 DDS & PNG 角色 Mod |
+| **KB-098** | 依赖外部共享物理库 `KatJiggerPhysic`（不随角色包附带）+ 10 通道多寄存器 `ShapeKey`（`cs-t51..t60`）+ 防御性 `KatMatcapFX\Clear` 的角色 Mod 转换报 12 个未解析变量与 `v3-skip-missing-draw`；手工合入物理库后胸臀物理仍不生效且前 4 个身材滑条错乱 | ① `KatJiggerPhysic` 规范要求角色包仅带 `MPhysics/*.buf` 不内置库文件，且 `PreSkinChainBuilder` 未静态折叠变量型 `vs-t0->size >= $minSize` 亦未提升调用前 `Resource\KatJiggerPhysic\* = ref ...` 占位绑定；② `HlslDx12Shim.BuildShapeKeyPipelines` 仅匹配 `cs-t5[1-9]`（漏 `t60`）且未按寄存器号区分多寄存器 `x70/x71/x72`；③ `BodyUsesKatMatcapFxTransitively` 误把单独 `Clear` 当作 KMC 绘制且 `PortIniValidator.HasTransitiveDraw` 漏认 `CommandList\PB\KMCDraw` | 已根治（内置合成 + 全量 525/525 单测通过） | 菲欧妮·蕾法爱菈 `Phoenix Midnight 1.1`（`phoenix_b667f.zip`） |
+| **KB-099** | `KatMatcapFX` 角色 Mod 实机残留三项问题：① 大世界油光/湿身/丝袜高光变成三角面「一格一格」分格；② 丝袜 `matcap_blend = 3`（Multiply）及省略 `blend` 的乳胶/油光发白或丝袜失效；③ 简「漪光夜曲」选角界面鞋跟刀翼未隐藏 | ① ZZZ 3.4 `@toonFragment` 存在角色展示（`cb0[127..129]`）与大世界（`cb0[117..119]`）两套**列主序** `unity_MatrixV` 布局，旧 `pb_kmc_apply.hlsl` 硬编码 `cb0[123..124]` 在大世界失配后回退 `ddx(wp)/ddy(wp)` 平面三角切向量导致逐三角面分格；② `pb_core.ini` 缺少 `blend = 2 (Screen)` / `3 (Multiply)` 独立混合 PSO、默认 `$kmc_blend = 0`（原版为 `1` Add），且 `[ResourceKMCMc1..3]` 误挂 `alias_scope = draw` 致 `KMCClear` 无法清零全局引用；③ [jane-doe.json](file:///d:/ProjectBunny-Test/ModManager/profiles/jane-doe.json)「漪光夜曲」漏收 1-bone 鞋跟刀翼配件 `ShoeAC`（DX11 `f7a304e8` → DX12 `Part5` `13e68e0a`） | 已根治（`pb_core.ini` + `jane-doe.json` + 527/527 单测通过） | 简·漪光夜曲 `44b326` `janedoe_sensual_rabbit.rar`、菲欧妮 `Phoenix Midnight 1.1` |
 
 ---
 
@@ -1784,6 +1786,46 @@
        - **16-bit 精密贴图保留**：仅对块压缩或未压缩 RGBA 类 2D 贴图执行策略，保留 `R16G16B16A16_FLOAT` 等高精度数据格式；
        - **PNG sRGB/Linear 槽位严格隔离**：依据语义角色（`Diffuse`/`FaceDiffuse`/`GlowMap` → sRGB；`NormalMap`/`LightMap`/`MaterialMap`/`FxMask` → Linear）决定色彩空间；未知角色拒绝猜测、直接原样保留。
 - **适用边界**：默认关闭（`Off`），仅在用户显式启用 `Balanced` 或 `Compact` 时生效；不影响任何 2D UI/字体包及未超过阈值的常规 BC7 贴图。
+
+### KB-098：外部共享物理库 `KatJiggerPhysic` 内置自动合成与引用提升、多寄存器 10+ 通道 `ShapeKey` 精确映射及 `KMCClear`/`KMCDraw` 边界加固
+
+- **实机症状**（代表样本：菲欧妮·蕾法爱菈 `Phoenix Midnight 1.1` `phoenix_b667f.zip`，GameBanana `#732787`）：
+  1. 直接转换原包失败，报 12 个 `v3-unresolved-namespace-var`（`$\KatJiggerPhysic\spring*`）与 1 个 `v3-skip-missing-draw`（`[TextureOverride_Face_FaceA_1Draw]`）；
+  2. 手工将外部 `KatJiggerPhysic` 目录合入后，产出的 `port_v2.ini` 中胸/臀步态弹簧物理在 DX12 下恒不触发，`MPhysics/*.buf` 未随包拷入，且 10 个身材滑条中的 `Big_Breast / Small_Breast / ASS / Waist_Corset` 被错绑为乳头与孕肚变量、`PREGNANT.buf` 丢失。
+- **根本原因**：
+  1. `KatJiggerPhysic`（底层即 64 槽共享 `MPhysicsEngine`）要求角色作者不得在角色包内重复打包库文件，仅随包提供 `MPhysics/*.{config,centroids,hull_leg}.buf`；同时 `PreSkinChainBuilder.TryStaticFoldVsT0Condition` 仅折叠数字字面量 `vs-t0->size >= \d+`（未覆盖变量 `vs-t0->size >= $minSize`，在 DX12 Compute PreSkin 下 `vs-t0->size == 0` 恒假），且 `ScanDrawType1BonePasses` 未捕获 `DispatchBegin` 前对空占位资源 `Resource\KatJiggerPhysic\{Config,Centroids,HullLeg} = ref Resource...` 的绑定；
+  2. `HlslDx12Shim.BuildShapeKeyPipelines` 正则 `^cs-t(5[1-9])` 漏收 `cs-t60+`，且按 `LastOrDefault(p => p.Comp == expectedComp)` 忽略寄存器号导致 `x72/y72/z71/w71` 覆盖 `x70..w70`；
+  3. `DrawLoweringPass.BodyUsesKatMatcapFxTransitively` 将仅调用防御性 `CommandList\KatMatcapFX\Clear` 的 `FaceA` 误判为启用 KMC 叠加绘制，且 `PortIniValidator.HasTransitiveDraw` 漏将 `CommandList\PB\KMCDraw` 计入有效传递绘制。
+- **通用修复方案**：
+  1. **共享物理库自动合成与 PreSkin 引用提升**（[`ModSourceVfs.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/ModSourceVfs.cs)、[`ModExecutionGraph.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/ModExecutionGraph.cs)、[`PreSkinChainBuilder.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/PreSkinChainBuilder.cs)）：内置标准 `KatJiggerPhysic.ini/.hlsl` 嵌入式资源，当源包引用 `KatJiggerPhysic` 且未自带 `namespace = KatJiggerPhysic` 时自动注入 VFS；`TryStaticFoldVsT0Condition` 支持 `$var` 操作数折叠，`ScanDrawType1BonePasses` 自动捕获并提升跨命名空间资源占位 `ref` 绑定与目标 `.buf` 资产。
+  2. **多寄存器 10+ 通道 `ShapeKey` 映射**（[`HlslDx12Shim.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Converter/HlslDx12Shim.cs)）：扩展槽位匹配至 `cs-t51..t99`，按出现序提取 `distinctRegs` 并以 `(regGroup = (slot - 51) / 4, comp = (slot - 51) % 4)` 精确配对多寄存器权重表达式。
+  3. **`KMCClear` / `KMCDraw` 降级与校验**（[`DrawLoweringPass.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Graph/DrawLoweringPass.cs)、[`PortIniValidator.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/PortIniValidator.cs)）：`BodyUsesKatMatcapFxTransitively` 不再将纯 `Clear` 视为 KMC 绘制（`LowerRunStmt` 独立转译 `KMCClear`），`PortIniValidator` 将 `CommandList\PB\KMCDraw` 与 `$\PB\kmc_auto/_count` 纳入传递绘制识别。
+  4. **回归单测**：在 [`V4BonePhysicsRewriteTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4BonePhysicsRewriteTests.cs) 新增 3 项单测（全量 **525 / 525 通过**）。
+- **适用边界**：通用覆盖所有调用外部 `KatJiggerPhysic` 共享物理库、使用 `>=10` 通道多寄存器 `ShapeKey` 以及含防御性 `KatMatcapFX\Clear` / `KMCDraw` 的 DX11 角色 Mod。
+
+### KB-099：大世界 `KatMatcapFX` 油光三角面分格、`Multiply`/`Screen` 丝袜混合与 `alias_scope` 残留、以及简「漪光夜曲」鞋跟刀翼 `ShoeAC` 补齐
+
+- **实机症状**（代表样本：`44b326` 简·漪光夜曲 `janedoe_sensual_rabbit.rar` & 菲欧妮 `Phoenix Midnight 1.1` `phoenix_b667f.zip`）：
+  1. 简在大世界场景下，腿部/丝袜与身体的油光（MatCap）高光变成「一格一格」的多边形三角面网格（角色展示界面相对不明显）；
+  2. 简「漪光夜曲」在选角/展示界面高跟鞋后跟上的红黑刀翼配件未被隐藏；
+  3. 菲欧妮开启丝袜（`$pantyhose = 1`）时薄黑丝不生效/发白泛亮（注：若测试者在 `< v3.2.0` 的旧版管理器与旧 `d3d12.dll` 上单独导入新 Mod ZIP，还会因缺少 `pb_core.ini` KMC 管线与 `StructuredBuffer` 清零修复而同时复现 2D 菜单大字乱码与 KMC 完全无响应）。
+- **取证与排查过程**：
+  1. **反汇编 ZZZ 3.4 全部 15 个 `@toonFragment` 像素着色器**：
+     - 角色展示/选角 PS（`36b2c3c37e57ca47`、`2be89314d8642787`、`bfff786484e2c872`、`6edb4566066ba8fb`）：`_WorldSpaceCameraPos` 位于 `cb0[55]`，`unity_MatrixV` 三列旋转向量按**列主序**存放在 `cb0[127..129]`（面部另有 `cb0[119..121]`）；
+     - 大世界 PS（`03d28b7ecbf725d9`、`00813d7ef6eb358a`、`1fac259c32de9969`、`32b7f5e35fa1f857`、`d5eaa4e63f38129d`）：`_WorldSpaceCameraPos` 移至 `cb0[53]`，`unity_MatrixV` 三列移至 `cb0[117..119]`；
+     - 旧版 `pb_kmc_apply.hlsl` 硬编码声明 `cb0[128]` 并读取 `cb0[123..124]`，在大世界恒失配落入 `ddx(wp)` / `-ddy(wp)` 回退分支。由于 `wp` 在每个几何三角面上线性插值，`ddx(wp)` 严格平行于平坦三角面（法线 `N_flat`），与平滑插值顶点法线 `N_world` 点积后在每个三角面中心恒为 `0`、向三边线性偏折，直接在曲面上印出逐三角面的「一格一格」亮斑。
+  2. **拆解菲欧妮丝袜贴图与 `KatMatcapFX.ini` 四种混合方程**：
+     - 菲欧妮 `Pantyhose_d6ab34.dds` 实际为深酒红近黑薄纱底图（均值 RGB `(12, 6, 6)`），靠 `$\PB\kmc_blend1 = 3`（Multiply 正片叠底 `Stocking_MC1.dds`，中心 `(244,242,239)`、边缘 `(147,141,140)`）压暗轮廓并叠加 `kmc_blend2 = 1`（Add 高光 `Stocking_MC2.dds`）；
+     - 旧 `pb_core.ini` 仅有单一 `blend[0] = add one inv_src_alpha` 且 `P0.x >= 0.5` 一律按 Additive 输出 `float4(mcCol * alpha, 0)`，把 `Multiply (3)` 错算成 `Dst + Stocking_MC1` 导致黑丝整片发白泛亮；
+     - 同时核对 DX11 `KatMatcapFX.ini`（L168–183）确认 `$matcap{1..3}_blend` 原生默认值为 `1`（Add，而非 `0` Normal），`strength == 0` 时回退 `1.0`；且 `[ResourceKMCMc1..3]` / `KMCMask1..3` 原先声明了 `alias_scope = draw`，一旦首次 `KMCApply` 阻塞 `IndependentDrawCache`，后续子分段引用写入全局别名表而 `KMCClear` 的 `= null` 只擦局部表，导致 MatCap 跨分段残留。
+  3. **校验简 `JaneDoeSkinACShoeAC*.buf` 原始字节 CRC32C**：
+     - 计算 `JaneDoeSkinACShoeACIB.buf`（1440 索引转 `R16_UINT`）与 `ShoeACBlend.buf`（548 顶点 × 4B 1-bone，左右脚对称局部坐标 `X=±0.117m`）的 D3D11 缓冲哈希，100% 精确命中 `f7a304e8` 与 `f038d9a5`——证实简「漪光夜曲」除战斗双刀 `Part3`（`9a1ec92b`，4050 索引）与腿环 `Part4`（`449707ff`，204 索引）外，高跟鞋后跟还有一对独立的 1-bone 装饰刀翼配件 `ShoeAC`（DX12 IB `13e68e0a`、1-bone CS `943a90d03368f560`、`t0 = e34624e7`、`t1 = 82ab3b9e`、`vb1 = b95a5655`），此前漏收于 `jane-doe.json`。
+- **通用修复方案**：
+  1. **双布局列主序 `unity_MatrixV` + 平滑视角基底兜底**（[`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs) `pb_kmc_apply.hlsl`）：将 `cb0` 扩至 `132`，按 `3×3` 单位正交列校验依次匹配 `cb0[117..119]`（大世界）、`cb0[127..129]`（角色展示）与 `cb0[119..121]`，按 `N_world.x * c0.xy + N_world.y * c1.xy + N_world.z * c2.xy` 计算精确视图法线；兜底分支彻底废除 `ddx/ddy(wp)`，改为从 `_WorldSpaceCameraPos`（`cb0[53]` / `cb0[55]`）构造连续平滑的 `V = normalize(camPos - wp)` 正交相机基底。
+  2. **补齐 `KatMatcapFX` 全部 4 种混合 PSO、默认值 `blend = 1` 与全局别名清理**（[`Dx12ModService.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/Dx12ModService.cs) `pb_core.ini`）：新增 `[CustomShaderKMCApplyScreen]`（`blend[0] = add inv_dest_color one`）与 `[CustomShaderKMCApplyMul]`（`blend[0] = add zero src_color`，PS 输出 `(lerp(1, mcCol, alpha), 1)`）；将 `$kmc_blend1..3` 初始与 `KMCClear` 默认值对齐为 `1.0`；移除 `[ResourceKMCMc1..3]` 与 `[ResourceKMCMask1..3]` 的 `alias_scope = draw`。
+  3. **补齐简「漪光夜曲」`Part5`（`ShoeAC`）指纹**（[`jane-doe.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/jane-doe.json)）：新增 1-bone `Part5`（`dx12IbHash = 13e68e0a`、`dx12Vb1Hash = b95a5655`、DX11 `f7a304e8` / `f038d9a5` / `aa4168d9` / `29a81e40`）。
+  4. **回归单测**：在 [`V4Phase3DrawLoweringAndControlFlowTests.cs`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase3DrawLoweringAndControlFlowTests.cs) 新增 2 项单测验证 4 种混合模式、双 `MatrixV` 布局无 `ddx/ddy` 与简 `ShoeAC` 转换跳过。
+- **适用边界**：全角色 `KatMatcapFX` Mod 通用生效（注：`pb_core.ini` 与 `pb_kmc_apply.hlsl` 随新版 Mod 管理器启动/重载自动写入 `DX12ModManager\core\`，测试者需同步升级至新版 Mod 管理器与 `v3.2.0+` `d3d12.dll`，不能在 `v3.1.x` 旧管理器上仅导入 Mod ZIP）。
 
 ---
 

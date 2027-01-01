@@ -400,7 +400,7 @@ internal static class HlslDx12Shim
                     continue;
                 }
 
-                var tShapeM = Regex.Match(line, @"^cs-t(5[1-9])\s*=\s*(?:copy\s+|ref\s+)?(Resource[^\s;]+)", RegexOptions.IgnoreCase);
+                var tShapeM = Regex.Match(line, @"^cs-t(5[1-9]|[6-9]\d)\s*=\s*(?:copy\s+|ref\s+)?(Resource[^\s;]+)", RegexOptions.IgnoreCase);
                 if (tShapeM.Success)
                 {
                     var slot = int.Parse(tShapeM.Groups[1].Value);
@@ -434,13 +434,31 @@ internal static class HlslDx12Shim
                         effectiveParams.AddRange(inlineParams);
 
                         var compOrder = new[] { "x", "y", "z", "w" };
+                        var distinctRegs = new List<int>();
+                        foreach (var p in effectiveParams)
+                        {
+                            if (!distinctRegs.Contains(p.Reg))
+                            {
+                                distinctRegs.Add(p.Reg);
+                            }
+                        }
+
                         var slotIdx = 0;
                         foreach (var (slot, sRes) in multiShapeSlots)
                         {
-                            var expectedComp = (slot - 51) is >= 0 and < 4 ? compOrder[slot - 51] : null;
-                            var matched = expectedComp is not null
-                                ? effectiveParams.LastOrDefault(p => p.Comp == expectedComp)
-                                : default;
+                            var relSlot = slot - 51;
+                            var regGroup = relSlot >= 0 ? relSlot / 4 : -1;
+                            var expectedComp = relSlot >= 0 ? compOrder[relSlot % 4] : null;
+                            (string Comp, int Reg, string Expr) matched = default;
+                            if (expectedComp is not null && regGroup >= 0 && regGroup < distinctRegs.Count)
+                            {
+                                var targetReg = distinctRegs[regGroup];
+                                matched = effectiveParams.LastOrDefault(p => p.Reg == targetReg && p.Comp == expectedComp);
+                            }
+                            if (string.IsNullOrWhiteSpace(matched.Expr) && distinctRegs.Count <= 1 && expectedComp is not null && relSlot < 4)
+                            {
+                                matched = effectiveParams.LastOrDefault(p => p.Comp == expectedComp);
+                            }
                             var paramExpr = !string.IsNullOrWhiteSpace(matched.Expr)
                                 ? matched.Expr
                                 : (slotIdx < effectiveParams.Count ? effectiveParams[slotIdx].Expr : null);

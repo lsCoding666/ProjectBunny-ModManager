@@ -1544,18 +1544,15 @@ internal static class DrawLoweringPass
         }
 
         // KatMatcapFX Clear / SetParams invocation.
-        if (ctx.EnableKatMatcapFxRouting && ctx.UseSharedCoreFallbackResources)
+        if (ctx.UseSharedCoreFallbackResources && KmcClearTargetRegex.IsMatch(target))
         {
-            if (KmcClearTargetRegex.IsMatch(target))
-            {
-                ops.Add(new KmcClearOp());
-                return;
-            }
-            if (KmcSetParamsTargetRegex.IsMatch(target))
-            {
-                ops.Add(new KmcSetParamsOp());
-                return;
-            }
+            ops.Add(new KmcClearOp());
+            return;
+        }
+        if (ctx.EnableKatMatcapFxRouting && ctx.UseSharedCoreFallbackResources && KmcSetParamsTargetRegex.IsMatch(target))
+        {
+            ops.Add(new KmcSetParamsOp());
+            return;
         }
 
         if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(syntheticLine, syntheticLine, preserveStandardRabbitFxPbrSlots: true))
@@ -3513,7 +3510,7 @@ internal static class DrawLoweringPass
             if (s is IniRunStmt r)
             {
                 var tgt = r.TargetSection.Trim();
-                if (KmcSetParamsTargetRegex.IsMatch(tgt) || KmcClearTargetRegex.IsMatch(tgt))
+                if (KmcSetParamsTargetRegex.IsMatch(tgt))
                 {
                     return true;
                 }

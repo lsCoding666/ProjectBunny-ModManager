@@ -426,6 +426,12 @@ internal static class V4DrawEmitter
 
                 bodySb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
                 EmitDrawMatchHeaders(bodySb, part, range);
+                if (!string.IsNullOrWhiteSpace(part.PreSkin?.T0PositionHash)
+                    && preSkinByKey.TryGetValue(part.PreSkin.T0PositionHash.ToLowerInvariant(), out var nullSkipPsAsm)
+                    && !string.IsNullOrWhiteSpace(nullSkipPsAsm.SkinnedOutResName))
+                {
+                    bodySb.AppendLine($"match_preskin_output = {nullSkipPsAsm.SkinnedOutResName}");
+                }
                 if (partPsFilterByPartId.TryGetValue(part.PartId, out var nullSkipPsFi))
                 {
                     bodySb.AppendLine($"if ps == {nullSkipPsFi}");
@@ -480,6 +486,12 @@ internal static class V4DrawEmitter
 
                 bodySb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
                 EmitDrawMatchHeaders(bodySb, part, range);
+                if (!string.IsNullOrWhiteSpace(part.PreSkin?.T0PositionHash)
+                    && preSkinByKey.TryGetValue(part.PreSkin.T0PositionHash.ToLowerInvariant(), out var rangeSkipPsAsm)
+                    && !string.IsNullOrWhiteSpace(rangeSkipPsAsm.SkinnedOutResName))
+                {
+                    bodySb.AppendLine($"match_preskin_output = {rangeSkipPsAsm.SkinnedOutResName}");
+                }
 
                 var conditionalSkipBody = drawKind == CompiledDrawKind.SkipOnlyRangeDraw
                     && dp.Operations is { Count: > 0 }

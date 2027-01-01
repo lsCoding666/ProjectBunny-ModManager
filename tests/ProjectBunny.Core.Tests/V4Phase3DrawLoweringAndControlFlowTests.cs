@@ -1982,4 +1982,188 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void PbCoreIni_KatMatcapFx_SupportsAllFourBlendModes_DualMatrixVLayouts_SmoothCamPosFallback_AndNonDrawLocalMcResources()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-kmc-blend-matrixv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            ProjectBunny.Core.Services.Dx12ModService.EnsureSharedCoreResources(tmpDir);
+            var corePath = Path.Combine(tmpDir, ProjectBunny.Core.Services.Dx12ModService.CoreIniRelativePath);
+            var coreText = File.ReadAllText(corePath);
+            var kmcHlslPath = Path.Combine(Path.GetDirectoryName(corePath)!, "shaders", "pb_kmc_apply.hlsl");
+            var kmcHlsl = File.ReadAllText(kmcHlslPath);
+
+            // 1. Default blend mode must be 1.0 (Add), matching DX11 KatMatcapFX.ini (`$matcap{1..3}_blend = 1`).
+            Assert.Contains("global $kmc_blend1 = 1.0", coreText);
+            Assert.Contains("$kmc_blend1 = 1.0", coreText);
+            Assert.Contains("$kmc_blend2 = 1.0", coreText);
+            Assert.Contains("$kmc_blend3 = 1.0", coreText);
+
+            // 2. All 4 blend modes (0=Normal, 1=Add, 2=Screen, 3=Multiply) must have proper PSOs and routing.
+            Assert.Contains("[CustomShaderKMCApply]", coreText);
+            Assert.Contains("[CustomShaderKMCApplyScreen]", coreText);
+            Assert.Contains("blend[0] = add inv_dest_color one", coreText);
+            Assert.Contains("[CustomShaderKMCApplyMul]", coreText);
+            Assert.Contains("blend[0] = add zero src_color", coreText);
+            Assert.Contains("run = CustomShader\\PB\\KMCApplyMul", coreText);
+            Assert.Contains("run = CustomShader\\PB\\KMCApplyScreen", coreText);
+
+            // 3. KMCMc1..3 and KMCMask1..3 must NOT have `alias_scope = draw`, or KMCClear's `= null` fails to erase
+            // stale global refs once IndependentDrawCache is blocked by KMCApply.
+            foreach (var kmcSec in new[]
+                     {
+                         "[ResourceKMCMc1]", "[ResourceKMCMask1]",
+                         "[ResourceKMCMc2]", "[ResourceKMCMask2]",
+                         "[ResourceKMCMc3]", "[ResourceKMCMask3]"
+                     })
+            {
+                Assert.DoesNotContain($"{kmcSec}\r\nalias_scope = draw", coreText);
+            }
+
+            // 4. Shader must read column-major unity_MatrixV across both Overworld (117..119) and Studio (127..129)
+            // cb0 layouts, and must NEVER fall back to `ddx(wp)` / `ddy(wp)` (which causes per-triangle faceted shine).
+            Assert.Contains("float4 cb0[132];", kmcHlsl);
+            Assert.Contains("cb0[117].xyz", kmcHlsl);
+            Assert.Contains("cb0[127].xyz", kmcHlsl);
+            Assert.Contains("N_world.x * c0A.xy + N_world.y * c1A.xy + N_world.z * c2A.xy", kmcHlsl);
+            Assert.Contains("N_world.x * c0B.xy + N_world.y * c1B.xy + N_world.z * c2B.xy", kmcHlsl);
+            Assert.DoesNotContain("ddx(", kmcHlsl);
+            Assert.DoesNotContain("ddy(", kmcHlsl);
+            Assert.Contains("lerp(float3(1.0, 1.0, 1.0), mcCol, alpha)", kmcHlsl);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void ConvertToDx12Zip_JaneDoeNocturne_ShoeAcSkip_MatchesPart5AndEmitsSkipWithVb1Disambiguation()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-jane-shoeac-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(tmpDir, "body_pos.buf"), new byte[100 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body_blend.buf"), new byte[100 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body_tex.buf"), new byte[100 * 20]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "body.ib"), new byte[300 * 4]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "shoe_pos.buf"), new byte[548 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "shoe_blend.buf"), new byte[548 * 4]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "shoe_tex.buf"), new byte[548 * 20]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "shoe.ib"), new byte[1440 * 4]);
+
+            const string ini = """
+                [TextureOverrideBodyBlend]
+                hash = 3f009560
+                handling = skip
+                vb2 = ResourceBodyBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceBodyPos
+                    draw = 100, 0
+                endif
+                [TextureOverrideBodyTex]
+                hash = 7d90b678
+                vb1 = ResourceBodyTex
+                [TextureOverrideBodyIB]
+                hash = ac900322
+                handling = skip
+                [TextureOverrideBodyA]
+                hash = ac900322
+                match_first_index = 0
+                ib = ResourceBodyIB
+                drawindexed = 300, 0, 0
+
+                [TextureOverrideShoeACBlend]
+                hash = f038d9a5
+                handling = skip
+                vb2 = ResourceShoeBlend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceShoePos
+                    draw = 548, 0
+                endif
+                [TextureOverrideShoeACTex]
+                hash = aa4168d9
+                vb1 = ResourceShoeTex
+                [TextureOverrideShoeACVLR]
+                hash = 29a81e40
+                override_vertex_count = 548
+                override_byte_stride = 40
+                [TextureOverrideShoeACIB]
+                hash = f7a304e8
+                handling = skip
+                [TextureOverrideShoeACA]
+                hash = f7a304e8
+                match_first_index = 0
+                ib = ResourceShoeIB
+
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = body_pos.buf
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = body_blend.buf
+                [ResourceBodyTex]
+                type = Buffer
+                stride = 20
+                filename = body_tex.buf
+                [ResourceBodyIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceShoePos]
+                type = Buffer
+                stride = 40
+                filename = shoe_pos.buf
+                [ResourceShoeBlend]
+                type = Buffer
+                stride = 4
+                filename = shoe_blend.buf
+                [ResourceShoeTex]
+                type = Buffer
+                stride = 20
+                filename = shoe_tex.buf
+                [ResourceShoeIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = shoe.ib
+                """;
+            File.WriteAllText(Path.Combine(tmpDir, "mod.ini"), ini);
+
+            var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+            var profilesDir = Path.Combine(repoRoot, "profiles");
+            var shadersDir = Path.Combine(repoRoot, "bundled-skills", "port-dx12-mods", "shaders");
+            var profileSvc = new ProjectBunny.Core.Services.CharacterProfileService([profilesDir]);
+            var outZip = Path.Combine(tmpDir, "jane-shoeac-v4.zip");
+            var svc = new V4ConverterService(profileSvc, shadersDir);
+            var res = svc.ConvertToDx12Zip(
+                tmpDir,
+                outZip,
+                new AutoConvertOptions(
+                    AllowPartialUnmatchedMeshes: false,
+                    EnableProfileAutoLearn: false,
+                    EngineVersion: ConverterEngineVersion.V4));
+            Assert.True(res.Success, res.Message);
+
+            using var archive = System.IO.Compression.ZipFile.OpenRead(outZip);
+            var portIniEntry = archive.Entries.Single(e => e.FullName.EndsWith("port_v2.ini", StringComparison.OrdinalIgnoreCase));
+            using var reader = new StreamReader(portIniEntry.Open());
+            var portIni = reader.ReadToEnd();
+
+            Assert.Contains("hash = 13e68e0a", portIni);
+            Assert.Contains("match_index_count = 1440", portIni);
+            Assert.Contains("[TextureOverride_PreSkin_Part5]", portIni);
+            Assert.Contains("match_cs_t0_hash = e34624e7", portIni);
+            Assert.Contains("match_preskin_output = Resource_Part5_SkinnedOut", portIni);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

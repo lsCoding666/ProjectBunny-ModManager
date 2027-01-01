@@ -13,9 +13,9 @@ description: 将 Project Bunny 上的 DX11 角色 Mod、2D UI/贴图包与全局
 
 1. **优先免重启建档 + Converter V4 一键自动转换（覆盖 95%+ 常规与进阶 Mod）**：
    - **3D 角色皮肤 Mod**：内置 **68 标准角色 / 103 套皮肤 / 807 部位指纹库**（含 `DX12 ↔ DX11 CRC32` 桥接与本地增量学习 `learned-dx11.json`）。Converter V4 基于 AST + `ModExecutionGraph` + HLSL/DXBC/DXIL 反射自动处理：
-     - 多部位几何拼接（`generic_concat_*_vb40_dx12.cso`）、1-Bone/4-Bone 单次 PreSkin、**`ShapeKeys` / `LiveMorph` 形态键动画（`generic_shapekey_*_dx12.cso`）**与 **`MPhysics` 持久化状态骨骼弹簧物理**；
+     - 多部位几何拼接（`generic_concat_*_vb40_dx12.cso`）、1-Bone/4-Bone 单次 PreSkin、**多寄存器 10+ 通道 `ShapeKeys` / `LiveMorph` 形态键动画（`generic_shapekey_*_dx12.cso`）**与 **`MPhysics` / 内置自动挂载 `KatJiggerPhysic` 持久化状态骨骼弹簧物理**；
      - **`PB_DXIL_INLINE_V2` 像素级 1:1 实时 DXIL `ShaderRegex` 内联**（16 槽 `space120` `ps_aux_slots` + 六锚点 SESE 拼接，覆盖各向异性油光丝袜、`ddx/ddy` 接缝边缘光及 RabbitFX 发光纹身协同；超 16 槽自动回退离屏 3 节点光学基烘焙）；
-     - 共享 `pb_core.ini` 材质路由（`CommandList\PB\SetTextures`，含 `format == 10` 浮点漫反射守卫与 26 个 ZZZ 3.4 全局 PS 过滤器）、**带模型 `RabbitFX`（`FXMap` 镂空透明 + `GlowMap` HDR 发光与 HSV/插值）**、**`TransparentTexLib`（`TTLib` 丝袜/薄纱遮罩合成）**；
+     - 共享 `pb_core.ini` 材质路由（`CommandList\PB\SetTextures`，含 `format == 10` 浮点漫反射守卫与 26 个 ZZZ 3.4 全局 PS 过滤器）、**原生 DX12 `KatMatcapFX` 三层湿身/油光/乳胶/丝袜 MatCap（`pb_kmc_apply.hlsl`，无需安装独立 `KatMatcapFX` 脚本包）**、**带模型 `RabbitFX`（`FXMap` 镂空透明 + `GlowMap` HDR 发光与 HSV/插值）**、**`TransparentTexLib`（`TTLib` 丝袜/薄纱遮罩合成）**；
      - **两级可选自动贴图压缩**（默认 `Off`，可选 `Balanced` / `Compact`，支持 CLI `--texture-compression`）：Tier 1 纯 C# 无损 Mip-0 剥离 + Tier 2 内置 `texconv.exe` GPU BC7 编码，硬豁免 2D UI、`cs-t*` 锁维与 16-bit 贴图并严格隔离 PNG sRGB/Linear 色彩空间；
      - **2D 自定义交互调色菜单**（`generic_draw_2d_dx12.hlsl`）与持久化 `RWTexture2D` HSL 实时换色，以及 **`pbmm mcp`** 无 GUI stdio MCP Server 接入；
      - 跨帧状态锁存（`TemporalLatchPass`）与不支持外部通知（`ShaderFixes\help.ini`）无损剪枝。
@@ -28,7 +28,7 @@ description: 将 Project Bunny 上的 DX11 角色 Mod、2D UI/贴图包与全局
    - 全局 SM6 `ShaderRegex` / DXIL IR 补丁开发（如通用反虚化 Bayer Dither 绕过、隐藏 UID 字库裁剪等全局 `"Utility"` 工具 Mod）；
    - 远古版本老 Mod 网格拓扑大改或自动转换后局部贴图/通道异常的深度诊断（修复应优先沉淀回 `Services/ConverterV4/` 或 `profiles/*.json`，而非手改单个已装 `port_v2.ini`）。
 3. **当前暂不支持的边界**：
-   - **无 3D 模型的纯独立 `KatMatcapFX` / 纯 `RabbitFX` 注入脚本包**（依赖 DX11 `ShaderRegex` 直接改写游戏原生 DXBC，DX12 需专门编写对应 SM6 DXIL 规则；注：**附带在 3D 角色 Mod 上的 `RabbitFX` 发光/镂空贴图已由 V4 + `pb_core.ini` 原生支持**）。
+   - **无 3D 模型的纯独立 `KatMatcapFX` / 纯 `RabbitFX` 注入脚本包单独转换**（依赖 DX11 `ShaderRegex` 直接改写游戏原生 DXBC；注：**附带在 3D 角色 Mod 上的 `KatMatcapFX` 三层 MatCap、`KatJiggerPhysic` 胸臀弹簧物理与 `RabbitFX` 发光/镂空贴图均已由 V4 + `pb_core.ini` 原生支持，无需安装这些外部脚本包**）。
 
 ## 核心架构硬性准则（V4 编译器 + v3-Ceiling 运行时）
 
@@ -46,14 +46,15 @@ description: 将 Project Bunny 上的 DX11 角色 Mod、2D UI/贴图包与全局
 
 ## 工作步骤（优先 V4 自动流水线 → 按需 AI 深度介入）
 
-1. **定位 CLI、检查环境并运行 Converter V4 预检 / 自动转换**：
+1. **在线拉取（可选）、定位 CLI、运行 Converter V4 转换与产物深度审计**：
+   - 若用户给出 GameBanana 链接（`gamebanana.com/mods/<id>`），先请求 `https://gamebanana.com/apiv11/Mod/<id>/ProfilePage` 查看附件与依赖说明；遇到大文件单连接限速（`filecache*.gamebanana.com` 支持 `Accept-Ranges: bytes`）可用 12 线程 HTTP `Range` 分段并发下载并校验字节长度。
    - 通过 `python -B scripts/pbmm_locate.py` 定位 `pbmm.exe`，调用 `& $pbmm status --json` 核对游戏目录、v3 门控、`ShaderFixes\` 健康度与运行进程。
-   - 先对目标压缩包/目录/`PendingMods` ID 执行 V4 预检与一键转换：
+   - 先对目标压缩包/目录/`PendingMods` ID 执行 V4 预检与转换（仅评估可先 `--out <DX12.zip>` 不加 `--install --enable`）：
      ```powershell
      & $pbmm convert check <dx11.zip|dir|pendingId> --converter v4 --json
-     & $pbmm convert run <dx11.zip|dir|pendingId> --converter v4 --install --enable --json
+     & $pbmm convert run <dx11.zip|dir|pendingId> --converter v4 --out <DX12.zip> --json
      ```
-   - 若 V4 已零错误产出并实机验证正常，直接闭环交付；仅当预检提示缺新角色指纹或含特殊自定义物理/DXIL 需求时进入后续步骤。
+   - **【必做】产物 `port_v2.ini` 语义抽检（严禁仅凭 `errorCount == 0` 盲信通过）**：解包检查生成的 `.conversion-report.json` 与 `port_v2.ini`，核对：① 多通道 `ShapeKey` 各槽位权重表达式与 `.buf` 是否一一对应无错位；② `MPhysics` / `KatJiggerPhysic` 的 `[CommandList_PreSkin_*]` 是否已消除 `vs-t0->*` 残留并绑定好 `Config/Centroids/HullLeg` `.buf`；③ `RWTexture2D` 烘焙、`KatMatcapFX`（`KMCMc1..3`）与条件面部/2D UI 分支是否完整。若发现编译器共性漏项，优先回到 `Services/ConverterV4/` 通用修复 + 补回归单测 + 重发 `pbmm.exe` 后重转。
 2. **获取 DX12 指纹与生产者映射（优先免重启 Live Skin Probe，兜底完整 FrameAnalysis）**：
    - **首选**：查阅 `references/profiles/`（唯一上游源为仓库 `profiles/*.json`，本地新抓落盘于 `%LocalAppData%\DX12ModManager\profiles-local\`），或在线运行 `& $pbmm profile probe --character <id> --save --json` 免重启采集 `IB ↔ VB ↔ CS` 与 `DX11` 桥接哈希，随后重跑 `pbmm convert run --converter v4`。
    - **仅当排查复杂多 Pass 贴图槽或编写自定义 ShaderRegex / CS 时**：用 `& $pbmm capture-mode on --json`（提示用户重启游戏，禁止强杀进程）→ `& $pbmm capture --json` → 抓完立即 `& $pbmm capture-mode off --json`（自动恢复暂挂 Mod 并归档 `F9` 残留）。
@@ -63,8 +64,9 @@ description: 将 Project Bunny 上的 DX11 角色 Mod、2D UI/贴图包与全局
    - 若编写 SM6 DXIL `ShaderRegex`，需在无 `ILDN`/`ILDB` 调试段的零售版游戏 DXIL 上验证汇编通过，且确保不因混合 IA+Descriptor 目标误触发静态空模板缓存。
 4. **功能、光追与多 Mod 共存联合验收**：
    - 覆盖：冷启动、角色界面（含动态 UI 主题包与 3D 皮肤同开）、**开启 DXR 光追**的大世界移动/战斗、切换到未打 Mod 角色（无 IB 碰撞串模、显存 LRU 正常回收）以及双向 `F10` 热重载（`& $pbmm reload --json`）与 `& $pbmm diagnose <modId> --json` 零错误校验。
-5. **打包交付与队列状态闭环**：
-   - 手工移植包用 `scripts/pack_dx12.py`（全局功能/UI 包在 `dx12-mod.json` 标注 `"category": "Utility"`，从队列移植加 `--source-meta`）生成 DX12 ZIP，调用 `& $pbmm install <DX12.zip> --enable --json` 安装并用 `& $pbmm pending mark <队列ID> --status installed --output-zip <DX12.zip> --json` 同步队列状态。
+5. **打包交付、队列状态闭环与（仅限按需）R2 云端外链分享**：
+   - 手工移植包用 `scripts/pack_dx12.py`（全局功能/UI 包在 `dx12-mod.json` 标注 `"category": "Utility"`，从队列移植加 `--source-meta`）生成 DX12 ZIP；需要本机安装时调用 `& $pbmm install <DX12.zip> --enable --json` 并用 `& $pbmm pending mark <队列ID> --status installed --output-zip <DX12.zip> --json` 同步队列状态。
+   - **R2 云存储上传与外链（严格按需触发）**：默认仅保留本地转换包并告知用户本地路径，**严禁未经要求自动上传**；**仅当用户明确要求上传到 R2（`projectbunny`）或生成外部下载直链时**，加载 `mod-report-triage` 技能并按其「附：独立转换包上传 R2 `projectbunny` 并签发 7 天下载外链」流程（`scripts/r2_share.py` + 单对象只读临时凭证）执行上传与 `HTTP 206` 校验。
 
 ## 按任务读取
 

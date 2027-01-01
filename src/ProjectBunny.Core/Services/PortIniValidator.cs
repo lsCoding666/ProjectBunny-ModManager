@@ -563,7 +563,8 @@ public static class PortIniValidator
             if (!visited.Add(target)) continue;
             if (target.Equals(Dx12ModService.SharedTtlDrawCommandListName, StringComparison.OrdinalIgnoreCase)
                 || target.Equals(Dx12ModService.SharedTtlBlendCustomShaderName, StringComparison.OrdinalIgnoreCase)
-                || target.Equals(Dx12ModService.SharedRfxDrawCommandListName, StringComparison.OrdinalIgnoreCase))
+                || target.Equals(Dx12ModService.SharedRfxDrawCommandListName, StringComparison.OrdinalIgnoreCase)
+                || target.Equals(Dx12ModService.SharedKmcDrawCommandListName, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -616,9 +617,18 @@ public static class PortIniValidator
         void ScanBody(string text)
         {
             if (Regex.IsMatch(text, @"^[ \t]*drawindexed\s*=\s*auto\b", RegexOptions.Multiline | RegexOptions.IgnoreCase)
-                || Regex.IsMatch(text, @"^[ \t]*\$\\PB\\(?:ttl|rfx)_auto\s*=\s*1\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                || Regex.IsMatch(text, @"^[ \t]*\$\\PB\\(?:ttl|rfx|kmc)_auto\s*=\s*1\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             {
                 hasAuto = true;
+            }
+
+            foreach (Match km in Regex.Matches(text, @"^[ \t]*\$\\PB\\(?:ttl|rfx|kmc)_count\s*=\s*(\d+)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                if (int.TryParse(km.Groups[1].Value, out var kCnt) && kCnt > 0)
+                {
+                    explicitCount++;
+                    maxEnd = Math.Max(maxEnd, kCnt);
+                }
             }
 
             foreach (Match dm in Regex.Matches(text, @"^[ \t]*drawindexed\s*=\s*(\d+)\s*,\s*(\d+)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))

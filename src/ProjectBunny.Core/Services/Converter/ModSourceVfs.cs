@@ -268,6 +268,19 @@ internal sealed class ModSourceVfs : IDisposable
 
     public IReadOnlyList<string> AllKeys => _allKeys;
 
+    public void InjectMemoryEntry(string rawKey, byte[] bytes)
+    {
+        var cleanKey = rawKey.Replace('\\', '/').TrimStart('/');
+        var existingKey = _allKeys.FirstOrDefault(k => k.Equals(cleanKey, StringComparison.OrdinalIgnoreCase)) ?? cleanKey;
+        if (!_allKeys.Contains(existingKey, StringComparer.OrdinalIgnoreCase))
+        {
+            _allKeys.Add(existingKey);
+        }
+        _diskEntries.Remove(existingKey);
+        _memoryEntries[existingKey] = bytes;
+        _entrySizes[existingKey] = bytes.LongLength;
+    }
+
     public ModSourceVfs CreateOverlay(IReadOnlyDictionary<string, byte[]> overrides)
     {
         var overlay = new ModSourceVfs();

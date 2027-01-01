@@ -283,6 +283,7 @@ internal sealed class ModExecutionGraph
         }
 
         var strippedBundledTtlCount = StripBundledTtlLibraryDocuments(rawDocs);
+        var synthesizedKatJigger = SynthesizeMissingSharedLibraries(vfs, rawDocs);
 
         var nsResolved = NamespaceResolver.ResolveAndFlatten(
             rawDocs,
@@ -299,6 +300,14 @@ internal sealed class ModExecutionGraph
                 nameof(ModExecutionGraph),
                 null,
                 $"已自动剥离 Mod 目录内嵌的 {strippedBundledTtlCount} 个 DX11 TTLib 库 INI（保留 Mod 对 CommandList\\TTL\\Draw 的调用，交由 DX12 原生 CommandList\\PB\\TTLDraw 承载）。");
+        }
+        if (synthesizedKatJigger)
+        {
+            meg.Diagnostics.AddInfo(
+                "V4_SHARED_LIBRARY_SYNTHESIZED",
+                nameof(ModExecutionGraph),
+                "KatJiggerPhysic",
+                "已自动挂载内置共享物理库 KatJiggerPhysic（MPhysics 实时骨骼弹簧物理），无需手动合入外部依赖包。");
         }
         if (nsResolved.UnwrappedExternalManagerGuards)
         {
@@ -406,6 +415,69 @@ internal sealed class ModExecutionGraph
         rawDocs.Clear();
         rawDocs.AddRange(kept);
         return removedCount;
+    }
+
+    private static bool SynthesizeMissingSharedLibraries(ModSourceVfs vfs, List<IniDocumentNode> rawDocs)
+    {
+        if (rawDocs.Count == 0)
+        {
+            return false;
+        }
+
+        var hasKatJiggerNs = rawDocs.Any(d =>
+            string.Equals(d.DeclaredNamespace?.Trim(), "KatJiggerPhysic", StringComparison.OrdinalIgnoreCase));
+        if (hasKatJiggerNs)
+        {
+            return false;
+        }
+
+        var referencesKatJigger = false;
+        foreach (var doc in rawDocs)
+        {
+            if (!vfs.HasBytes(doc.SourcePath)) continue;
+            var rawText = D3dxIniParser.DecodeUtf8(vfs.ReadBytes(doc.SourcePath));
+            if (System.Text.RegularExpressions.Regex.IsMatch(
+                    rawText,
+                    @"(?:CommandList|Resource|\$)\\KatJiggerPhysic\\",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                referencesKatJigger = true;
+                break;
+            }
+        }
+
+        if (!referencesKatJigger)
+        {
+            return false;
+        }
+
+        var asm = typeof(ModExecutionGraph).Assembly;
+        using var iniStream = asm.GetManifestResourceStream("ProjectBunny.Core.Resources.SharedLibraries.KatJiggerPhysic.ini");
+        using var hlslStream = asm.GetManifestResourceStream("ProjectBunny.Core.Resources.SharedLibraries.KatJiggerPhysic.hlsl");
+        if (iniStream is null || hlslStream is null)
+        {
+            return false;
+        }
+
+        byte[] iniBytes;
+        byte[] hlslBytes;
+        using (var ms = new MemoryStream())
+        {
+            iniStream.CopyTo(ms);
+            iniBytes = ms.ToArray();
+        }
+        using (var ms = new MemoryStream())
+        {
+            hlslStream.CopyTo(ms);
+            hlslBytes = ms.ToArray();
+        }
+
+        const string synthIniPath = "__pb_shared__/KatJiggerPhysic/KatJiggerPhysic.ini";
+        const string synthHlslPath = "__pb_shared__/KatJiggerPhysic/KatJiggerPhysic.hlsl";
+        vfs.InjectMemoryEntry(synthIniPath, iniBytes);
+        vfs.InjectMemoryEntry(synthHlslPath, hlslBytes);
+        rawDocs.Add(IniParser.Parse(D3dxIniParser.DecodeUtf8(iniBytes), synthIniPath));
+        return true;
     }
 
     public void UpdateDocuments(List<IniDocumentNode> newDocs)
