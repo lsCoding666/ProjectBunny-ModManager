@@ -69,9 +69,9 @@ public sealed class GraphicsExtensionCatalogService
             "https://github.com/Yukikaze20170315/RenoDX-DLSS5-Generic",
             "MIT",
             ExtensionLicenseCategory.PermissiveOpenSource,
-            string.Empty,
+            "https://api.github.com/repos/RankFTW/rhi-repo/releases?per_page=50#tag-prefix=renodx-dlss5-",
             null,
-            "Copyright (C) 2026 Yukikaze20170315 & RenoDX Contributors. Licensed under the MIT License (https://github.com/Yukikaze20170315/RenoDX-DLSS5-Generic).",
+            "Copyright (C) 2026 Yukikaze20170315 & RenoDX Contributors. Licensed under the MIT License (https://github.com/Yukikaze20170315/RenoDX-DLSS5-Generic). Prebuilt community releases mirrored from RankFTW/rhi-repo.",
             ["renodx-dlss5.addon64"]),
 
         new(
@@ -913,14 +913,23 @@ public sealed class GraphicsExtensionCatalogService
             else if (!string.IsNullOrWhiteSpace(spec.OfficialReleaseApiOrDownloadUrl)
                      && spec.OfficialReleaseApiOrDownloadUrl.StartsWith("https://api.github.com/", StringComparison.OrdinalIgnoreCase))
             {
+                var (apiRequestUrl, tagPrefix, repoWebUrl) = ParseGitHubReleaseEndpoint(
+                    spec.OfficialReleaseApiOrDownloadUrl,
+                    spec.UpstreamRepoUrl);
                 statusProgress?.Report($"正在查询 GitHub 最新构建版本：{spec.DisplayName}...");
-                using var metaResp = await client.GetAsync(spec.OfficialReleaseApiOrDownloadUrl, ct).ConfigureAwait(false);
+                using var metaResp = await client.GetAsync(apiRequestUrl, ct).ConfigureAwait(false);
                 if (metaResp.IsSuccessStatusCode)
                 {
                     var json = await metaResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+                    var candidateReleases = SelectCandidateGitHubReleases(doc.RootElement, tagPrefix);
+                    foreach (var relEl in candidateReleases)
                     {
+                        if (!relEl.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
+                        {
+                            continue;
+                        }
+
                         var assetTuples = new List<(string Name, string Url)>();
                         foreach (var asset in assetsEl.EnumerateArray())
                         {
@@ -946,13 +955,17 @@ public sealed class GraphicsExtensionCatalogService
                         }
 
                         (assetName, downloadUrl) = SelectBestReleaseAsset(assetTuples);
+                        if (!string.IsNullOrWhiteSpace(downloadUrl) && !string.IsNullOrWhiteSpace(assetName))
+                        {
+                            break;
+                        }
                     }
                 }
                 else if ((int)metaResp.StatusCode is 403 or 429)
                 {
                     // Tier 3: Bypass unauthenticated GitHub REST API 60 req/hr rate limit via web /releases/latest + /releases/expanded_assets/<tag>
                     statusProgress?.Report($"GitHub API 触发匿名频率限制（HTTP {(int)metaResp.StatusCode}），正在通过网页发布页解析直链...");
-                    (assetName, downloadUrl) = await TryResolveGitHubReleaseViaWebAsync(client, spec.UpstreamRepoUrl, ct).ConfigureAwait(false);
+                    (assetName, downloadUrl) = await TryResolveGitHubReleaseViaWebAsync(client, repoWebUrl, ct, tagPrefix).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(downloadUrl))
                     {
                         return new ModOperationResult(
@@ -1189,10 +1202,92 @@ public sealed class GraphicsExtensionCatalogService
             ct: ct).ConfigureAwait(false);
     }
 
+    internal static (string RequestUrl, string? TagPrefix, string RepoWebUrl) ParseGitHubReleaseEndpoint(
+        string apiUrl,
+        string fallbackUpstreamRepoUrl)
+    {
+        var requestUrl = apiUrl.Trim();
+        string? tagPrefix = null;
+        var hashIndex = requestUrl.IndexOf('#');
+        if (hashIndex >= 0)
+        {
+            var fragment = requestUrl[(hashIndex + 1)..];
+            requestUrl = requestUrl[..hashIndex];
+            const string prefixKey = "tag-prefix=";
+            if (fragment.StartsWith(prefixKey, StringComparison.OrdinalIgnoreCase))
+            {
+                tagPrefix = Uri.UnescapeDataString(fragment[prefixKey.Length..].Trim());
+                if (string.IsNullOrWhiteSpace(tagPrefix))
+                {
+                    tagPrefix = null;
+                }
+            }
+        }
+
+        var repoWebUrl = fallbackUpstreamRepoUrl;
+        var m = Regex.Match(requestUrl, @"^https://api\.github\.com/repos/([^/]+/[^/]+)/", RegexOptions.IgnoreCase);
+        if (m.Success)
+        {
+            repoWebUrl = $"https://github.com/{m.Groups[1].Value}";
+        }
+
+        return (requestUrl, tagPrefix, repoWebUrl);
+    }
+
+    private static List<JsonElement> SelectCandidateGitHubReleases(JsonElement root, string? tagPrefix)
+    {
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            return [root];
+        }
+
+        var stable = new List<JsonElement>();
+        var prereleases = new List<JsonElement>();
+        if (root.ValueKind != JsonValueKind.Array)
+        {
+            return stable;
+        }
+
+        foreach (var rel in root.EnumerateArray())
+        {
+            if (rel.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            if (rel.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True)
+            {
+                continue;
+            }
+
+            var tagName = rel.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(tagPrefix)
+                && (string.IsNullOrWhiteSpace(tagName)
+                    || !tagName.StartsWith(tagPrefix, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var isPrerelease = rel.TryGetProperty("prerelease", out var preEl) && preEl.ValueKind == JsonValueKind.True;
+            if (isPrerelease)
+            {
+                prereleases.Add(rel);
+            }
+            else
+            {
+                stable.Add(rel);
+            }
+        }
+
+        stable.AddRange(prereleases);
+        return stable;
+    }
+
     internal static async Task<(string? AssetName, string? DownloadUrl)> TryResolveGitHubReleaseViaWebAsync(
         HttpClient client,
         string upstreamRepoUrl,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? tagPrefix = null)
     {
         if (string.IsNullOrWhiteSpace(upstreamRepoUrl))
         {
@@ -1200,9 +1295,11 @@ public sealed class GraphicsExtensionCatalogService
         }
 
         var trimmedRepo = upstreamRepoUrl.Trim().TrimEnd('/');
-        var latestPageUrl = $"{trimmedRepo}/releases/latest";
+        var pageUrl = string.IsNullOrWhiteSpace(tagPrefix)
+            ? $"{trimmedRepo}/releases/latest"
+            : $"{trimmedRepo}/releases";
 
-        using var latestReq = new HttpRequestMessage(HttpMethod.Get, latestPageUrl);
+        using var latestReq = new HttpRequestMessage(HttpMethod.Get, pageUrl);
         using var latestResp = await client.SendAsync(latestReq, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
         if (!latestResp.IsSuccessStatusCode)
         {
@@ -1212,22 +1309,44 @@ public sealed class GraphicsExtensionCatalogService
         var finalUri = latestResp.RequestMessage?.RequestUri?.ToString() ?? string.Empty;
         var html = await latestResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
-        var tagMatch = Regex.Match(finalUri, @"/releases/tag/([^/?#]+)", RegexOptions.IgnoreCase);
-        if (!tagMatch.Success)
+        string? resolvedTag = null;
+        if (string.IsNullOrWhiteSpace(tagPrefix))
         {
-            tagMatch = Regex.Match(html, @"/releases/tag/([^""'/?#\s>]+)", RegexOptions.IgnoreCase);
+            var tagMatch = Regex.Match(finalUri, @"/releases/tag/([^/?#]+)", RegexOptions.IgnoreCase);
+            if (!tagMatch.Success)
+            {
+                tagMatch = Regex.Match(html, @"/releases/tag/([^""'/?#\s>]+)", RegexOptions.IgnoreCase);
+            }
+
+            if (tagMatch.Success)
+            {
+                resolvedTag = Uri.UnescapeDataString(tagMatch.Groups[1].Value);
+            }
+        }
+        else
+        {
+            foreach (Match m in Regex.Matches(html, @"/releases/tag/([^""'/?#\s>]+)", RegexOptions.IgnoreCase))
+            {
+                var candidate = Uri.UnescapeDataString(m.Groups[1].Value);
+                if (candidate.StartsWith(tagPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    resolvedTag = candidate;
+                    break;
+                }
+            }
         }
 
-        if (tagMatch.Success)
+        var assetHtml = html;
+        if (!string.IsNullOrWhiteSpace(resolvedTag))
         {
-            var tag = Uri.UnescapeDataString(tagMatch.Groups[1].Value);
-            var expandedUrl = $"{trimmedRepo}/releases/expanded_assets/{Uri.EscapeDataString(tag)}";
+            var expandedUrl = $"{trimmedRepo}/releases/expanded_assets/{Uri.EscapeDataString(resolvedTag)}";
             try
             {
                 using var expResp = await client.GetAsync(expandedUrl, ct).ConfigureAwait(false);
                 if (expResp.IsSuccessStatusCode)
                 {
-                    html += "\n" + await expResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    var expanded = await expResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    assetHtml = string.IsNullOrWhiteSpace(tagPrefix) ? html + "\n" + expanded : expanded;
                 }
             }
             catch
@@ -1235,13 +1354,23 @@ public sealed class GraphicsExtensionCatalogService
                 // Fall back to links already present in release page HTML.
             }
         }
+        else if (!string.IsNullOrWhiteSpace(tagPrefix))
+        {
+            return (null, null);
+        }
 
         var tuples = new List<(string Name, string Url)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match m in Regex.Matches(html, @"href=[""'](/[^""']+/releases/download/[^""']+/([^""'/?#]+))[""']", RegexOptions.IgnoreCase))
+        foreach (Match m in Regex.Matches(assetHtml, @"href=[""'](/[^""']+/releases/download/([^""'/?#]+)/([^""'/?#]+))[""']", RegexOptions.IgnoreCase))
         {
             var relUrl = WebUtilityDecodeHref(m.Groups[1].Value);
-            var assetName = Uri.UnescapeDataString(m.Groups[2].Value);
+            var linkTag = Uri.UnescapeDataString(m.Groups[2].Value);
+            var assetName = Uri.UnescapeDataString(m.Groups[3].Value);
+            if (!string.IsNullOrWhiteSpace(tagPrefix)
+                && !linkTag.StartsWith(tagPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             var fullUrl = "https://github.com" + relUrl;
             if (seen.Add(fullUrl))
             {

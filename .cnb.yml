@@ -585,6 +585,103 @@ main:
               echo "WARNING: Failed to query mochizuki0323/DLSSNR-AMD GitLab release; skipping dlssnr-amd-reshade." >&2
             fi
 
+            # Mirror RenoDX DLSS5 Generic (MIT, Yukikaze20170315/RenoDX-DLSS5-Generic; prebuilt releases via RankFTW/rhi-repo `renodx-dlss5-*`)
+            echo "Checking upstream renodx-dlss5 (RankFTW/rhi-repo renodx-dlss5-*)..."
+            RDX_REL_JSON="${WORKDIR}/renodx-dlss5-releases.json"
+            RDX_TAG=""
+            RDX_HTML_URL=""
+            RDX_ASSET_NAME=""
+            RDX_ASSET_URL=""
+            RDX_GH_TOK="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+            if [ -n "${RDX_GH_TOK}" ]; then
+              curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                -H "Authorization: Bearer ${RDX_GH_TOK}" \
+                "https://api.github.com/repos/RankFTW/rhi-repo/releases?per_page=50" \
+                -o "${RDX_REL_JSON}" 2>/dev/null || true
+            else
+              curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 45 \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                "https://api.github.com/repos/RankFTW/rhi-repo/releases?per_page=50" \
+                -o "${RDX_REL_JSON}" 2>/dev/null || true
+            fi
+
+            if [ -s "${RDX_REL_JSON}" ] && jq -e 'type == "array"' "${RDX_REL_JSON}" >/dev/null 2>&1; then
+              RDX_PICK="$(jq -r '
+                [ .[]
+                  | select((.draft | not) and ((.tag_name // "") | ascii_downcase | startswith("renodx-dlss5-")))
+                  | {
+                      tag: .tag_name,
+                      html: .html_url,
+                      asset: ([ .assets[]? | select((.name | ascii_downcase) | test("\\.(zip|7z|addon64)$")) ] | .[0])
+                    }
+                  | select(.asset != null)
+                ][0] // empty | [.tag, .html, .asset.name, .asset.browser_download_url] | @tsv
+              ' "${RDX_REL_JSON}")"
+              RDX_TAG="$(printf '%s' "${RDX_PICK}" | cut -f1)"
+              RDX_HTML_URL="$(printf '%s' "${RDX_PICK}" | cut -f2)"
+              RDX_ASSET_NAME="$(printf '%s' "${RDX_PICK}" | cut -f3)"
+              RDX_ASSET_URL="$(printf '%s' "${RDX_PICK}" | cut -f4)"
+            else
+              echo "GitHub REST API unavailable/rate-limited for RankFTW/rhi-repo; falling back to web releases page..." >&2
+              RDX_HTML="${WORKDIR}/renodx-dlss5.html"
+              RDX_EXP="${WORKDIR}/renodx-dlss5.expanded.html"
+              if curl -fsSL -L --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 \
+                -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                "https://github.com/RankFTW/rhi-repo/releases" -o "${RDX_HTML}" 2>/dev/null; then
+                RDX_TAG="$(grep -oE '/releases/tag/renodx-dlss5-[^"/?#<>[:space:]]+' "${RDX_HTML}" | head -n 1 | sed -E 's|^/releases/tag/||' || true)"
+                if [ -n "${RDX_TAG}" ]; then
+                  RDX_HTML_URL="https://github.com/RankFTW/rhi-repo/releases/tag/${RDX_TAG}"
+                  if curl -fsSL -L --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 \
+                    -H "User-Agent: pbmm-cnb-extensions-mirror" \
+                    "https://github.com/RankFTW/rhi-repo/releases/expanded_assets/${RDX_TAG}" -o "${RDX_EXP}" 2>/dev/null; then
+                    RDX_REL_HREF="$(grep -oE 'href=["'\''](/RankFTW/rhi-repo/releases/download/[^"'\'']+\.(zip|7z|addon64))["'\'']' "${RDX_EXP}" | head -n 1 | sed -E 's/^href=["'\'']([^"'\'']+)["'\'']$/\1/' | sed 's/&amp;/\&/g' || true)"
+                    if [ -n "${RDX_REL_HREF}" ]; then
+                      RDX_ASSET_URL="https://github.com${RDX_REL_HREF}"
+                      RDX_ASSET_NAME="$(basename "${RDX_REL_HREF}")"
+                    fi
+                  fi
+                fi
+              fi
+            fi
+
+            if [ -n "${RDX_TAG}" ] && [ -n "${RDX_ASSET_NAME}" ] && [ -n "${RDX_ASSET_URL}" ]; then
+              RDX_MIRROR_FILE="renodx-dlss5--${RDX_ASSET_NAME}"
+              echo "Downloading ${RDX_ASSET_NAME} -> ${RDX_MIRROR_FILE}..."
+              if curl -fsSL -L --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 300 \
+                "${RDX_ASSET_URL}" -o "${ASSET_DIR}/${RDX_MIRROR_FILE}"; then
+                RDX_SHA256="$(sha256sum "${ASSET_DIR}/${RDX_MIRROR_FILE}" | awk '{print $1}')"
+                RDX_SIZE="$(wc -c < "${ASSET_DIR}/${RDX_MIRROR_FILE}" | tr -d ' ')"
+                RDX_CNB_URL="https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${MIRROR_TAG}/${RDX_MIRROR_FILE}"
+                jq \
+                  --arg pkgId "renodx-dlss5" \
+                  --arg tag "${RDX_TAG}" \
+                  --arg assetName "${RDX_MIRROR_FILE}" \
+                  --argjson size "${RDX_SIZE}" \
+                  --arg sha "${RDX_SHA256}" \
+                  --arg dlUrl "${RDX_CNB_URL}" \
+                  --arg upUrl "${RDX_HTML_URL}" \
+                  '. + [{
+                    packageId: $pkgId,
+                    tagName: $tag,
+                    assetName: $assetName,
+                    sizeBytes: $size,
+                    sha256: $sha,
+                    downloadUrl: $dlUrl,
+                    sourceArchiveUrl: null,
+                    upstreamReleaseUrl: $upUrl
+                  }]' "${WORKDIR}/packages.json" > "${WORKDIR}/packages.tmp.json"
+                mv "${WORKDIR}/packages.tmp.json" "${WORKDIR}/packages.json"
+              else
+                echo "WARNING: Failed to download ${RDX_ASSET_URL}; skipping renodx-dlss5." >&2
+                rm -f "${ASSET_DIR}/${RDX_MIRROR_FILE}"
+              fi
+            else
+              echo "WARNING: No matching renodx-dlss5-* release found in RankFTW/rhi-repo; skipping renodx-dlss5." >&2
+            fi
+
             # Preserve any previously mirrored package entry whose upstream check/download failed transiently
             jq -s '
               (.[0] // []) as $cur |
@@ -619,7 +716,7 @@ main:
               - Unmodified GPL-3.0 aggregates (\`janblade/OptiScaler-F5-DLSSNR-Multipass\`, \`Skynizz/optiscaler-dlss5\`, \`3zwr1/AMD-NR---OptiScaler\`) are accompanied by their exact corresponding complete source tarballs (\`*-gpl3-source.tar.gz\`) in this release.
               - \`crosire/reshade\` (official unmodified Add-on Support installer from \`reshade.me\`) is mirrored under the BSD-3-Clause License.
               - \`TheAutomatic/dlss-5-amd-project\` is mirrored free of charge for noncommercial use under PolyForm Noncommercial License 1.0.0 with required attribution notices preserved.
-              - \`jlrouzies-fr/DLSS5-Feeder\`, \`zmodelerlover/OpenNR-ReShade\`, and \`mochizuki0323/DLSSNR-AMD\` are mirrored under the MIT License.
+              - \`jlrouzies-fr/DLSS5-Feeder\`, \`Yukikaze20170315/RenoDX-DLSS5-Generic\` (prebuilt via \`RankFTW/rhi-repo\`), \`zmodelerlover/OpenNR-ReShade\`, and \`mochizuki0323/DLSSNR-AMD\` are mirrored under the MIT License.
               - Proprietary NVIDIA libraries (\`nvngx_dlssnr.dll\`) and redistribution-prohibited packages are **never** hosted or mirrored here.
             EOF
 

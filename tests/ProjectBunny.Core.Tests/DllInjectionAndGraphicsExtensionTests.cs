@@ -913,4 +913,130 @@ public sealed class DllInjectionAndGraphicsExtensionTests : IDisposable
         Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "dlssnr_amd_pass1.dll")));
         Assert.True(File.Exists(Path.Combine(catalog.ActiveWorkspaceRoot, "dlssnr_on_amd_weights.bin")));
     }
+
+    [Fact]
+    public async Task DownloadPackageFromUpstreamAsync_RenoDxDlss5_ResolvesTagPrefixReleaseArrayAndWebFallback()
+    {
+        var spec = GraphicsExtensionCatalogService.GetBuiltInPackages()
+            .Single(p => p.PackageId == GraphicsExtensionCatalogService.PkgRenoDxDlss5);
+        Assert.False(string.IsNullOrWhiteSpace(spec.OfficialReleaseApiOrDownloadUrl));
+
+        // Build a zip containing a valid PE64 renodx-dlss5.addon64
+        byte[] zipBytes;
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var entry = zip.CreateEntry("renodx-dlss5.addon64");
+                using var es = entry.Open();
+                var pe = BuildMinimalPeBytes(0x8664, isDll: true);
+                es.Write(pe, 0, pe.Length);
+            }
+            zipBytes = ms.ToArray();
+        }
+
+        const string assetUrl = "https://github.com/RankFTW/rhi-repo/releases/download/renodx-dlss5-10.8.0/renodx-dlss5_10.8.0.zip";
+        const string releasesApiJson = """
+            [
+              {
+                "tag_name": "hdrbridge-v0.4",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                  { "name": "hdrbridge.addon64", "browser_download_url": "https://github.com/RankFTW/rhi-repo/releases/download/hdrbridge-v0.4/hdrbridge.addon64" }
+                ]
+              },
+              {
+                "tag_name": "renodx-dlss-SF-26.1025.0009",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                  { "name": "renodx-dlss_SF_26.1025.0009.zip", "browser_download_url": "https://github.com/RankFTW/rhi-repo/releases/download/renodx-dlss-SF-26.1025.0009/renodx-dlss_SF_26.1025.0009.zip" }
+                ]
+              },
+              {
+                "tag_name": "renodx-dlss5-10.8.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                  { "name": "renodx-dlss5_10.8.0.zip", "browser_download_url": "https://github.com/RankFTW/rhi-repo/releases/download/renodx-dlss5-10.8.0/renodx-dlss5_10.8.0.zip" }
+                ]
+              }
+            ]
+            """;
+
+        // Case 1: Official GitHub /releases JSON array filtered by #tag-prefix=renodx-dlss5-
+        var catalog1 = new GraphicsExtensionCatalogService(Path.Combine(_tempRoot, "RenoDxApiStore"));
+        var handler1 = new MockExtensionHttpHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.StartsWith("https://api.github.com/repos/RankFTW/rhi-repo/releases", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(releasesApiJson, Encoding.UTF8, "application/json")
+                };
+            }
+            if (url == assetUrl)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zipBytes) };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var settings = new AppSettings
+        {
+            ExtensionDownloadSource = AppSettings.ExtensionDownloadSourceOfficialDirect,
+            DownloadThreadCount = 1
+        };
+
+        var res1 = await catalog1.DownloadPackageFromUpstreamAsync(
+            GraphicsExtensionCatalogService.PkgRenoDxDlss5,
+            settings,
+            statusProgress: null,
+            customHttpHandler: handler1);
+
+        Assert.True(res1.Success, res1.Message);
+        Assert.True(catalog1.IsPackageInstalled(GraphicsExtensionCatalogService.PkgRenoDxDlss5));
+
+        // Case 2: GitHub API 403 rate limit -> web fallback on RankFTW/rhi-repo/releases with tag prefix
+        var catalog2 = new GraphicsExtensionCatalogService(Path.Combine(_tempRoot, "RenoDxWebFallbackStore"));
+        var handler2 = new MockExtensionHttpHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.StartsWith("https://api.github.com/repos/RankFTW/rhi-repo/releases", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            }
+            if (url == "https://github.com/RankFTW/rhi-repo/releases")
+            {
+                const string listHtml = """
+                    <a href="/RankFTW/rhi-repo/releases/tag/hdrbridge-v0.4">HDR Bridge</a>
+                    <a href="/RankFTW/rhi-repo/releases/tag/renodx-dlss5-10.8.0">RenoDX DLSS5 10.8.0</a>
+                    """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(listHtml, Encoding.UTF8, "text/html") };
+            }
+            if (url == "https://github.com/RankFTW/rhi-repo/releases/expanded_assets/renodx-dlss5-10.8.0")
+            {
+                const string expHtml = """
+                    <a href="/RankFTW/rhi-repo/releases/download/renodx-dlss5-10.8.0/renodx-dlss5_10.8.0.zip">renodx-dlss5_10.8.0.zip</a>
+                    """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(expHtml, Encoding.UTF8, "text/html") };
+            }
+            if (url == assetUrl)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zipBytes) };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var res2 = await catalog2.DownloadPackageFromUpstreamAsync(
+            GraphicsExtensionCatalogService.PkgRenoDxDlss5,
+            settings,
+            statusProgress: null,
+            customHttpHandler: handler2);
+
+        Assert.True(res2.Success, res2.Message);
+        Assert.True(catalog2.IsPackageInstalled(GraphicsExtensionCatalogService.PkgRenoDxDlss5));
+    }
 }
