@@ -135,7 +135,7 @@ jobs:
           echo "CNB make_latest=${MAKE_LATEST} (GitHub latest=${GH_LATEST_TAG:-unknown})"
           echo "make_latest=${MAKE_LATEST}" >> "$GITHUB_OUTPUT"
 
-          # Helper: query existing CNB release by tag
+          # Helper: query existing CNB release by tag (published) or release list (draft)
           CNB_REL_API="${CNB_API_BASE}/${CNB_SLUG}/-/releases"
           EXISTING_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" \
             -H "Authorization: Bearer ${CNB_TOKEN}" \
@@ -150,62 +150,96 @@ jobs:
             exit 0
           fi
 
-          # Create or update CNB Release
+          # Resolve or stage CNB Release as a hidden draft BEFORE uploading assets
+          # so users never see a partially uploaded release on CNB.
           RELEASE_ID=""
+          EXISTING_IS_DRAFT="false"
+          printf '{"assets":[]}' > "${WORKDIR}/cnb-release.json"
+
           if [ "${EXISTING_CODE}" = "200" ]; then
             RELEASE_ID="$(printf '%s' "${EXISTING_BODY}" | jq -r '.id // empty')"
-            echo "CNB release ${RELEASE_TAG} already exists (id=${RELEASE_ID}); updating metadata..."
-            PATCH_PAYLOAD="$(jq -n \
-              --arg name "${RELEASE_NAME}" \
-              --arg body "${RELEASE_BODY}" \
-              --argjson prerelease "${IS_PRERELEASE}" \
-              --arg make_latest "${MAKE_LATEST}" \
-              '{name: $name, body: $body, draft: false, prerelease: $prerelease, make_latest: $make_latest}')"
-            PATCH_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" -X PATCH \
-              -H "Authorization: Bearer ${CNB_TOKEN}" \
-              -H "Accept: application/vnd.cnb.api+json" \
-              -H "Content-Type: application/json" \
-              "${CNB_REL_API}/${RELEASE_ID}" \
-              -d "${PATCH_PAYLOAD}")"
-            PATCH_BODY="$(printf '%s' "${PATCH_RESP}" | sed '$d')"
-            PATCH_CODE="$(printf '%s' "${PATCH_RESP}" | tail -n1)"
-            if [ "${PATCH_CODE}" = "401" ] || [ "${PATCH_CODE}" = "403" ]; then
-              echo "::warning::CNB_TOKEN lacks repo-release:rw permission (HTTP ${PATCH_CODE}); falling back to CNB pipeline trigger."
-              echo "fallback_needed=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if [ "${PATCH_CODE}" -lt 200 ] || [ "${PATCH_CODE}" -ge 300 ]; then
-              echo "ERROR: Failed to PATCH CNB release ${RELEASE_ID} (HTTP ${PATCH_CODE}): ${PATCH_BODY}" >&2
-              exit 1
-            fi
+            EXISTING_IS_DRAFT="$(printf '%s' "${EXISTING_BODY}" | jq -r 'if .draft == true then "true" else "false" end')"
+            printf '%s' "${EXISTING_BODY}" > "${WORKDIR}/cnb-release.json"
+            echo "CNB release ${RELEASE_TAG} already exists (id=${RELEASE_ID}, draft=${EXISTING_IS_DRAFT}); syncing assets before updating metadata..."
           elif [ "${EXISTING_CODE}" = "404" ]; then
-            echo "Creating CNB release ${RELEASE_TAG}..."
-            CREATE_PAYLOAD="$(jq -n \
-              --arg tag_name "${RELEASE_TAG}" \
-              --arg target_commitish "${TARGET_COMMITISH}" \
-              --arg name "${RELEASE_NAME}" \
-              --arg body "${RELEASE_BODY}" \
-              --argjson prerelease "${IS_PRERELEASE}" \
-              --arg make_latest "${MAKE_LATEST}" \
-              '{tag_name: $tag_name, target_commitish: $target_commitish, name: $name, body: $body, draft: false, prerelease: $prerelease, make_latest: $make_latest}')"
-            CREATE_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" -X POST \
+            # Draft releases may not resolve via /tags/{tag}; scan recent releases to reuse any leftover draft.
+            LIST_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" \
               -H "Authorization: Bearer ${CNB_TOKEN}" \
               -H "Accept: application/vnd.cnb.api+json" \
-              -H "Content-Type: application/json" \
-              "${CNB_REL_API}" \
-              -d "${CREATE_PAYLOAD}")"
-            CREATE_BODY="$(printf '%s' "${CREATE_RESP}" | sed '$d')"
-            CREATE_CODE="$(printf '%s' "${CREATE_RESP}" | tail -n1)"
-            if [ "${CREATE_CODE}" = "401" ] || [ "${CREATE_CODE}" = "403" ]; then
-              echo "::warning::CNB_TOKEN lacks repo-release:rw permission (HTTP ${CREATE_CODE}); falling back to CNB pipeline trigger."
-              echo "fallback_needed=true" >> "$GITHUB_OUTPUT"
-              exit 0
+              "${CNB_REL_API}?page=1&page_size=30")"
+            LIST_BODY="$(printf '%s' "${LIST_RESP}" | sed '$d')"
+            LIST_CODE="$(printf '%s' "${LIST_RESP}" | tail -n1)"
+            if [ "${LIST_CODE}" = "200" ]; then
+              DRAFT_ID="$(printf '%s' "${LIST_BODY}" | jq -r --arg tag "${RELEASE_TAG}" '
+                (if type == "array" then . else [] end)
+                | map(select(.tag_name == $tag))
+                | .[0].id // empty
+              ')"
+              if [ -n "${DRAFT_ID}" ]; then
+                DETAIL_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" \
+                  -H "Authorization: Bearer ${CNB_TOKEN}" \
+                  -H "Accept: application/vnd.cnb.api+json" \
+                  "${CNB_REL_API}/${DRAFT_ID}")"
+                DETAIL_BODY="$(printf '%s' "${DETAIL_RESP}" | sed '$d')"
+                DETAIL_CODE="$(printf '%s' "${DETAIL_RESP}" | tail -n1)"
+                if [ "${DETAIL_CODE}" = "200" ]; then
+                  RELEASE_ID="${DRAFT_ID}"
+                  EXISTING_IS_DRAFT="$(printf '%s' "${DETAIL_BODY}" | jq -r 'if .draft == true then "true" else "false" end')"
+                  printf '%s' "${DETAIL_BODY}" > "${WORKDIR}/cnb-release.json"
+                  echo "Found existing CNB release ${RELEASE_TAG} via list (id=${RELEASE_ID}, draft=${EXISTING_IS_DRAFT}); resuming sync..."
+                fi
+              fi
             fi
-            if [ "${CREATE_CODE}" -lt 200 ] || [ "${CREATE_CODE}" -ge 300 ]; then
-              echo "ERROR: Failed to POST CNB release ${RELEASE_TAG} (HTTP ${CREATE_CODE}): ${CREATE_BODY}" >&2
-              exit 1
+
+            if [ -z "${RELEASE_ID}" ]; then
+              echo "Creating hidden CNB draft release ${RELEASE_TAG} (will publish atomically after all assets are uploaded)..."
+              CREATE_PAYLOAD="$(jq -n \
+                --arg tag_name "${RELEASE_TAG}" \
+                --arg target_commitish "${TARGET_COMMITISH}" \
+                --arg name "${RELEASE_NAME}" \
+                --arg body "${RELEASE_BODY}" \
+                --argjson prerelease "${IS_PRERELEASE}" \
+                '{tag_name: $tag_name, target_commitish: $target_commitish, name: $name, body: $body, draft: true, prerelease: $prerelease, make_latest: "false"}')"
+              CREATE_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" -X POST \
+                -H "Authorization: Bearer ${CNB_TOKEN}" \
+                -H "Accept: application/vnd.cnb.api+json" \
+                -H "Content-Type: application/json" \
+                "${CNB_REL_API}" \
+                -d "${CREATE_PAYLOAD}")"
+              CREATE_BODY="$(printf '%s' "${CREATE_RESP}" | sed '$d')"
+              CREATE_CODE="$(printf '%s' "${CREATE_RESP}" | tail -n1)"
+              if [ "${CREATE_CODE}" = "401" ] || [ "${CREATE_CODE}" = "403" ]; then
+                echo "::warning::CNB_TOKEN lacks repo-release:rw permission (HTTP ${CREATE_CODE}); falling back to CNB pipeline trigger."
+                echo "fallback_needed=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if [ "${CREATE_CODE}" = "400" ] || [ "${CREATE_CODE}" = "422" ]; then
+                echo "::warning::CNB rejected draft release creation (HTTP ${CREATE_CODE}: ${CREATE_BODY}); falling back to non-draft creation with make_latest=false."
+                CREATE_PAYLOAD="$(jq -n \
+                  --arg tag_name "${RELEASE_TAG}" \
+                  --arg target_commitish "${TARGET_COMMITISH}" \
+                  --arg name "${RELEASE_NAME}" \
+                  --arg body "${RELEASE_BODY}" \
+                  --argjson prerelease "${IS_PRERELEASE}" \
+                  '{tag_name: $tag_name, target_commitish: $target_commitish, name: $name, body: $body, draft: false, prerelease: $prerelease, make_latest: "false"}')"
+                CREATE_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" -X POST \
+                  -H "Authorization: Bearer ${CNB_TOKEN}" \
+                  -H "Accept: application/vnd.cnb.api+json" \
+                  -H "Content-Type: application/json" \
+                  "${CNB_REL_API}" \
+                  -d "${CREATE_PAYLOAD}")"
+                CREATE_BODY="$(printf '%s' "${CREATE_RESP}" | sed '$d')"
+                CREATE_CODE="$(printf '%s' "${CREATE_RESP}" | tail -n1)"
+                EXISTING_IS_DRAFT="false"
+              else
+                EXISTING_IS_DRAFT="true"
+              fi
+              if [ "${CREATE_CODE}" -lt 200 ] || [ "${CREATE_CODE}" -ge 300 ]; then
+                echo "ERROR: Failed to POST CNB release ${RELEASE_TAG} (HTTP ${CREATE_CODE}): ${CREATE_BODY}" >&2
+                exit 1
+              fi
+              RELEASE_ID="$(printf '%s' "${CREATE_BODY}" | jq -r '.id // empty')"
             fi
-            RELEASE_ID="$(printf '%s' "${CREATE_BODY}" | jq -r '.id // empty')"
           else
             echo "ERROR: Unexpected HTTP ${EXISTING_CODE} querying CNB release ${RELEASE_TAG}: ${EXISTING_BODY}" >&2
             exit 1
@@ -215,14 +249,7 @@ jobs:
             echo "ERROR: Could not resolve CNB release ID for ${RELEASE_TAG}." >&2
             exit 1
           fi
-          echo "Resolved CNB release_id=${RELEASE_ID}"
-
-          # Snapshot existing CNB asset sizes to skip unchanged files unless FORCE_SYNC=true
-          if [ "${EXISTING_CODE}" = "200" ]; then
-            printf '%s' "${EXISTING_BODY}" > "${WORKDIR}/cnb-release.json"
-          else
-            printf '{"assets":[]}' > "${WORKDIR}/cnb-release.json"
-          fi
+          echo "Resolved CNB release_id=${RELEASE_ID} (draft=${EXISTING_IS_DRAFT})"
 
           upload_cnb_asset() {
             local FILE_PATH="$1"
@@ -289,14 +316,26 @@ jobs:
             echo "Uploaded & confirmed ${ASSET_NAME}."
           }
 
-          # Download all GitHub release assets over GitHub's internal network and push to CNB
+          # Download all GitHub release assets over GitHub's internal network and upload to CNB in parallel
+          # (while the new CNB release remains hidden as draft=true).
+          LOG_DIR="${WORKDIR}/logs"
+          mkdir -p "${LOG_DIR}"
           jq -r '.assets[]? | [.name, (.size | tostring), .url] | @tsv' "${WORKDIR}/gh-release.json" > "${WORKDIR}/assets.tsv"
-          FIRST_ASSET=""
+
+          MAX_PARALLEL=4
+          UPLOAD_PIDS=()
+          UPLOAD_NAMES=()
+          UPLOAD_LOGS=()
+          ASSET_IDX=0
+
+          wait_for_slot() {
+            while [ "$(jobs -rp | wc -l)" -ge "${MAX_PARALLEL}" ]; do
+              sleep 1
+            done
+          }
+
           while IFS=$'\t' read -r NAME SIZE API_ASSET_URL; do
             [ -z "${NAME}" ] && continue
-            if [ -z "${FIRST_ASSET}" ]; then
-              FIRST_ASSET="${NAME}"
-            fi
 
             if [ "${FORCE_SYNC}" != "true" ]; then
               EXISTING_SIZE="$(jq -r --arg n "${NAME}" '.assets[]? | select(.name == $n) | (.size | tostring)' "${WORKDIR}/cnb-release.json" | head -n 1 || true)"
@@ -306,18 +345,42 @@ jobs:
               fi
             fi
 
-            echo "Downloading ${NAME} (${SIZE} bytes) from GitHub..."
-            curl -fsSL -L --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 300 \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Accept: application/octet-stream" \
-              -H "User-Agent: pbmm-sync-cnb" \
-              "${API_ASSET_URL}" \
-              -o "${ASSET_DIR}/${NAME}"
-
-            upload_cnb_asset "${ASSET_DIR}/${NAME}"
+            wait_for_slot
+            ASSET_IDX=$((ASSET_IDX + 1))
+            WORKER_LOG="${LOG_DIR}/${ASSET_IDX}.log"
+            echo "Queued parallel sync for ${NAME} (${SIZE} bytes)..."
+            (
+              echo "[${NAME}] Downloading (${SIZE} bytes) from GitHub..."
+              curl -fsSL -L --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 300 \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/octet-stream" \
+                -H "User-Agent: pbmm-sync-cnb" \
+                "${API_ASSET_URL}" \
+                -o "${ASSET_DIR}/${NAME}"
+              upload_cnb_asset "${ASSET_DIR}/${NAME}"
+            ) > "${WORKER_LOG}" 2>&1 &
+            UPLOAD_PIDS+=("$!")
+            UPLOAD_NAMES+=("${NAME}")
+            UPLOAD_LOGS+=("${WORKER_LOG}")
           done < "${WORKDIR}/assets.tsv"
 
-          # Generate and upload latest.json LAST so clients never see a manifest before binaries are ready
+          UPLOAD_FAILED="false"
+          for i in "${!UPLOAD_PIDS[@]}"; do
+            if ! wait "${UPLOAD_PIDS[$i]}"; then
+              echo "ERROR: Parallel sync failed for ${UPLOAD_NAMES[$i]}:" >&2
+              cat "${UPLOAD_LOGS[$i]}" >&2
+              UPLOAD_FAILED="true"
+            else
+              cat "${UPLOAD_LOGS[$i]}"
+            fi
+          done
+
+          if [ "${UPLOAD_FAILED}" = "true" ]; then
+            echo "ERROR: One or more CNB asset uploads failed; leaving release ${RELEASE_TAG} unpublished (draft=${EXISTING_IS_DRAFT})." >&2
+            exit 1
+          fi
+
+          # Generate and upload latest.json AFTER all binary assets are confirmed
           jq -n \
             --slurpfile rel "${WORKDIR}/gh-release.json" \
             --arg host "${CNB_HOST}" \
@@ -340,6 +403,37 @@ jobs:
             }' > "${ASSET_DIR}/latest.json"
 
           upload_cnb_asset "${ASSET_DIR}/latest.json"
+
+          # Atomically publish the draft release (or update metadata on an existing release)
+          # ONLY AFTER every binary asset and latest.json are uploaded and confirmed.
+          if [ "${EXISTING_IS_DRAFT}" = "true" ]; then
+            echo "All assets uploaded & confirmed; atomically publishing CNB release ${RELEASE_TAG} (draft=false, make_latest=${MAKE_LATEST})..."
+          else
+            echo "All assets synced; updating CNB release ${RELEASE_TAG} metadata (make_latest=${MAKE_LATEST})..."
+          fi
+          PATCH_PAYLOAD="$(jq -n \
+            --arg name "${RELEASE_NAME}" \
+            --arg body "${RELEASE_BODY}" \
+            --argjson prerelease "${IS_PRERELEASE}" \
+            --arg make_latest "${MAKE_LATEST}" \
+            '{name: $name, body: $body, draft: false, prerelease: $prerelease, make_latest: $make_latest}')"
+          PATCH_RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" -X PATCH \
+            -H "Authorization: Bearer ${CNB_TOKEN}" \
+            -H "Accept: application/vnd.cnb.api+json" \
+            -H "Content-Type: application/json" \
+            "${CNB_REL_API}/${RELEASE_ID}" \
+            -d "${PATCH_PAYLOAD}")"
+          PATCH_BODY="$(printf '%s' "${PATCH_RESP}" | sed '$d')"
+          PATCH_CODE="$(printf '%s' "${PATCH_RESP}" | tail -n1)"
+          if [ "${PATCH_CODE}" = "401" ] || [ "${PATCH_CODE}" = "403" ]; then
+            echo "::warning::CNB_TOKEN lacks repo-release:rw permission (HTTP ${PATCH_CODE}); falling back to CNB pipeline trigger."
+            echo "fallback_needed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${PATCH_CODE}" -lt 200 ] || [ "${PATCH_CODE}" -ge 300 ]; then
+            echo "ERROR: Failed to publish/PATCH CNB release ${RELEASE_ID} (HTTP ${PATCH_CODE}): ${PATCH_BODY}" >&2
+            exit 1
+          fi
 
           # End-to-end verification on public CNB direct links
           CHECK_URL="https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${RELEASE_TAG}/latest.json"
@@ -364,15 +458,16 @@ jobs:
             exit 1
           fi
 
-          if [ -n "${FIRST_ASSET}" ]; then
-            ASSET_CHECK_URL="https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${RELEASE_TAG}/${FIRST_ASSET}"
+          while IFS=$'\t' read -r NAME _SIZE _URL; do
+            [ -z "${NAME}" ] && continue
+            ASSET_CHECK_URL="https://${CNB_HOST}/${CNB_SLUG}/-/releases/download/${RELEASE_TAG}/${NAME}"
             HTTP_HEAD="$(curl -sS -o /dev/null -w "%{http_code}" -I "${ASSET_CHECK_URL}")"
-            echo "Verified primary asset HEAD ${ASSET_CHECK_URL} -> HTTP ${HTTP_HEAD}"
+            echo "Verified asset HEAD ${ASSET_CHECK_URL} -> HTTP ${HTTP_HEAD}"
             if [ "${HTTP_HEAD}" -lt 200 ] || [ "${HTTP_HEAD}" -ge 400 ]; then
-              echo "ERROR: Primary asset ${ASSET_CHECK_URL} returned HTTP ${HTTP_HEAD}." >&2
+              echo "ERROR: Asset ${ASSET_CHECK_URL} returned HTTP ${HTTP_HEAD}." >&2
               exit 1
             fi
-          fi
+          done < "${WORKDIR}/assets.tsv"
 
           echo "fallback_needed=false" >> "$GITHUB_OUTPUT"
 
